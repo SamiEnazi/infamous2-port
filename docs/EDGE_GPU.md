@@ -589,3 +589,94 @@ entries) compile without profile; sink_end / sink_end_body / eng_pipeline_get ke
 - **Debug.** `PS3RECOMP_EDGE_GPU_DBG=words:<lo>-<hi>` feeds the job's own packed words through the GPU path (a test of
   the binding and the decode against mode 0's picture); `PS3RECOMP_EDGE_GPU_DUMP=<dir>` + work/bench/edge2/segtest replay
   differing segments off-line.
+
+## 9. Parts B and C: the static inputs from caches (agent edge3, 2026-11-23)
+
+Branch `edge-gpu`. Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-23 Edge on the GPU, parts B + C and the
+candidate (agent edge3)". Sub-switch `PS3RECOMP_EDGE_GPU_CACHE` inside modes 1 and 2: 1 (default) = parts B and C,
+0 = part A exactly. PS3_LIVEAB flips it (`PS3RECOMP_EDGE_GPU_CACHE=1|0`).
+
+### 9.1 What the job fetches, and what it no longer fetches
+
+0x4DF8 (section 1.1 step 3) builds two DMA lists that main GETLs right after it returns. Read from the code and checked
+on live segments:
+
+| List | Item (its LS place) | Source | Mode 1 with parts B + C |
+|---|---|---|---|
+| 1 | output descriptor (D+4) | format info +16 / +20 | fetched |
+| 1 | compressed indexes (D+8) | config +0x10 (EA), +0x24 (bytes) | not fetched when the index cache has the list |
+| 1 | matrix palette, two slices (D+12) | work record +8 + config +0x32 / +0x34, sizes +0x36 / +0x38 | fetched (at the GETL's moment) |
+| 1 | skin weights (D+16) | config +0x20, +0x30 | not fetched (stream cache) |
+| 2 | stream A, 9 B a vertex (D+20) | config +0x14, +0x26 | not fetched (stream cache) |
+| 2 | stream B, 3 B a vertex (D+24) | config +0x18, +0x28 | not fetched (stream cache) |
+| 2 | viewport (D+28), a matrix (D+32, usually none), position offsets (D+40), input descriptors (D+44, D+48) | | fetched |
+
+The config's first 16 bytes become S+0..15 (0x7198): +4 the output format id, +6 the index format (high nibble; 0xD030
+decompresses formats 2 and 3 with 0xC7B8) and the skinning type (low nibble), +8 numVertexes, +0x0A numIndexes.
+
+### 9.2 How a segment goes now (mode 1)
+
+1. 0x4DF8 (new hook): the lifted body runs (descriptors, lists). Then the plan: the stream elements are identified by
+   EA, size and LS place against the config and D; every other element is done here with the DMA engine's own GET
+   (spu_native_get: its checks, the edgevp viewport scaling, the overlay note), so the matrices are read from guest
+   memory at the moment the job would have read them; eg_dec_begin's format checks run on the config and the
+   descriptors; streams A, B and the weights are looked up in the stream cache, the compressed index stream in the index
+   cache. A segment that passes has both lists' counts set to 0: its GETLs move nothing.
+2. 0x4448, 0xD0A8, 0x41F8, 0x9950 / 0x99E8: as part A, except the record names the cached streams (absolute offsets in
+   the buffer the compute pass reads, `up_off` 0) and the weights' largest bone comes from the cache entry. The matrices
+   still go through 0x5490 (lifted) in the LS and into the upload ring at 0xD0A8.
+3. 0xD030 (new hook): a cached list needs no decompression; its side effects are kept (S+0x58 = B + 48 x groups,
+   S+0x50 = B).
+4. 0x7570 (new hook): no index PUT; its bookkeeping is kept (the commands' words 0..2, the allocation advanced by
+   2 x 8-aligned(count), the flag byte). The index area's ring offset goes into the record. A list the cache did not have
+   (its compressed bytes were fetched and 0xC7B8 decompressed them) is stored first, then not PUT either.
+5. 0x76C0: publish, the record now carrying its stream-cache entries and the index list (area offset, count, entry, fill
+   id).
+6. The draw: the draw engine finds the record as before; when the draw's index array is the record's area (local,
+   u16) its index runs come from the cached list (host memory, the job's own big-endian words) instead of the ring, and
+   the engine's index cache keys the draw by the list's fill id instead of the ring offset (which moves every frame),
+   with that id as its content. So the second sighting makes its rebuilt u32 list resident and later frames bind it
+   with no index work at all, as a static mesh's draw does.
+7. Any segment that leaves the GPU path after its plan (a refusal at 0x4448 or 0xD0A8, a later mismatch) fetches what
+   the plan left out (static bytes: what the GETL would have read) and runs the job's path from there.
+
+### 9.3 The caches and why they cannot serve stale data
+
+- Keys: (guest EA, bytes, kind) for streams; (EA, bytes, numIndexes, index format) for index lists.
+- Storage: streams in a 96 MB region after the 64 MB upload ring, in the same Vulkan buffer (size classes 128 B..128 KB in
+  256 KB chunks); index lists in host memory (64 MB budget).
+- Validation: rsx_wtrack, the engine's page-protection write tracker (already used by the draw engine's vertex,
+  index and texture caches). A fill arms the pages first (write-protect, then read their version sum) and copies the
+  bytes after; any later write to those pages faults, unprotects and bumps a version. A lookup takes an entry only
+  while every page is still protected with the version sum of its fill; anything else drops the entry (to a graveyard,
+  freed once no draw can read it) and fills a new one. A write cannot slip past: guest code (PPU, SPU DMA, the RSX
+  emulation's copies) writes through the protected mapping and faults; kernel writes into guest memory either go
+  through the tracker's g_vm_host_io_hook bracket (cellFs / sys_fs reads) or fail on the read-only page.
+  A span the tracker will not arm (a page it rests because it faults every few frames, a kernel write in flight) is not
+  cached for 240 frames: that segment takes part A's path.
+- Cost: a hit is one hash probe under a spin lock plus rsx_wtrack_query over the span's 1-3 pages (no byte read). The
+  alternative, a content hash or compare per use, would read ~2 MB of guest bytes a frame (~0.2-0.4 ms of pool CPU) to
+  save ~1.3 MB of copies: most of what part B is for.
+- Lifetime: an entry is freed or its block reused only when it is cold (no lookup for 16 presented frames) and the last
+  submission that read it has completed (a sequence number per submission; rsx_edge_gpu_use marks the entries a bound
+  record or a queued check reads). A sweep frees entries nobody looked up for 1800 frames.
+- Mode 2 keeps the job's DMA and checks the caches three ways: the cached stream bytes against what the DMA put in the
+  LS (audit), the cached index list against the job's decompressed list at 0x7570 (audit), and the GPU's words made from
+  the cached streams against the SPU's (the part A check). A wrong cached byte that matters shows up in the last; any
+  wrong byte at all in the first two.
+
+### 9.4 Where this differs from the design (6 B, 6 C, 8.5)
+
+- B1 and B2 are one piece: skipping the stream GETs needs the streams to come from somewhere other than the LS, and that
+  is the cache; a no-cache variant would copy the same bytes from guest memory each frame. The commit is one too.
+- Not a 0x4DF8 rewrite: the hook wraps the lifted 0x4DF8 and then does the lists' remaining elements itself; it never
+  changes the LS layout the rest of the job reads.
+- The matrices are still copied into the LS (by the engine's GET, at the GETL's moment) because 0x5490 (lifted) adjusts
+  them there (the translation minus the camera offset, an optional extra matrix); the 0xD0A8 snapshot then converts
+  them as in part A. Reading them straight into the upload ring would need 0x5490 natively.
+- Validation by write tracking rather than a content hash (9.3).
+- Indexes: the design said "a GPU-resident u32 list ... bound directly". The draw engine already has that mechanism for
+  static meshes: its index cache keeps the rebuilt u32 list of a draw resident once the same bytes come back. Part C
+  feeds it the cached big-endian words and a stable key, so the u32 list it binds is the one mode 0 would build, by the
+  same code.
+- 0xD030 and 0x7570 are hooked instead of 0xC7B8: 0xD030 is the decompression's only caller and also writes S+0x50.

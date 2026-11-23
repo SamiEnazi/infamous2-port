@@ -273,6 +273,12 @@ fi
 # with the old RSX thread; on hd5 (agent sz2, abseq, PRIO=1 R8=3 both sides) quick street +2.12 % (SE 0.69, ACCEPT after
 # 3 pairs), RSX thread 18.14 -> 16.32 ms; plaza +2.4..+3.4 %. =0 = recording on the RSX thread itself, as before.
 : "${PS3RECOMP_VK_THREADED:=1}" "${PS3_CPU_PLACE_VKW:=1}"; export PS3RECOMP_VK_THREADED PS3_CPU_PLACE_VKW
+# (edge-gpu, edge3, 2026-11-23) Edge geometry on the GPU (docs/EDGE_GPU.md sections 8-9): the compute pass makes the
+# vertices of Edge's segments (part A), their streams and index lists come from caches the job no longer fetches
+# (parts B + C, PS3RECOMP_EDGE_GPU_CACHE=0 = part A only). Bit-exact with the SPU in the check mode (=2). The engine's
+# own default stays 0, and a backend or device without fp32 round-toward-zero / flush-to-zero keeps it off by itself.
+# PS3RECOMP_EDGE_GPU=0 from outside = the SPU path as before.
+: "${PS3RECOMP_EDGE_GPU:=1}"; export PS3RECOMP_EDGE_GPU
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
