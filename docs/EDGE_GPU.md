@@ -435,3 +435,19 @@ stage A follows.
   perf samples by Edge stage). Exe dir work/port/edge1d (engine build work/port/build-edge1d-eng + hd6c's module).
 - Job recordings for step 2's replays: native/recordings/edge1-strec-jr, edge1-plrec-jr (300 x 218 + 300 x 223 each,
   mesh trimming off as recorded).
+
+## 8. Step 2 part A: what was built (agent edge2, 2026-11-23)
+
+Branch `edge-gpu`. Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-23 Edge on the GPU, step 2 part A
+(agent edge2)". The switch is `PS3RECOMP_EDGE_GPU`: 0 (default) off, 1 the GPU makes the vertices, 2 check.
+
+### 8.1 Pieces
+
+| Piece | Where | What |
+|---|---|---|
+| Switch, upload ring, record table, check queue, report | engine/libs/video/rsx_edge_gpu.{h,c} | the module's interface (`rsx_edge_gpu_api()`, one new module import), the draw engine's lookup, 5 s `[edge-gpu]` lines |
+| Compute pass | engine/libs/video/vk_edge.inc, vulkan/rsx_vk_edge.comp (+ generated rsx_vk_edge_glsl.h) | per frame-in-flight slot: jobs, 64-vertex chunks, a device-local arena, a word buffer (mode 2); one dispatch in a command buffer submitted in front of every submission of the frame's, then a barrier compute -> vertex input / host |
+| Second vertex binding | rsx_vulkan_backend.c, rsx_draw_engine.c | binding 1 = the arena; the attributes Edge makes come from it, the others (texture coordinates, colour) are fetched as before (binding 0) |
+| SPU hooks | natives/spu/edge223_native.c (`eg_hook_*`), natives/spu/natives.txt | 0x4448, 0xD0A8 (existing hooks), 0x41F8, 0x76C0, 0x9950:0x98B0, 0x99E8:0x98B0 (new lift entries) |
+| Float rules | rsx_shader_spirv.cpp `rsx_glsl_to_spirv_fc` | the compute module gets fp32 RoundingModeRTZ, DenormFlushToZero, SignedZeroInfNanPreserve |
+

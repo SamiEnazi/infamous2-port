@@ -82,6 +82,28 @@ static const uint32_t k_vk_eg_rsq[64] = {
     0x4180D7, 0x4180D7, 0x3E24CC, 0x3E24CC, 0x3AF4C3, 0x3AF4C3, 0x37E8BA, 0x37E8BA
 };
 
+/* A host buffer the CPU reads back (mode 2's words): host-cached memory if the device has it (an uncached read crawls) */
+static int vk_eg_host_cached(vk_buffer* b, VkDeviceSize size, VkBufferUsageFlags usage)
+{
+    VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage,
+                               .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
+    if (pvkCreateBuffer(s_vk.device, &bci, NULL, &b->buf) != VK_SUCCESS) return -1;
+    VkMemoryRequirements req;
+    pvkGetBufferMemoryRequirements(s_vk.device, b->buf, &req);
+    const VkMemoryPropertyFlags vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, cac = VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                coh = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    u32 type;
+    if (vk_find_memory_type(req.memoryTypeBits, vis | cac | coh, &type) == 0) b->coherent = 1;
+    else if (vk_find_memory_type(req.memoryTypeBits, vis | cac, &type) == 0) b->coherent = 0;
+    else if (vk_find_memory_type(req.memoryTypeBits, vis | coh, &type) == 0) b->coherent = 1;
+    else return -1;
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = type };
+    if (pvkAllocateMemory(s_vk.device, &mai, NULL, &b->mem) != VK_SUCCESS) return -1;
+    if (pvkBindBufferMemory(s_vk.device, b->buf, b->mem, 0) != VK_SUCCESS) return -1;
+    if (pvkMapMemory(s_vk.device, b->mem, 0, VK_WHOLE_SIZE, 0, &b->ptr) != VK_SUCCESS) return -1;
+    b->size = size;
+    return 0;
+}
 static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
 {
     (void)user;
@@ -105,7 +127,7 @@ static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
         if (vk_create_host_buffer(&S->jobs, (VkDeviceSize)VK_EG_JOBS * sizeof(rsx_edge_seg), st) ||
             vk_create_host_buffer(&S->chunks, (VkDeviceSize)VK_EG_CHUNKS * 8u, st) ||
             vk_create_device_buffer(&S->arena, VK_EG_ARENA, st | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
-            vk_create_host_buffer(&S->words, s_eg.mode == 2 ? VK_EG_WORDS : 65536u, st)) return 0;
+            vk_eg_host_cached(&S->words, s_eg.mode == 2 ? VK_EG_WORDS : 65536u, st)) return 0;
         if (s_eg.mode == 2 && !(S->chk = (rsx_edge_seg*)calloc(VK_EG_JOBS, sizeof(rsx_edge_seg)))) return 0;
         VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,

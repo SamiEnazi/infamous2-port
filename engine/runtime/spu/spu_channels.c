@@ -2712,7 +2712,7 @@ static int spu_image_is_reloc(int image_id)
  * g_spu_native_ran counts, per thread, the calls a rewrite took (the job replay
  * reads it: a rewrite leaves the volatile registers r2, r4..r79 as the SPU ABI
  * allows, which no caller reads, so the replay compares the ABI-visible ones). */
-#define SPU_NATIVE_MAX 32
+#define SPU_NATIVE_MAX 64   /* (edge2) 31 were in use; PS3RECOMP_EDGE_GPU registers four more */
 static struct { int image_id; uint32_t addr; int (*fn)(spu_context*); } s_native[SPU_NATIVE_MAX];
 static int s_native_n, s_native_on = -1;
 SPU_THREAD_LOCAL unsigned g_spu_native_ran;

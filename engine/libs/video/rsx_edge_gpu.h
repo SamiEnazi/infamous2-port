@@ -69,7 +69,7 @@ typedef struct rsx_edge_seg {
     uint32_t o_b;        /* stream B: 3 bytes a vertex (24-bit unit vector)           */
     uint32_t o_w;        /* weights: 8 bytes a vertex (weight, bone) x 4, or 1 (bone) */
     uint32_t o_m;        /* matrices: 12 floats each (the job's 48-byte layout)       */
-    uint32_t o_cpu;      /* mode 2: the CPU's packed words (big-endian, stride x n)   */
+    uint32_t o_cpu;      /* mode 2: the engine's copy of the CPU's words (its heap)    */
     uint32_t nmat;
     uint32_t bits;       /* position bit count                                        */
     uint32_t noff;       /* normal-offset weight (float bits)                          */
@@ -100,8 +100,8 @@ typedef struct rsx_edge_api {
     void  (*publish)(const rsx_edge_seg* seg);
     /* Mode 1: the CPU made the segment at `key` (its draws read the ring). */
     void  (*clear)(uint32_t key);
-    /* Mode 2: compare the GPU's result with the CPU's words at seg->o_cpu. */
-    void  (*check)(const rsx_edge_seg* seg);
+    /* Mode 2: compare the GPU's result with the CPU's packed words (big-endian, stride x nverts bytes; copied). */
+    void  (*check)(const rsx_edge_seg* seg, const void* cpu_words, uint32_t bytes);
     /* The window of RSX local offsets the keys live in (the job's output rings). */
     void  (*window)(uint32_t lo, uint32_t hi);
     /* Counters for the module's report: a reason why a segment ran on the CPU. */
@@ -136,7 +136,7 @@ void rsx_edge_gpu_retire(uint64_t upto);
 uint32_t rsx_edge_gpu_take_checks(rsx_edge_seg* out, uint32_t max);
 /* Backend: a check's result (words = the GPU's pass-1 words, host order). */
 void rsx_edge_gpu_check_result(const rsx_edge_seg* seg, const uint32_t* words);
-/* The upload ring's host base (the backend's mapping) for a check's CPU words. */
+/* The upload ring's host base (the backend's mapping). */
 const uint8_t* rsx_edge_gpu_upload_base(void);
 /* Counters (draw engine / backend), printed with the 5 s report. */
 enum { RSX_EDGE_C_DRAW = 0, RSX_EDGE_C_DRAW_VERTS, RSX_EDGE_C_MISS_FMT, RSX_EDGE_C_MISS_RANGE,

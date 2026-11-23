@@ -41,6 +41,10 @@
  *   PS3_DBG_SMT_SPIN          <0..100> = a bench thread on the RSX core's other CPU (CPU 7 under rsxcore) busy that many
  *                             percent of each 1 ms (an integer hash / store loop over 64 KB): what a second busy thread
  *                             there costs the RSX thread
+ * (edge2, 2026-11-23):
+ *   PS3RECOMP_EDGE_GPU        in a run started with PS3RECOMP_EDGE_GPU=1: 0 = new segments on the SPU (the CPU path,
+ *                             with the GPU path's hooks passing through), 1 = new segments on the GPU (rsx_edge_gpu.c
+ *                             api_mode; a segment keeps the path it started on; draws find records either way)
  */
 #ifndef PS3EMU_PS3_LIVEAB_H
 #define PS3EMU_PS3_LIVEAB_H
@@ -68,6 +72,7 @@ enum {
     PS3_LAB_EDGE_SKIP,      /* (sz2) */
     PS3_LAB_VKSKIP,         /* (sz2) */
     PS3_LAB_SMTSPIN,        /* (sz2) */
+    PS3_LAB_EDGE_GPU,       /* (edge2) */
     PS3_LAB_N
 };
 /* The in-run A/B's value of each switch; -1 = not overridden (the site uses its own setting). */

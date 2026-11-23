@@ -26,6 +26,7 @@
 #include "rsx_edge_gpu.h"
 #include "rsx_vertex_compact.h"
 #include "rsx_vertex_formats.h"
+#include "../../include/ps3emu/ps3_liveab.h"   /* (edge2) PS3_LIVEAB flips the SPU side of mode 1 */
 
 #include <stddef.h>
 #include <stdio.h>
@@ -52,13 +53,17 @@ static volatile u32* s_tab;                /* (key - lo) / 16 -> record index + 
 #define RSX_EDGE_CHECKQ 8192u
 static rsx_edge_seg* s_chk;
 static volatile u32 s_chk_lock;
+#define RSX_EDGE_CHKW (32u << 20)          /* the CPU's words of the queued checks: a heap ring (the upload ring is
+                                            * write-combined memory: reading it back on the CPU crawls) */
+static u8* s_chkw;
+static u64 s_chkw_head;
 static u32 s_chk_n;
 static u32 s_chk_every = 30, s_chk_frame;
 static volatile int s_chk_open;
 
 static volatile u64 s_cnt[RSX_EDGE_C_N];
 static volatile u64 s_note[16];            /* the module's reasons (rsx_edge_api.note) */
-static volatile u64 s_alloc_n, s_alloc_fail, s_pub_n, s_clear_n, s_chk_sent, s_chk_drop;
+static volatile u64 s_alloc_n, s_alloc_fail, s_pub_n, s_pub_out, s_clear_n, s_chk_sent, s_chk_drop;
 
 /* check stats: words compared by kind (0..2 position x/y/z, 3 first CMP, 4 second CMP) */
 static struct {
@@ -77,7 +82,14 @@ void rsx_edge_gpu_count(int which, uint64_t n)
 }
 
 /* ---- the module's interface ------------------------------------------------ */
-static int api_mode(void) { return __atomic_load_n(&g_rsx_edge_mode, __ATOMIC_ACQUIRE); }
+/* The mode the SPU side runs new segments in: the run's, or PS3_LIVEAB's 0 / 1 in a mode-1 run (the draw engine
+ * and publish keep the run's mode: a segment started on the GPU is drawn from the GPU whatever the flip). */
+static int api_mode(void)
+{
+    const int m = __atomic_load_n(&g_rsx_edge_mode, __ATOMIC_ACQUIRE);
+    const int lab = __atomic_load_n(&g_ps3_lab[PS3_LAB_EDGE_GPU], __ATOMIC_RELAXED);
+    return (m == 1 && lab == 0) ? 0 : m;
+}
 static void* api_alloc(uint32_t bytes, rsx_edge_seg* seg)
 {
     const int m = api_mode();
@@ -112,7 +124,12 @@ static inline int key_slot(u32 key, u32* slot)
 static void api_publish(const rsx_edge_seg* seg)
 {
     u32 slot;
-    if (api_mode() != 1 || !s_rec || !key_slot(seg->key, &slot)) return;
+    if (__atomic_load_n(&g_rsx_edge_mode, __ATOMIC_ACQUIRE) != 1 || !s_rec) return;
+    if (!key_slot(seg->key, &slot)) {   /* outside the window: its draw reads the ring (stale); cannot be with fixed rings */
+        if (!__atomic_fetch_add(&s_pub_out, 1, __ATOMIC_RELAXED))
+            fprintf(stderr, "[edge-gpu] WARNING: a GPU segment's key 0x%08X is outside the window 0x%08X-0x%08X\n", seg->key, s_win_lo, s_win_hi);
+        return;
+    }
     const u32 i = __atomic_fetch_add(&s_rec_head, 1u, __ATOMIC_RELAXED) & (RSX_EDGE_RECS - 1u);
     rsx_edge_seg* r = &s_rec[i];
     u32 ser = __atomic_add_fetch(&s_serial, 1u, __ATOMIC_RELAXED);
@@ -131,12 +148,18 @@ static void api_clear(uint32_t key)
     if (__atomic_load_n(&s_tab[slot], __ATOMIC_RELAXED)) __atomic_store_n(&s_tab[slot], 0u, __ATOMIC_RELEASE);
     __atomic_add_fetch(&s_clear_n, 1, __ATOMIC_RELAXED);
 }
-static void api_check(const rsx_edge_seg* seg)
+static void api_check(const rsx_edge_seg* seg, const void* cpu_words, uint32_t bytes)
 {
-    if (api_mode() != 2 || !s_chk) return;
+    if (api_mode() != 2 || !s_chk || !s_chkw || bytes > RSX_EDGE_CHKW / 8u) return;
     lk(&s_chk_lock);
-    if (s_chk_n < RSX_EDGE_CHECKQ) { s_chk[s_chk_n] = *seg; s_chk[s_chk_n].serial = 1; s_chk_n++; __atomic_add_fetch(&s_chk_sent, 1, __ATOMIC_RELAXED); }
-    else __atomic_add_fetch(&s_chk_drop, 1, __ATOMIC_RELAXED);
+    if (s_chk_n < RSX_EDGE_CHECKQ) {
+        u64 off = s_chkw_head % RSX_EDGE_CHKW;
+        if (off + bytes > RSX_EDGE_CHKW) { s_chkw_head += RSX_EDGE_CHKW - off; off = 0; }
+        memcpy(s_chkw + off, cpu_words, bytes);
+        s_chkw_head += (bytes + 15u) & ~15u;
+        s_chk[s_chk_n] = *seg; s_chk[s_chk_n].serial = 1; s_chk[s_chk_n].o_cpu = (u32)off; s_chk_n++;
+        __atomic_add_fetch(&s_chk_sent, 1, __ATOMIC_RELAXED);
+    } else __atomic_add_fetch(&s_chk_drop, 1, __ATOMIC_RELAXED);
     ulk(&s_chk_lock);
 }
 static void api_window(uint32_t lo, uint32_t hi)
@@ -213,7 +236,7 @@ static u32 fdiff(u32 a, u32 b, int c)
 void rsx_edge_gpu_check_result(const rsx_edge_seg* seg, const uint32_t* words)
 {
     const u32 per = seg->outfmt == RSX_EDGE_OUT_F3_2CMP ? 5u : 3u;
-    const u8* cpu = s_up + seg->up_off + seg->o_cpu;
+    const u8* cpu = s_chkw + seg->o_cpu;   /* (32 MB of later checks before it is reused: ~6 checked frames) */
     u32 bad = 0;
     lk(&s_cs_lock);
     for (u32 v = 0; v < seg->nverts; v++)
@@ -233,6 +256,27 @@ void rsx_edge_gpu_check_result(const rsx_edge_seg* seg, const uint32_t* words)
     s_cs.segs++; s_cs.verts += seg->nverts;
     if (!bad) s_cs.segs_same++;
     ulk(&s_cs_lock);
+    /* PS3RECOMP_EDGE_GPU_DUMP=<dir>: the first 64 differing segments (record, inputs, matrices, the GPU's words) for
+     * work/bench/edge2/segtest (the shader on them, off-line) */
+    static int dump = -1; static const char* dir; static volatile u32 ndump;
+    if (dump < 0) { dir = getenv("PS3RECOMP_EDGE_GPU_DUMP"); dump = dir && *dir; }
+    if (bad && dump) {
+        const u32 k = __atomic_fetch_add(&ndump, 1u, __ATOMIC_RELAXED);
+        if (k < 64u) {
+            char path[512]; snprintf(path, sizeof path, "%s/seg%03u.bin", dir, k);
+            FILE* f = fopen(path, "wb");
+            if (f) {
+                const u32 mbytes = (seg->flags & 2u) ? seg->nmat * 48u : 0u, wbytes = per * seg->nverts * 4u;
+                const u32 hdr[4] = { 0x47534745u /* EGSG */, seg->up_len, mbytes, wbytes };
+                fwrite(hdr, 4, 4, f); fwrite(seg, sizeof *seg, 1, f);
+                fwrite(s_up + seg->up_off, 1, seg->up_len, f);
+                if (mbytes) fwrite(s_up + (u32)(seg->up_off + seg->o_m), 1, mbytes, f);
+                fwrite(words, 1, wbytes, f);
+                fwrite(cpu, 1, wbytes, f);   /* the CPU's words (big-endian) */
+                fclose(f);
+            }
+        }
+    }
 }
 
 void rsx_edge_gpu_cmp_table(float* x2048, float* z1024)
@@ -271,8 +315,8 @@ void rsx_edge_gpu_setup(int (*edge_init)(void* user, rsx_edge_mem* mem), void* u
     }
     s_up = (u8*)mem.upload; s_up_size = mem.upload_size;
     s_rec = (rsx_edge_seg*)calloc(RSX_EDGE_RECS, sizeof *s_rec);
-    if (s_want == 2) s_chk = (rsx_edge_seg*)calloc(RSX_EDGE_CHECKQ, sizeof *s_chk);
-    if (!s_rec || (s_want == 2 && !s_chk)) { fprintf(stderr, "[edge-gpu] out of memory: off\n"); return; }
+    if (s_want == 2) { s_chk = (rsx_edge_seg*)calloc(RSX_EDGE_CHECKQ, sizeof *s_chk); s_chkw = (u8*)malloc(RSX_EDGE_CHKW); }
+    if (!s_rec || (s_want == 2 && (!s_chk || !s_chkw))) { fprintf(stderr, "[edge-gpu] out of memory: off\n"); return; }
     if (s_dbg_words) {   /* PS3RECOMP_EDGE_GPU_DBG=words:<lo>-<hi>: the window by hand (no module records) */
         const char* c = strchr(d, ':');
         if (c) { char* p = NULL; const u32 lo = (u32)strtoul(c + 1, &p, 16); const u32 hi = p && *p == '-' ? (u32)strtoul(p + 1, NULL, 16) : 0; api_window(lo, hi); }
@@ -300,11 +344,12 @@ __attribute__((noinline)) void rsx_edge_gpu_frame(void)
     u64 c[RSX_EDGE_C_N];
     for (int i = 0; i < RSX_EDGE_C_N; i++) c[i] = __atomic_exchange_n(&s_cnt[i], 0, __ATOMIC_RELAXED);
     u64 nt[16]; for (int i = 0; i < 16; i++) nt[i] = __atomic_exchange_n(&s_note[i], 0, __ATOMIC_RELAXED);
-    fprintf(stderr, "[edge-gpu] 5 s: alloc %llu (failed %llu), published %llu, cleared %llu; draws %llu (%llu vertices), "
+    fprintf(stderr, "[edge-gpu] 5 s: alloc %llu (failed %llu), published %llu (outside the window %llu), cleared %llu; draws %llu (%llu vertices), "
                     "misses fmt %llu range %llu shape %llu stale %llu; dispatched %llu segs / %llu vertices, arena full %llu, dbg-words %llu; "
                     "cpu reasons", (unsigned long long)__atomic_exchange_n(&s_alloc_n, 0, __ATOMIC_RELAXED),
             (unsigned long long)__atomic_exchange_n(&s_alloc_fail, 0, __ATOMIC_RELAXED),
             (unsigned long long)__atomic_exchange_n(&s_pub_n, 0, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&s_pub_out, __ATOMIC_RELAXED),
             (unsigned long long)__atomic_exchange_n(&s_clear_n, 0, __ATOMIC_RELAXED),
             (unsigned long long)c[RSX_EDGE_C_DRAW], (unsigned long long)c[RSX_EDGE_C_DRAW_VERTS],
             (unsigned long long)c[RSX_EDGE_C_MISS_FMT], (unsigned long long)c[RSX_EDGE_C_MISS_RANGE],

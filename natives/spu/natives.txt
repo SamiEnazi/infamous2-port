@@ -58,4 +58,8 @@ jobmod_867e5d2348b3_e2898 0x698C:0x68E4
 # (PS3_NATIVE_EDGE_IDX=0 off). Job 223 replay 363 -> 335 us per call, exact; the vertex compression kernel 0x99E8 was
 # tested too and gained nothing (363 -> 362 us), so it stays unhooked.
 jobmod_d0d15ec83992_ea2a0 0xC7B8
+# (edge2, 2026-11-23) PS3RECOMP_EDGE_GPU (edge223_native.c eg_hook_*, docs/EDGE_GPU.md section 8): the normal offset 0x41F8,
+# the vertex PUT 0x76C0 and the format-0 / format-1 packing chunks of 0x9780 (on at 0x98B0). Their rewrites are registered
+# only when the switch is set at start; unset, each new entry finds none and the lifted code runs as before.
+jobmod_d0d15ec83992_ea2a0 0x41F8 0x76C0 0x9950:0x98B0 0x99E8:0x98B0
 jobmod_cbb4b5c85d75_e59f8 0x7470
