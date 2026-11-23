@@ -7466,9 +7466,10 @@ static rsx_edge_seg s_egs;            /* the current draw's record (a copy) */
 static int s_eg_cur;                  /* this draw: 1 the GPU's, -1 drop it, 0 the usual path */
 static int s_eg_ref;                  /* the last completed draw was a GPU draw */
 static u32 s_eg_first, s_eg_dbg_serial;
+static u32 s_eg_last_serial, s_eg_last_key, s_eg_odd, s_eg_odd_key, s_eg_odd_stride;   /* (diagnostic) the odd draws' log */
 static rsx_vertex_layout_plan s_eg_full;
 /* 1 = the GPU's (layout -> binding 0's attributes, s_eg_full = the whole layout with binding 1's), 0 = the usual
- * path, -1 = drop it (an array in the job's ring that the record does not make: its bytes are stale). */
+ * path, -1 = drop it (more than three record arrays: never seen). */
 static int eng_edge_detect(rsx_vertex_layout_plan* layout)
 {
     rsx_dsp_vertex_attr va0;
@@ -7479,7 +7480,7 @@ static int eng_edge_detect(rsx_vertex_layout_plan* layout)
     if (!rsx_edge_gpu_in_window(key)) return 0;
     int dbg = 0;
     if (!rsx_edge_gpu_find(key, &s_egs)) {
-        if (!rsx_edge_gpu_dbg_words()) return 0;          /* a CPU segment: the ring holds its vertices */
+        if (!rsx_edge_gpu_dbg_words()) { rsx_edge_gpu_count(RSX_EDGE_C_RING_CPU, 1); return 0; }   /* a CPU segment: the ring holds its vertices */
         memset(&s_egs, 0, sizeof s_egs);                  /* (debug) the job's own words, after the fetch */
         s_egs.key = key;
         s_egs.outfmt = va0.stride == 20u ? RSX_EDGE_OUT_F3_2CMP : va0.stride == 12u ? RSX_EDGE_OUT_F3 : 99u;
@@ -7504,7 +7505,35 @@ static int eng_edge_detect(rsx_vertex_layout_plan* layout)
             else if (fmt == RSX_EDGE_OUT_F3_2CMP && rel == 12u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 1;
             else if (fmt == RSX_EDGE_OUT_F3_2CMP && rel == 16u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 2;
         }
-        if (slot < 0 || nb >= 3u) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_FMT, 1); return dbg ? 0 : -1; }
+        if (slot < 0) {
+            /* not one of the record's arrays: fetched from the ring as mode 0 does. Outside its vertices (an array
+             * register an earlier hole left pointing into the rings; not seen): binding 0, the rest from the record.
+             * Inside them in another shape: the whole draw as mode 0 draws it. Seen once a frame on the street and the
+             * plaza: right after a 39-vertex skinned segment's GPU draw, a 3-vertex draw whose array-0 format was set to
+             * float4 / stride 48 while its offset stayed the hole's -- it reads 144 bytes of the segment's positions as
+             * float4s (mode 0: the CPU's words, nonsense as float4 too; mode 1: the ring's stale bytes). */
+            const int inside = !dbg && rel < stride * s_egs.nverts;
+            static u32 said;
+            if (said < 8u) {
+                said++;
+                fprintf(stderr, "[edge-gpu] draw %u: attribute %u at record+0x%X (%s), type %u size %u stride %u freq %u; record key 0x%08X "
+                                "fmt %u, %u vertices, serial %u, flags 0x%03X, upload end %llu (head %llu)%s; arrays:",
+                        s_draw_serial, a, rel, inside ? "inside its vertices" : "outside", va.type, va.size, va.stride, va.frequency,
+                        key, fmt, s_egs.nverts, s_egs.serial, s_egs.flags, (unsigned long long)s_egs.up_end,
+                        (unsigned long long)rsx_edge_gpu_upload_head(), inside ? ": drawn as mode 0" : ": fetched from the ring");
+                for (u32 b = 0; b < RSX_DSP_NUM_VERTEX_ATTR; b++) {
+                    rsx_dsp_vertex_attr vb; rsx_dsp_get_vertex_attr(&g.rsx, b, &vb);
+                    if (vb.type) fprintf(stderr, " %u:%u/%u/%u@%u:0x%08X%s", b, vb.type, vb.size, vb.stride, vb.location, vb.offset + base,
+                                         ((layout->mask >> b) & 1u) ? "*" : "");
+                }
+                fprintf(stderr, "; the last GPU draw: record serial %u key 0x%08X\n", s_eg_last_serial, s_eg_last_key);
+                s_eg_odd = 1; s_eg_odd_key = off; s_eg_odd_stride = va.stride;
+            }
+            if (inside) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_FMT, 1); return 0; }
+            rsx_edge_gpu_count(RSX_EDGE_C_FOREIGN, 1);
+            continue;
+        }
+        if (nb >= 3u) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_FMT, 1); return dbg ? 0 : -1; }
         m |= 1u << a;
         slots |= 1u << (u32)layout->slot_by_attr[a];
         s_eg_full.b1slot[a] = (u8)slot;
@@ -7530,9 +7559,27 @@ static __attribute__((noinline)) u32 eng_edge_pre(rsx_vertex_layout_plan* layout
 }
 /* After the fetch: the draw's vertices are one run (the ranged remap) inside the record; s_eg_first = its start.
  * (debug words) the record is made here, of the job's words in the ring. */
+static __attribute__((noinline)) void eng_edge_odd(void)
+{
+    s_eg_odd = 0;
+    u32 lo = ~0u, hi = 0;
+    for (u32 i = 0; i < dc.n_refs; i++) {
+        const u32 v = rsx_vertex_element_index(dc.refs[i].vertex_id, dc.refs[i].base_index, 0, 0);
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    fprintf(stderr, "[edge-gpu]   that draw: fetch_ok %d, %u vertices (ids %u..%u, consecutive %d), reads 0x%X bytes from its array",
+            dc.fetch_ok, dc.n_refs, lo, hi, dc.consecutive, dc.n_refs ? (hi + 1u) * s_eg_odd_stride : 0u);
+    const u8* m = dc.n_refs ? eng_guest_ptr(NULL, RSX_LOCATION_LOCAL, s_eg_odd_key + lo * s_eg_odd_stride, 32) : NULL;
+    if (m) {
+        fprintf(stderr, "; its first 32 bytes:");
+        for (u32 i = 0; i < 32; i += 4) fprintf(stderr, " %08X", (u32)m[i] << 24 | (u32)m[i + 1] << 16 | (u32)m[i + 2] << 8 | m[i + 3]);
+    }
+    fprintf(stderr, "\n");
+}
 static __attribute__((noinline)) void eng_edge_post(void)
 {
-    if (__builtin_expect(!s_eg_cur, 1)) return;
+    if (__builtin_expect(!s_eg_cur, 1)) { if (__builtin_expect(s_eg_odd != 0, 0)) eng_edge_odd(); return; }
     if (s_eg_cur < 0) { dc.fetch_ok = 0; return; }
     if (!dc.fetch_ok) return;
     if (!dc.consecutive || !dc.n_refs) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_RANGE, 1); dc.fetch_ok = 0; return; }
@@ -7559,7 +7606,10 @@ static __attribute__((noinline)) const rsx_vertex_layout_plan* eng_edge_layout(c
 }
 static __attribute__((noinline)) void eng_edge_bind(void)
 {
-    if (__builtin_expect(s_eg_cur > 0, 0)) g.be->edge_bind(g.be->user, &s_egs, s_eg_first);
+    if (__builtin_expect(s_eg_cur > 0, 0)) {
+        g.be->edge_bind(g.be->user, &s_egs, s_eg_first);
+        s_eg_last_serial = s_egs.serial; s_eg_last_key = s_egs.key;
+    }
 }
 static __attribute__((noinline)) void eng_edge_done(void) { s_eg_ref = s_eg_cur > 0; }
 static void sink_end_body(void* user, const rsx_dispatch* r)

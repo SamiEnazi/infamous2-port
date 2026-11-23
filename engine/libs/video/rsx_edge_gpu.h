@@ -141,7 +141,7 @@ const uint8_t* rsx_edge_gpu_upload_base(void);
 /* Counters (draw engine / backend), printed with the 5 s report. */
 enum { RSX_EDGE_C_DRAW = 0, RSX_EDGE_C_DRAW_VERTS, RSX_EDGE_C_MISS_FMT, RSX_EDGE_C_MISS_RANGE,
        RSX_EDGE_C_MISS_SHAPE, RSX_EDGE_C_STALE, RSX_EDGE_C_DISPATCH_SEGS, RSX_EDGE_C_DISPATCH_VERTS,
-       RSX_EDGE_C_ARENA_FULL, RSX_EDGE_C_DBG_WORDS, RSX_EDGE_C_N };
+       RSX_EDGE_C_ARENA_FULL, RSX_EDGE_C_DBG_WORDS, RSX_EDGE_C_RING_CPU, RSX_EDGE_C_NO_B1, RSX_EDGE_C_FOREIGN, RSX_EDGE_C_N };
 void rsx_edge_gpu_count(int which, uint64_t n);
 /* The 5 s report (draw engine, once a frame). */
 void rsx_edge_gpu_frame(void);

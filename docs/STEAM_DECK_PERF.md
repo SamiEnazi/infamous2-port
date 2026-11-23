@@ -990,7 +990,7 @@ GPU 0.0 ms, power equal: below the noise. Its CPU line has no sampler on Linux (
   competition -- in both job bursts of a street frame only one manager's jobs are queued, in the guest's kick order.
 * Keeping v20-v31 in locals across calls (lifter, not built): on x86-64 SysV every xmm register is caller-saved, so a
   vector local live across a call is reloaded from the host stack instead of ctx: no saving.
-* `PS3RECOMP_EDGE_GPU=1/2` (GPU culls instead of Edge): SPU -1%, RSX +8 points. No.
+* `PS3RECOMP_EDGE_GPU=1/2` (GPU culls instead of Edge; renamed `PS3RECOMP_EDGE_GPU_CULL` on 2026-11-23): SPU -1%, RSX +8 points. No.
 * `PS3RECOMP_RSX_SPLIT=1` (walker + exec threads, exec on the RSX core's SMT sibling): -19% fps. Again on hd5c (sz2,
   2026-11-20, quick street abseq): -2.53 % (SE 0.69, REJECT; walker 11.5 ms + exec ~17 ms = ~28 ms of work for the
   single thread's 18).
@@ -1394,6 +1394,18 @@ engine's decoded layout; the draw engine binds them as a second vertex binding a
 (cache hits). Mode 2 compares. Step 2 stage A (~11-17 days): ~9-10 ms of pool CPU and ~1.5-2.5 ms of RSX thread a
 frame; then the input DMA (stage B, ~2-3 ms) and the indexes (stage C, ~1 ms + RSX). Working estimate +5..+10 % on the
 street, more where the RSX thread paces. The old `PS3RECOMP_EDGE_GPU` (cull only, section 5) needs a new name first.
+
+**Edge on the GPU, step 2 part A (edge2, 2026-11-23; branch `edge-gpu`, docs/EDGE_GPU.md section 8, NOTES.md "Edge on the
+GPU, step 2 part A").** Built, default off. `PS3RECOMP_EDGE_GPU=1`: per segment the job 223 rewrite copies the inputs
+(streams, weights, matrices) into an upload ring, skips the decompression, skinning, normal offset, packing and the vertex
+PUT, and publishes a record keyed by the ring offset; a compute pass (fp32 round-toward-zero + flush-to-zero float
+controls, the estimates in integer code) makes the attributes; the draws read them through a second vertex binding. The
+indexes, the ring and the hole's commands stay the job's. `=2` checks: **bit-exact** on the street (250 k segments,
+61 M vertices) and the plaza route (1.47 M segments, 279 M vertices). Deck preset, same build, paired runs: **quick
+street +7.3 %** (47.8 -> 51.3 fps; main -1.3 ms, RSX -1.4, pool -7.7, GPU -0.5, p99 -3.0 ms), **plaza route +6.7 %**
+(52.9 -> 57.0; main -1.1, RSX -1.2, pool -7.0). Mode 0 vs the installed build: -0.01 % (SE 0.6). 1-3 % of segments (other
+output formats) stay on the SPU. Not retrained: vk_eng_draw_ex_body and four lifted job-223 functions lose their PGO
+profile. The old cull-only switch is now `PS3RECOMP_EDGE_GPU_CULL`; the step-1 `PS3RECOMP_ENG_EDGESTAT` is removed.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 

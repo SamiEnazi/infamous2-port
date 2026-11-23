@@ -32,7 +32,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 int g_rsx_edge_mode;                       /* effective: 0 off, 1 GPU, 2 check */
 static int s_want = -1;                    /* the switch */
@@ -331,21 +330,23 @@ void* rsx_edge_gpu_alloc(uint32_t bytes, rsx_edge_seg* seg) { return api_alloc(b
 
 /* Mode 2: which frames are checked (PS3RECOMP_EDGE_GPU_CHECK_EVERY, default 30). */
 static u64 s_rep_t0;
-static u64 now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec; }
+extern unsigned long long ps3_ms_now(void);   /* the engine's clock (every platform) */
 __attribute__((noinline)) void rsx_edge_gpu_frame(void)
 {
     if (__builtin_expect(!g_rsx_edge_mode, 1)) return;
     s_chk_frame++;
     __atomic_store_n(&s_chk_open, s_chk_every <= 1u || (s_chk_frame % s_chk_every) == 0u, __ATOMIC_RELAXED);
-    const u64 t = now_ns();
+    const u64 t = ps3_ms_now();
     if (!s_rep_t0) { s_rep_t0 = t; return; }
-    if (t - s_rep_t0 < 5000000000ull) return;
+    if (t - s_rep_t0 < 5000ull) return;
     s_rep_t0 = t;
     u64 c[RSX_EDGE_C_N];
     for (int i = 0; i < RSX_EDGE_C_N; i++) c[i] = __atomic_exchange_n(&s_cnt[i], 0, __ATOMIC_RELAXED);
     u64 nt[16]; for (int i = 0; i < 16; i++) nt[i] = __atomic_exchange_n(&s_note[i], 0, __ATOMIC_RELAXED);
     fprintf(stderr, "[edge-gpu] 5 s: alloc %llu (failed %llu), published %llu (outside the window %llu), cleared %llu; draws %llu (%llu vertices), "
-                    "misses fmt %llu range %llu shape %llu stale %llu; dispatched %llu segs / %llu vertices, arena full %llu, dbg-words %llu; "
+                    "misses fmt %llu range %llu shape %llu stale %llu; foreign ring arrays fetched %llu; ring draws of CPU segments %llu, "
+                    "skipped without binding 1 %llu; "
+                    "dispatched %llu segs / %llu vertices, arena full %llu, dbg-words %llu; "
                     "cpu reasons", (unsigned long long)__atomic_exchange_n(&s_alloc_n, 0, __ATOMIC_RELAXED),
             (unsigned long long)__atomic_exchange_n(&s_alloc_fail, 0, __ATOMIC_RELAXED),
             (unsigned long long)__atomic_exchange_n(&s_pub_n, 0, __ATOMIC_RELAXED),
@@ -354,6 +355,8 @@ __attribute__((noinline)) void rsx_edge_gpu_frame(void)
             (unsigned long long)c[RSX_EDGE_C_DRAW], (unsigned long long)c[RSX_EDGE_C_DRAW_VERTS],
             (unsigned long long)c[RSX_EDGE_C_MISS_FMT], (unsigned long long)c[RSX_EDGE_C_MISS_RANGE],
             (unsigned long long)c[RSX_EDGE_C_MISS_SHAPE], (unsigned long long)c[RSX_EDGE_C_STALE],
+            (unsigned long long)c[RSX_EDGE_C_FOREIGN],
+            (unsigned long long)c[RSX_EDGE_C_RING_CPU], (unsigned long long)c[RSX_EDGE_C_NO_B1],
             (unsigned long long)c[RSX_EDGE_C_DISPATCH_SEGS], (unsigned long long)c[RSX_EDGE_C_DISPATCH_VERTS],
             (unsigned long long)c[RSX_EDGE_C_ARENA_FULL], (unsigned long long)c[RSX_EDGE_C_DBG_WORDS]);
     for (int i = 0; i < 16; i++) if (nt[i]) fprintf(stderr, " %d:%llu", i, (unsigned long long)nt[i]);

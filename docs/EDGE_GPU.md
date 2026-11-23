@@ -1,6 +1,8 @@
 # Edge geometry on the GPU (`PS3RECOMP_EDGE_GPU`): map and design (step 1)
 
 Agent edge1, 2026-11-23, branch `edge-gpu` (from `deck-perf` 646cad5). Step 1 only: nothing of the GPU path is built.
+**Step 2 part A (agent edge2, the same day) built it: section 8** (what was built, where it differs from this design, the
+results: bit-exact in check mode, +7.3 % on the street and +6.7 % on the plaza route in mode 1).
 Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-23 Edge on the GPU, step 1 (agent edge1)".
 
 Conditions of every number below unless noted: Steam Deck OLED, the Deck preset (work/bench/zone2/settings-deck-default.ini,
@@ -451,3 +453,139 @@ Branch `edge-gpu`. Working notes and raw numbers: work/bench/NOTES.md, "## 2026-
 | SPU hooks | natives/spu/edge223_native.c (`eg_hook_*`), natives/spu/natives.txt | 0x4448, 0xD0A8 (existing hooks), 0x41F8, 0x76C0, 0x9950:0x98B0, 0x99E8:0x98B0 (new lift entries) |
 | Float rules | rsx_shader_spirv.cpp `rsx_glsl_to_spirv_fc` | the compute module gets fp32 RoundingModeRTZ, DenormFlushToZero, SignedZeroInfNanPreserve |
 
+### 8.2 How a segment goes (mode 1)
+
+1. 0x4448 (the job's decompression): `eg_dec_begin` decides. The GPU takes a segment when it has the job's custom input
+   pair (as the native decompression), output id 0 or 1 at S+4 (a custom output descriptor, S+4 = 0xFF, is resolved the
+   way 0x42E8 later does), not the "no output" flag (S byte 0 bit 4), selector nibbles 0..11 in every unit vector, the
+   module's selector table at LS 0xF380, and room in the upload ring. Then it copies stream A (9 bytes a vertex) and, for
+   output 1, stream B (3 bytes) into the upload ring and writes only the decompression's local-store side effects later
+   code reads (S+0x50.., S+0x60.., the slot bytes at S+0x170). Otherwise the native kernel runs as always.
+2. 0xD0A8 (skinning): the weights (8 bytes a vertex, or the bone byte a vertex as the job reads it) and the matrices up to
+   the largest bone used, in the job's 48-byte layout after the kernel's own conversion, host order, into a second
+   allocation; the flags (one or four bones, renormalise, cofactor or 3x3 normals, tangents). Side effect kept: S+0x58 =
+   min(palette, weights). A segment whose skinning the GPU cannot repeat (another stream, an error path) is decompressed
+   there after all (`eg_dec_loops`) and continues on the CPU.
+3. 0x41F8 (normal offset): the weight goes into the record; nothing else.
+4. 0x9950 / 0x99E8 (the packing loops of 0x9780, hooked as chunks going on at 0x98B0): nothing. 0x9780's own control
+   (output pointer, size, the LS allocator) stays lifted. The format predicted at 0x4448 is checked here.
+5. 0x76C0 (vertex PUT): its bookkeeping without the DMA (the vertex info the commands read, the allocation advanced, the
+   flag byte), then `publish` (record keyed by the vertex area's RSX offset). A segment the CPU makes clears its key here.
+6. The hole's commands, the index decompression and PUT, the ring and its labels: unchanged.
+7. The draw: `eng_edge_pre` (no branch in sink_end_body) finds the record by attribute 0's offset; the attributes at the
+   record's offsets 0 / 12 / 16 come from binding 1, the others are fetched as before (now static: vertex-cache hits).
+   Any other array that points into the rings is fetched from the ring as mode 0 does: outside the record's vertices
+   from binding 0 (never seen); inside them in another shape the whole draw goes the mode-0 way (once a frame, see
+   8.5). `edge_bind` (through the recording worker's ring) appends the job and arms binding 1 for that draw.
+8. Every submission of the frame's command buffer: one dispatch over the slot's jobs first (64 vertices a workgroup),
+   then a barrier compute -> vertex input. The slot's completion retires the upload ring up to the head at its submit.
+
+Mode 2: steps 1-5 copy the same inputs but every kernel runs as always; 0x76C0 hands the record and the CPU's packed
+words (from the local store) to the engine; the next submission dispatches the checks into a host-cached buffer, the
+slot's completion compares word by word (`[edge-gpu] check` every 5 s; PS3RECOMP_EDGE_GPU_CHECK_EVERY=<n> frames,
+default 30; PS3RECOMP_EDGE_GPU_DUMP=<dir> writes the first 64 differing segments for work/bench/edge2/segtest).
+
+### 8.3 Where part A differs from the step-1 design (5.2-5.6)
+
+- One compute pass, not two: the shader writes the RSX words (mode 2) and the arena's float4 directly; the position words
+  are bit copies, the X11Y11Z10 decode is a 3,072-entry table the engine fills with its own decode (rsx_vertex_compact.c).
+- The barrier is at the end of the compute command buffer (its second scope is every later command on the queue), not
+  at the head of the graphics one.
+- 0x9780 is not hooked as a function: its format-0/1 chunks are (0x9950:0x98B0, 0x99E8:0x98B0), so its control path and
+  0x42E8 stay lifted. 0x76C0 is replaced in mode 1 (its bookkeeping redone natively, ~20 lines).
+- The inputs are copied at the kernels' entries (as the kernels read them), in two allocations for a skinned segment
+  (streams + weights at 0x4448, matrices at 0xD0A8, whose count is known only there).
+- Culling: mode 1 does not force trimming off; with PS3RECOMP_MESH_TRIM=1 (not the default) a segment with a cull mode
+  stays on the CPU (its cull reads the positions mode 1 no longer makes).
+- The pipeline key: a binding-1 pipeline carries its whole vertex input in the layout's stride field (binding 0's stride
+  in bits 0..8, the binding-1 slots, the arena format, each slot's place), so the engine's key code, its memo and the
+  backend's recorded pipeline recipes (vk_pipe_async.inc) need no change.
+- PGO: the draw engine's hooks are five unconditional noinline calls (sink_end / sink_end_body / eng_pipeline_get keep
+  their profiles); the step-1 diagnostic PS3RECOMP_ENG_EDGESTAT is removed. The recording worker's vk_eng_draw_ex_body
+  loses its profile (the binding-1 logic has to sit right before its bind: a flush inside the draw re-appends the job).
+- Mode 1 can be flipped live for the SPU side (PS3_LIVEAB `PS3RECOMP_EDGE_GPU=1|0` in a run started with 1).
+- The 5 s report also counts ring draws of CPU segments (the 1-3 % the job keeps) and the odd draws (8.5), and the module
+  reports why a segment stayed on the CPU (output format, trimming, ring full, ...).
+- Registration: the new SPU rewrites are registered only when PS3RECOMP_EDGE_GPU is set at start; unset, the lift's four
+  new entries find none (mode 0 runs the old code plus one table scan per entry: ~2,000 a frame).
+
+### 8.4 Results
+
+Conditions of every number: Steam Deck OLED undocked (the panel, `window swapchain 1280x800`), the Deck preset, HUD on,
+PROF=ours, GPU 1100 MHz, EPP balance_performance, the frame-stepped clock with PS3_TB_FRAMESTEP_IDLE_US=2000 unless
+stated. Paired runs of one build (edge2b: this branch's engine with mg6r-engine PGO, module seeded from hd6c with
+mg5r-module PGO), abseq's rotated pairs; ms are a frame's CPU time per thread group over the window.
+
+**Exactness (mode 2).** Every word equal to the SPU's: quick street 249,814 segments / 60.8 M vertices, plaza route
+1,468,450 segments / 279 M vertices (positions as float bits, the normal and tangent X11Y11Z10 words; 0 ulp, 0 lsb). The
+float-controls test behind it (work/bench/edge2/fctest): RADV's fp32 mul / add / sub / fma / fms / fnms and int-to-float
+conversions under RoundingModeRTZ + DenormFlushToZero + SignedZeroInfNanPreserve equal the engine's exact SPU lanes on
+1 M random cases each. Not modelled (no case seen): results in the SPU's exponent-255 binade (beyond 2^128).
+
+**Mode 1 vs mode 0, same build.**
+
+| Route (window) | pairs | fps m0 -> m1 | fps change | main ms | RSX ms | pool + SPU ms | GPU ms | p99 ms | frames > 33 / > 50 ms (m0 -> m1) |
+|---|---|---|---|---|---|---|---|---|---|
+| Quick street (guest 4-20 s) | 3 (ACCEPT at pair 3) | 47.83 -> 51.34 | **+7.34 %** (SE 0.14) | -1.31 | -1.38 | -7.70 | -0.47 | -3.0 | 6.0 -> 3.3 / 1 -> 1 |
+| Plaza route (guest 16-100 s) | 4 on the route (of 6) | 52.87 -> 56.99 | **+6.65 %** (SE 1.41) | -1.11 | -1.15 | -7.03 | -0.10 | -1.45 | 0 -> 0 / 0 -> 0 |
+
+The pool's relief (7-8 ms a frame of the ~17-18 ms Edge cost) is smaller than the 9-10 ms estimated in section 6: the
+job still GETs its streams and keeps its control code (stage B), and the copies into the upload ring cost ~0.3 ms. The
+main thread gains 1.1-1.3 ms (less contention on the shared cores), the RSX thread 1.2-1.4 ms (the Edge draws' vertex
+decode; their static attributes now hit the vertex cache), the GPU even loses 0.1-0.5 ms (the dispatch costs less than
+reading the staged vertex streams did).
+
+Both modes draw the same: frame-weighted, the street's mode-0 runs average 7,973 draws a frame and mode 1's 7,919, the
+plaza's 8,190 and 8,101 (-1.1 %, 1.7 SE, inside the walk's scatter); the in-run A/B below shows equal draws. (zstat's own
+`draws` figure is a median of ~10 one-second rows and moved by up to 600 between the modes: an artefact of the faster
+run's window ending earlier on the wall clock.)
+
+**In-run A/B (PS3_LIVEAB flips the SPU side of mode 1: new segments on the GPU or on the SPU, 16 blocks of 300 frames,
+build edge2c).** Street standing: GPU blocks 52.67 fps vs SPU blocks 47.92 (**+9.9 %**; main -1.83 ms, RSX -1.71, pool
+-9.33, GPU -0.14, CPU power -0.34 W, GPU power +0.29 W). Spot 2 standing (the plaza save): 69.79 vs 67.36 (**+3.6 %**;
+main -0.45, RSX -0.77, pool -3.80). The blocks of one run draw the same number of draws in both modes.
+
+**Real clock, spot 2 standing, 300 s (build edge2c).** Mode 1: 59.97 fps, p99 17.4 ms (max 27.3), worst frame 27 ms,
+0 frames > 33 ms. Mode 0: 59.84 fps, p99 18.0 (max 34.8), worst 35 ms, 1 frame > 33 ms. Both at the 60 fps cap; no
+memory growth after 5 minutes in either.
+
+**Cutscenes (mode 2).** The new game's opening (pgo_train.py's opening route, the Deck preset; city-falls and Zeke
+cutscenes, the pier): 2,171,555 segments, 817 M vertices, every word equal.
+
+**Stability.** About 37 minutes of mode 1 over 18 runs (street, plaza, the in-run A/Bs, the 300 s real-clock run): no
+crash, no hang, no Vulkan error from the engine's checks.
+
+**Mode 0 vs the player's build (wide4).** Quick street, 8 pairs: -0.01 % (SE 0.57); main -0.02 ms, RSX +0.10 (SE 0.12),
+pool +0.05 (0.64), GPU +0.05 (0.03): no regression measurable. PGO without a retrain: the engine's vk_eng_draw_ex_body
+(the recording worker's per-draw body) and the module's lifted 0x99E8, 0x41F8, 0x76C0, 0x9950 (the four new native
+entries) compile without profile; sink_end / sink_end_body / eng_pipeline_get keep theirs.
+
+### 8.5 Left for parts B-D, open points
+
+- **B (input DMA).** The job still GETs every segment's streams, weights and matrices into its LS, and the hooks copy them
+  on into the upload ring (~0.3 ms of pool CPU a frame). Next: hook 0x4DF8 to keep only the descriptor GETs, read the
+  matrices from guest memory at job time (job 218 rewrites them every frame), keep the static streams on the GPU (EA +
+  size + content hash). Expected ~2-3 ms of pool CPU (the SPU runtime's DMA work under it).
+- **C (indexes).** Index decompression (0xC7B8) and the index PUT stay on the CPU; the RSX thread still converts ~450 k
+  big-endian indexes a frame. A GPU-resident u32 list per static index stream would take both.
+- **D.** The job's own control code (claims, ring, commands) natively.
+- **PGO.** No retrain in part A: vk_eng_draw_ex_body (engine) and the lifted 0x99E8 / 0x41F8 / 0x76C0 / 0x9950 (module)
+  compile without profile (mode 0 shows no cost; a retrain belongs with part B or the next install candidate).
+- **Formats.** Output formats other than 0 / 1 (the stride-16 position + normal, custom descriptors 0x42E8 does not
+  resolve) stay on the SPU: 1-3 % of the street's and the plaza's segments, none in the opening.
+- **Not modelled.** The SPU's exponent-255 binade (values past 2^128); mesh trimming on (PS3RECOMP_MESH_TRIM=1) keeps the
+  culled segments on the CPU. Selector nibbles 12-15 (never seen) keep a segment on the CPU.
+- **Memory.** Mode 1: a 64 MB host-visible upload ring + 2 x 32 MB device-local arenas + small tables; mode 2 adds 2 x 24 MB
+  of host-cached readback and a 32 MB heap ring.
+- **Platforms.** Only the Vulkan backend has `edge_init`; D3D12 / Metal (and a Vulkan device without fp32 RTZ + FTZ +
+  signed-zero/Inf/NaN preserve, or with no rounding-mode independence) leave the switch at 0 with one log line.
+- **Validation.** No Khronos validation layer exists on this Deck (host or build container; not installed): the runs were
+  checked with the engine's own Vulkan result checks (no failure logged) and by the pictures and mode 2.
+- **The odd draw.** Once a frame on the street and the plaza a 3-vertex draw follows a 39-vertex skinned segment's draw
+  with array 0's format set to float4 / stride 48 and its offset left at the segment's key: it reads 144 bytes of the
+  segment's positions as float4s. Mode 0 gives it the CPU's packed positions, mode 1 the ring's stale bytes (the PUT is
+  skipped); both are nonsense as float4s. Mode 1 draws it the mode-0 way from the ring (edge2c and earlier dropped it).
+  Exact parity would need those bytes written: only if a picture ever shows a difference.
+- **Debug.** `PS3RECOMP_EDGE_GPU_DBG=words:<lo>-<hi>` feeds the job's own packed words through the GPU path (a test of
+  the binding and the decode against mode 0's picture); `PS3RECOMP_EDGE_GPU_DUMP=<dir>` + work/bench/edge2/segtest replay
+  differing segments off-line.

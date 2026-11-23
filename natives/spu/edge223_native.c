@@ -2835,7 +2835,7 @@ static int s_eg_off_mode(void) { return 0; }
 static const rsx_edge_api s_eg_none = { RSX_EDGE_API_VERSION, sizeof(rsx_edge_api), s_eg_off_mode, 0, 0, 0, 0, 0, 0 };
 static volatile int s_eg_win;
 enum { EGN_OUTFMT = 1, EGN_INFMT, EGN_SEL, EGN_NOTAN, EGN_ALLOC, EGN_SKIN, EGN_TAB, EGN_FLAG13, EGN_WINDOW,
-       EGN_STREAMS, EGN_ALLOC2, EGN_NOOUT, EGN_LS, EGN_FMTPRED };
+       EGN_STREAMS, EGN_ALLOC2, EGN_NOOUT, EGN_LS, EGN_FMTPRED, EGN_TRIM };
 static inline const rsx_edge_api* eg_api(void)
 {
     const rsx_edge_api* a = __atomic_load_n(&s_eg_api, __ATOMIC_ACQUIRE);
@@ -2928,6 +2928,10 @@ static NOINL void eg_dec_begin(spu_context* ctx, EgSeg* e, int m)
     }
     if (fmt > 1) { api->note(EGN_OUTFMT); return; }
     if (ls[S] & 0x10) { api->note(EGN_FLAG13); return; }   /* S byte 0 bit 4: no compression, no vertex PUT */
+    /* mesh trimming on (PS3RECOMP_MESH_TRIM=1, not the default) and a cull mode: the job's cull (0xA798) transforms the
+     * positions mode 1 does not make: such a segment stays on the CPU. The cull mode is the work record's byte T+0x1A (0x5740:
+     * rotqbyi 7 of the quad at T+0x10, andi 255). */
+    if (m == 1 && !edge_cull_trim_off() && ls[(T + 0x1A) & LSM]) { api->note(EGN_TRIM); return; }
     const uint32_t numv = lq(ls, S)._u32[2] >> 16;
     if (!numv) { api->note(EGN_LS); return; }
     Dec k; memset(&k, 0, sizeof k);

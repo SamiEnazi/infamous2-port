@@ -9008,7 +9008,7 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
         const int ok = s_eg.armed && !s_eg.fail;
         eg_buf = s_eg.b1; eg_off = s_eg.b1off;
         s_eg.armed = 0;
-        if (eg1 && !ok) { s_eg.n_nob1++; return; }
+        if (eg1 && !ok) { s_eg.n_nob1++; rsx_edge_gpu_count(RSX_EDGE_C_NO_B1, 1); return; }
     }
     if (!s_e2.pipeline || (!eg1 && !vertices && !pvb) || !vertex_count || (!stride && !eg1)) return;
     if (topology < RSX_TOPOLOGY_POINTS || topology > RSX_TOPOLOGY_TRIANGLE_STRIP) return;
@@ -9265,7 +9265,7 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
     }
     int32_t vofs = 0;
     if (__builtin_expect(eg1, 0)) {            /* (edge2) both bindings at their own offsets: no vertexOffset */
-        if (vk_edge_rearm(&eg_buf, &eg_off)) return;   /* a flush since edge_bind: the job again, in this batch */
+        if (vk_edge_rearm(&eg_buf, &eg_off)) { rsx_edge_gpu_count(RSX_EDGE_C_NO_B1, 1); return; }   /* a flush since edge_bind: the job again */
         if (VK_EG_STRIDE0(P->stride)) { pvkCmdBindVertexBuffers(s_vk.cmd, 0, 1, &vbuf, &voff); s_ecs.vb = vbuf; s_ecs.vo = voff; }
         pvkCmdBindVertexBuffers(s_vk.cmd, 1, 1, &eg_buf, &eg_off);
     } else vofs = vk_bind_vb_at(vbuf, voff, stride, known);     /* (deck) PS3RECOMP_VK_DRAW_OFFSETS */
