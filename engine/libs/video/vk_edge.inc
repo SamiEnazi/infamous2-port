@@ -24,6 +24,7 @@
 #include "vulkan/rsx_vk_edge_glsl.h"
 
 #define VK_EG_UPLOAD (64u << 20)
+#define VK_EG_CACHE  (96u << 20)            /* (edge3) part B's stream cache, after the ring in the same buffer */
 #define VK_EG_ARENA  (32u << 20)            /* per slot: 2 M float4 slots (~700 k vertices of 3 attributes) */
 #define VK_EG_JOBS   8192u                  /* per slot */
 #define VK_EG_CHUNKS 65536u
@@ -33,6 +34,7 @@ typedef struct {
     VkCommandPool pool; VkCommandBuffer cb; VkDescriptorSet set;
     u32 njobs, nchunks, acur, wcur;         /* acur: float4 slots; wcur: words */
     u64 mark;                               /* the upload ring's head at the last submit */
+    u64 seq;                                /* (edge3) that submission's sequence number (rsx_edge_gpu_submitting) */
     int submitted, marked;
     u32 nchk; rsx_edge_seg* chk;            /* mode 2: the records checked in this slot */
     u32 last_serial, last_abase;
@@ -107,13 +109,13 @@ static int vk_eg_host_cached(vk_buffer* b, VkDeviceSize size, VkBufferUsageFlags
 static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
 {
     (void)user;
-    if (s_eg.ok) { mem->upload = s_eg.up.ptr; mem->upload_size = VK_EG_UPLOAD; return 1; }
+    if (s_eg.ok) { mem->upload = s_eg.up.ptr; mem->upload_size = VK_EG_UPLOAD; mem->cache_size = VK_EG_CACHE; return 1; }
     if (!s_eg.fc_ok) return 0;
     if (!vk_batch_on()) { VK_LOG("[edge-gpu] needs draw batching (PS3RECOMP_VK_BATCH): off\n"); return 0; }
     const char* d = getenv("PS3RECOMP_EDGE_GPU");
     s_eg.mode = d && *d ? atoi(d) : 1;
     const VkBufferUsageFlags st = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    if (vk_create_host_buffer(&s_eg.up, VK_EG_UPLOAD, st) || !s_eg.up.coherent) { VK_LOG("[edge-gpu] no coherent upload ring: off\n"); return 0; }
+    if (vk_create_host_buffer(&s_eg.up, (VkDeviceSize)VK_EG_UPLOAD + VK_EG_CACHE, st) || !s_eg.up.coherent) { VK_LOG("[edge-gpu] no coherent upload ring: off\n"); return 0; }
     const u32 tab_bytes = (2048u + 1024u + 64u + 64u) * 4u;
     if (vk_create_host_buffer(&s_eg.tabs, tab_bytes, st)) return 0;
     {
@@ -188,9 +190,9 @@ static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
     EG_FN(Dispatch, CmdDispatch) EG_FN(Barrier, CmdPipelineBarrier)
 #undef EG_FN
     s_eg.ok = 1;
-    mem->upload = s_eg.up.ptr; mem->upload_size = VK_EG_UPLOAD;
-    VK_LOG("[edge-gpu] compute pass ready (fp32 RTZ + FTZ + SZINP); upload %u MB, arena %u MB x %u slots\n",
-           VK_EG_UPLOAD >> 20, VK_EG_ARENA >> 20, VK_FIF_MAX);
+    mem->upload = s_eg.up.ptr; mem->upload_size = VK_EG_UPLOAD; mem->cache_size = VK_EG_CACHE;
+    VK_LOG("[edge-gpu] compute pass ready (fp32 RTZ + FTZ + SZINP); upload %u MB + stream cache %u MB, arena %u MB x %u slots\n",
+           VK_EG_UPLOAD >> 20, VK_EG_CACHE >> 20, VK_EG_ARENA >> 20, VK_FIF_MAX);
     return 1;
 }
 
@@ -212,7 +214,8 @@ static int vk_eg_job(const rsx_edge_seg* seg, u32 first_vertex, VkBuffer* buf, V
         abase = S->acur;
         rsx_edge_seg* j = (rsx_edge_seg*)S->jobs.ptr + S->njobs;
         memcpy(j, seg, sizeof *j);
-        j->pad[0] = abase; j->pad[1] = 0;
+        j->bk[0] = abase; j->bk[1] = 0;
+        rsx_edge_gpu_use(seg);   /* (edge3) its cached streams are read by the next submission */
         u32* c = (u32*)S->chunks.ptr + 2u * S->nchunks;
         for (u32 i = 0; i < nch; i++) { c[2 * i] = S->njobs; c[2 * i + 1] = 64u * i; }
         S->acur += need; S->nchunks += nch; S->njobs++;
@@ -249,6 +252,7 @@ static __attribute__((noinline)) VkCommandBuffer vk_edge_presubmit(u32 slot)
     if (!s_eg.ok) return VK_NULL_HANDLE;
     vk_eg_slot* S = &s_eg.sl[slot];
     S->mark = rsx_edge_gpu_upload_head(); S->marked = 1;   /* retired at the slot's completion, jobs or not */
+    S->seq = rsx_edge_gpu_submitting();   /* (edge3) the caches' clock: this submission */
     if (s_eg.mode == 2 && !S->submitted) {   /* the checks queued since the last submit */
         static rsx_edge_seg tmp[256];   /* one submitting thread at a time */
         for (;;) {
@@ -263,7 +267,8 @@ static __attribute__((noinline)) VkCommandBuffer vk_edge_presubmit(u32 slot)
                     (u64)S->acur + ns * seg->nverts > VK_EG_ARENA / 16u) { rsx_edge_gpu_count(RSX_EDGE_C_ARENA_FULL, 1); continue; }
                 rsx_edge_seg* j = (rsx_edge_seg*)S->jobs.ptr + S->njobs;
                 memcpy(j, seg, sizeof *j);
-                j->pad[0] = S->acur; j->pad[1] = S->wcur;
+                j->bk[0] = S->acur; j->bk[1] = S->wcur;
+                rsx_edge_gpu_use(j);   /* (edge3) */
                 S->chk[S->nchk++] = *j;
                 u32* c = (u32*)S->chunks.ptr + 2u * S->nchunks;
                 for (u32 k = 0; k < nch; k++) { c[2 * k] = S->njobs; c[2 * k + 1] = 64u * k; }
@@ -303,9 +308,10 @@ static __attribute__((noinline)) void vk_edge_completed(void)
     if (S->submitted && S->nchk) {
         vk_invalidate(&S->words);
         for (u32 i = 0; i < S->nchk; i++)
-            rsx_edge_gpu_check_result(&S->chk[i], (const uint32_t*)S->words.ptr + S->chk[i].pad[1]);
+            rsx_edge_gpu_check_result(&S->chk[i], (const uint32_t*)S->words.ptr + S->chk[i].bk[1]);
     }
     if (S->marked) rsx_edge_gpu_retire(S->mark);   /* after the comparisons: they read the ring */
+    if (S->marked) rsx_edge_gpu_completed_seq(S->seq);   /* (edge3) every submission up to it is done */
     S->njobs = S->nchunks = S->acur = S->wcur = S->nchk = 0;
     S->submitted = S->marked = 0; S->last_serial = 0;
     S->epoch++;

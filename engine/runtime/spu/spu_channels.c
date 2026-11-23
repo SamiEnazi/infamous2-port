@@ -2744,6 +2744,14 @@ int spu_native_entry(spu_context* ctx, uint32_t addr)
     return 0;
 }
 
+/* (edge3) A native's GET with the DMA engine's own semantics (its checks, the edgevp viewport scaling of a 128-byte
+ * GET, the overlay note, the job recorder): one list element's or a plain GET's lsa / ea / size. The Edge rewrite
+ * (PS3RECOMP_EDGE_GPU parts B + C) does the list elements it keeps this way and leaves the stream elements out. */
+int spu_native_get(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size)
+{
+    return mfc_do_transfer(ctx, lsa, (uint64_t)ea, size, MFC_GET_CMD);
+}
+
 spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-path dispatch (spu_dispatch_mt.c) needs it */
 {
     /* Match the context's active image; image_id 0 (context or entry) matches

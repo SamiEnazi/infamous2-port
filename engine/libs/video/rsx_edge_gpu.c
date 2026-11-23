@@ -61,7 +61,7 @@ static u32 s_chk_every = 30, s_chk_frame;
 static volatile int s_chk_open;
 
 static volatile u64 s_cnt[RSX_EDGE_C_N];
-static volatile u64 s_note[16];            /* the module's reasons (rsx_edge_api.note) */
+static volatile u64 s_note[32];            /* the module's reasons (rsx_edge_api.note; edge3: 16.. the plan's) */
 static volatile u64 s_alloc_n, s_alloc_fail, s_pub_n, s_pub_out, s_clear_n, s_chk_sent, s_chk_drop;
 
 /* check stats: words compared by kind (0..2 position x/y/z, 3 first CMP, 4 second CMP) */
@@ -136,6 +136,7 @@ static void api_publish(const rsx_edge_seg* seg)
     __atomic_store_n(&r->serial, 0u, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     memcpy(r, seg, offsetof(rsx_edge_seg, serial));
+    memcpy(&r->bk, &seg->bk, sizeof *r - offsetof(rsx_edge_seg, bk));   /* (edge3) the fields after the serial too */
     __atomic_store_n(&r->serial, ser, __ATOMIC_RELEASE);
     __atomic_store_n(&s_tab[slot], i + 1u, __ATOMIC_RELEASE);
     __atomic_add_fetch(&s_pub_n, 1, __ATOMIC_RELAXED);
@@ -171,12 +172,435 @@ static void api_window(uint32_t lo, uint32_t hi)
     __atomic_store_n(&s_tab, t, __ATOMIC_RELEASE);
     fprintf(stderr, "[edge-gpu] key window 0x%08X-0x%08X (%u slots)\n", lo, hi, n);
 }
-static void api_note(uint32_t reason) { if (reason < 16u) __atomic_add_fetch(&s_note[reason], 1, __ATOMIC_RELAXED); }
+static void api_note(uint32_t reason) { if (reason < 32u) __atomic_add_fetch(&s_note[reason], 1, __ATOMIC_RELAXED); }
+
+/* ---- (edge3) parts B and C: the stream cache and the index cache -----------------------------------------------
+ *
+ * Entries keyed by (guest EA, bytes, kind[, count, flavor]): a stream's copy in the cache region of the buffer the
+ * compute pass reads (s_up + s_up_size ...), or an index list's big-endian u16 words in host memory. An entry is
+ * filled by arming its guest pages with rsx_wtrack FIRST (protect, then read the version sum) and copying the bytes
+ * after: every later write to those pages faults and bumps a version. A lookup takes an entry only while every page
+ * is still protected with the version sum of its fill; anything else (a write, a page the tracker rests or a kernel
+ * write pinned) drops the entry and fills a new one. So an entry is never used after its bytes changed unless a
+ * write reached the pages without the tracker seeing it, which the tracker's own design excludes (a write through
+ * the protection faults; a kernel write either is bracketed by g_vm_host_io_hook or fails on the read-only page).
+ * Mode 2 runs the job's DMA as always and compares what it read with the entries (the audit counters) and the GPU's
+ * output from the entries with the SPU's (the word check).
+ *
+ * Lifetime: the GPU reads a stream's block in the submission after the one current when a draw bound its record
+ * (rsx_edge_gpu_use marks last_sub), and the draw engine reads an index list while it processes the draw, within a
+ * few presented frames of the job's lookup. An entry is freed (or its block reused) only when it is cold (no lookup
+ * for EC_COLD presented frames) AND its last reading submission has completed. One lock (s_ec_lock) guards the
+ * table, the allocator and the state changes; the copies run outside it with the entry FILLING (a lookup of a
+ * FILLING entry does not wait: that segment takes its old path). */
+#include "rsx_wtrack.h"
+extern uint8_t* vm_base;
+#define EC_ENTS   65536u
+#define EC_HASH   131072u
+#define EC_CHUNK  (256u << 10)
+#define EC_MINCLS 7u                 /* blocks of 128 B ... */
+#define EC_NCLS   11u                /* ... to 128 KB */
+#define EC_MAXSTREAM (128u << 10)
+#define EC_IDX_BUDGET (64ull << 20)
+#define EC_COLD   16u                /* presented frames without a lookup before an entry may go */
+#define EC_SWEEP  1800u              /* ... before the sweep frees an entry nobody asks for */
+#define EC_NEGF   240u               /* a span the tracker would not arm: not tried again for this long */
+enum { EC_FREE = 0, EC_FILLING, EC_READY, EC_DEAD, EC_NEG };
+typedef struct {
+    u32 ea, bytes, nidx;
+    u8 kind, state, cls, flavor;
+    u32 off, meta;
+    u64 stamp, id;
+    u8* host;                        /* index list, or (mode 2) a stream's shadow */
+    volatile u32 last_frame;
+    volatile u64 last_sub;
+    u32 born;                        /* FILLING: when; NEG: until when */
+    u32 link;                        /* free list / graveyard */
+} ec_ent;
+static ec_ent* s_ec;
+static u32* s_ech;                   /* hash slot -> entry + 1 */
+static u32 s_ec_free = ~0u, s_ec_used;
+static u32 s_ec_grave = ~0u, s_ec_ngrave;
+static volatile u32 s_ec_lock;
+static int s_ec_want = -1;           /* PS3RECOMP_EDGE_GPU_CACHE */
+static int s_ec_ok;                  /* the region and the tracker are there */
+static u8* s_ecr;                    /* the cache region (mapped) */
+static u32 s_ecr_size, s_ecr_next;   /* chunks handed out */
+static u32* s_ecb[EC_NCLS]; static u32 s_ecb_n[EC_NCLS], s_ecb_cap[EC_NCLS];
+static u64 s_ec_idx_bytes, s_ec_id;
+static volatile u32 s_frames;        /* presented frames (rsx_edge_gpu_frame) */
+static volatile u64 s_sub_seq, s_done_seq;
+static u32 s_ec_sweep;
+enum { EC_C_SL = 0, EC_C_SHIT, EC_C_SFILL, EC_C_SINV, EC_C_SNEG, EC_C_SFULL, EC_C_SBUSY, EC_C_IL, EC_C_IHIT, EC_C_IFILL,
+       EC_C_IINV, EC_C_IAB, EC_C_IBUSY, EC_C_IFULL, EC_C_EVICT, EC_C_REAP, EC_C_SWEPT, EC_C_N };
+static volatile u64 s_ecc[EC_C_N], s_ecn[RSX_EDGE_N_N];
+#define ECC(i) __atomic_add_fetch(&s_ecc[i], 1, __ATOMIC_RELAXED)
+
+static inline u32 ec_hash(u32 ea, u32 bytes, u32 kind, u32 nidx, u32 flavor)
+{
+    u64 h = ((u64)ea << 32 | bytes) * 0x9E3779B97F4A7C15ull;
+    h ^= ((u64)kind << 56 | (u64)flavor << 48 | nidx) * 0xC2B2AE3D27D4EB4Full;
+    h ^= h >> 29;
+    return (u32)h & (EC_HASH - 1u);
+}
+static inline int ec_is(const ec_ent* E, u32 ea, u32 bytes, u32 kind, u32 nidx, u32 flavor)
+{
+    return E->ea == ea && E->bytes == bytes && E->kind == kind && E->nidx == nidx && E->flavor == flavor;
+}
+static int ec_find(u32 ea, u32 bytes, u32 kind, u32 nidx, u32 flavor)
+{
+    for (u32 p = ec_hash(ea, bytes, kind, nidx, flavor), n = 0; n < EC_HASH; n++, p = (p + 1) & (EC_HASH - 1u)) {
+        const u32 v = s_ech[p];
+        if (!v) return -1;
+        if (ec_is(&s_ec[v - 1u], ea, bytes, kind, nidx, flavor)) return (int)(v - 1u);
+    }
+    return -1;
+}
+static void ec_unhash(u32 e)
+{
+    const ec_ent* E = &s_ec[e];
+    u32 p = ec_hash(E->ea, E->bytes, E->kind, E->nidx, E->flavor);
+    while (s_ech[p] != e + 1u) { if (!s_ech[p]) return; p = (p + 1) & (EC_HASH - 1u); }
+    /* backward-shift deletion (linear probing) */
+    u32 q = p;
+    for (;;) {
+        s_ech[p] = 0;
+        for (;;) {
+            q = (q + 1) & (EC_HASH - 1u);
+            const u32 v = s_ech[q];
+            if (!v) return;
+            const ec_ent* F = &s_ec[v - 1u];
+            const u32 h = ec_hash(F->ea, F->bytes, F->kind, F->nidx, F->flavor);
+            /* may v move to p? only if its home h is not in (p, q] (cyclically) */
+            if (p <= q ? (h <= p || h > q) : (h <= p && h > q)) { s_ech[p] = v; p = q; break; }
+        }
+    }
+}
+static int ec_new(u32 ea, u32 bytes, u32 kind, u32 nidx, u32 flavor)
+{
+    if (s_ec_free == ~0u || s_ec_used >= EC_HASH / 2u) return -1;
+    const u32 e = s_ec_free;
+    s_ec_free = s_ec[e].link;
+    ec_ent* E = &s_ec[e];
+    memset(E, 0, sizeof *E);
+    E->ea = ea; E->bytes = bytes; E->kind = (u8)kind; E->nidx = nidx; E->flavor = (u8)flavor;
+    E->cls = 0xFF; E->link = ~0u;
+    u32 p = ec_hash(ea, bytes, kind, nidx, flavor);
+    while (s_ech[p]) p = (p + 1) & (EC_HASH - 1u);
+    s_ech[p] = e + 1u;
+    s_ec_used++;
+    return (int)e;
+}
+static u32 ec_blk_alloc(u32 cls)
+{
+    if (s_ecb_n[cls]) return s_ecb[cls][--s_ecb_n[cls]];
+    if (s_ecr_next + EC_CHUNK > s_ecr_size) return ~0u;
+    const u32 bs = 1u << (EC_MINCLS + cls), n = EC_CHUNK / bs, c = s_ecr_next;
+    if (s_ecb_cap[cls] < s_ecb_n[cls] + n) {
+        const u32 cap = s_ecb_cap[cls] ? s_ecb_cap[cls] * 2u + n : n * 4u;
+        u32* q = (u32*)realloc(s_ecb[cls], (size_t)cap * sizeof *q);
+        if (!q) return ~0u;
+        s_ecb[cls] = q; s_ecb_cap[cls] = cap;
+    }
+    s_ecr_next += EC_CHUNK;
+    for (u32 i = n; i-- > 1u; ) s_ecb[cls][s_ecb_n[cls]++] = c + i * bs;
+    return c;
+}
+static void ec_blk_free(u32 cls, u32 off) { if (cls < EC_NCLS && s_ecb_n[cls] < s_ecb_cap[cls]) s_ecb[cls][s_ecb_n[cls]++] = off; }
+/* the entry's memory back, the entry free (it is out of the hash already) */
+static void ec_release(u32 e)
+{
+    ec_ent* E = &s_ec[e];
+    if (E->kind == RSX_EDGE_K_IDX) { if (E->host) { free(E->host); s_ec_idx_bytes -= 2ull * E->nidx; } }
+    else { if (E->cls < EC_NCLS) ec_blk_free(E->cls, E->off); free(E->host); }
+    E->host = NULL; E->state = EC_FREE; E->cls = 0xFF;
+    E->link = s_ec_free; s_ec_free = e; s_ec_used--;
+}
+static inline int ec_safe(const ec_ent* E)
+{
+    return s_frames - E->last_frame >= EC_COLD && __atomic_load_n(&E->last_sub, __ATOMIC_ACQUIRE) <= __atomic_load_n(&s_done_seq, __ATOMIC_ACQUIRE);
+}
+/* drop a READY entry: out of the hash now, its memory once it is safe (a draw may still read it) */
+static void ec_kill(u32 e)
+{
+    ec_ent* E = &s_ec[e];
+    ec_unhash(e);
+    E->state = EC_DEAD;
+    E->link = s_ec_grave; s_ec_grave = e; s_ec_ngrave++;
+}
+static void ec_reap(void)
+{
+    u32* pp = &s_ec_grave;
+    while (*pp != ~0u) {
+        const u32 e = *pp;
+        if (ec_safe(&s_ec[e])) { *pp = s_ec[e].link; s_ec_ngrave--; ec_release(e); ECC(EC_C_REAP); }
+        else pp = &s_ec[e].link;
+    }
+}
+/* room for a block of class cls (or index bytes): free cold entries of that kind */
+static u32 s_ec_cursor;
+static int ec_evict(int idx, u32 cls)
+{
+    int freed = 0;
+    for (u32 n = 0; n < EC_ENTS && freed < 8; n++) {
+        const u32 e = s_ec_cursor; s_ec_cursor = (s_ec_cursor + 1u) & (EC_ENTS - 1u);
+        ec_ent* E = &s_ec[e];
+        if (E->state != EC_READY || (idx ? E->kind != RSX_EDGE_K_IDX : (E->kind == RSX_EDGE_K_IDX || E->cls != cls))) continue;
+        if (!ec_safe(E)) continue;
+        ec_unhash(e); ec_release(e); freed++; ECC(EC_C_EVICT);
+    }
+    return freed;
+}
+static int ec_on(void)
+{
+    if (!s_ec_ok) return 0;
+    const int lab = __atomic_load_n(&g_ps3_lab[PS3_LAB_EDGE_GPU_CACHE], __ATOMIC_RELAXED);
+    return lab >= 0 ? lab != 0 : s_ec_want != 0;
+}
+static int api_cache_on(void) { return ec_on() && __atomic_load_n(&g_rsx_edge_mode, __ATOMIC_ACQUIRE) != 0; }
+static _Thread_local u8* t_ec_buf;   /* a stream's bytes on their way (per thread, EC_MAXSTREAM) */
+static void api_iabandon(const rsx_edge_iref* r);
+static int api_stream(uint32_t ea, uint32_t bytes, uint32_t kind, rsx_edge_sref* r)
+{
+    if (!ec_on() || !bytes || bytes > EC_MAXSTREAM || kind > RSX_EDGE_K_W || !vm_base) return 0;
+    const u32 now = s_frames;
+    ECC(EC_C_SL);
+    lk(&s_ec_lock);
+    int e = ec_find(ea, bytes, kind, 0, 0);
+    if (e >= 0) {
+        ec_ent* E = &s_ec[e];
+        if (E->state == EC_NEG) {
+            if ((int32_t)(now - E->born) < 0) { ulk(&s_ec_lock); ECC(EC_C_SNEG); return 0; }
+            ec_unhash((u32)e); ec_release((u32)e); e = -1;
+        } else if (E->state != EC_READY) { ulk(&s_ec_lock); ECC(EC_C_SBUSY); return 0; }
+        else {
+            E->last_frame = now;
+            const u64 st0 = E->stamp, id = E->id;
+            r->off = s_up_size + E->off; r->ent = (u32)e; r->meta = E->meta; r->pad = 0; r->host = E->host;
+            ulk(&s_ec_lock);
+            u64 st = 0;
+            if (rsx_wt_query(vm_base + ea, bytes, &st) && st == st0) { ECC(EC_C_SHIT); return 1; }
+            ECC(EC_C_SINV);
+            lk(&s_ec_lock);
+            if (E->state == EC_READY && E->id == id) ec_kill((u32)e);
+            e = ec_find(ea, bytes, kind, 0, 0);
+            if (e >= 0) { ulk(&s_ec_lock); ECC(EC_C_SBUSY); return 0; }   /* another thread refills it now */
+        }
+    }
+    /* a new entry and a block */
+    u32 cls = 0;
+    while ((1u << (EC_MINCLS + cls)) < bytes) cls++;
+    u32 off = ec_blk_alloc(cls);
+    if (off == ~0u && ec_evict(0, cls)) off = ec_blk_alloc(cls);
+    if (off == ~0u) { ulk(&s_ec_lock); ECC(EC_C_SFULL); return 0; }
+    e = ec_new(ea, bytes, kind, 0, 0);
+    if (e < 0) { ec_blk_free(cls, off); ulk(&s_ec_lock); ECC(EC_C_SFULL); return 0; }
+    ec_ent* E = &s_ec[e];
+    E->state = EC_FILLING; E->cls = (u8)cls; E->off = off; E->born = now; E->last_frame = now;
+    ulk(&s_ec_lock);
+    /* protect first, then read: a write after this faults and bumps a version */
+    u64 st = 0;
+    const int armed = rsx_wt_arm(vm_base + ea, bytes, &st);
+    u8* buf = t_ec_buf;
+    if (!buf) buf = t_ec_buf = (u8*)malloc(EC_MAXSTREAM + 64u);
+    u8* sh = (armed && buf && g_rsx_edge_mode == 2) ? (u8*)malloc(bytes) : NULL;
+    if (!armed || !buf || (g_rsx_edge_mode == 2 && !sh)) {
+        free(sh);
+        lk(&s_ec_lock);
+        ec_blk_free(E->cls, E->off); E->cls = 0xFF;
+        E->state = EC_NEG; E->born = now + EC_NEGF;   /* stays in the hash: not tried again for a while */
+        ulk(&s_ec_lock);
+        ECC(EC_C_SNEG);
+        return 0;
+    }
+    memcpy(buf, vm_base + ea, bytes);
+    u32 meta = 0;
+    if (kind == RSX_EDGE_K_A) { for (u32 i = 8; i < bytes; i += 9) if ((buf[i] & 15u) > meta) meta = buf[i] & 15u; }
+    else if (kind == RSX_EDGE_K_B) { for (u32 i = 2; i < bytes; i += 3) if ((buf[i] & 15u) > meta) meta = buf[i] & 15u; }
+    else {
+        u32 m4 = 0, m1 = 0;
+        for (u32 i = 0; i + 1 < bytes; i += 2) if (buf[i] && buf[i + 1] > m4) m4 = buf[i + 1];
+        for (u32 i = 0; i < bytes; i++) if (buf[i] > m1) m1 = buf[i];
+        meta = m4 | m1 << 16;
+    }
+    memcpy(s_up + s_up_size + off, buf, bytes);
+    if (sh) memcpy(sh, buf, bytes);
+    lk(&s_ec_lock);
+    E->stamp = st; E->meta = meta; E->host = sh; E->id = ++s_ec_id; E->last_frame = now;
+    __atomic_store_n(&E->state, (u8)EC_READY, __ATOMIC_RELEASE);
+    ulk(&s_ec_lock);
+    ECC(EC_C_SFILL);
+    r->off = s_up_size + off; r->ent = (u32)e; r->meta = meta; r->pad = 0; r->host = sh;
+    return 1;
+}
+static int api_ilookup(uint32_t ea, uint32_t bytes, uint32_t nidx, uint32_t flavor, rsx_edge_iref* r)
+{
+    if (!ec_on() || !bytes || !nidx || nidx > 65536u || !vm_base) return 0;
+    const u32 now = s_frames;
+    ECC(EC_C_IL);
+    lk(&s_ec_lock);
+    int e = ec_find(ea, bytes, RSX_EDGE_K_IDX, nidx, flavor);
+    if (e >= 0) {
+        ec_ent* E = &s_ec[e];
+        if (E->state == EC_NEG) {
+            if ((int32_t)(now - E->born) < 0) { ulk(&s_ec_lock); ECC(EC_C_IBUSY); return 0; }
+            ec_unhash((u32)e); ec_release((u32)e); e = -1;
+        } else if (E->state != EC_READY) { ulk(&s_ec_lock); ECC(EC_C_IBUSY); return 0; }
+        else {
+            E->last_frame = now;
+            const u64 st0 = E->stamp, id = E->id;
+            r->list = E->host; r->id = id; r->ent = (u32)e; r->nidx = nidx;
+            ulk(&s_ec_lock);
+            u64 st = 0;
+            if (rsx_wt_query(vm_base + ea, bytes, &st) && st == st0) { ECC(EC_C_IHIT); return 1; }
+            ECC(EC_C_IINV);
+            lk(&s_ec_lock);
+            if (E->state == EC_READY && E->id == id) ec_kill((u32)e);
+            e = ec_find(ea, bytes, RSX_EDGE_K_IDX, nidx, flavor);
+            if (e >= 0) { ulk(&s_ec_lock); ECC(EC_C_IBUSY); return 0; }
+        }
+    }
+    if (s_ec_idx_bytes + 2ull * nidx > EC_IDX_BUDGET) ec_evict(1, 0);
+    if (s_ec_idx_bytes + 2ull * nidx > EC_IDX_BUDGET) { ulk(&s_ec_lock); ECC(EC_C_IFULL); return 0; }
+    e = ec_new(ea, bytes, RSX_EDGE_K_IDX, nidx, flavor);
+    if (e < 0) { ulk(&s_ec_lock); ECC(EC_C_IFULL); return 0; }
+    ec_ent* E = &s_ec[e];
+    E->state = EC_FILLING; E->born = now; E->last_frame = now; E->id = ++s_ec_id;
+    const u64 id = E->id;
+    ulk(&s_ec_lock);
+    u64 st = 0;
+    if (!rsx_wt_arm(vm_base + ea, bytes, &st)) {
+        lk(&s_ec_lock);
+        if (E->state == EC_FILLING && E->id == id) { E->state = EC_NEG; E->born = now + EC_NEGF; }
+        ulk(&s_ec_lock);
+        return 0;
+    }
+    lk(&s_ec_lock);
+    if (E->state != EC_FILLING || E->id != id) { ulk(&s_ec_lock); return 0; }
+    E->stamp = st;
+    ulk(&s_ec_lock);
+    r->list = NULL; r->id = id; r->ent = (u32)e; r->nidx = nidx;
+    return 2;
+}
+static int api_ifill(rsx_edge_iref* r, const uint8_t* be16, uint32_t nidx)
+{
+    if (!s_ec || r->ent >= EC_ENTS || nidx != r->nidx) return 0;
+    u8* h = (u8*)malloc(2u * (size_t)nidx);
+    if (!h) { api_iabandon(r); return 0; }
+    memcpy(h, be16, 2u * (size_t)nidx);
+    lk(&s_ec_lock);
+    ec_ent* E = &s_ec[r->ent];
+    if (E->state != EC_FILLING || E->id != r->id || E->nidx != nidx) { ulk(&s_ec_lock); free(h); return 0; }
+    E->host = h; s_ec_idx_bytes += 2ull * nidx; E->last_frame = s_frames;
+    __atomic_store_n(&E->state, (u8)EC_READY, __ATOMIC_RELEASE);
+    ulk(&s_ec_lock);
+    ECC(EC_C_IFILL);
+    r->list = h;
+    return 1;
+}
+static void api_iabandon(const rsx_edge_iref* r)
+{
+    if (!s_ec || r->ent >= EC_ENTS) return;
+    lk(&s_ec_lock);
+    ec_ent* E = &s_ec[r->ent];
+    if (E->state == EC_FILLING && E->id == r->id) { ec_unhash(r->ent); ec_release(r->ent); ECC(EC_C_IAB); }
+    ulk(&s_ec_lock);
+}
+static void api_cnote(uint32_t what, uint64_t n) { if (what < RSX_EDGE_N_N) __atomic_add_fetch(&s_ecn[what], n, __ATOMIC_RELAXED); }
+static int api_sampled(void) { return api_mode() != 2 || __atomic_load_n(&s_chk_open, __ATOMIC_RELAXED); }
+
+uint64_t rsx_edge_gpu_submitting(void) { return __atomic_add_fetch(&s_sub_seq, 1, __ATOMIC_ACQ_REL); }
+void rsx_edge_gpu_completed_seq(uint64_t seq)
+{
+    u64 d = __atomic_load_n(&s_done_seq, __ATOMIC_RELAXED);
+    while (seq > d && !__atomic_compare_exchange_n(&s_done_seq, &d, seq, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) { }
+}
+void rsx_edge_gpu_use(const rsx_edge_seg* seg)
+{
+    if (!s_ec || !(seg->cflags & RSX_EDGE_CF_B)) return;
+    const u64 next = __atomic_load_n(&s_sub_seq, __ATOMIC_ACQUIRE) + 1u;
+    for (int k = 0; k < 3; k++) {
+        const u32 e = seg->sent[k];
+        if (e >= EC_ENTS) continue;
+        u64 v = __atomic_load_n(&s_ec[e].last_sub, __ATOMIC_RELAXED);
+        while (next > v && !__atomic_compare_exchange_n(&s_ec[e].last_sub, &v, next, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) { }
+    }
+}
+const uint8_t* rsx_edge_gpu_ilist(const rsx_edge_seg* seg)
+{
+    if (!s_ec || !seg->nidx || seg->ient >= EC_ENTS) return NULL;
+    const ec_ent* E = &s_ec[seg->ient];
+    const u8 st = __atomic_load_n(&E->state, __ATOMIC_ACQUIRE);
+    if ((st != EC_READY && st != EC_DEAD) || E->id != ((u64)seg->iid_hi << 32 | seg->iid_lo) || E->nidx < seg->nidx) return NULL;
+    return E->host;
+}
+/* once a frame (rsx_edge_gpu_frame): the graveyard, a slice of the table for entries nobody asked for in a while,
+ * FILLING index entries their segment never finished */
+static void ec_frame(void)
+{
+    __atomic_add_fetch(&s_frames, 1u, __ATOMIC_RELEASE);
+    if (!s_ec) return;
+    lk(&s_ec_lock);
+    ec_reap();
+    const u32 now = s_frames;
+    for (u32 n = 0; n < 1024u; n++) {
+        const u32 e = s_ec_sweep; s_ec_sweep = (s_ec_sweep + 1u) & (EC_ENTS - 1u);
+        ec_ent* E = &s_ec[e];
+        if (E->state == EC_READY && now - E->last_frame >= EC_SWEEP && ec_safe(E)) { ec_unhash(e); ec_release(e); ECC(EC_C_SWEPT); }
+        else if (E->state == EC_FILLING && E->kind == RSX_EDGE_K_IDX && now - E->born >= 120u) { ec_unhash(e); ec_release(e); ECC(EC_C_IAB); }
+        else if (E->state == EC_NEG && (int32_t)(now - E->born) >= 0) { ec_unhash(e); ec_release(e); }
+    }
+    ulk(&s_ec_lock);
+}
+static void ec_setup(const rsx_edge_mem* mem)
+{
+    const char* c = getenv("PS3RECOMP_EDGE_GPU_CACHE");
+    s_ec_want = c && *c ? atoi(c) != 0 : 1;
+    s_ec = (ec_ent*)calloc(EC_ENTS, sizeof *s_ec);
+    s_ech = (u32*)calloc(EC_HASH, sizeof *s_ech);
+    if (!s_ec || !s_ech) { free(s_ec); free((void*)s_ech); s_ec = NULL; s_ech = NULL; return; }
+    for (u32 i = EC_ENTS; i-- > 0; ) { s_ec[i].link = s_ec_free; s_ec_free = i; }
+    s_ecr = s_up + s_up_size; s_ecr_size = mem->cache_size & ~(EC_CHUNK - 1u);
+    const int wt = rsx_wt_mode();
+    s_ec_ok = s_ecr_size >= (8u << 20) && wt == 1;
+    fprintf(stderr, "[edge-gpu] parts B + C (input caches): %s%s; stream cache %u MB, index lists up to %u MB\n",
+            !s_ec_ok ? "unavailable" : s_ec_want ? "on" : "off (PS3RECOMP_EDGE_GPU_CACHE=0: part A)",
+            !s_ec_ok ? (wt != 1 ? " (needs rsx_wtrack on: PS3RECOMP_WTRACK=1)" : " (no cache region)") : "",
+            s_ecr_size >> 20, (unsigned)(EC_IDX_BUDGET >> 20));
+}
+static void ec_report(void)
+{
+    if (!s_ec) return;
+    u64 c[EC_C_N], m[RSX_EDGE_N_N];
+    for (int i = 0; i < EC_C_N; i++) c[i] = __atomic_exchange_n(&s_ecc[i], 0, __ATOMIC_RELAXED);
+    for (int i = 0; i < RSX_EDGE_N_N; i++) m[i] = __atomic_exchange_n(&s_ecn[i], 0, __ATOMIC_RELAXED);
+    u32 used, grave; u64 ib; u32 blocks = s_ecr_next >> 20;
+    lk(&s_ec_lock); used = s_ec_used; grave = s_ec_ngrave; ib = s_ec_idx_bytes; ulk(&s_ec_lock);
+    fprintf(stderr, "[edge-gpu] cache 5 s: streams %llu lookups, %llu hits, %llu filled, %llu invalidated (written), %llu not trackable, "
+                    "%llu full, %llu busy; index lists %llu lookups, %llu hits, %llu filled, %llu invalidated, %llu abandoned, %llu busy, %llu full; "
+                    "evicted %llu, swept %llu, reaped %llu; %u entries (%u dead), region %u MB of %u, lists %.1f MB; "
+                    "module: B segments %llu, no plan %llu, late fetches %llu, DMA skipped %.1f MB, index work skipped %llu, lists made %llu",
+            (unsigned long long)c[EC_C_SL], (unsigned long long)c[EC_C_SHIT], (unsigned long long)c[EC_C_SFILL],
+            (unsigned long long)c[EC_C_SINV], (unsigned long long)c[EC_C_SNEG], (unsigned long long)c[EC_C_SFULL],
+            (unsigned long long)c[EC_C_SBUSY], (unsigned long long)c[EC_C_IL], (unsigned long long)c[EC_C_IHIT],
+            (unsigned long long)c[EC_C_IFILL], (unsigned long long)c[EC_C_IINV], (unsigned long long)c[EC_C_IAB],
+            (unsigned long long)c[EC_C_IBUSY], (unsigned long long)c[EC_C_IFULL], (unsigned long long)c[EC_C_EVICT],
+            (unsigned long long)c[EC_C_SWEPT], (unsigned long long)c[EC_C_REAP], used, grave, blocks, s_ecr_size >> 20, ib / 1e6,
+            (unsigned long long)m[RSX_EDGE_N_PLAN_B], (unsigned long long)m[RSX_EDGE_N_NOPLAN], (unsigned long long)m[RSX_EDGE_N_LATE],
+            m[RSX_EDGE_N_SKIPPED_BYTES] / 1e6, (unsigned long long)m[RSX_EDGE_N_IDX_SKIP], (unsigned long long)m[RSX_EDGE_N_IDX_FILL]);
+    if (m[RSX_EDGE_N_AUDIT_S] || m[RSX_EDGE_N_AUDIT_I])
+        fprintf(stderr, "; audit (mode 2): streams %llu compared, %llu differ; index lists %llu compared, %llu differ",
+                (unsigned long long)m[RSX_EDGE_N_AUDIT_S], (unsigned long long)m[RSX_EDGE_N_AUDIT_S_BAD],
+                (unsigned long long)m[RSX_EDGE_N_AUDIT_I], (unsigned long long)m[RSX_EDGE_N_AUDIT_I_BAD]);
+    fprintf(stderr, "\n");
+}
 
 static const rsx_edge_api s_api = {
     RSX_EDGE_API_VERSION, (uint32_t)sizeof(rsx_edge_api),
-    api_mode, api_alloc, api_publish, api_clear, api_check, api_window, api_note
+    api_mode, api_alloc, api_publish, api_clear, api_check, api_window, api_note,
+    api_cache_on, api_sampled, api_stream, api_ilookup, api_ifill, api_iabandon, api_cnote   /* (edge3) */
 };
+_Static_assert(sizeof(rsx_edge_seg) == 128, "rsx_edge_seg is the compute pass's 128-byte job record");
 const rsx_edge_api* rsx_edge_gpu_api(void) { return &s_api; }
 
 /* ---- the engine's side ------------------------------------------------------ */
@@ -194,7 +618,8 @@ int rsx_edge_gpu_find(uint32_t key, rsx_edge_seg* out)
     memcpy(out, r, sizeof *out);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (__atomic_load_n(&r->serial, __ATOMIC_RELAXED) != s1 || out->key != key) { rsx_edge_gpu_count(RSX_EDGE_C_STALE, 1); return 0; }
-    if (__atomic_load_n(&s_up_head, __ATOMIC_RELAXED) - out->up_end > s_up_size / 4u) { rsx_edge_gpu_count(RSX_EDGE_C_STALE, 1); return 0; }
+    /* (edge3) a record with no upload (part B, unskinned: its streams are the cache's) has nothing to go stale */
+    if (out->up_len && __atomic_load_n(&s_up_head, __ATOMIC_RELAXED) - out->up_end > s_up_size / 4u) { rsx_edge_gpu_count(RSX_EDGE_C_STALE, 1); return 0; }
     return 1;
 }
 uint64_t rsx_edge_gpu_upload_head(void) { return __atomic_load_n(&s_up_head, __ATOMIC_ACQUIRE); }
@@ -264,6 +689,24 @@ void rsx_edge_gpu_check_result(const rsx_edge_seg* seg, const uint32_t* words)
         if (k < 64u) {
             char path[512]; snprintf(path, sizeof path, "%s/seg%03u.bin", dir, k);
             FILE* f = fopen(path, "wb");
+            if (f && (seg->cflags & RSX_EDGE_CF_B)) {   /* (edge3) the streams from the cache: written as part A lays them out */
+                const u32 n = seg->nverts, la = (9u * n + 15u) & ~15u, lb = (seg->flags & RSX_EDGE_F_TANGENT) ? (3u * n + 15u) & ~15u : 0u;
+                const u32 lw = (seg->flags & 2u) ? ((seg->flags & 4u) ? 8u : 1u) * ((n + 3u) & ~3u) : 0u;
+                rsx_edge_seg c = *seg; c.up_off = 0; c.o_a = 0; c.o_b = la; c.o_w = la + lb; c.up_len = la + lb + lw;
+                const u32 mbytes = (seg->flags & 2u) ? seg->nmat * 48u : 0u, wbytes = per * n * 4u;
+                c.o_m = c.up_len;
+                const u32 hdr[4] = { 0x47534745u, c.up_len, mbytes, wbytes };
+                static const u8 z[16];
+                fwrite(hdr, 4, 4, f); fwrite(&c, sizeof c, 1, f);
+                fwrite(s_up + seg->o_a, 1, 9u * n, f); fwrite(z, 1, la - 9u * n, f);
+                if (lb) { fwrite(s_up + seg->o_b, 1, 3u * n, f); fwrite(z, 1, lb - 3u * n, f); }
+                if (lw) fwrite(s_up + seg->o_w, 1, lw, f);
+                if (mbytes) fwrite(s_up + seg->o_m, 1, mbytes, f);
+                fwrite(words, 1, wbytes, f);
+                fwrite(cpu, 1, wbytes, f);
+                fclose(f);
+                f = NULL;
+            }
             if (f) {
                 const u32 mbytes = (seg->flags & 2u) ? seg->nmat * 48u : 0u, wbytes = per * seg->nverts * 4u;
                 const u32 hdr[4] = { 0x47534745u /* EGSG */, seg->up_len, mbytes, wbytes };
@@ -313,6 +756,7 @@ void rsx_edge_gpu_setup(int (*edge_init)(void* user, rsx_edge_mem* mem), void* u
         return;
     }
     s_up = (u8*)mem.upload; s_up_size = mem.upload_size;
+    ec_setup(&mem);   /* (edge3) parts B + C */
     s_rec = (rsx_edge_seg*)calloc(RSX_EDGE_RECS, sizeof *s_rec);
     if (s_want == 2) { s_chk = (rsx_edge_seg*)calloc(RSX_EDGE_CHECKQ, sizeof *s_chk); s_chkw = (u8*)malloc(RSX_EDGE_CHKW); }
     if (!s_rec || (s_want == 2 && (!s_chk || !s_chkw))) { fprintf(stderr, "[edge-gpu] out of memory: off\n"); return; }
@@ -334,6 +778,7 @@ extern unsigned long long ps3_ms_now(void);   /* the engine's clock (every platf
 __attribute__((noinline)) void rsx_edge_gpu_frame(void)
 {
     if (__builtin_expect(!g_rsx_edge_mode, 1)) return;
+    ec_frame();   /* (edge3) */
     s_chk_frame++;
     __atomic_store_n(&s_chk_open, s_chk_every <= 1u || (s_chk_frame % s_chk_every) == 0u, __ATOMIC_RELAXED);
     const u64 t = ps3_ms_now();
@@ -342,7 +787,7 @@ __attribute__((noinline)) void rsx_edge_gpu_frame(void)
     s_rep_t0 = t;
     u64 c[RSX_EDGE_C_N];
     for (int i = 0; i < RSX_EDGE_C_N; i++) c[i] = __atomic_exchange_n(&s_cnt[i], 0, __ATOMIC_RELAXED);
-    u64 nt[16]; for (int i = 0; i < 16; i++) nt[i] = __atomic_exchange_n(&s_note[i], 0, __ATOMIC_RELAXED);
+    u64 nt[32]; for (int i = 0; i < 32; i++) nt[i] = __atomic_exchange_n(&s_note[i], 0, __ATOMIC_RELAXED);
     fprintf(stderr, "[edge-gpu] 5 s: alloc %llu (failed %llu), published %llu (outside the window %llu), cleared %llu; draws %llu (%llu vertices), "
                     "misses fmt %llu range %llu shape %llu stale %llu; foreign ring arrays fetched %llu; ring draws of CPU segments %llu, "
                     "skipped without binding 1 %llu; "
@@ -359,8 +804,11 @@ __attribute__((noinline)) void rsx_edge_gpu_frame(void)
             (unsigned long long)c[RSX_EDGE_C_RING_CPU], (unsigned long long)c[RSX_EDGE_C_NO_B1],
             (unsigned long long)c[RSX_EDGE_C_DISPATCH_SEGS], (unsigned long long)c[RSX_EDGE_C_DISPATCH_VERTS],
             (unsigned long long)c[RSX_EDGE_C_ARENA_FULL], (unsigned long long)c[RSX_EDGE_C_DBG_WORDS]);
-    for (int i = 0; i < 16; i++) if (nt[i]) fprintf(stderr, " %d:%llu", i, (unsigned long long)nt[i]);
-    fprintf(stderr, "\n");
+    for (int i = 0; i < 32; i++) if (nt[i]) fprintf(stderr, " %d:%llu", i, (unsigned long long)nt[i]);
+    fprintf(stderr, "; index lists drawn %llu (%llu indexes), not the record's %llu, gone %llu\n",
+            (unsigned long long)c[RSX_EDGE_C_IDX_DRAW], (unsigned long long)c[RSX_EDGE_C_IDX_IDX],
+            (unsigned long long)c[RSX_EDGE_C_IDX_MISS], (unsigned long long)c[RSX_EDGE_C_IDX_GONE]);
+    ec_report();   /* (edge3) */
     if (g_rsx_edge_mode == 2) {
         lk(&s_cs_lock);
         fprintf(stderr, "[edge-gpu] check: %llu segments (%llu all words equal), %llu vertices; sent %llu, dropped %llu; "

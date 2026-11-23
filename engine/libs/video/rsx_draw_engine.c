@@ -5668,13 +5668,31 @@ static void eng_ic_prune(void)
         eng_ic_clear();
     }
 }
+/* (edge3) PS3RECOMP_EDGE_GPU part C: an Edge segment the GPU makes whose index list the job did not PUT into its
+ * ring: the draw's index runs come from the index cache's host copy (the job's own big-endian words) instead, and
+ * the index cache keys the draw by that list's fill id, so its rebuilt list stays resident from frame to frame as a
+ * static mesh's does. Set by eng_edge_detect for the current draw only. */
+static const u8* s_eg_ix;
+static u32 s_eg_ix_n;
+static u64 s_eg_ix_id;
+static __attribute__((noinline)) const u8* eng_edge_ix_run(u64 rel, u64 bytes)
+{
+    return rel + bytes <= 2ull * s_eg_ix_n ? s_eg_ix + rel : NULL;
+}
+static inline const u8* eng_idx_run(u32 ia_loc, u32 ia_off, u64 start, u64 bytes)
+{
+    if (__builtin_expect(s_eg_ix != NULL, 0)) return eng_edge_ix_run(start - ia_off, bytes);
+    return eng_guest_ptr(NULL, ia_loc, (u32)start, (u32)bytes);
+}
 /* The current indexed draw's entry, NULL when it does not qualify. *content
  * is the hash of its raw guest indices. */
 static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int restart_en,
                                   u32 restart_val, u32 base_index, u64* content)
 {
     const u32 esz = ia->is_u32 ? 4u : 2u;
-    u64 key = eng_vc_mix(0x452821E638D01377ull, ((u64)ia->offset << 32) | ((u64)ia_loc << 4) |
+    const u64 ikey = __builtin_expect(s_eg_ix != NULL, 0) ? s_eg_ix_id ^ 0xE6E3000000000000ull   /* (edge3) its list's fill */
+                                                         : (u64)ia->offset << 32;
+    u64 key = eng_vc_mix(0x452821E638D01377ull, ikey | ((u64)ia_loc << 4) |
                          ((u64)ia->is_u32 << 1) | (u64)(restart_en != 0));
     key = eng_vc_mix(key, ((u64)g.rsx.current_primitive << 32) | base_index);
     key = eng_vc_mix(key, restart_en ? restart_val : 0u);
@@ -5686,7 +5704,7 @@ static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int
         key = eng_vc_mix(key, ((u64)first << 32) | count);
         const u64 start = (u64)ia->offset + (u64)first * esz, bytes = (u64)count * esz;
         if (!count || start + bytes > 0x100000000ull) return NULL;
-        if (!(runs[b] = eng_guest_ptr(NULL, ia_loc, (u32)start, (u32)bytes))) return NULL;
+        if (!(runs[b] = eng_idx_run(ia_loc, ia->offset, start, bytes))) return NULL;
     }
     /* (rnd1) PS3RECOMP_ENG_DELTA: the runs, for the next draw's proof (dl_consts_ok) */
     s_icp_n = dc.n_idx;
@@ -5706,6 +5724,8 @@ static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int
     }
     if (!e) return NULL;
     ENG_CACHE_PREDICT(s_ic, s_ic_prev, e);
+    /* (edge3) an Edge list from the index cache: its words never change under its fill id */
+    if (__builtin_expect(s_eg_ix != NULL, 0)) { *content = s_eg_ix_id * 0x9E3779B97F4A7C15ull | 1u; return e; }
     /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: not hashed at its first sighting */
     if (!e->seen && eng_lazyhash_on()) { e->unhashed = 1; *content = 0; ds_ic_lazy++; return e; }
     /* The raw indices' hash -- or, rsx_wtrack, the one they had when their
@@ -6013,7 +6033,8 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
             const u8* run = NULL;
             if (count && start <= 0xFFFFFFFFull && bytes <= 0xFFFFFFFFull &&
                 start + bytes <= 0x100000000ull)
-                run = eng_guest_ptr(NULL, ia_loc, (u32)start, (u32)bytes);
+                run = eng_idx_run(ia_loc, ia.offset, start, bytes);   /* (edge3) */
+            if (__builtin_expect(s_eg_ix != NULL, 0) && !run) { dc.fetch_ok = 0; break; }   /* (edge3) past its list */
             /* The common case -- the whole run mapped -- in one tight loop
              * per index width: room for every reference reserved up front,
              * no per-index resolver or capacity check. Cuts land at the
@@ -7547,6 +7568,25 @@ static int eng_edge_detect(rsx_vertex_layout_plan* layout)
      * with no code of their own: binding 0's stride in bits 0..8, the layout slots binding 1 feeds in 9..24, the
      * arena's format in 25, each of those slots' place in an arena vertex (2 bits, ascending) from 26 */
     s_eg_full.stride = layout->stride | slots << 9 | (fmt == RSX_EDGE_OUT_F3_2CMP ? 1u : 0u) << 25 | code << 26;
+    /* (edge3) part C: the job did not PUT this segment's indexes; its draw reads the index cache's copy */
+    if (s_egs.nidx && dc.n_idx) {
+        rsx_dsp_index_array ia;
+        rsx_dsp_get_index_array(&g.rsx, &ia);
+        if (!ia.location && !ia.is_u32 && ia.offset == s_egs.ikey) {
+            const u8* l = rsx_edge_gpu_ilist(&s_egs);
+            if (!l) { rsx_edge_gpu_count(RSX_EDGE_C_IDX_GONE, 1); return -1; }
+            s_eg_ix = l; s_eg_ix_n = s_egs.nidx; s_eg_ix_id = (u64)s_egs.iid_hi << 32 | s_egs.iid_lo;
+            rsx_edge_gpu_count(RSX_EDGE_C_IDX_DRAW, 1);
+            rsx_edge_gpu_count(RSX_EDGE_C_IDX_IDX, s_egs.nidx);
+        } else {
+            static u32 said;
+            if (said < 8u) { said++;
+                fprintf(stderr, "[edge-gpu] draw %u: record key 0x%08X has its index list cached (area 0x%08X, %u), the draw's index "
+                                "array is %s 0x%08X u%u: drawn from that array\n", s_draw_serial, key, s_egs.ikey, s_egs.nidx,
+                        ia.location ? "main" : "local", ia.offset, ia.is_u32 ? 32u : 16u); }
+            rsx_edge_gpu_count(RSX_EDGE_C_IDX_MISS, 1);
+        }
+    }
     return 1;
 }
 /* returns the delta-engine parts this draw may still take (a mask for dl_use) */
@@ -7554,7 +7594,9 @@ static __attribute__((noinline)) u32 eng_edge_pre(rsx_vertex_layout_plan* layout
 {
     s_eg_cur = 0;
     if (__builtin_expect(g_rsx_edge_mode != 1, 1)) return ~0u;
+    s_eg_ix = NULL;   /* (edge3) */
     s_eg_cur = eng_edge_detect(layout);
+    if (s_eg_cur <= 0) s_eg_ix = NULL;
     return (s_eg_cur || s_eg_ref) ? ~(u32)(DL_CONSTS | DL_PIPE) : ~0u;
 }
 /* After the fetch: the draw's vertices are one run (the ranged remap) inside the record; s_eg_first = its start.
