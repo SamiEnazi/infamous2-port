@@ -1378,6 +1378,23 @@ a new idea (section 5); (e) main thread (now co-limiting), GPU / power. Items 0,
    short, inconclusive; see the table above).
 7. Large, risky: WWS job manager natively (~7% SPU); Edge geometry on the GPU (~16% SPU).
 
+**Edge on the GPU, step 1 (edge1, 2026-11-23; design docs/EDGE_GPU.md, NOTES.md "Edge on the GPU, step 1").** Mapped,
+not built. Job 223 claims segments from per-batch work queues, and per segment decompresses (0x4448), skins (0xD0A8),
+pushes shadow casters along their normals (0x41F8), decompresses indexes (0xC7B8), culls (a no-op: mesh trimming is off
+by default), packs the vertices to the RSX formats (0x9780; **0x9C20 = the float3 + 2 x X11Y11Z10 pack**) and PUTs
+indexes and vertices into its SPU's ring in RSX local memory. **The job writes each segment's RSX commands itself** into
+a hole of the PPU's command block (vertex arrays 0 / 2 / 9, index array, draw, a semaphore release = the ring's read
+position, NOP fill); the RSX parks at the hole until then. Nothing but the RSX reads the output; the matrices come from
+job 218. Deck preset, street / plaza: Edge = **17.8-18.5 / 16.7-18.1 ms of pool CPU a frame** (~500-600 segments, ~100 k
+vertices, ~150 k triangles): math 8 ms, packing 2.4 (0x9C20 2.2), the job's DMA / ring / command code 2.6, the runtime
+under it 4-5. And **the RSX thread spends 3.2-3.9 ms a frame on the Edge draws** (27-28 % of its draw time, 0
+vertex-cache hits: the ring moves). Design: keep the job's control flow, labels and holes; snapshot each segment's
+inputs instead of decoding; a compute pass (RTZ + FTZ float controls: RADV has both) makes the attributes in the draw
+engine's decoded layout; the draw engine binds them as a second vertex binding and fetches only the static attributes
+(cache hits). Mode 2 compares. Step 2 stage A (~11-17 days): ~9-10 ms of pool CPU and ~1.5-2.5 ms of RSX thread a
+frame; then the input DMA (stage B, ~2-3 ms) and the indexes (stage C, ~1 ms + RSX). Working estimate +5..+10 % on the
+street, more where the RSX thread paces. The old `PS3RECOMP_EDGE_GPU` (cull only, section 5) needs a new name first.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

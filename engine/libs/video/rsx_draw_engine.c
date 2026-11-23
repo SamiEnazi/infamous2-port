@@ -7457,6 +7457,8 @@ static void eng_pass_note(const rsx_dsp_surface* sf, const rsx_be_render_state* 
         s_pass_f0 = g.frames;
     }
 }
+static __attribute__((noinline)) u64 eng_edgestat_t0(void);   /* (edge1) PS3RECOMP_ENG_EDGESTAT, with sink_end */
+static __attribute__((noinline)) void eng_edgestat_fetch(u64 t0, const rsx_vertex_layout_plan* layout);
 static void sink_end_body(void* user, const rsx_dispatch* r)
 {
     if (__builtin_expect(s_pass_every != 0, 0) && g.ready) {   /* (deck) PS3RECOMP_ENG_PASSSTATS: every draw, fast paths too */
@@ -7508,7 +7510,9 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     else {
         dl_cpred dl_pred;
         if (dl_chk & DL_CONSTS) dl_consts_predict(&dl_pred);
+        const u64 es_f0 = eng_edgestat_t0();   /* (edge1) bench only, default off */
         dc_fetch(&layout, rebuild);
+        eng_edgestat_fetch(es_f0, &layout);
         if (dl_chk & DL_CONSTS) dl_consts_check(&dl_pred);
         if (dl) dl_consts_note(prim);
     }
@@ -8549,10 +8553,95 @@ static __attribute__((noinline)) void eng_dbg_draw_delay(void)
     __atomic_add_fetch(&g_ps3_liveab_ev, 1, __ATOMIC_RELAXED);
     ps3_dbg_wait_ns((uint64_t)v, spin);
 }
+/* (edge1, bench only) PS3RECOMP_ENG_EDGESTAT=<lo>-<hi> (hex RSX local-memory offsets, inFAMOUS 2's Edge output rings:
+ * 015E0000-01D60000): the draws whose vertex arrays the Edge Geometry SPU job wrote, apart. Every ~300 frames a line
+ * per frame: those draws, their vertices / indices, which attributes came from the rings and which from elsewhere,
+ * and the RSX thread's time in the whole draw (sink_end) and in its vertex / index fetch (dc_fetch), against all
+ * draws. Off: two calls per draw that test one int (sink_end / sink_end_body keep their PGO profile: no branch). */
+static int s_es_on = -1;
+static u32 s_es_lo, s_es_hi;
+static int s_es_cur;                 /* this draw: 1 = an attribute from the rings, 2 = also its index array */
+static u32 s_es_emask, s_es_omask;   /* this draw's attribute masks: from the rings / elsewhere */
+static struct { u64 draws, edraws, eidx_ring, everts, erefs, evhit, ens, ans, efns, afns; u32 f0; u64 t0;
+                u32 mk[16][3]; } s_es;   /* mk: (ring mask, other mask, draws) */
+static u64 es_now_ns(void)
+{
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+}
+static __attribute__((noinline)) u64 eng_edgestat_t0(void)
+{
+    if (__builtin_expect(s_es_on < 0, 0)) {
+        const char* e = getenv("PS3RECOMP_ENG_EDGESTAT");
+        s_es_on = 0;
+        if (e && *e) {
+            char* p = NULL;
+            s_es_lo = (u32)strtoul(e, &p, 16);
+            if (p && *p == '-') s_es_hi = (u32)strtoul(p + 1, NULL, 16);
+            s_es_on = s_es_hi > s_es_lo;
+            fprintf(stderr, "[edgestat] Edge draws = vertex arrays in local 0x%08X-0x%08X (%s)\n", s_es_lo, s_es_hi,
+                    s_es_on ? "on" : "bad range: off");
+        }
+    }
+    if (__builtin_expect(!s_es_on, 1)) return 0;
+    return es_now_ns();
+}
+/* After dc_fetch: classify the draw by its vertex arrays (the attributes the vertex program reads) and its index array. */
+static __attribute__((noinline)) void eng_edgestat_fetch(u64 t0, const rsx_vertex_layout_plan* layout)
+{
+    if (__builtin_expect(!t0, 1)) return;
+    const u64 t1 = es_now_ns();
+    u32 em = 0, om = 0;
+    const u32 base = rsx_dsp_vertex_data_base_offset(&g.rsx);
+    for (u32 s = 0; s < layout->count; s++) {
+        const u32 a = layout->attrs[s];
+        rsx_dsp_vertex_attr va; rsx_dsp_get_vertex_attr(&g.rsx, a, &va);
+        if (!va.type) continue;
+        const u32 off = va.offset + base;
+        if (va.location == RSX_LOCATION_LOCAL && off >= s_es_lo && off < s_es_hi) em |= 1u << a; else om |= 1u << a;
+    }
+    s_es_emask = em; s_es_omask = om;
+    s_es_cur = em ? 1 : 0;
+    if (em && dc.n_idx) {
+        rsx_dsp_index_array ia; rsx_dsp_get_index_array(&g.rsx, &ia);
+        if (!ia.location && ia.offset >= s_es_lo && ia.offset < s_es_hi) s_es_cur = 2;
+    }
+    s_es.afns += t1 - t0;
+    if (em) s_es.efns += t1 - t0;
+}
+static __attribute__((noinline)) void eng_edgestat_draw(u64 t0)
+{
+    if (__builtin_expect(!t0, 1)) return;
+    const u64 t1 = es_now_ns();
+    s_es.draws++; s_es.ans += t1 - t0;
+    if (s_es_cur) {
+        s_es.edraws++; s_es.ens += t1 - t0;
+        if (s_es_cur == 2) s_es.eidx_ring++;
+        s_es.everts += dc.n_verts; s_es.erefs += dc.n_source_refs; s_es.evhit += dc.vbuf_hit != 0;
+        int k = 0;
+        for (; k < 16 && s_es.mk[k][2] && (s_es.mk[k][0] != s_es_emask || s_es.mk[k][1] != s_es_omask); k++) {}
+        if (k < 16) { s_es.mk[k][0] = s_es_emask; s_es.mk[k][1] = s_es_omask; s_es.mk[k][2]++; }
+    }
+    s_es_cur = 0; s_es_emask = s_es_omask = 0;
+    if (!s_es.t0) { s_es.t0 = t1; s_es.f0 = g.frames; }
+    const u32 nf = g.frames - s_es.f0;
+    if (nf >= 300u) {
+        const double f = (double)nf;
+        fprintf(stderr, "[edgestat] %u frames, %.1f s: per frame %.0f draws, Edge %.1f (index array in the rings %.1f), "
+                        "Edge vertices %.0f, indices %.0f, vertex-cache hits %.1f; RSX thread: all draws %.3f ms, Edge %.3f ms; "
+                        "fetch all %.3f ms, Edge %.3f ms; masks (ring/other:draws)",
+                nf, (t1 - s_es.t0) / 1e9, s_es.draws / f, s_es.edraws / f, s_es.eidx_ring / f, s_es.everts / f,
+                s_es.erefs / f, s_es.evhit / f, s_es.ans / f / 1e6, s_es.ens / f / 1e6, s_es.afns / f / 1e6, s_es.efns / f / 1e6);
+        for (int k = 0; k < 16 && s_es.mk[k][2]; k++) fprintf(stderr, " %X/%X:%u", s_es.mk[k][0], s_es.mk[k][1], s_es.mk[k][2]);
+        fprintf(stderr, "\n");
+        memset(&s_es, 0, sizeof s_es);
+    }
+}
 /* (rnd1) PS3RECOMP_ENG_DELTA's counters: the time a draw takes on this thread. */
 static void sink_end(void* user, const rsx_dispatch* r)
 {
     eng_dbg_draw_delay();   /* (sz1) bench only, default off (a call, no branch here: sink_end keeps its PGO profile) */
+    const u64 es0 = eng_edgestat_t0();   /* (edge1) bench only, default off: PS3RECOMP_ENG_EDGESTAT */
     /* (track C) PS3_RSX_DIGEST: the draw's state + packets as the engine starts it;
      * =check: against the split walker's hash of the same draw (g_rsx_tc_ref) */
     if (__builtin_expect(s_tc_dg != 0, 0) && g.ready) {
@@ -8583,6 +8672,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
         s_dlc.ticks += t1 - t0;
         s_dlc.timed++;
     } else sink_end_body(user, r);
+    eng_edgestat_draw(es0);   /* (edge1) */
     if (__builtin_expect(s_fdv.armed != 0, 0)) fdv_check();   /* (fastdraw) VERIFY: the tail against the plan */
 }
 

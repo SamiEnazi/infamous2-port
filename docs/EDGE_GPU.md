@@ -1,0 +1,437 @@
+# Edge geometry on the GPU (`PS3RECOMP_EDGE_GPU`): map and design (step 1)
+
+Agent edge1, 2026-11-23, branch `edge-gpu` (from `deck-perf` 646cad5). Step 1 only: nothing of the GPU path is built.
+Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-23 Edge on the GPU, step 1 (agent edge1)".
+
+Conditions of every number below unless noted: Steam Deck OLED, the Deck preset (work/bench/zone2/settings-deck-default.ini,
+mesh trimming off = the default), HUD on, GPU 1100 MHz, PROF=ours (play.sh's defaults: 4 job threads, PRIO 1, R8 3,
+recording worker), frame-stepped clock, the quick street (guest 4-20 s) and the plaza (guest 16-100 s). Builds: hd6c
+(installed module mg5r, engine mg6r) and edge1d (HEAD's engine + the diagnostic below, same module).
+
+## 0. The answers in brief
+
+1. **Pipeline.** Job 223 claims mesh segments one at a time from a per-batch work queue (an atomic counter in main
+   memory), fetches each segment's descriptors and streams by DMA, then per segment: initialise (0x7198), decompress the
+   vertices (0x4448), skin them (0x5490 + 0xD0A8), push shadow casters along their normals (0x41F8), decompress the
+   indexes (0xD030 -> 0xC7B8), cull (0xA798, a no-op with mesh trimming off), allocate output space in its SPU's ring in
+   RSX local memory (0x6E08 + 0x7860), PUT the u16 indexes (0x7570), compress the vertices to the RSX formats (0x9780 ->
+   0x99E8/0x9C20 for "float3 + two X11Y11Z10", 0x9950 for "float3") and PUT them (0x76C0), and write the segment's RSX
+   commands into its command-buffer hole (0x7B70, 0x6A40, inline, 0x7EC0). **0x9C20 is the per-vertex loop of the
+   format-1 output compression** (position copy + two 11-11-10 packs).
+2. **Output side.** The SPU job writes the RSX commands itself: each segment has a hole in a main-memory command block
+   (EA in its work record), which the SPU overwrites with one fenced PUT: vertex array formats/offsets for the attributes
+   Edge makes (0, 2, 9), invalidate vertex cache, index array address, BEGIN / DRAW_INDEX_ARRAY / END, a semaphore
+   release that tells the SPU how far the RSX has read its ring, and a NOP filler. Until then the hole holds a park (a
+   jump to itself; inferred from the engine's FIFO walker, not dumped), so the RSX cannot run ahead of the job. The PPU writes no Edge command. The ring is reused under a
+   label protocol (labels 0x800-0x840, one per SPU).
+3. **Other readers.** None found: the output lives in RSX local memory (0xC15E0000-0xC1D60000), no recorded job of eight
+   other modules (2,700 recorded jobs) reads local memory, and the only consumer in the command stream is the RSX. The
+   inputs are another matter: the skinning matrices are written by job 218 (Edge Animation) each frame.
+4. **Cost.** Edge = 17.8-18.5 ms of pool CPU a frame on the street (18.0 in the 1280x800 run), 16.7-18.1 on the
+   plaza (16.7 at 1280x800); sz2's 13.8 ms was hd5c with the player's settings and ~320 segments a frame, today's Deck
+   preset runs ~510-600. Math (decompression, skinning, normal offset, index decompression) ~8 ms, output compression
+   ~2.4 ms, the job's own DMA / ring / command code ~2.6 ms, the SPU runtime and runner (DMA engine, channels,
+   dispatch; by difference) ~4-5 ms. And on the RSX thread: the Edge draws cost **3.2-3.7 ms a frame** (27-28 % of
+   its draw time; ~2 ms of it vertex/index fetch, 0 vertex-cache hits). ~100-118 k vertices, ~140-168 k triangles,
+   ~2.4-3 MB in and ~2.7 MB out a frame. Details in section 4.
+5. **Design.** Keep the job's control flow (claims, descriptor GETs, ring allocation, label protocol, the hole's
+   commands, completion) exactly; replace its per-vertex work by a snapshot of each segment's inputs and a record for
+   the GPU; a compute pass makes the vertex attributes in the draw engine's own decoded layout; the draw engine binds
+   them as a second vertex binding for the draws whose arrays point into the rings, and keeps fetching the rest (which
+   then hit its vertex cache). Culling is already off by default and stays off. Mode 2 runs both and compares.
+6. **Step 2.** ~16-25 working days for stages A-C, in pieces that build and measure on their own; the first (stage A: the GPU makes the
+   vertices, the CPU keeps the indexes and the input DMA) carries most of the gain: ~9-10 ms of pool CPU and ~1.5-2.5 ms
+   of RSX thread a frame. Section 6.
+
+## 1. Edge's pipeline in job 223
+
+### 1.1 The job and its loop
+
+- Module `jobmod_d0d15ec83992_ea2a0` (image 223), loaded at LS 0x4000, 46,800 bytes, entry 0xE2A0 (WWS crt0: PIC
+  setup, constructors, `br 0x6238` -> main 0x5E98). Kicked by the Edge kicker thread (ppu8) at the frame start (sz1);
+  ~26 jobs a frame on 4 pool threads, ~690 us each live.
+- main (0x5E98): two LS buffers / tags from the WWS job API (the table at LS 0xF6B0), then a loop per segment:
+  1. `0x5210` ring free space: GETLLAR of the SPU's ring line + a GET of the RSX label word (section 2) -> free bytes.
+     With less than 48 KB free the job ends early (the remaining segments go to the next job).
+  2. `0x5428` -> `0x5398`/`0x53A0`/`0x53B8`/`0x5400` **claim the next segment**: GETLLAR/PUTLLC on a 128-byte work-queue
+     line (h0 = h1 = segment count, h2 = next index, word 3 = base EA of the 32-byte work records); index -> record EA
+     = base + 32 x index. 0 = queue empty -> leave. (edge_watch.c calls this loop "the output-slot allocation": it is
+     the work-queue claim. Several queues per frame, one per Edge batch: e.g. lines 0x00A94380, 0x00A94400.)
+  3. `0x4DF8` the segment's descriptors (sync GETs of the 32-byte work record, the 80-byte spuConfigInfo, the
+     24-byte format info), and the two DMA lists of its streams (`0x4030` adds list elements, split at 16 KB).
+  4. GETL of list 1 (vertex streams, viewport info, position offsets, format descriptors) and list 2 (output format,
+     indexes, the slices of the matrix palette, skin weights).
+  5. `0x5740` **the segment driver** (below).
+  6. A time budget (decrementer against a value in the job's parameters): the job yields when spent.
+  At the end `0xE3E8` atomically adds 1 to a completion counter (line 0x00A93F00) and returns to the job manager.
+- Every job runs the same code; there is no per-pass variant. Shadow passes and the main view differ only in the
+  segment's formats (section 1.4).
+
+### 1.2 Per-segment inputs
+
+| Item | Size | Where (example EA) | Content (observed) | Written by |
+|---|---|---|---|---|
+| Work record | 32 B | 0x47E3xxxx (queue base + 32 i) | +0 hole EA (0x40Axxxxx), +4 spuConfigInfo EA, +8 matrix palette EA (0x49xxxxxx), +0x0C (usually 0), +0x10 format info EA, +0x14 viewport info EA, +0x18 half-float normal-offset weight (0 or 0x2E66 = 0.1), +0x1A cull flags, +0x1C/+0x1E small counters | PPU, per frame |
+| spuConfigInfo | 80 B | 0x42Axxxxx / 0x473xxxxx | flags / uniform-table count, hole size / 16, input / secondary / output / delta format ids (0xFF = custom), indexes + skinning flavor (0x33 nearly always), matrix format, numVertexes, numIndexes, then the segment's stream EAs and sizes (indexes, vertexes A, vertexes B, skin weights, matrix-palette slices as offset/size pairs, the position offsets EA) | static (mesh data) |
+| Format info + descriptors | 24 B + 3 x 16-32 B | 0x4726xxxx | the custom formats: input A (stride 9: u16 x 3 "fixed point" position, 24-bit unit-vector normal), input B (stride 3: 24-bit unit-vector tangent), output (stride 20 / 16 / 12, below), position bit counts (10.6) | static |
+| Vertex stream A / B | 9 / 3 B per vertex | 0x414xxxxx-0x474xxxxx | compressed vertices | static |
+| Indexes | ~0.3 B per index (e.g. 112 B for 351) | | flags, 2-bit triangle codes, bit-packed delta-coded vertex numbers (flavor 3); they expand 6-7x into the u16 list | static |
+| Skin weights | 8 B per vertex (4 x weight byte + bone byte) or 1 B (one bone) | | | static |
+| Matrix palette slices | 48 B per matrix (3 x 4 floats, BE) | 0x497xxxxx-0x4A2xxxxx | ~0.5-0.9 KB a segment | **job 218 (Edge Animation)**, per frame: 76 % (street) / 96 % (plaza) of the matrix GETs fall inside ranges that the recorded 218 jobs of the same run PUT (only 1 job in 37 recorded) |
+| Position offsets | 16 B | | int32 x 3 added to the u16 positions | static |
+| Viewport info | 128 B | 0x4950D6xx | scissor 0,0,1280,720, depth range, matrix, viewport scales/offsets (the cull's; PS3RECOMP_EDGE_VP scales it) | PPU, per pass |
+
+All inputs are main memory (0x4xxxxxxx). The static ones are mesh assets loaded with the level. The matrices change
+every frame and are read by the Edge job of the next frame's start, so they must be snapshotted at job time (the GPU
+runs a frame later and job 218 rewrites them).
+
+### 1.3 The stages of a segment (0x5740)
+
+| # | Stage | SPU address | Inputs (LS) | Outputs (LS) | Code today |
+|---|---|---|---|---|---|
+| 1 | Initialise the Edge context | 0x7198 | spuConfigInfo, format info | context S (~0x1B0 B), LS buffer layout | lifted |
+| 2 | Vertex decompression | 0x4448 (generic attribute loop 0x44F8-0x4D18) | stream A (+B), position offsets, bit counts, the unit-vector table at 0xF380 | uniform tables (float4 per vertex): position (S+0x5C), normal (S+0x60), tangent (S+0x64) | **native** (edge223_native.c edge_dec_core; the custom pair only, else the lifted loop) |
+| 3 | Wait for DMA list 2 | 0x58B0 | | | lifted |
+| 4 | Skinning | 0x5490 (matrix count, setup) + 0xD0A8 | matrices (48 or 64 B), weights, the uniform tables | blended matrices (scratch, 48 B per vertex), skinned position / normal / tangent; renormalised (frsqest + fi) unless type 1/4; cofactor transform for non-uniform types 3/6 | 0x5490 lifted, 0xD0A8 **native** |
+| 5 | Normal offset (when the record's half > 0) | 0x41F8 | position, normal, weight w | position = fma(normal, -w, position) | lifted |
+| 6 | Index decompression | 0xD030 -> 0xC7B8 (flavors 2/3; others use the stream as is) | compressed indexes | u16 triangle list (S+0x50) | **native** (6 % of calls decline to the lift) |
+| 7 | Culling | 0xA798 (transform 0xA3C8) | positions, viewport info, indexes | compacted index list + count | native; with mesh trimming off (default) the r4 = 0 path: no transform, the count copied |
+| 8 | Output size + ring allocation | 0x6E08, 0x7860 (0x6608, 0x68C0) | count, stride | allocation (EA, RSX offset) | lifted; GETLLAR/PUTLLUC of the SPU's ring line (section 2) |
+| 9 | Output indexes | 0x7570 (0xE478) | u16 list | PUT to the ring | lifted |
+| 10 | Vertex compression | 0x42E8 -> 0x9780 dispatch: format 0 = 0x9950 (float3, stride 12), format 1 = 0x99E8/**0x9C20** (float3 + 2 x X11Y11Z10, stride 20), 2/3 = 0x9D18/0x9FD8, custom = function pointer or 0x8458 | uniform tables | packed vertices (LS) | lifted (the native 0x99E8 exists but is not hooked: no gain in the replay) |
+| 11 | Output vertexes | 0x76C0 (0xE478) | packed vertices | PUT(s) of up to 16 KB to the ring | lifted |
+| 12 | RSX commands | 0x7B70 (begin), 0x6A40 (vertex arrays by output format), inline in 0x5B18-0x5E90 (invalidate, index array, draw packets of <= 256 indexes), 0x7EC0 (end: semaphore, NOP fill, GETF + PUTF) | allocation, formats, count | the hole (section 2.3) | lifted |
+
+The X11Y11Z10 pack (format 1) per component: fma(v, scale, bias) with scale 0x3F7FE000 / 0x3F7FC000 and bias
+0xBA000000 / 0xBA800000, converted with truncation and saturation (edge223_native.c k_enc_scale / k_enc_bias).
+
+### 1.4 What the street and the plaza use (job recordings of 300 jobs each, mesh trimming off)
+
+| | Street (4,394 segments) | Plaza (6,084 segments) |
+|---|---|---|
+| Input formats | custom A+B in 99 %, 1-1.5 % custom A + format 6 | same |
+| Indexes / skinning flavor | 0x33 99 %, 0x30 1 % (the ~1 % of segments without a skinning call) | same |
+| Output: float3 pos + X11Y11Z10 normal (attr 2) + tangent (attr 9), stride 20 | 58 %, 261 vertices, 386 triangles a segment | 51 %, 156 / 221 |
+| Output: float3 pos only, stride 12 (shadow casters, with the 0.1 normal offset) | 41 %, 217 / 310 | 49 %, 131 / 182 |
+| Output: pos + normal, stride 16 | 1 % (tiny segments) | 0 % |
+| Per segment GET / PUT | 6.6 KB / 6.4 KB | 4.4 KB / 3.7 KB |
+
+So one input format pair, three output formats and the skinning types the native kernel already handles (1-4 bones,
+renormalised or not, cofactor or not; 48-byte matrices) cover all but a handful of segments. Anything else can stay on
+the CPU path per segment.
+
+## 2. The output side
+
+### 2.1 Output space: five rings in RSX local memory
+
+- One ring per SPU index (5): 0xC15E0000, 0xC1760000, 0xC18E0000, 0xC1A60000, 0xC1BE0000, 1.5 MB each (to
+  0xC1D60000). Each has a 128-byte info line in main memory at 0x00A94000 + 0x80 x spu: start EA, start RSX offset, end
+  EA, current EA, -, the label EA (0x20000800 + 0x10 x spu = GCM label 0x800-0x840), the last label value read.
+- Allocation (0x7860): GETLLAR of the line, current += size (rounded to 128 B), PUTLLUC (unconditional: only this SPU
+  index uses its line). Size = vertexes (stride x n, 16 B aligned) + indexes (2 B, 8-aligned count).
+- Reuse: the RSX writes the label with the end of each segment's allocation when it passes the segment's hole
+  (semaphore release in the hole). Before wrapping, the SPU GETs the label to see what the RSX has consumed; with less
+  than 48 KB free the job ends instead of waiting.
+
+### 2.2 What goes to memory, per segment
+
+1. PUT the u16 indexes to the ring (ch 0x20, 2.1 KB on the street).
+2. PUT the packed vertices (ch 0x20, chunks of 16 KB; 4.1 KB).
+3. GETF of 4 bytes just past the vertices (a fenced read: orders the hole's PUT after the data).
+4. PUTF of the hole (ch 0x22, 144-256+ bytes, mostly 160-176).
+
+### 2.3 The hole: the SPU writes the RSX commands
+
+The PPU builds the frame's command blocks with one hole per Edge segment (its size is in the spuConfigInfo: 0x0A x 16
+= 160 bytes = the PUT). Until the job writes it, the hole holds a self-JUMP and the RSX parks there: inferred, not dumped
+(the engine's FIFO walker handles such parks, and the SPU PUT into IO-mapped memory is copied top-down so that the park
+word is replaced last: spu_dma.h `spu_put_copy` "the FIFO walker never decodes a command segment an SPU is still
+writing over the park it waited on", cellGcmSys.c "parked on a self-JUMP"). Parks are rare: 8-56 in 30 s (< 0.04 a frame, GCM_PARK_STATS): the jobs are
+done long before the RSX reaches their holes. A recorded hole (street, format 1):
+
+    00041740 00001432   SET_VERTEX_DATA_ARRAY_FORMAT[0]  stride 20, float x 3
+    00041680 0172E6C0   SET_VERTEX_DATA_ARRAY_OFFSET[0]  local 0x0172E6C0 (the ring)
+    00041748 00001416   FORMAT[2]  stride 20, CMP (X11Y11Z10) x 1      00041688 0172E6CC  OFFSET[2] = +12
+    00041764 00001416   FORMAT[9]  stride 20, CMP x 1                  000416A4 0172E6D0  OFFSET[9] = +16
+    00041714 00000000   INVALIDATE_VERTEX_FILE
+    0008181C 0172E400 00000010   SET_INDEX_ARRAY_ADDRESS (ring) + DMA (local, u16)
+    00041808 00000005   BEGIN triangles
+    40081824 FF000000 5E000100   DRAW_INDEX_ARRAY (non-incrementing): 256 from 0, 95 from 256
+    00041808 00000000   END
+    00041D6C 00000800   SET_SEMAPHORE_OFFSET 0x800 (this SPU's ring label)
+    00041D74 C172EF00   TEXTURE_READ_SEMAPHORE_RELEASE = end of this segment's allocation
+    402C0100 ...        NOP (method 0x100, non-incrementing) over the rest of the hole
+
+The draw's other attributes (3 = colour, 8 / 10 = texture coordinates 0 / 2 in the RSX's naming; 9 is Edge's tangent
+in texture coordinate 1) come from the PPU's commands before the hole and point outside the rings; Edge writes only
+the attributes of its output format. The counts the RSX draws are the
+job's (with culling on, the compacted count; off, numIndexes).
+
+### 2.4 Ordering, labels, semaphores
+
+- RSX after the job: the park at the hole (hard), plus the fence (GETF / PUTF) so the commands land after the data.
+- Job after the RSX: the per-SPU ring labels 0x800-0x840 (the RSX's read position), read at ring-space checks.
+- Jobs among themselves: the work-queue lines (claims), the ring lines (per SPU), the completion counter (0x00A93F00).
+- The PPU: builds the work records, the holes and the queue lines; who waits for the completion counter was not
+  traced (not needed: the GPU path keeps it).
+
+### 2.5 What this decides
+
+The job owns everything the RSX sees of a segment (addresses, counts, the draw, the label), and the RSX never reads the
+ring before the job wrote the hole. So the GPU path can keep the hole, the ring allocation and the labels exactly as
+they are and change only where the vertex data comes from: the ring offsets in the hole become the keys of the
+GPU-made data. No PPU change, no new label, no command patching.
+
+## 3. Does anything else read Edge's output?
+
+- No SPU job: GETs of every recorded job of modules 204, 208, 210, 211, 213, 216, 218, 220 (2,700 recorded jobs,
+  203,000 GETs; today's street and plaza recordings of 218 among them): none from RSX local memory.
+- No PPU code was traced, but the rings are RSX local memory (uncached and slow for the PPU on the real machine),
+  rewritten continuously under a label protocol only the SPU and the RSX take part in; game logic (collision,
+  gameplay) uses its own data. The draw engine reads the rings through the hole's vertex/index arrays only.
+- So nothing must stay on the CPU for other readers. What must stay is the job's bookkeeping (claims, ring, labels,
+  commands, completion), which other agents of the frame depend on.
+- Two input-side facts matter instead: the matrices are produced by job 218 during the previous frame (snapshot them at
+  job time), and the static streams are shared by every frame (cacheable on the GPU).
+
+## 4. Cost and volumes
+
+### 4.1 Pool CPU a frame (ms), by stage
+
+Sources: PS3RECOMP_EDGE_TSC=1 (cycles per native kernel, cumulative, over the measured window; TSC 2.8 GHz), perf
+(cycles:u, whole game, 10 s of the street / 20 s of the plaza, runs edge1-st1 / -pl1; lifted functions grouped by stage,
+calibrated against the TSC kernels: 1 % of the pool's samples = 0.68 ms a frame in both scenes), the runner's per-job
+time (PS3_NATIVE_JOBS_STATS=5). Ranges = the runs of this round: street st1 / st2 / st4, plaza pl1 / pl2 / pl4 (st4 /
+pl4 = the 1280x800 fullscreen runs; the others ran in a 1280x718 window, which changes nothing on the CPU side).
+
+| Stage | Street | Plaza | Source |
+|---|---|---|---|
+| Vertex decompression (0x4448) | 2.04-2.14 | 1.89-2.04 | TSC |
+| Skinning (0xD0A8 native + 0x5490 setup) | 4.62-4.73 + 0.31 | 4.24-4.56 + 0.35 | TSC + perf |
+| Normal offset (0x41F8, shadow casters) | 0.23 | 0.22 | perf |
+| Index decompression (0xC7B8 native + 6-7 % of calls lifted) | 0.64-0.68 + 0.07 | 0.61-0.68 + 0.09 | TSC + perf |
+| Culling (0xA798) | 0.01 (with mesh trimming on: 4.81 = transform 1.11 + triangles 3.49) | 0.02 | TSC |
+| **Math subtotal** | **~8.0** | **~7.6-7.9** | |
+| Output compression (0x9780 et al.; **0x9C20 alone 2.2**) | 2.50 | 2.38 | perf |
+| Descriptors + DMA lists (0x4DF8, 0x4030) | 0.54 | 0.59 | perf |
+| Init, driver, main loop, claims (0x7198, 0x5740, 0x5E98, 0x5398) | 0.65 | 0.79 | perf |
+| Ring allocation, output PUT calls, RSX commands + hole PUT | 0.89 | 1.04 | perf |
+| Native entry / slow paths, crt0 / memcpy / DMA helpers | 0.50 | 0.51 | perf |
+| **Edge's own code** | **~13.1** | **~12.7-13.2** | |
+| SPU runtime (DMA engine, channels, dispatch) + runner, by difference | ~4.7-5.4 | ~4.0-4.9 | runner - own code |
+| **Edge total (runner)** | **17.8-18.5**; 18.0 at 800p (1,228 jobs/s x 700 us at 47.6 fps) | **16.7-18.1**; 16.7 at 800p (1,353 jobs/s x 653 us at 52.9 fps) | |
+
+So: math ~8 ms (44 %), packing ~2.4 ms (14 %), the job's DMA / descriptor / ring / command code ~2.6 ms (15 %), the
+runtime under it ~4-5 ms (27 %). A 1-thread replay of the 300 street jobs runs them in 352 us each (live 653-703): about
+half of the live time is contention (the SMT sibling, caches, the memory bus), which goes with the work.
+
+### 4.2 Volumes a frame
+
+| | Street | Plaza | Source |
+|---|---|---|---|
+| Segments | 500-516 | 540-598 | TSC calls (one cull call a segment) |
+| Edge draws (one per segment, 1-17 DRAW_INDEX_ARRAY packets) | 261-585 by 300-frame window, 511 over st2's | 557-598 | EDGESTAT |
+| Vertices / triangles drawn (all: no culling) | 102-118 k / 151-168 k | 98-102 k / 141-146 k | EDGESTAT |
+| With mesh trimming on (PS3RECOMP_MESH_TRIM=1, edge1-st3) | 158 k triangles in, 41 k kept (26 %), 45 segments dropped whole | | cull counters |
+| Input GETs (per vertex ~20 B of streams + weights, ~1 B a triangle of indexes, ~0.5-0.9 KB of matrices and ~0.3 KB of descriptors a segment) | ~2.9 MB | ~2.4-2.6 MB | census x segments |
+| Output PUTs | indexes 0.90 MB + vertexes 1.78 MB + commands 0.09 MB | 0.85 + 1.65 + 0.10 MB | census x EDGESTAT |
+
+The census (job recordings of 300 jobs per scene, every 37th, mesh trimming off) gives the per-segment means used here;
+its own per-frame extrapolation is 20 % low on the street (a sampling effect), so the counts come from the live counters.
+
+### 4.3 The RSX thread's cost of Edge draws (edge1d, PS3RECOMP_ENG_EDGESTAT)
+
+| | Street (st4, 1280x800; two 300-frame windows of the walk) | Street (st2) | Plaza (pl4, 1280x800, 2,400 frames) | Plaza (pl2) |
+|---|---|---|---|---|
+| Draws a frame (Edge) | 7,972 (585) / 8,298 (261) | 7,815 (511) | 8,101 (557) | 8,092 (598) |
+| RSX thread in sink_end: all draws / Edge draws | 13.4 / **3.92 ms** (29 %); 11.3 / **2.53** (22 %) | 13.1 / **3.66** (28 %) | 12.8 / **3.45** (27 %) | 13.2 / **3.71** (28 %) |
+| of which vertex + index fetch (dc_fetch): all / Edge | 4.63 / 2.37; 3.50 / 1.58 | 4.49 / 2.23 | 3.59 / 2.08 | 3.79 / 2.23 |
+| Vertex-cache hits of Edge draws | 0 | 0 | 0 | 0 |
+| Attribute masks (from the rings / elsewhere) | 0,2,9 / 3,8: 45 %; 0 / -: 35 %; 0,2,9 / 3,8,10: 17 % | same | 42 % / 41 % / 14 % | same |
+
+Every Edge draw decodes all its vertices every frame: the ring moves, so the vertex cache (keyed by the attributes'
+spans) never hits, and the static attributes 3/8/10 are decoded again with them. (The diagnostic's own clock reads cost
+~0.1 us a draw, ~0.05 ms of the Edge share.)
+
+## 5. Design of `PS3RECOMP_EDGE_GPU`
+
+### 5.1 Principles
+
+- 0 = today's path, byte for byte (no new code runs: one int tested per hook).
+- 1 = the GPU makes the vertex attributes of every segment it supports; unsupported segments take the CPU path.
+- 2 = check: the CPU path draws, the GPU path runs beside it, outputs compared.
+- The job keeps every side effect another agent sees: claims, ring allocation and labels, the hole's commands,
+  completion, time budget. Only per-vertex work and the data PUTs go.
+- Platform-neutral: the shared Vulkan backend; a backend without the capability (D3D12, Metal, a Vulkan device without
+  the needed features) leaves the switch off with one log line.
+- The name is taken: edge223_native.c already reads `PS3RECOMP_EDGE_GPU` (edgegpu, 2026-11-11: 1 = no cull stage, 2 =
+  drop whole segments only; rejected in docs section 5: "SPU -1 %, RSX +8 points"). Step 2 renames that one
+  `PS3RECOMP_EDGE_GPU_CULL` (or removes it: with mesh trimming off by default it does nothing).
+
+### 5.2 Where the hook goes (SPU side)
+
+The pattern of gpu_light.c / gpu_ssao.c, at the kernel level rather than the walk: the job's lifted control flow
+stays, the heavy kernels change behaviour. All of them are function heads, already hooked in natives.txt (0x4448,
+0xD0A8, 0xC7B8, 0xA798) or to be added there (0x41F8, 0x9780, 0x76C0; a re-lift of the SPU side, ~1 min); the segment
+driver 0x5740 and main stay lifted and see the same registers and LS results:
+
+| Kernel | Mode 1 | Kept |
+|---|---|---|
+| 0x4448 decompression | copy the raw streams A/B (12 B a vertex) and the position offsets into the segment's upload slot; decode nothing | the context fields later code reads (uniform-table pointers) |
+| 0x5490 + 0xD0A8 skinning | copy the weights and the matrix slices (the snapshot), record the skinning type and matrix format | registers / LS as the ABI requires |
+| 0x41F8 normal offset | record the weight | |
+| 0xD030 / 0xC7B8 indexes | stage A: as today (CPU, native) and PUT as today; stage C: from a cache | |
+| 0xA798 cull | always the no-cull path (= mesh trimming off, today's default) | the count = numIndexes |
+| 0x6E08 / 0x7860 ring | **as today** (keeps the ring protocol; the offsets become the keys) | everything |
+| 0x7570 index PUT | stage A: as today | |
+| 0x42E8 -> 0x9780 compression | nothing | the return value |
+| 0x76C0 vertex PUT | the allocation bookkeeping without the DMA; publish the segment record | allocInfo as 0x6A40 / the hole need it |
+| 0x7B70 / 0x6A40 / inline / 0x7EC0 commands, hole PUTF | **as today** | everything |
+
+The decision is per segment, at 0x4448 (the first hook a segment meets): a segment whose formats, skinning type and
+sizes the GPU path supports is marked GPU on the SPU context, and the later hooks of that segment follow the mark; any
+other segment runs the CPU path in full, so mode 1 never needs every shape.
+
+The segment record (host memory, published with a release store before the hole's PUT, so before the RSX can reach
+the draw): frame serial, ring vertex RSX offset (the key), vertex count, output format (attributes, stride), upload
+slot offset, skinning type / matrix format / count, normal-offset weight, the decompression parameters (bit counts,
+which streams). Upload slots live in a per-frame-in-flight host-visible arena (Vulkan buffer, persistently mapped;
+~3 MB a frame in stage A, ~0.5 MB once static streams are cached: stage B).
+
+### 5.3 What the GPU computes
+
+One compute pipeline pair per batch of records (one dispatch, a workgroup per segment or per 64 vertices, a segment
+table in a storage buffer):
+
+1. Pass 1 (SPIR-V float_controls: RoundingModeRTZ + DenormFlushToZero for fp32, every op `precise`): the SPU math in
+   the job's operation order: position = (u16 + offset) x 2^(b-16) through the same two conversions; unit vectors by
+   the 10-bit fields through the mantissa of 1.0 and fma(m, K1, K2), the third by frsqest + fi emulated in integer ops
+   (the table of edge223_native.c k_rsq_lut); blend the 1-4 matrices (weight byte x 1/255 as cuflt + fm), transform,
+   cofactor for types 3/6, renormalise; normal offset; then the output pack (float3; X11Y11Z10 with the job's scale,
+   bias, truncation and saturation). Output: the RSX-format words, as the job would have PUT them.
+2. Pass 2 (default rounding): the draw engine's own decode of those words (BE float -> float, CMP -> x/1023, y/1023,
+   z/511 through a 3,072-entry table the CPU fills with the engine's exact values: rsx_vertex_compact.c), float4 per
+   attribute, interleaved per segment in a per-frame device-local "Edge vertex arena".
+
+Cost estimate: ~100 k vertices x ~250 ops + ~3 MB read + ~5 MB written: ~0.1-0.3 ms of GPU a frame (~0.1 W).
+
+### 5.4 The RSX thread / draw engine
+
+- Detection: at a draw whose enabled vertex arrays include local-memory offsets inside a ring, look the vertex array
+  offset up in the record table (hash of ring offset -> record; one table per frame serial). A record found = a GPU
+  segment; none = a CPU segment (unsupported, or mode 0/2): today's path.
+- Binding: binding 0 = the engine's usual buffer for the attributes not from the ring (texture coordinates); its
+  vertex-cache key then covers only those spans, which are static: hits. Binding 1 = the Edge arena at the record's
+  offset, the ring attributes at 16-byte slots. The pipeline key gets the binding-1 mask and stride (a few more
+  pipelines: three output formats x the vertex programs that draw Edge meshes).
+- Indexes, stage A: as today (the ring's u16 list, the engine's index path). Stage C: a GPU-resident u32 list per static
+  index stream (decompressed once, cached by EA + size + content hash), bound directly.
+- Synchronisation: a dispatch cannot sit inside a render pass. The backend records the pending records' dispatches
+  into its own command buffer and submits it before every graphics submission that can contain their draws (a frame
+  end, or a mid-frame flush), with a global barrier COMPUTE_SHADER_WRITE -> VERTEX_ATTRIBUTE_READ at the head of the
+  graphics command buffer. The record for a draw is always published before the RSX reaches the hole (the park), so
+  "dispatch everything published before this submission" covers every draw in it. With the recording worker
+  (PS3RECOMP_VK_THREADED=1, play.sh's default) the compute command buffer is recorded on the RSX thread and submitted
+  by whoever submits, in order.
+- Lifetime: the arena is per frame in flight (recycled at its fence), never addressed by ring offsets, so the ring's
+  reuse by the next frame cannot clobber data a late GPU frame still reads.
+- The record table: one slot per ring offset (the latest record wins). The label protocol makes that race-free: the SPU
+  reuses a ring offset only after the RSX passed the old segment's hole (its semaphore release is processed at walk
+  time, the same moment the draw engine takes the old record into its draw), and it publishes the new record before
+  the new hole. A ring draw without a record is a CPU segment (an unsupported shape, or modes 0 / 2) and reads the ring
+  as today: the job wrote it. A GPU segment whose record went missing would read stale ring bytes (the job no longer
+  PUTs them): a bug; a debug option of mode 1 PUTs a 16-byte signature at each GPU segment's vertex area so the draw
+  engine can name such a miss.
+
+### 5.5 Culling
+
+Mesh trimming is off by default since 2026-11-17 (spu_patches.txt `mesh_trim`, Yahfz's patch): the job already sends
+every triangle (151 k a frame on the street) and the GPU already culls back faces / clips by the RSX state. Mode 1
+always takes that path, whatever PS3RECOMP_MESH_TRIM says (logged once): Edge's cull needs the transformed positions
+on the CPU, which mode 1 no longer has. The counts in the hole are numIndexes, the same as today's default; the holes
+are sized for the full lists. With trimming on, the job would keep 26 % of the triangles and spend 4.8 ms more a frame
+(edge1-st3): not worth keeping for the GPU path.
+
+### 5.6 Mode 2 (check)
+
+The CPU path runs in full and draws. Each GPU-capable segment also gets its record and upload slot, and the job copies
+its own LS output (the packed vertices, before the PUT) into a check slot. At the frame end the backend copies the
+GPU's pass-1 output for those segments into a readback buffer; after the frame's fence the RSX thread compares word by
+word: per attribute bit-exact count, max ULP (floats), max LSB (X11Y11Z10 fields), the first mismatch with its
+segment's formats. Every Nth frame (default 30) to keep it cheap; `[edge-gpu] check` lines every 5 s. Stage C adds
+the indexes.
+
+### 5.7 Float rules and how close the GPU gets
+
+- SPU single precision: fm / fa / fs / fma / fms / fnms round toward zero, denormal inputs and results are zero, no
+  infinities or NaNs (exponent 255 is a normal number), fma fused. RADV on the Deck exposes shaderRoundingModeRTZFloat32
+  and shaderDenormFlushToZeroFloat32 (vulkaninfo); AMD's v_fma_f32 is fused; with `precise` (NoContraction) the shader
+  can repeat the job's operation order. Expected: bit-exact for every value in normal range.
+- Estimates: frsqest / fi are table lookups plus integer steps: emulated bit-exactly (as edge223_native.c does).
+- Conversions: csflt / cuflt with scale (exact for these ranges), cflts / cfltu truncate and saturate (explicit clamp).
+- Where it can differ: values beyond 2^128 (SPU extended range; the GPU makes Inf) and NaN payloads: only garbage
+  data (e.g. uninitialised matrices of hidden objects). Devices without RTZ fp32 (some Windows drivers): RTE, last-bit
+  differences; mode 2 measures, the player decides (his rule: accepted when the switch is on).
+- Pass 2 repeats the engine's CPU decode exactly (table-driven), so the picture equals today's whenever pass 1 equals
+  the job.
+
+### 5.8 Risks and open questions
+
+- Integration with the draw engine is the largest piece: the second vertex binding touches the pipeline key, the vertex
+  layout plan, the vertex/index caches' keys and the backend's bind path (vk_bind_vb_at), and the PGO profile of
+  sink_end_body (it will need the retrain).
+- The recording worker (VK_THREADED) and the submission points must order compute before graphics on every path,
+  including the mid-frame flushes (readbacks, light / SSAO passes).
+- Segment shapes outside the census (cutscenes, other districts: blend shapes / vertex deltas = delta format id, other
+  custom formats, 64-byte matrices): per segment the CPU path takes them; how often is unknown.
+- The hole's initial content is inferred from the engine's park handling and its notes, not dumped (a one-line
+  diagnostic in step 2 confirms it).
+- Who waits for the job-completion counter (0x00A93F00) and whether anything reads the work records after the job is
+  not traced (the GPU path keeps both as they are).
+- The time budget and the "less than 48 KB of ring free" exit stay; with less work a job may claim more segments: the
+  ring then fills faster in time, not in bytes (unchanged sizes).
+- The gain's size: the memo test (sz2) removed ~2.1 ms of Edge job time for +3.4 % (still street); stage A removes
+  ~9-10 ms of pool CPU and ~1.5-2.5 ms of RSX thread. The pool's relief is not linear (contention, then slack); the RSX part
+  counts where the RSX thread paces (plaza, standing views).
+- Mesh trimming on + mode 1 changes what is drawn compared with trimming on + mode 0 (more triangles): by design
+  (section 5.5), to be said in the menu text.
+
+## 6. Step 2: the pieces, in the order of their gain
+
+| # | Piece | Builds on | Can be measured by | Effort |
+|---|---|---|---|---|
+| A1 | Engine plumbing: record table + per-frame upload / vertex arenas; compute pipelines with float controls; dispatch-before-submit + barrier; capability report; the second vertex binding in the pipeline key and the bind path; detection of ring draws in the draw engine | - | builds; mode 1 with a stub shader drawing zeros = the plumbing's own CPU/GPU cost | 5-7 days |
+| A2 | The compute passes for the census formats (custom A/B; 4-bone / 1-bone, renorm, cofactor; normal offset; outputs 12 / 16 / 20) and the decode tables | A1 | mode 2: bit-exact counts on the street / plaza | 3-5 days |
+| A3 | SPU hooks for mode 1 stage A (snapshot instead of decode / skin; no compression; no vertex PUT; record) + mode 2's CPU-output copy | A1, A2 | job replays (mode 0 exact; mode 1 = the same holes and PUTs minus the vertex data); in-run A/B and abseq street + plaza | 2-3 days |
+| A4 | Mode 2 checker and its report | A2, A3 | itself | 1-2 days |
+| | **Stage A total: removes ~9-10 ms of pool CPU (decompression, skinning, normal offset, packing, the vertex PUT; minus ~0.3 ms of snapshot copies) and ~1.5-2.5 ms of RSX thread (the Edge draws' vertex decode; their static attributes then hit the vertex cache) a frame** | | | **~11-17 days** |
+| B | No input DMA for GPU segments: hook 0x4DF8 to keep the descriptor GETs only; snapshot the matrices from guest memory; static streams uploaded once into a GPU cache (EA + size + content hash, revalidated by write tracking) | A | counters + abseq | 3-5 days, ~2-3 ms of pool CPU (the runtime's share) |
+| C | Indexes on the GPU: decompressed once per static index stream, cached; no index decompression, no index PUT; bound directly | A | counters + abseq | 2-3 days, ~0.7-1 ms pool + ~0.5-1 ms of the RSX's index work (450 k BE indexes a frame converted today) |
+| D | (optional) the job's remaining control code natively (claims, ring, commands) | A-C | replays + counters | 3-4 days, ~1-2 ms |
+
+Expected frame gain of stage A: the memo test (sz2) took ~2.1 ms of Edge job time for +3.4 % (SE 0.85) on the still
+street, through the main thread (-0.75 ms at the same clock: less contention on the shared cores). Stage A takes ~4-5x
+that from the pool and ~2 ms from the RSX thread; the pool's part cannot stay linear (+15 %) once the pool has slack,
+so +5..+10 % on the street and more where the RSX thread paces (plaza, standing views) is the working estimate. To be
+measured after A3 (abseq street + plaza, in-run A/B), before B and C.
+
+Order: A1 -> A2 -> A4 -> A3 (the checker before the switch draws anything), then the gate (street, plaza, standing,
+replays, a PGO retrain), then B, C. On the staged path: yes, stage A gets most of it. The per-vertex math and the
+packing are ~10.5 of the ~17-18 ms, the RSX side's ~1.5-2.5 ms comes with the same piece (the binding), and A does not depend
+on the harder parts (input caching, index caching). Culling needs no stage: it is already off by default. A cheaper
+CPU-only step exists and is independent: a native 0x9C20 (~2.2 ms of pool CPU, days, exact), but it is wasted work if
+stage A follows.
+
+## 7. Step-1 changes and tools
+
+- In git (uncommitted, branch edge-gpu): engine/libs/video/rsx_draw_engine.c `PS3RECOMP_ENG_EDGESTAT=<lo>-<hi>` (bench
+  only, default off: three noinline calls per draw that test one int; no branch in sink_end / sink_end_body, so their
+  PGO profiles stay: the build's stale list is HEAD's 4 functions); this file; a section 6 entry in
+  docs/STEAM_DECK_PERF.md.
+- Not in git (work/ is ignored): work/bench/NOTES.md section; edge1-run.sh (a Deck-preset run, perf, window or
+  fullscreen), edge1-chain1.sh / edge1-chain2.sh and their .out files; edge1_jrec.py (job-recording reader),
+  edge1-census.py (segment census of a job-223 recording), edge1-tsc.py (Edge TSC and runner lines over a window),
+  edge1-esum.py (EDGESTAT over a window), edge1-poolgrp.py + edge1-stagemap.txt + edge1-native-syms.txt (the pool's
+  perf samples by Edge stage). Exe dir work/port/edge1d (engine build work/port/build-edge1d-eng + hd6c's module).
+- Job recordings for step 2's replays: native/recordings/edge1-strec-jr, edge1-plrec-jr (300 x 218 + 300 x 223 each,
+  mesh trimming off as recorded).
