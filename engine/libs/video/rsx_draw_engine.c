@@ -7457,8 +7457,111 @@ static void eng_pass_note(const rsx_dsp_surface* sf, const rsx_be_render_state* 
         s_pass_f0 = g.frames;
     }
 }
-static __attribute__((noinline)) u64 eng_edgestat_t0(void);   /* (edge1) PS3RECOMP_ENG_EDGESTAT, with sink_end */
-static __attribute__((noinline)) void eng_edgestat_fetch(u64 t0, const rsx_vertex_layout_plan* layout);
+/* (edge2) PS3RECOMP_EDGE_GPU: draws of the Edge segments the GPU makes (rsx_edge_gpu.h). sink_end_body calls
+ * the five functions below unconditionally (no branch of its own: it keeps its PGO profile); with the switch
+ * off each is one load and a compare. A GPU draw fetches only the attributes the record does not make (binding
+ * 0); its pipeline has binding 1 too; neither its pipeline nor its vertex work is the delta engine's to take,
+ * nor is a normal draw's right after one (the delta engine's reference draw is the last completed one). */
+static rsx_edge_seg s_egs;            /* the current draw's record (a copy) */
+static int s_eg_cur;                  /* this draw: 1 the GPU's, -1 drop it, 0 the usual path */
+static int s_eg_ref;                  /* the last completed draw was a GPU draw */
+static u32 s_eg_first, s_eg_dbg_serial;
+static rsx_vertex_layout_plan s_eg_full;
+/* 1 = the GPU's (layout -> binding 0's attributes, s_eg_full = the whole layout with binding 1's), 0 = the usual
+ * path, -1 = drop it (an array in the job's ring that the record does not make: its bytes are stale). */
+static int eng_edge_detect(rsx_vertex_layout_plan* layout)
+{
+    rsx_dsp_vertex_attr va0;
+    rsx_dsp_get_vertex_attr(&g.rsx, 0, &va0);
+    if (!va0.type || va0.location != RSX_LOCATION_LOCAL) return 0;
+    const u32 base = rsx_dsp_vertex_data_base_offset(&g.rsx);
+    const u32 key = va0.offset + base;
+    if (!rsx_edge_gpu_in_window(key)) return 0;
+    int dbg = 0;
+    if (!rsx_edge_gpu_find(key, &s_egs)) {
+        if (!rsx_edge_gpu_dbg_words()) return 0;          /* a CPU segment: the ring holds its vertices */
+        memset(&s_egs, 0, sizeof s_egs);                  /* (debug) the job's own words, after the fetch */
+        s_egs.key = key;
+        s_egs.outfmt = va0.stride == 20u ? RSX_EDGE_OUT_F3_2CMP : va0.stride == 12u ? RSX_EDGE_OUT_F3 : 99u;
+        if (s_egs.outfmt == 99u) return 0;
+        s_egs.flags = RSX_EDGE_F_WORDS;
+        dbg = 1;
+    }
+    const u32 fmt = s_egs.outfmt, stride = fmt == RSX_EDGE_OUT_F3_2CMP ? 20u : 12u;
+    s_eg_full = *layout;
+    u32 m = 0, slots = 0, code = 0, nb = 0;
+    for (u32 a = 0; a < RSX_DSP_NUM_VERTEX_ATTR; a++) {
+        if (!((layout->mask >> a) & 1u)) continue;
+        rsx_dsp_vertex_attr va;
+        rsx_dsp_get_vertex_attr(&g.rsx, a, &va);
+        if (!va.type || va.location != RSX_LOCATION_LOCAL) continue;
+        const u32 off = va.offset + base;
+        if (!rsx_edge_gpu_in_window(off)) continue;
+        const u32 rel = off - key;
+        int slot = -1;
+        if (va.stride == stride && va.frequency <= 1u) {
+            if (rel == 0u && va.type == RSX_VTX_TYPE_FLOAT && va.size == 3u) slot = 0;
+            else if (fmt == RSX_EDGE_OUT_F3_2CMP && rel == 12u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 1;
+            else if (fmt == RSX_EDGE_OUT_F3_2CMP && rel == 16u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 2;
+        }
+        if (slot < 0 || nb >= 3u) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_FMT, 1); return dbg ? 0 : -1; }
+        m |= 1u << a;
+        slots |= 1u << (u32)layout->slot_by_attr[a];
+        s_eg_full.b1slot[a] = (u8)slot;
+        code |= (u32)slot << (2u * nb++);
+    }
+    if (!m) return 0;
+    s_eg_full.b1mask = m;
+    s_eg_full.b1stride = fmt == RSX_EDGE_OUT_F3_2CMP ? 48u : 16u;
+    rsx_vertex_layout_plan_init(layout, layout->mask & ~m);   /* binding 0: the other attributes */
+    /* the whole vertex input in the stride (rsx_vertex_layout_plan.b1mask), so the pipeline key and its memo cover it
+     * with no code of their own: binding 0's stride in bits 0..8, the layout slots binding 1 feeds in 9..24, the
+     * arena's format in 25, each of those slots' place in an arena vertex (2 bits, ascending) from 26 */
+    s_eg_full.stride = layout->stride | slots << 9 | (fmt == RSX_EDGE_OUT_F3_2CMP ? 1u : 0u) << 25 | code << 26;
+    return 1;
+}
+/* returns the delta-engine parts this draw may still take (a mask for dl_use) */
+static __attribute__((noinline)) u32 eng_edge_pre(rsx_vertex_layout_plan* layout)
+{
+    s_eg_cur = 0;
+    if (__builtin_expect(g_rsx_edge_mode != 1, 1)) return ~0u;
+    s_eg_cur = eng_edge_detect(layout);
+    return (s_eg_cur || s_eg_ref) ? ~(u32)(DL_CONSTS | DL_PIPE) : ~0u;
+}
+/* After the fetch: the draw's vertices are one run (the ranged remap) inside the record; s_eg_first = its start.
+ * (debug words) the record is made here, of the job's words in the ring. */
+static __attribute__((noinline)) void eng_edge_post(void)
+{
+    if (__builtin_expect(!s_eg_cur, 1)) return;
+    if (s_eg_cur < 0) { dc.fetch_ok = 0; return; }
+    if (!dc.fetch_ok) return;
+    if (!dc.consecutive || !dc.n_refs) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_RANGE, 1); dc.fetch_ok = 0; return; }
+    const u32 lo = rsx_vertex_element_index(dc.refs[0].vertex_id, dc.refs[0].base_index, 0, 0);
+    if (s_egs.flags & RSX_EDGE_F_WORDS) {
+        const u32 n = lo + dc.n_refs, stride = s_egs.outfmt == RSX_EDGE_OUT_F3_2CMP ? 20u : 12u;
+        const u8* src = eng_guest_ptr(NULL, RSX_LOCATION_LOCAL, s_egs.key, n * stride);
+        void* dst = src ? rsx_edge_gpu_alloc(n * stride, &s_egs) : NULL;
+        if (!dst) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_SHAPE, 1); dc.fetch_ok = 0; return; }
+        memcpy(dst, src, (size_t)n * stride);
+        s_egs.nverts = n; s_egs.o_a = 0;
+        if (!++s_eg_dbg_serial) s_eg_dbg_serial = 1;
+        s_egs.serial = s_eg_dbg_serial;
+        rsx_edge_gpu_count(RSX_EDGE_C_DBG_WORDS, 1);
+    }
+    if ((u64)lo + dc.n_refs > s_egs.nverts) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_RANGE, 1); dc.fetch_ok = 0; return; }
+    s_eg_first = lo;
+    rsx_edge_gpu_count(RSX_EDGE_C_DRAW, 1);
+    rsx_edge_gpu_count(RSX_EDGE_C_DRAW_VERTS, dc.n_refs);
+}
+static __attribute__((noinline)) const rsx_vertex_layout_plan* eng_edge_layout(const rsx_vertex_layout_plan* layout)
+{
+    return __builtin_expect(s_eg_cur > 0, 0) ? &s_eg_full : layout;
+}
+static __attribute__((noinline)) void eng_edge_bind(void)
+{
+    if (__builtin_expect(s_eg_cur > 0, 0)) g.be->edge_bind(g.be->user, &s_egs, s_eg_first);
+}
+static __attribute__((noinline)) void eng_edge_done(void) { s_eg_ref = s_eg_cur > 0; }
 static void sink_end_body(void* user, const rsx_dispatch* r)
 {
     if (__builtin_expect(s_pass_every != 0, 0) && g.ready) {   /* (deck) PS3RECOMP_ENG_PASSSTATS: every draw, fast paths too */
@@ -7476,7 +7579,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
      * still hold for this one (dl_use), or, verifying, which to compare (dl_chk) */
     u32 dl_chk = 0;
     const int dl = s_dl_on > 0;
-    const u32 dl_use = dl ? dl_begin(prim, &dl_chk) : 0u;
+    u32 dl_use = dl ? dl_begin(prim, &dl_chk) : 0u;   /* (edge2) not const: a GPU Edge draw takes less */
     DL_MARK(0);
     if (!dc.n_packets) { eng_drop("no_packets", prim); return; }
 
@@ -7506,13 +7609,12 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     }
     if (ds_tl) ds.ns_layout += eng_ds_now() - ds_tl;
     DL_MARK(1);
+    dl_use &= eng_edge_pre(&layout);   /* (edge2) PS3RECOMP_EDGE_GPU: a call, no branch (sink_end_body keeps its PGO profile) */
     if (dl_use & DL_CONSTS) dl_consts_take();
     else {
         dl_cpred dl_pred;
         if (dl_chk & DL_CONSTS) dl_consts_predict(&dl_pred);
-        const u64 es_f0 = eng_edgestat_t0();   /* (edge1) bench only, default off */
         dc_fetch(&layout, rebuild);
-        eng_edgestat_fetch(es_f0, &layout);
         if (dl_chk & DL_CONSTS) dl_consts_check(&dl_pred);
         if (dl) dl_consts_note(prim);
     }
@@ -7528,6 +7630,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     const u64 ds_t0 = eng_ds_enabled() ? eng_ds_now() : 0;
     u64 ds_m = ds_t0;   /* stage marks within the rest of sink_end */
 #define DS_MARK(field) do { if (ds_t0) { const u64 _t = eng_ds_now(); ds.field += _t - ds_m; ds_m = _t; } } while (0)
+    eng_edge_post();   /* (edge2) a GPU Edge draw it cannot serve: fetch_ok = 0 (dropped just below) */
     if (!dc.n_verts || !dc.fetch_ok) { eng_drop("fetch", prim); return; }
 
     int indexed = 0;
@@ -7684,7 +7787,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         pipeline = s_dl.pipeline; pipeline_is_fixed = s_dl.pipe_fixed;
         s_fbf.applied = s_dl.fbf_applied; g.fp_constants = s_dl.fp_constants;
     } else {
-        pipeline = eng_pipeline_get(&layout, &rs,
+        pipeline = eng_pipeline_get(eng_edge_layout(&layout), &rs,   /* (edge2) with binding 1 for a GPU Edge draw */
                                     eng_surface_format(sf.color_format),
                                     n_targets, &pipeline_is_fixed);
         if (dl) dl_pipe_note(pipeline, pipeline_is_fixed, (dl_chk & DL_PIPE) != 0);
@@ -8489,6 +8592,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     const u32 uploaded = indexed ? dc.n_verts : n_draw;
     DS_MARK(ns_bind);
     DL_MARK_DRAW0();
+    eng_edge_bind();   /* (edge2) binding 1's record, right before the draw */
     if (ic_buf)
         g.be->draw_vbuf_ib(g.be->user, topology, dc.vbuf, uploaded, layout.stride,
                            ic_buf, n_draw);
@@ -8530,6 +8634,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
           if (on < 0) on = getenv("PS3RECOMP_ENG_RESOLVE_LOG") ? 1 : 0;
           if (on) g.zdepths[zslot].writer_fp = eng_current_fp_structural(); }
     }
+    eng_edge_done();   /* (edge2) */
     if (dl) dl_end();   /* (rnd1) completed: its parts are the next draw's to take */
 }
 
@@ -8553,95 +8658,10 @@ static __attribute__((noinline)) void eng_dbg_draw_delay(void)
     __atomic_add_fetch(&g_ps3_liveab_ev, 1, __ATOMIC_RELAXED);
     ps3_dbg_wait_ns((uint64_t)v, spin);
 }
-/* (edge1, bench only) PS3RECOMP_ENG_EDGESTAT=<lo>-<hi> (hex RSX local-memory offsets, inFAMOUS 2's Edge output rings:
- * 015E0000-01D60000): the draws whose vertex arrays the Edge Geometry SPU job wrote, apart. Every ~300 frames a line
- * per frame: those draws, their vertices / indices, which attributes came from the rings and which from elsewhere,
- * and the RSX thread's time in the whole draw (sink_end) and in its vertex / index fetch (dc_fetch), against all
- * draws. Off: two calls per draw that test one int (sink_end / sink_end_body keep their PGO profile: no branch). */
-static int s_es_on = -1;
-static u32 s_es_lo, s_es_hi;
-static int s_es_cur;                 /* this draw: 1 = an attribute from the rings, 2 = also its index array */
-static u32 s_es_emask, s_es_omask;   /* this draw's attribute masks: from the rings / elsewhere */
-static struct { u64 draws, edraws, eidx_ring, everts, erefs, evhit, ens, ans, efns, afns; u32 f0; u64 t0;
-                u32 mk[16][3]; } s_es;   /* mk: (ring mask, other mask, draws) */
-static u64 es_now_ns(void)
-{
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
-}
-static __attribute__((noinline)) u64 eng_edgestat_t0(void)
-{
-    if (__builtin_expect(s_es_on < 0, 0)) {
-        const char* e = getenv("PS3RECOMP_ENG_EDGESTAT");
-        s_es_on = 0;
-        if (e && *e) {
-            char* p = NULL;
-            s_es_lo = (u32)strtoul(e, &p, 16);
-            if (p && *p == '-') s_es_hi = (u32)strtoul(p + 1, NULL, 16);
-            s_es_on = s_es_hi > s_es_lo;
-            fprintf(stderr, "[edgestat] Edge draws = vertex arrays in local 0x%08X-0x%08X (%s)\n", s_es_lo, s_es_hi,
-                    s_es_on ? "on" : "bad range: off");
-        }
-    }
-    if (__builtin_expect(!s_es_on, 1)) return 0;
-    return es_now_ns();
-}
-/* After dc_fetch: classify the draw by its vertex arrays (the attributes the vertex program reads) and its index array. */
-static __attribute__((noinline)) void eng_edgestat_fetch(u64 t0, const rsx_vertex_layout_plan* layout)
-{
-    if (__builtin_expect(!t0, 1)) return;
-    const u64 t1 = es_now_ns();
-    u32 em = 0, om = 0;
-    const u32 base = rsx_dsp_vertex_data_base_offset(&g.rsx);
-    for (u32 s = 0; s < layout->count; s++) {
-        const u32 a = layout->attrs[s];
-        rsx_dsp_vertex_attr va; rsx_dsp_get_vertex_attr(&g.rsx, a, &va);
-        if (!va.type) continue;
-        const u32 off = va.offset + base;
-        if (va.location == RSX_LOCATION_LOCAL && off >= s_es_lo && off < s_es_hi) em |= 1u << a; else om |= 1u << a;
-    }
-    s_es_emask = em; s_es_omask = om;
-    s_es_cur = em ? 1 : 0;
-    if (em && dc.n_idx) {
-        rsx_dsp_index_array ia; rsx_dsp_get_index_array(&g.rsx, &ia);
-        if (!ia.location && ia.offset >= s_es_lo && ia.offset < s_es_hi) s_es_cur = 2;
-    }
-    s_es.afns += t1 - t0;
-    if (em) s_es.efns += t1 - t0;
-}
-static __attribute__((noinline)) void eng_edgestat_draw(u64 t0)
-{
-    if (__builtin_expect(!t0, 1)) return;
-    const u64 t1 = es_now_ns();
-    s_es.draws++; s_es.ans += t1 - t0;
-    if (s_es_cur) {
-        s_es.edraws++; s_es.ens += t1 - t0;
-        if (s_es_cur == 2) s_es.eidx_ring++;
-        s_es.everts += dc.n_verts; s_es.erefs += dc.n_source_refs; s_es.evhit += dc.vbuf_hit != 0;
-        int k = 0;
-        for (; k < 16 && s_es.mk[k][2] && (s_es.mk[k][0] != s_es_emask || s_es.mk[k][1] != s_es_omask); k++) {}
-        if (k < 16) { s_es.mk[k][0] = s_es_emask; s_es.mk[k][1] = s_es_omask; s_es.mk[k][2]++; }
-    }
-    s_es_cur = 0; s_es_emask = s_es_omask = 0;
-    if (!s_es.t0) { s_es.t0 = t1; s_es.f0 = g.frames; }
-    const u32 nf = g.frames - s_es.f0;
-    if (nf >= 300u) {
-        const double f = (double)nf;
-        fprintf(stderr, "[edgestat] %u frames, %.1f s: per frame %.0f draws, Edge %.1f (index array in the rings %.1f), "
-                        "Edge vertices %.0f, indices %.0f, vertex-cache hits %.1f; RSX thread: all draws %.3f ms, Edge %.3f ms; "
-                        "fetch all %.3f ms, Edge %.3f ms; masks (ring/other:draws)",
-                nf, (t1 - s_es.t0) / 1e9, s_es.draws / f, s_es.edraws / f, s_es.eidx_ring / f, s_es.everts / f,
-                s_es.erefs / f, s_es.evhit / f, s_es.ans / f / 1e6, s_es.ens / f / 1e6, s_es.afns / f / 1e6, s_es.efns / f / 1e6);
-        for (int k = 0; k < 16 && s_es.mk[k][2]; k++) fprintf(stderr, " %X/%X:%u", s_es.mk[k][0], s_es.mk[k][1], s_es.mk[k][2]);
-        fprintf(stderr, "\n");
-        memset(&s_es, 0, sizeof s_es);
-    }
-}
 /* (rnd1) PS3RECOMP_ENG_DELTA's counters: the time a draw takes on this thread. */
 static void sink_end(void* user, const rsx_dispatch* r)
 {
     eng_dbg_draw_delay();   /* (sz1) bench only, default off (a call, no branch here: sink_end keeps its PGO profile) */
-    const u64 es0 = eng_edgestat_t0();   /* (edge1) bench only, default off: PS3RECOMP_ENG_EDGESTAT */
     /* (track C) PS3_RSX_DIGEST: the draw's state + packets as the engine starts it;
      * =check: against the split walker's hash of the same draw (g_rsx_tc_ref) */
     if (__builtin_expect(s_tc_dg != 0, 0) && g.ready) {
@@ -8672,7 +8692,6 @@ static void sink_end(void* user, const rsx_dispatch* r)
         s_dlc.ticks += t1 - t0;
         s_dlc.timed++;
     } else sink_end_body(user, r);
-    eng_edgestat_draw(es0);   /* (edge1) */
     if (__builtin_expect(s_fdv.armed != 0, 0)) fdv_check();   /* (fastdraw) VERIFY: the tail against the plan */
 }
 
@@ -9074,6 +9093,7 @@ presented:;
               done = 1; FILE* f = fopen(mark, "w"); if (f) fclose(f);
               fprintf(stderr, "[rsx engine] world mark: frame %u, %u draws -> %s\n", g.frames, g.guest_draws, mark); } } }
     g.frames++;
+    rsx_edge_gpu_frame();   /* (edge2) PS3RECOMP_EDGE_GPU's report: a call (off: a load), eng_present keeps its PGO profile */
     eng_fd_hud_note();   /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD: a new frame (and the overlay verdict above) */
     rsx_tc_frame();   /* (track C) the digest's frame line, the counters */
     if (__atomic_load_n(&s_fx_dof_mode, __ATOMIC_RELAXED) == 2) eng_fx_dof_frame();   /* (dofov) =play */
@@ -9182,6 +9202,7 @@ int rsx_draw_engine_init(u32 width, u32 height)
     rsx_lim_cap(RSX_LIM_GPU_LIGHTS, RSX_GPU_LIGHT_MAX);
     { static int reg; if (!reg) { reg = 1; atexit(rsx_lim_atexit); } }
     g_rsx_dsp_limit_hook = eng_dsp_limit;
+    rsx_edge_gpu_setup(g.be->edge_init, g.be->user);   /* (edge2) PS3RECOMP_EDGE_GPU */
     g.ready = 1;
     fprintf(stderr, "[rsx engine] register-file draw engine up (%ux%u)\n",
             g.width, g.height);

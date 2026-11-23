@@ -1403,7 +1403,8 @@ typedef struct {
     uint32_t B, nt, ng, end, rec, sp2, snap, wind, m65, kept;
     uint8_t* idx;                            /* the index buffer as it was */
 } Cull;
-/* PS3RECOMP_EDGE_GPU (edgegpu, 2026-11-11): the GPU's clipper and face culling do the job's triangle culling.
+/* PS3RECOMP_EDGE_GPU_CULL (edgegpu, 2026-11-11; named PS3RECOMP_EDGE_GPU until 2026-11-23, when that name went to the
+ * GPU vertex path, rsx_edge_gpu.h): the GPU's clipper and face culling do the job's triangle culling.
  * 0 = the job culls (default). 1 = no cull stage at all: no transform, no per-triangle test, every triangle of
  * the segment is kept (the index list stays as the segment has it). 2 = the transform runs and a segment whose
  * every vertex is outside one and the same frustum plane is dropped whole (what the job does with it too),
@@ -2766,7 +2767,7 @@ static void edge_init(void)
     const int m = !(e && e[0] == '0');
     rsq_init(); wtab_init(); fnms_init(); dec_tables_init(); dec_desc_init(); idx_tables_init();
     { const char* ea = getenv("PS3_NATIVE_EDGE_AVX2"); g_avx2 = !(ea && ea[0] == '0'); }
-    { const char* eg = getenv("PS3RECOMP_EDGE_GPU"); g_gpu = eg ? atoi(eg) : 0; if (g_gpu < 0 || g_gpu > 2) g_gpu = 0; }
+    { const char* eg = getenv("PS3RECOMP_EDGE_GPU_CULL"); g_gpu = eg ? atoi(eg) : 0; if (g_gpu < 0 || g_gpu > 2) g_gpu = 0; }   /* (edge2) renamed */
     { const char* et = getenv("PS3RECOMP_EDGE_TSC"); g_tsc = et && et[0] == '1'; }
     { const char* dl = getenv("PS3RECOMP_EDGE_DEC_LAYOUT"); g_dec_layout = dl ? atoi(dl) != 0 : 1; }
     _Static_assert(sizeof k_env / sizeof k_env[0] == NKERN, "one switch per kernel");

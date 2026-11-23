@@ -87,6 +87,16 @@ int rsx_hlsl_to_spirv(const char* hlsl, int stage,
 int rsx_glsl_to_spirv(const char* glsl, int stage,
                       u32* words, u32 max_words, u32* out_words,
                       char* log, u32 log_size);
+/* (edge2) rsx_glsl_to_spirv with fp32 float-control execution modes on the
+ * entry point (SPV_KHR_float_controls; the device must have enabled the
+ * extension and report the matching properties), and RSX_SHADER_STAGE_COMPUTE.
+ * fc: RSX_SPIRV_FC_* bits, 0 = as rsx_glsl_to_spirv. */
+#define RSX_SPIRV_FC_RTZ   1u   /* RoundingModeRTZ 32          */
+#define RSX_SPIRV_FC_FTZ   2u   /* DenormFlushToZero 32        */
+#define RSX_SPIRV_FC_SZINP 4u   /* SignedZeroInfNanPreserve 32 */
+int rsx_glsl_to_spirv_fc(const char* glsl, int stage, u32 fc,
+                         u32* words, u32 max_words, u32* out_words,
+                         char* log, u32 log_size);
 
 #ifdef __cplusplus
 }

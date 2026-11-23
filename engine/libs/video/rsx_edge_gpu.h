@@ -1,0 +1,160 @@
+/*
+ * ps3recomp - Edge Geometry segments made on the GPU (PS3RECOMP_EDGE_GPU)
+ *
+ * Edge Geometry is the PS3 SDK's SPU geometry library: an SPU job takes mesh
+ * segments, decompresses, skins and packs their vertices into an output ring
+ * in RSX local memory, and writes each segment's draw into a hole the PPU left
+ * in the command buffer. A title's port can hand the per-vertex part of that
+ * work to the GPU: the job keeps its control flow (claims, ring allocation,
+ * labels, the hole's commands) and, per segment it supports,
+ *   - snapshots the segment's inputs into the upload ring (rsx_edge_api.alloc),
+ *   - skips the per-vertex work and the vertex PUT,
+ *   - publishes a record keyed by the ring offset of the segment's vertices
+ *     (rsx_edge_api.publish) before the hole's commands go out;
+ * every other segment clears that key (rsx_edge_api.clear) and runs as before.
+ * The draw engine finds the record at the draw whose vertex arrays point at
+ * the key, binds the attributes the record makes from a second vertex binding
+ * (a GPU arena the backend's compute pass fills), and fetches the others as
+ * usual. The compute pass repeats the SPU's float rules exactly
+ * (vulkan/rsx_vk_edge_glsl.h).
+ *
+ * PS3RECOMP_EDGE_GPU: 0 (default) = off, nothing of this runs; 1 = the GPU
+ * path; 2 = check: the CPU path draws, the GPU path runs on the same inputs and
+ * the results are compared word by word ([edge-gpu] check lines). A backend
+ * without the capability (edge_init NULL or failing) leaves the mode 0.
+ *
+ * Title-neutral: the segment layouts are Edge's (the SDK's formats), the job
+ * addresses and its ABI stay in the title's native rewrite.
+ */
+#ifndef PS3RECOMP_RSX_EDGE_GPU_H
+#define PS3RECOMP_RSX_EDGE_GPU_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RSX_EDGE_API_VERSION 1u
+
+/* Output formats the GPU path makes (Edge's built-in compression ids). */
+enum {
+    RSX_EDGE_OUT_F3 = 0,        /* position float x3: 12 bytes a vertex           */
+    RSX_EDGE_OUT_F3_2CMP = 1    /* position float x3 + two X11Y11Z10: 20 bytes    */
+};
+/* Segment flags. */
+#define RSX_EDGE_F_TANGENT  0x001u  /* stream B (a second unit vector) present       */
+#define RSX_EDGE_F_SKIN     0x002u  /* skinned (else the decompressed values as is)  */
+#define RSX_EDGE_F_MULTI    0x004u  /* four bones a vertex (else one)                */
+#define RSX_EDGE_F_RENORM   0x008u  /* unit vectors renormalised after the skinning  */
+#define RSX_EDGE_F_COFACTOR 0x010u  /* the normals through the cofactor matrix       */
+#define RSX_EDGE_F_XFNORM   0x020u  /* the normals through the 3x3 (uniform types)   */
+#define RSX_EDGE_F_XFTAN    0x040u  /* the tangents through the 3x3                  */
+#define RSX_EDGE_F_NOFF     0x080u  /* positions moved along the normal (noff)       */
+#define RSX_EDGE_F_WORDS    0x100u  /* debug: the inputs are the RSX words already   */
+#define RSX_EDGE_F_CHECK    0x200u  /* mode 2: the CPU's words follow the inputs     */
+
+/* One segment, 128 bytes. Offsets o_* are from up_off; all input words are the
+ * SPU's (big-endian streams as the job read them, matrices converted to host
+ * order floats by the snapshot). */
+typedef struct rsx_edge_seg {
+    uint32_t key;        /* RSX local-memory offset of the segment's vertices        */
+    uint32_t nverts;
+    uint32_t outfmt;     /* RSX_EDGE_OUT_*                                           */
+    uint32_t flags;      /* RSX_EDGE_F_*                                             */
+    uint32_t up_off;     /* byte offset of the inputs in the upload ring (16-aligned) */
+    uint32_t up_len;
+    uint64_t up_end;     /* the allocation's end as a running position (not wrapped)  */
+    uint32_t o_a;        /* stream A: 9 bytes a vertex (u16 x 3 position, 24-bit unit vector) */
+    uint32_t o_b;        /* stream B: 3 bytes a vertex (24-bit unit vector)           */
+    uint32_t o_w;        /* weights: 8 bytes a vertex (weight, bone) x 4, or 1 (bone) */
+    uint32_t o_m;        /* matrices: 12 floats each (the job's 48-byte layout)       */
+    uint32_t o_cpu;      /* mode 2: the CPU's packed words (big-endian, stride x n)   */
+    uint32_t nmat;
+    uint32_t bits;       /* position bit count                                        */
+    uint32_t noff;       /* normal-offset weight (float bits)                          */
+    int32_t  X[4];       /* position offsets                                           */
+    uint32_t serial;     /* set by publish / check                                     */
+    uint32_t pad[11];
+} rsx_edge_seg;
+
+/* What a draw takes from a record (rsx_edge_gpu_draw_find). */
+typedef struct rsx_edge_draw {
+    rsx_edge_seg seg;    /* a copy                                                   */
+    uint32_t b1mask;     /* vertex attributes from the arena                          */
+    uint8_t  b1slot[16]; /* their 16-byte slot in an arena vertex                     */
+} rsx_edge_draw;
+
+/* The module's interface (rsx_edge_gpu_api()). Every function may be called
+ * from any SPU thread. */
+typedef struct rsx_edge_api {
+    uint32_t version;    /* RSX_EDGE_API_VERSION */
+    uint32_t size;       /* sizeof(rsx_edge_api) */
+    /* 0 off, 1 GPU, 2 check: the effective mode (0 until a capable backend is up). */
+    int   (*mode)(void);
+    /* `bytes` of the upload ring for one segment's inputs: a host pointer and the
+     * record's up_off / up_end filled in, or NULL (ring full: the segment runs on
+     * the CPU). */
+    void* (*alloc)(uint32_t bytes, rsx_edge_seg* seg);
+    /* Mode 1: the segment is the GPU's; the record (copied) answers draws at seg->key. */
+    void  (*publish)(const rsx_edge_seg* seg);
+    /* Mode 1: the CPU made the segment at `key` (its draws read the ring). */
+    void  (*clear)(uint32_t key);
+    /* Mode 2: compare the GPU's result with the CPU's words at seg->o_cpu. */
+    void  (*check)(const rsx_edge_seg* seg);
+    /* The window of RSX local offsets the keys live in (the job's output rings). */
+    void  (*window)(uint32_t lo, uint32_t hi);
+    /* Counters for the module's report: a reason why a segment ran on the CPU. */
+    void  (*note)(uint32_t reason);
+} rsx_edge_api;
+/* NULL when the engine has no Edge GPU support compiled in. */
+const rsx_edge_api* rsx_edge_gpu_api(void);
+
+/* ---- engine side (rsx_edge_gpu.c, the draw engine, the backend) ---------- */
+
+/* What the backend's edge_init hands back. */
+typedef struct rsx_edge_mem {
+    void*    upload;      /* mapped, host-coherent upload ring                       */
+    uint32_t upload_size;
+} rsx_edge_mem;
+
+/* Effective mode (cheap: one load). */
+extern int g_rsx_edge_mode;
+/* Called once by the draw engine after the backend is up: reads the switch and
+ * asks the backend (edge_init) for its capability. */
+void rsx_edge_gpu_setup(int (*edge_init)(void* user, rsx_edge_mem* mem), void* user);
+/* The draw engine at a draw: is attribute 0's array a GPU segment? key = its
+ * local offset. Fills *d and returns 1 when a valid record answers. */
+int  rsx_edge_gpu_find(uint32_t key, rsx_edge_seg* out);
+/* Is `key` inside the window (a candidate at all)? */
+int  rsx_edge_gpu_in_window(uint32_t key);
+/* Backend: the running upload position as of now (for the slot's retire mark),
+ * and a slot's completion with the mark taken at its submit. */
+uint64_t rsx_edge_gpu_upload_head(void);
+void rsx_edge_gpu_retire(uint64_t upto);
+/* Backend: up to `max` queued check records (mode 2), copied out. */
+uint32_t rsx_edge_gpu_take_checks(rsx_edge_seg* out, uint32_t max);
+/* Backend: a check's result (words = the GPU's pass-1 words, host order). */
+void rsx_edge_gpu_check_result(const rsx_edge_seg* seg, const uint32_t* words);
+/* The upload ring's host base (the backend's mapping) for a check's CPU words. */
+const uint8_t* rsx_edge_gpu_upload_base(void);
+/* Counters (draw engine / backend), printed with the 5 s report. */
+enum { RSX_EDGE_C_DRAW = 0, RSX_EDGE_C_DRAW_VERTS, RSX_EDGE_C_MISS_FMT, RSX_EDGE_C_MISS_RANGE,
+       RSX_EDGE_C_MISS_SHAPE, RSX_EDGE_C_STALE, RSX_EDGE_C_DISPATCH_SEGS, RSX_EDGE_C_DISPATCH_VERTS,
+       RSX_EDGE_C_ARENA_FULL, RSX_EDGE_C_DBG_WORDS, RSX_EDGE_C_N };
+void rsx_edge_gpu_count(int which, uint64_t n);
+/* The 5 s report (draw engine, once a frame). */
+void rsx_edge_gpu_frame(void);
+/* PS3RECOMP_EDGE_GPU_DBG=words:<lo>-<hi>: the draw engine makes a record of the job's own output words for every
+ * ring draw (the module's hooks not needed): tests the binding, the arena and the decode against mode 0's picture. */
+int rsx_edge_gpu_dbg_words(void);
+/* ... and its upload allocation (any thread). */
+void* rsx_edge_gpu_alloc(uint32_t bytes, rsx_edge_seg* seg);
+/* The CMP (X11Y11Z10) decode the engine's vertex fetch makes, for the arena:
+ * x[0..2047] (the 11-bit field), y = x, z[0..1023]. */
+void rsx_edge_gpu_cmp_table(float* x2048, float* z1024);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* PS3RECOMP_RSX_EDGE_GPU_H */

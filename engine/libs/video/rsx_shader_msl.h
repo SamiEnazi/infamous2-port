@@ -35,6 +35,7 @@ extern "C" {
 
 #define RSX_SHADER_STAGE_VERTEX   0
 #define RSX_SHADER_STAGE_FRAGMENT 1
+#define RSX_SHADER_STAGE_COMPUTE  2   /* (edge2) rsx_glsl_to_spirv only */
 
 /* 1 when the translator was built with glslang and spirv-cross, 0 when the
  * stub is in. A backend asks this once and picks its shader path. */

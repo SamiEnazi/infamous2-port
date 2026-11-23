@@ -127,7 +127,8 @@
     X(vkCmdSetDepthBias) \
     X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCmdBlitImage) X(vkCmdCopyImage) \
     X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) \
-    X(vkGetQueryPoolResults) X(vkGetFenceStatus)
+    X(vkGetQueryPoolResults) X(vkGetFenceStatus) \
+    X(vkCreateComputePipelines) X(vkCmdDispatch)   /* (edge2) */
 /* Window-system entry points, loaded only when a window was requested, so a
  * headless run never depends on a driver that can present. */
 #define VK_WSI_INSTANCE_FNS(X) \
@@ -196,6 +197,10 @@ static void vk_callstats_frame(void)
 
 /* PS3RECOMP_VK_THREADED: vkCmd* recording on a second thread (vk_threaded_rec.h) */
 #include "vk_threaded_rec.h"
+/* (edge2) PS3RECOMP_EDGE_GPU (vk_edge.inc): the compute command buffer put in front of a submission of the
+ * slot's frame command buffer, and a slot's completion */
+static VkCommandBuffer vk_edge_presubmit(u32 slot);
+static void vk_edge_completed(void);
 #include "rsx_split.h"          /* (rsx-par) g_rsx_drain_end_hook (PS3RECOMP_VK_BT) */
 
 /* ---------------------------------------------------------------------------
@@ -1383,8 +1388,11 @@ static int vk_submit_and_wait_at(int line)
     s_batch.recording = 0;                  /* even on failure: never append to a dead buffer */
     const uint64_t hs0 = ps3_ft_now();
     VK_CHECK(pvkEndCommandBuffer(s_vk.cmd), "vkEndCommandBuffer");
+    VkCommandBuffer cbs[2]; u32 ncb = 0;       /* (edge2) the slot's Edge dispatch first */
+    { const VkCommandBuffer ecb = vk_edge_presubmit(vk_fif_on() ? s_fif_cur : 0u); if (ecb) cbs[ncb++] = ecb; }
+    cbs[ncb++] = s_vk.cmd;
     VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                        .commandBufferCount = 1, .pCommandBuffers = &s_vk.cmd };
+                        .commandBufferCount = ncb, .pCommandBuffers = cbs };
     VK_CHECK(pvkResetFences(s_vk.device, 1, &s_vk.fence), "vkResetFences");
     VK_CHECK(pvkQueueSubmit(s_vk.queue, 1, &si, s_vk.fence), "vkQueueSubmit");
     const uint64_t ft0 = PS3_FT_ON() ? ps3_ft_now() : 0;
@@ -1401,6 +1409,7 @@ static int vk_submit_and_wait_at(int line)
  * retired objects are free again. */
 static void vk_batch_completed(void)
 {
+    vk_edge_completed();                       /* (edge2) mode 2's comparisons, the upload ring's mark */
     vk_gprof_collect();
     {
         /* (rsx5) PS3RECOMP_LIMITS: what this batch used of the arenas and sets */
@@ -4704,7 +4713,10 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
      * submitted -- its targets are read by later frames. */
     if (pvkEndCommandBuffer(cmd) != VK_SUCCESS) VK_LOG("vkEndCommandBuffer failed\n");
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
+    VkCommandBuffer cbs[2]; u32 ncb = 0;       /* (edge2) the slot's Edge dispatch first */
+    { const VkCommandBuffer ecb = vk_edge_presubmit((vk_fif_on() && cmd == s_fif_cmd[1]) ? 1u : 0u); if (ecb) cbs[ncb++] = ecb; }
+    cbs[ncb++] = cmd;
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = ncb, .pCommandBuffers = cbs };
     if (sc) {
         si.waitSemaphoreCount = 1; si.pWaitSemaphores = &acq; si.pWaitDstStageMask = &wait_stage;
         si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s_vk.sc_done[idx];
@@ -4895,11 +4907,14 @@ static void vk_present_window_body(void)
     if (pvkEndCommandBuffer(s_vk.cmd) != VK_SUCCESS) { VK_LOG("vkEndCommandBuffer failed\n"); return; }
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkCommandBuffer cbs[2]; u32 ncb = 0;       /* (edge2) the slot's Edge dispatch first */
+    { const VkCommandBuffer ecb = vk_edge_presubmit(vk_fif_on() ? s_fif_cur : 0u); if (ecb) cbs[ncb++] = ecb; }
+    cbs[ncb++] = s_vk.cmd;
     VkSubmitInfo si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .waitSemaphoreCount = 1, .pWaitSemaphores = &s_vk.sem_acquire,
         .pWaitDstStageMask = &wait_stage,
-        .commandBufferCount = 1, .pCommandBuffers = &s_vk.cmd,
+        .commandBufferCount = ncb, .pCommandBuffers = cbs,
         .signalSemaphoreCount = 1, .pSignalSemaphores = &s_vk.sc_done[idx],
     };
     pvkResetFences(s_vk.device, 1, &s_vk.fence);
@@ -6573,6 +6588,9 @@ typedef struct vk_eng_pipe {
     VkShaderModule      vs, fs;
     rsx_be_render_state rs;
     u32                 nslots, stride, rt_count;
+    /* (edge2) PS3RECOMP_EDGE_GPU: the slots vertex binding 1 feeds (bit per slot; stride holds the rest,
+     * VK_EG_STRIDE0) */
+    u32                 b1slots;
     /* By topology, then depth clamp (bit 0) and depth bias (bit 1): both
      * are pipeline state in Vulkan, encoder state in the engine; bit 2 [aa]:
      * the MSAA pass's (s_ms.n samples, its render pass). */
@@ -6612,6 +6630,18 @@ typedef struct vk_eng_pipe {
     volatile u64        pa_want2, pa_done2;   /* [aa] the same for the MSAA variants (vk_idx 4..7) */
     u32                 pa_prev, pa_next;
 } vk_eng_pipe;
+/* (edge2) PS3RECOMP_EDGE_GPU: a pipeline with vertex binding 1 (the Edge arena) has its whole vertex input in
+ * its stride (the engine's eng_edge_detect makes it, rsx_vertex_layout_plan.b1mask): binding 0's stride in bits
+ * 0..8, the slots from binding 1 in bits 9..24, the arena's format in bit 25 (1: three float4 slots a vertex, 0:
+ * one), and each binding-1 slot's place in an arena vertex, two bits each in ascending slot order, from bit 26.
+ * So a recorded recipe (vk_pipe_async.inc) rebuilds it without a field of its own. A plain stride is < 512. */
+#define VK_EG_STRIDE0(st)  ((st) & 0x1FFu)
+#define VK_EG_B1SLOTS(st)  (((st) >> 9) & 0xFFFFu)
+static __attribute__((noinline)) void vk_eg_pipe_layout(vk_eng_pipe* P, const rsx_vertex_layout_plan* layout)
+{
+    (void)layout;
+    P->b1slots = VK_EG_B1SLOTS(P->stride);
+}
 
 /* Bit u set for each "<kind> rsx_tex<u>" declaration in the program text. */
 static u32 vk_eng_decl_mask(const char* hlsl, const char* kind)
@@ -6999,6 +7029,7 @@ static u32 vk_eng_pipeline_create_body(void* user, const char* vs_hlsl, const ch
     P->nslots = layout->count;
     P->stride = vertex_stride;
     P->rt_count = rt_count;
+    vk_eg_pipe_layout(P, layout);   /* (edge2) PS3RECOMP_EDGE_GPU: binding 1 (a call, no branch here) */
     P->cube_mask = vk_eng_decl_mask(ps_hlsl, "TextureCube");
     P->vol_mask  = vk_eng_decl_mask(ps_hlsl, "Texture3D");
     P->used = 1;
@@ -7172,6 +7203,24 @@ typedef struct {
     const rsx_be_render_state* rs;
     u32 nslots, stride, rt_count, sblend, fbf_in, topo_idx, vk_idx, neg;
 } vk_ev_in;
+/* (edge2) PS3RECOMP_EDGE_GPU: the vertex input of a stride with binding 1 (VK_EG_STRIDE0 above): binding 0
+ * absent when its stride is 0 */
+static __attribute__((noinline)) void vk_eg_vertex_input(const vk_ev_in* in, VkVertexInputBindingDescription* vb, u32* nvb,
+                                                         VkVertexInputAttributeDescription* va)
+{
+    const u32 b1 = (in->stride >> 9) & 0xFFFFu;
+    if (__builtin_expect(!b1, 1)) return;
+    const u32 st0 = in->stride & 0x1FFu, b1stride = (in->stride >> 25) & 1u ? 48u : 16u;
+    u32 r0 = 0, r1 = 0;
+    for (u32 s = 0; s < in->nslots; s++) {
+        const u32 one = (b1 >> s) & 1u;
+        const u32 off = one ? (in->stride >> (26u + 2u * r1++)) & 3u : r0++;
+        va[s] = (VkVertexInputAttributeDescription){ s, one, VK_FORMAT_R32G32B32A32_SFLOAT, off * 16u };
+    }
+    vb[0].stride = st0;
+    vb[1].binding = 1; vb[1].stride = b1stride; vb[1].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    if (st0) *nvb = 2; else { vb[0] = vb[1]; *nvb = 1; }
+}
 static int vk_mrt_mode(void)
 {
     static int mrt_mode = -1;
@@ -7212,13 +7261,16 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
     const VkSpecializationMapEntry ms_ent = { 200u, 0u, sizeof(u32) };
     const VkSpecializationInfo ms_spec = { 1u, &ms_ent, sizeof(u32), &s_ms.n };
     if (msv) st[1].pSpecializationInfo = &ms_spec;
-    VkVertexInputBindingDescription vb = { 0, in->stride, VK_VERTEX_INPUT_RATE_VERTEX };
+    VkVertexInputBindingDescription vb[2];
+    vb[0].binding = 0; vb[0].stride = in->stride; vb[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    u32 nvb = 1;
     VkVertexInputAttributeDescription va[VK_GUEST_ATTRS];
     for (u32 s = 0; s < in->nslots; s++)
         va[s] = (VkVertexInputAttributeDescription){ s, 0, VK_FORMAT_R32G32B32A32_SFLOAT, s * 16u };
+    vk_eg_vertex_input(in, vb, &nvb, va);   /* (edge2) binding 1's slots (a call: this function keeps its PGO profile) */
     VkPipelineVertexInputStateCreateInfo vi = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &vb,
+        .vertexBindingDescriptionCount = nvb, .pVertexBindingDescriptions = vb,
         .vertexAttributeDescriptionCount = in->nslots, .pVertexAttributeDescriptions = va };
     VkPipelineInputAssemblyStateCreateInfo ia = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
@@ -8626,6 +8678,7 @@ static inline u32 vk_bind_ib_at(VkBuffer b, VkDeviceSize o, int known)
 static unsigned long long s_ecs_skipped;
 extern u64 g_eng_aa_progs[5];   /* [aa] the engine's alpha-test rewrites (rsx_draw_engine.c) */
 #include "vk_msaa.inc"          /* [aa] PS3RECOMP_MSAA */
+#include "vk_edge.inc"          /* (edge2) PS3RECOMP_EDGE_GPU */
 /* PS3RECOMP_VK_BIAS_RESET (live, default 1; 0 = as before): a pipeline
  * without polygon offset (vk_idx bit 2 clear) declares the depth bias static,
  * and binding it makes the dynamic depth bias set earlier in the pass invalid
@@ -8947,10 +9000,20 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
 {
     VK_BST(0);
     s_fdt.valid = 0;   /* (fastdraw) a draw that records its own way leaves a token below, or none */
-    if (!s_e2.pipeline || (!vertices && !pvb) || !vertex_count || !stride) return;
+    /* (edge2) PS3RECOMP_EDGE_GPU: a pipeline with vertex binding 1 draws only with the binding edge_bind armed */
+    const vk_eng_pipe* P1 = (s_e2.pipeline && s_e2.pipeline <= VK_ENG_MAX_PIPE) ? &s_epipe[s_e2.pipeline - 1] : NULL;
+    const int eg1 = P1 && P1->used && P1->b1slots;
+    VkBuffer eg_buf = VK_NULL_HANDLE; VkDeviceSize eg_off = 0;
+    if (__builtin_expect(eg1 || s_eg.armed, 0)) {
+        const int ok = s_eg.armed && !s_eg.fail;
+        eg_buf = s_eg.b1; eg_off = s_eg.b1off;
+        s_eg.armed = 0;
+        if (eg1 && !ok) { s_eg.n_nob1++; return; }
+    }
+    if (!s_e2.pipeline || (!eg1 && !vertices && !pvb) || !vertex_count || (!stride && !eg1)) return;
     if (topology < RSX_TOPOLOGY_POINTS || topology > RSX_TOPOLOGY_TRIANGLE_STRIP) return;
     vk_eng_pipe* P = &s_epipe[s_e2.pipeline - 1];
-    if (!P->used || stride != P->stride) return;
+    if (!P->used || stride != VK_EG_STRIDE0(P->stride)) return;   /* (edge2) b1: the low bits */
 
     /* Targets: every member of a set is target A's size (engine contract). */
     const u32 n = s_eng_bound.nrt;
@@ -9200,7 +9263,12 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_DEPENDENCY_BY_REGION_BIT,
                               1, &mb, 0, NULL, 0, NULL);
     }
-    const int32_t vofs = vk_bind_vb_at(vbuf, voff, stride, known);     /* (deck) PS3RECOMP_VK_DRAW_OFFSETS */
+    int32_t vofs = 0;
+    if (__builtin_expect(eg1, 0)) {            /* (edge2) both bindings at their own offsets: no vertexOffset */
+        if (vk_edge_rearm(&eg_buf, &eg_off)) return;   /* a flush since edge_bind: the job again, in this batch */
+        if (VK_EG_STRIDE0(P->stride)) { pvkCmdBindVertexBuffers(s_vk.cmd, 0, 1, &vbuf, &voff); s_ecs.vb = vbuf; s_ecs.vo = voff; }
+        pvkCmdBindVertexBuffers(s_vk.cmd, 1, 1, &eg_buf, &eg_off);
+    } else vofs = vk_bind_vb_at(vbuf, voff, stride, known);     /* (deck) PS3RECOMP_VK_DRAW_OFFSETS */
     const u32 ifirst = has_idx ? vk_bind_ib_at(ibuf, ioff, known) : 0u;
     s_ecs.valid = batched;                     /* unbatched, every draw is its own pass */
     s_ecs.pipe = pipe; s_ecs.vp = vp; s_ecs.sc = sc; s_ecs.sref = sref; s_ecs.bias_set = bias_set;
@@ -9247,7 +9315,7 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
      * filter and a ranged VS block, with nothing special (signed blend, input
      * attachments, target copies, the RT dump), and does not sample a target
      * of its own pass (the next draw would break the pass again) */
-    if (s_fdb.on > 0 && batched && filt && fd_ranged && has_idx && !vertices && !indices && pib &&
+    if (s_fdb.on > 0 && batched && filt && fd_ranged && has_idx && !vertices && !indices && pib && !eg1 &&
         !P->sblend && !P->fbf_in && !P->fbf_mask && s_rtd.phase != 1 && s_batch.rp_open &&
         s_batch.rp_fb == fb && s_batch.rp_rp == rp) {
         int self = 0;
@@ -10946,6 +11014,8 @@ static const rsx_draw_backend s_vk_engine_backend = {
     .clear_depth_stencil  = vk_eng_clear_depth_stencil,
     .present              = vk_eng_present,
     .readback             = vk_eng_readback,
+    .edge_init            = vk_eng_edge_init,     /* (edge2) PS3RECOMP_EDGE_GPU */
+    .edge_bind            = vk_eng_edge_bind,
 };
 
 static rsx_backend s_vulkan_backend = {
@@ -11213,7 +11283,8 @@ static int vk_init_all(u32 width, u32 height, const char* title)
       nanp_how = e ? (want ? 2 : 3) : want;
       const char* d = getenv("PS3RECOMP_VK_DENORM");
       const int want_d = !d ? 0 : !strcmp(d, "preserve") ? 1 : !strcmp(d, "ftz") ? 2 : 0;
-      if ((want || want_d) && props2 &&
+      const int want_e = vk_edge_wanted();   /* (edge2) PS3RECOMP_EDGE_GPU: the compute pass's fp32 modes */
+      if ((want || want_d || want_e) && props2 &&
           vk_has_device_extension(s_vk.phys, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME)) {
           PFN_vkGetPhysicalDeviceProperties2KHR gp2 = (PFN_vkGetPhysicalDeviceProperties2KHR)
               pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceProperties2KHR");
@@ -11226,9 +11297,15 @@ static int vk_init_all(u32 width, u32 height, const char* title)
               nanp = want && fc.shaderSignedZeroInfNanPreserveFloat32 ? 1 : 0;
               denorm = want_d == 1 ? (fc.shaderDenormPreserveFloat32 ? 1 : 0)
                      : want_d == 2 ? (fc.shaderDenormFlushToZeroFloat32 ? 2 : 0) : 0;
+              s_eg.fc_ok = want_e && fc.shaderRoundingModeRTZFloat32 && fc.shaderDenormFlushToZeroFloat32 &&
+                           fc.shaderSignedZeroInfNanPreserveFloat32 &&
+                           fc.roundingModeIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE &&
+                           fc.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+              if (want_e && !s_eg.fc_ok)
+                  VK_LOG("[edge-gpu] the device has no fp32 round-toward-zero + flush-to-zero shader modes: Edge stays on the SPU\n");
           }
       }
-      if (nanp || denorm) dev_exts[ndext++] = VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME; }
+      if (nanp || denorm || s_eg.fc_ok) dev_exts[ndext++] = VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME; }
     /* (lowend) VK_EXT_memory_budget: the heap's use and budget (vk_vram.inc) */
     s_vram.budget_ok = s_vram.props2 && vk_has_device_extension(s_vk.phys, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (s_vram.budget_ok) dev_exts[ndext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
@@ -11270,8 +11347,8 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
         dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
     }
-    if (dr_ != VK_SUCCESS && (nanp || denorm)) {   /* (amdnan) nor over float controls */
-        nanp = denorm = 0;
+    if (dr_ != VK_SUCCESS && (nanp || denorm || s_eg.fc_ok)) {   /* (amdnan) nor over float controls */
+        nanp = denorm = 0; s_eg.fc_ok = 0;
         dci.enabledExtensionCount = --ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
         dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);

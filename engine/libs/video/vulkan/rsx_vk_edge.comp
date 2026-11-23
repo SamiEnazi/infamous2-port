@@ -1,0 +1,229 @@
+#version 450
+// ps3recomp - Edge Geometry segments on the GPU (rsx_edge_gpu.h): the compute pass.
+// rsx_vk_edge_glsl.h is made from this file: python tools/gen_glsl_header.py --name kVkEdgeCS
+//   --out libs/video/vulkan/rsx_vk_edge_glsl.h libs/video/vulkan/rsx_vk_edge.comp (from engine/).
+//
+// One invocation per vertex of a segment: Edge's per-vertex work as the SPU job does it
+// (vertex decompression 0x4448, skinning 0xD0A8, normal offset 0x41F8, compression 0x9780:
+// 0x9950 / 0x99E8) in the job's operation order, then the draw engine's own decode of those
+// words into the float4 attributes of the arena (rsx_vertex_compact.c).
+//
+// Float rules: the module is compiled with the SPV_KHR_float_controls fp32 modes RoundingModeRTZ,
+// DenormFlushToZero and SignedZeroInfNanPreserve (rsx_shader_spirv.cpp), every operation is
+// `precise`, and every result with a zero exponent is +0 (C()): the SPU's truncation, flush to
+// zero and its +0. Measured bit-exact against the engine's exact SPU lanes (spu_helpers.h) for
+// fm/fa/fs/fma/fms/fnms and the integer conversions on RADV (work/bench/edge2/fctest).
+// The estimates (frsqest, fi) and cflts are integer code (the helpers' formulas). Not modelled:
+// the SPU's exponent-255 binade (values past 2^128: only garbage reaches it).
+layout(local_size_x = 64) in;
+
+struct Seg { uvec4 q[8]; };   // rsx_edge_seg (128 bytes); q[5].y = arena vec4 base, q[5].z = words base
+layout(std430, set = 0, binding = 0) readonly buffer Jobs { Seg seg[]; } jb;
+layout(std430, set = 0, binding = 1) readonly buffer Chunks { uvec2 ch[]; } cb;
+layout(std430, set = 0, binding = 2) readonly buffer Up { uint w[]; } up;
+layout(std430, set = 0, binding = 3) writeonly buffer Arena { vec4 v[]; } ar;
+layout(std430, set = 0, binding = 4) writeonly buffer Words { uint w[]; } wo;
+layout(std430, set = 0, binding = 5) readonly buffer Tabs { float cx[2048]; float cz[1024]; uint dec[64]; uint rsq[64]; } tb;
+layout(push_constant) uniform PC { uint nchunks; uint flags; } pc;   // flags: 1 arena, 2 words
+
+const uint F_TANGENT = 0x001u, F_SKIN = 0x002u, F_MULTI = 0x004u, F_RENORM = 0x008u, F_COFACTOR = 0x010u,
+           F_XFNORM = 0x020u, F_XFTAN = 0x040u, F_NOFF = 0x080u, F_WORDS = 0x100u;
+
+uint ub(uint a) { return (up.w[a >> 2] >> ((a & 3u) << 3)) & 0xFFu; }
+uint be16(uint a) { return (ub(a) << 8) | ub(a + 1u); }
+uint be32(uint a) { return (ub(a) << 24) | (ub(a + 1u) << 16) | (ub(a + 2u) << 8) | ub(a + 3u); }
+
+// ---- SPU single precision ----
+float C(float x) { uint u = floatBitsToUint(x); return uintBitsToFloat((u & 0x7F800000u) != 0u ? u : 0u); }
+float fm(float a, float b) { precise float r = a * b; return C(r); }
+float fa(float a, float b) { precise float r = a + b; return C(r); }
+float fs(float a, float b) { precise float r = a - b; return C(r); }
+float fma1(float a, float b, float c) { precise float r = fma(a, b, c); return C(r); }
+float fms1(float a, float b, float c) { precise float r = fma(a, b, -c); return C(r); }
+vec4 fm4(vec4 a, vec4 b) { return vec4(fm(a.x, b.x), fm(a.y, b.y), fm(a.z, b.z), fm(a.w, b.w)); }
+vec4 fma4(vec4 a, vec4 b, vec4 c) { return vec4(fma1(a.x, b.x, c.x), fma1(a.y, b.y, c.y), fma1(a.z, b.z, c.z), fma1(a.w, b.w, c.w)); }
+vec4 fms4(vec4 a, vec4 b, vec4 c) { return vec4(fms1(a.x, b.x, c.x), fms1(a.y, b.y, c.y), fms1(a.z, b.z, c.z), fms1(a.w, b.w, c.w)); }
+vec4 C4(vec4 v) { return vec4(C(v.x), C(v.y), C(v.z), C(v.w)); }
+vec4 yzx(vec4 v) { return vec4(v.y, v.z, v.x, v.w); }
+vec4 zxy(vec4 v) { return vec4(v.z, v.x, v.y, v.w); }
+
+// fm through integers (spu__fm_lane): for an operand in the exponent-255 binade (an estimate of 1/sqrt(0))
+uint fmx(uint x, uint y)
+{
+    uint ex = (x >> 23) & 0xFFu, ey = (y >> 23) & 0xFFu;
+    if (ex == 0u || ey == 0u) return 0u;
+    uint mx = (x & 0x7FFFFFu) | 0x800000u, my = (y & 0x7FFFFFu) | 0x800000u;
+    uint hi, lo; umulExtended(mx, my, hi, lo);                  // 48-bit product: hi < 2^16
+    int top = hi != 0u ? 32 + findMSB(hi) : findMSB(lo);
+    int e2 = int(ex) - 150 + int(ey) - 150;
+    int biased = top + e2 + 127;
+    uint sign = (x ^ y) & 0x80000000u;
+    if (biased > 255) return sign | 0x7FFFFFFFu;
+    if (biased < 1) return 0u;
+    int sh = top - 23;                                          // 23..24
+    uint m24 = (lo >> uint(sh)) | (hi << uint(32 - sh));
+    return sign | (uint(biased) << 23) | (m24 & 0x7FFFFFu);
+}
+float fmg(float a, float b)
+{
+    uint x = floatBitsToUint(a), y = floatBitsToUint(b);
+    if (((x >> 23) & 0xFFu) == 0xFFu || ((y >> 23) & 0xFFu) == 0xFFu) return uintBitsToFloat(fmx(x, y));
+    return fm(a, b);
+}
+uint frsqest(uint bits)
+{
+    uint ex = (bits >> 23) & 0xFFu;
+    uint rexp = ex == 0u ? 0xFFu : 190u - (ex + 1u) / 2u;
+    return (rexp << 23) | (tb.rsq[(bits >> 18) & 0x3Fu] & 0x7FFFFFu);
+}
+uint fi(uint a, uint est)
+{
+    uint ex = (est >> 23) & 0xFFu;
+    if (ex == 0u) return 0u;
+    uint hi = ((est >> 10) & 0x1FFFu) << 19, p = (est & 0x3FFu) * (a & 0x7FFFFu), d = hi - p;
+    bool brw = hi < p;
+    uint frac = (brw ? (d >> 8) : (d >> 9)) & 0x7FFFFFu;
+    uint e2 = brw ? ex - 1u : ex;
+    if (e2 == 0u) return 0u;
+    return (est & 0x80000000u) | (e2 << 23) | frac;
+}
+uint rotma(uint v, uint c) { uint s = (0u - c) & 63u; return s > 31u ? uint(int(v) >> 31) : uint(int(v) >> s); }
+uint shl(uint v, uint c) { uint s = c & 63u; return s > 31u ? 0u : v << s; }
+uint cflts31(float f)                                           // spu_cflts(x, 142): x * 2^31, truncated, saturated
+{
+    uint x = floatBitsToUint(f), be = (x >> 23) & 0xFFu;
+    if (be == 0u) return 0u;
+    uint m = (x & 0x7FFFFFu) | 0x800000u;
+    int sh = int(be) - 150 + 31;
+    bool neg = (x >> 31) != 0u;
+    if (sh >= 8) return neg ? 0x80000000u : 0x7FFFFFFFu;
+    uint v = sh >= 0 ? (m << uint(sh)) : (sh <= -24 ? 0u : (m >> uint(-sh)));
+    return neg ? 0u - v : v;
+}
+
+// ---- 0x4448: vertex decompression ----
+float dpos(uint u, int X, uint bits)
+{
+    uint v = u + uint(X);
+    float a = C(float(int(rotma(v, bits - 16u))));             // csflt(v >> (16-b), 155)
+    float b = fm(float(shl(v, 16u + bits)), 2.3283064365386963e-10);   // cuflt(v << (16+b), 123): exact
+    return fa(a, b);
+}
+#define K1 uintBitsToFloat(0x46352E7Cu)
+#define K2 uintBitsToFloat(0xC6353150u)
+vec4 duv(uint a)                                                // a 24-bit unit vector at byte address a
+{
+    uint a0 = ub(a), a1 = ub(a + 1u), a2 = ub(a + 2u);
+    float q0 = uintBitsToFloat(0x3F800000u | (((a0 << 8) | a1) >> 6));
+    float q1 = uintBitsToFloat(0x3F800000u | ((((a1 << 8) | a2) >> 4) & 0x3FFu));
+    float m0 = fma1(K1, q0, K2), m1 = fma1(K1, q1, K2);
+    float s = fs(1.0, fa(fm(m0, m0), fm(m1, m1)));
+    float h = fmg(s, uintBitsToFloat(fi(floatBitsToUint(s), frsqest(floatBitsToUint(s)))));
+    uint sel = 4u * (a2 & 15u);                                 // 0..11 (the snapshot refuses 12..15)
+    uint hs = (floatBitsToUint(h) & 0x7FFFFFFFu) | (tb.dec[sel] & 0x80000000u);
+    vec4 r;
+    for (uint i = 0u; i < 3u; i++) {
+        uint p = tb.dec[sel + i] & 0x7FFFFFFFu;
+        r[i] = p == 0x00010203u ? uintBitsToFloat(hs) : p == 0x10111213u ? m0 : m1;
+    }
+    r.w = uintBitsToFloat(tb.dec[sel + 3u]);
+    return r;
+}
+
+// ---- 0xD0A8: skinning ----
+vec4 mrow(uint a) { return C4(vec4(uintBitsToFloat(up.w[a >> 2]), uintBitsToFloat(up.w[(a >> 2) + 1u]),
+                                   uintBitsToFloat(up.w[(a >> 2) + 2u]), uintBitsToFloat(up.w[(a >> 2) + 3u]))); }
+vec4 xform(vec4 x, vec4 A, vec4 B, vec4 Cm) { return fma4(zxy(x), Cm, fma4(yzx(x), B, fm4(x, A))); }
+vec4 cofactor(vec4 x, vec4 A, vec4 B, vec4 Cm)
+{
+    vec4 d1 = fms4(yzx(A), zxy(A), fm4(zxy(Cm), yzx(B)));
+    vec4 d2 = fms4(zxy(B), yzx(B), fm4(yzx(Cm), zxy(A)));
+    vec4 d3 = fms4(yzx(Cm), zxy(Cm), fm4(zxy(B), yzx(A)));
+    return fma4(d3, zxy(x), fma4(d2, yzx(x), fm4(d1, x)));
+}
+vec4 norm(vec4 v)                                               // 0x6E98: v * (r, r, r, 1), r = fi(s, frsqest(s))
+{
+    float s = fma1(v.z, v.z, fma1(v.y, v.y, fm(v.x, v.x)));
+    float r = uintBitsToFloat(fi(floatBitsToUint(s), frsqest(floatBitsToUint(s))));
+    return vec4(fmg(v.x, r), fmg(v.y, r), fmg(v.z, r), fm(v.w, 1.0));
+}
+#define INV255 uintBitsToFloat(0x3B808080u)
+
+// ---- 0x99E8: X11Y11Z10 ----
+#define ESC uintBitsToFloat(uvec4(0x3F7FE000u, 0x3F7FE000u, 0x3F7FC000u, 0u))
+#define EBI uintBitsToFloat(uvec4(0xBA000000u, 0xBA000000u, 0xBA800000u, 0u))
+uint pack(vec4 v)
+{
+    vec4 f = fma4(ESC, v, EBI);
+    uint cx = cflts31(f.x), cy = cflts31(f.y), cz = cflts31(f.z);
+    return (cz & 0xFFC00000u) | ((cy >> 21) << 11) | (cx >> 21);
+}
+vec4 dcmp(uint w) { return vec4(tb.cx[w & 0x7FFu], tb.cx[(w >> 11) & 0x7FFu], tb.cz[w >> 22], 1.0); }
+
+void main()
+{
+    uint ci = gl_WorkGroupID.x;
+    if (ci >= pc.nchunks) return;
+    uvec2 c = cb.ch[ci];
+    uvec4 h0 = jb.seg[c.x].q[0], h1 = jb.seg[c.x].q[1], h2 = jb.seg[c.x].q[2], h3 = jb.seg[c.x].q[3];
+    uvec4 hX = jb.seg[c.x].q[4], h5 = jb.seg[c.x].q[5];
+    uint v = c.y + gl_LocalInvocationID.x;
+    uint n = h0.y, fmt = h0.z, fl = h0.w, base = h1.x;
+    if (v >= n) return;
+    uint nw = fmt == 1u ? 5u : 3u;
+    uint w[5];
+    if ((fl & F_WORDS) != 0u) {                                 // debug: the job's own words
+        for (uint k = 0u; k < nw; k++) w[k] = be32(base + h2.x + 4u * (nw * v + k));
+    } else {
+        uint ra = base + h2.x + 9u * v;
+        vec4 P = vec4(dpos(be16(ra), int(hX.x), h3.z), dpos(be16(ra + 2u), int(hX.y), h3.z),
+                      dpos(be16(ra + 4u), int(hX.z), h3.z), 1.0);
+        vec4 N = duv(ra + 6u);
+        vec4 T = (fl & F_TANGENT) != 0u ? duv(base + h2.y + 3u * v) : vec4(0.0);
+        if ((fl & F_SKIN) != 0u) {
+            uint mb = base + h2.w;
+            vec4 A, B, Cm;
+            if ((fl & F_MULTI) != 0u) {
+                uint wa = base + h2.z + 8u * v;
+                vec4 acc[3];
+                for (uint k = 0u; k < 4u; k++) {
+                    uint wb = ub(wa + 2u * k), bi = ub(wa + 2u * k + 1u);
+                    if (wb == 0u) { if (k == 0u) { acc[0] = vec4(0.0); acc[1] = vec4(0.0); acc[2] = vec4(0.0); } continue; }
+                    float wt = fm(float(wb), INV255);
+                    vec4 ww = vec4(wt);
+                    for (uint r = 0u; r < 3u; r++) {
+                        vec4 m = mrow(mb + 48u * bi + 16u * r);
+                        acc[r] = k == 0u ? fm4(ww, m) : fma4(ww, m, acc[r]);
+                    }
+                }
+                A = acc[0]; B = acc[1]; Cm = acc[2];
+            } else {
+                uint bi = ub(base + h2.z + v);
+                A = mrow(mb + 48u * bi); B = mrow(mb + 48u * bi + 16u); Cm = mrow(mb + 48u * bi + 32u);
+            }
+            vec4 Tt = vec4(A.w, B.w, Cm.w, 0.0);
+            A.w = 1.0; B.w = 0.0; Cm.w = 0.0;
+            P = fma4(zxy(P), Cm, fma4(yzx(P), B, fma4(P, A, Tt)));
+            if ((fl & F_COFACTOR) != 0u) N = cofactor(N, A, B, Cm);
+            else if ((fl & F_XFNORM) != 0u) N = xform(N, A, B, Cm);
+            if ((fl & F_XFTAN) != 0u) T = xform(T, A, B, Cm);
+            if ((fl & F_RENORM) != 0u) {
+                if ((fl & (F_COFACTOR | F_XFNORM)) != 0u) N = norm(N);
+                if ((fl & F_XFTAN) != 0u) T = norm(T);
+            }
+        }
+        if ((fl & F_NOFF) != 0u) {                              // 0x41F8: fma(normal, -w, position)
+            float nw0 = -uintBitsToFloat(h3.w);
+            P = fma4(N, vec4(nw0), P);
+        }
+        w[0] = floatBitsToUint(P.x); w[1] = floatBitsToUint(P.y); w[2] = floatBitsToUint(P.z);
+        if (fmt == 1u) { w[3] = pack(N); w[4] = pack(T); }
+    }
+    if ((pc.flags & 2u) != 0u)
+        for (uint k = 0u; k < nw; k++) wo.w[h5.z + nw * v + k] = w[k];
+    if ((pc.flags & 1u) != 0u) {
+        uint o = h5.y + (fmt == 1u ? 3u : 1u) * v;
+        ar.v[o] = vec4(uintBitsToFloat(w[0]), uintBitsToFloat(w[1]), uintBitsToFloat(w[2]), 1.0);
+        if (fmt == 1u) { ar.v[o + 1u] = dcmp(w[3]); ar.v[o + 2u] = dcmp(w[4]); }
+    }
+}

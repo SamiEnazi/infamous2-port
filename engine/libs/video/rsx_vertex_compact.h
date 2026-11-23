@@ -25,6 +25,15 @@ typedef struct rsx_vertex_layout_plan {
     u8 count;
     u8 attrs[RSX_DSP_NUM_VERTEX_ATTR];
     s8 slot_by_attr[RSX_DSP_NUM_VERTEX_ATTR];
+    /* (edge2) PS3RECOMP_EDGE_GPU: the attributes of `mask` a second vertex
+     * binding feeds (the GPU-made Edge vertices, rsx_edge_gpu.h), each one's
+     * 16-byte slot in a binding-1 vertex, and that binding's stride; `stride`
+     * is then binding 0's (16 x the other attributes). 0 = one binding: every
+     * attribute in layout order at `stride`, as always. Only the layout the
+     * draw engine hands pipeline_create sets them. */
+    u32 b1mask;
+    u32 b1stride;
+    u8 b1slot[RSX_DSP_NUM_VERTEX_ATTR];
 } rsx_vertex_layout_plan;
 
 typedef struct rsx_vertex_ref {

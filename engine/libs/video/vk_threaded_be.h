@@ -504,6 +504,18 @@ static void bt_draw_vbuf_ib(void* u, rsx_topology topology, u32 vbuf, u32 vertex
     bt_commit(a);
 }
 
+/* (edge2) PS3RECOMP_EDGE_GPU: the record a draw's binding 1 comes from, in the draws' order */
+typedef struct { rsx_edge_seg seg; u32 first, pad[3]; } bt_a_edge;
+static void bt_x_edge_bind(const u8* p) { BT_A(bt_a_edge, p); s_bt_real.edge_bind(s_bt_real.user, &a->seg, a->first); }
+static void bt_edge_bind(void* u, const rsx_edge_seg* seg, u32 first_vertex)
+{
+    (void)u;
+    bt_a_edge* a = (bt_a_edge*)bt_rec(bt_x_edge_bind, sizeof *a);
+    if (!a) { bt_forget(); s_bt_real.edge_bind(s_bt_real.user, seg, first_vertex); return; }
+    a->seg = *seg; a->first = first_vertex; a->pad[0] = a->pad[1] = a->pad[2] = 0;
+    bt_commit(a);
+}
+
 /* The end of a FIFO drain (rsx_split.h g_rsx_drain_end_hook): the worker idle
  * before the frame loop touches the backend directly. */
 static void vk_bt_quiesce(void) { vk_tq_sync(); bt_forget(); }
@@ -527,7 +539,7 @@ static const rsx_draw_backend* vk_bt_install(const rsx_draw_backend* real)
     BT_SET(readback) BT_SET(bind_vs_constants_range) BT_SET(texture_create_3d) BT_SET(texture_upload_3d)
     BT_SET(light_pass) BT_SET(ssao_pass) BT_SET(ssao_half_depth) BT_SET(vbuf_create) BT_SET(vbuf_release) BT_SET(draw_vbuf)
     BT_SET(image_load) BT_SET(image_save) BT_SET(set_hud) BT_SET(set_depth_bias) BT_SET(set_depth_clamp)
-    BT_SET(draw_vbuf_ib) BT_SET(vbuf_prefetch) BT_SET(vs_constants_gen)
+    BT_SET(draw_vbuf_ib) BT_SET(vbuf_prefetch) BT_SET(vs_constants_gen) BT_SET(edge_bind)
 #undef BT_SET
     /* (fastdraw) the fast record reads the worker's backend state: the engine
      * sends draw_vbuf_ib instead (through its thunk) */
