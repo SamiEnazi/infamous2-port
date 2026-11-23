@@ -1407,6 +1407,23 @@ street +7.3 %** (47.8 -> 51.3 fps; main -1.3 ms, RSX -1.4, pool -7.7, GPU -0.5, 
 output formats) stay on the SPU. Not retrained: vk_eng_draw_ex_body and four lifted job-223 functions lose their PGO
 profile. The old cull-only switch is now `PS3RECOMP_EDGE_GPU_CULL`; the step-1 `PS3RECOMP_ENG_EDGESTAT` is removed.
 
+**Edge on the GPU, parts B + C and the candidate edge3c (edge3, 2026-11-23; branch `edge-gpu`, docs/EDGE_GPU.md section 9,
+NOTES.md "parts B + C and the candidate").** Part B: the job no longer fetches a GPU segment's vertex streams and skin
+weights (a stream cache on the GPU side, keyed by guest EA + size); the matrices and descriptors are still fetched, at
+the job's moment, through the DMA engine's own GET. Part C: no index decompression and no index PUT (an index-list
+cache; the draw engine builds its index buffer from it and keeps it resident). Both caches are validated by rsx_wtrack
+page protection (an entry is used only while its pages stayed unwritten). `PS3RECOMP_EDGE_GPU_CACHE=0` = part A.
+Mode 2 (bit-exact, cache audits 0 differences): quick street, plaza route 1.67 M segments, the opening's cutscenes
+2.0 M. Hit rates 99.94-99.99 %. PGO retrained (mg7r: mg6's routes, the Deck preset, `PS3RECOMP_EDGE_GPU=1` in every run);
+tools/play.sh on `edge-gpu` turns the switch on. Deck preset, 1280x800, frame-stepped: B + C over part A **+1.96 %**
+(quick street, SE 0.62; pool -2.6 ms, RSX -0.6); mode 1 vs mode 0 same build **+8.0 %** street, **+9.5 %** plaza (high
+state); **candidate vs installed wide4 +8.3 %** on the quick street (SE 0.9; main -1.2 ms, RSX -1.9, pool -10.2, p99
+-2.8); plaza on the real clock (high state) +12.3 %; standing 300 s at the cap 59.96 vs 59.77 fps, worst frame 28 vs
+33 ms; mode 0 vs wide4 +0.05 % (SE 1.8); replays identical to wide4's (valP2 set; edge1's 218 + 223 recordings 600/600
+with FULLPUT). 75 min of mode 1, no error. Caveat for benches: the plaza route ends at Hank's wall instead of the plaza
+when its first seconds run faster than ~54 fps (B + C: 10 of 16 frame-stepped runs; slowed back to mode 0's pace by a
+flip delay: 1 of 4; other builds 2 of 24): compare plaza runs only within one end state.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

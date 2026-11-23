@@ -2,7 +2,10 @@
 
 Agent edge1, 2026-11-23, branch `edge-gpu` (from `deck-perf` 646cad5). Step 1 only: nothing of the GPU path is built.
 **Step 2 part A (agent edge2, the same day) built it: section 8** (what was built, where it differs from this design, the
-results: bit-exact in check mode, +7.3 % on the street and +6.7 % on the plaza route in mode 1).
+results: bit-exact in check mode, +7.3 % on the street and +6.7 % on the plaza route in mode 1). **Parts B and C (agent
+edge3, the same night) took the job's stream DMA and its index work: section 9** (caches validated by write tracking,
+still bit-exact; B + C +2.0 % over part A on the street; the PGO-retrained candidate edge3c +8.3 % over the installed
+build on the street).
 Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-23 Edge on the GPU, step 1 (agent edge1)".
 
 Conditions of every number below unless noted: Steam Deck OLED, the Deck preset (work/bench/zone2/settings-deck-default.ini,
@@ -680,3 +683,115 @@ decompresses formats 2 and 3 with 0xC7B8) and the skinning type (low nibble), +8
   feeds it the cached big-endian words and a stable key, so the u32 list it binds is the one mode 0 would build, by the
   same code.
 - 0xD030 and 0x7570 are hooked instead of 0xC7B8: 0xD030 is the decompression's only caller and also writes S+0x50.
+
+### 9.5 Results
+
+Conditions of every number: Steam Deck OLED undocked (the panel, `window swapchain 1280x800` in every run), the Deck
+preset, HUD on, PROF=ours (play.sh's launcher variables), GPU 1100 MHz, EPP balance_performance, the frame-stepped clock
+with PS3_TB_FRAMESTEP_IDLE_US=2000 unless stated. Build: the candidate edge3c (this branch, PGO mg7r) unless stated.
+
+**Exactness (mode 2, parts B + C on).** Every word equal to the SPU's, and the caches' bytes equal to what the job's DMA
+fetched:
+
+| Run | Route | Segments checked | Vertices | Stream audits (differ) | Index-list audits (differ) |
+|---|---|---|---|---|---|
+| e3c-m2s (the candidate) | quick street | 258,463 | 60 M | 673,260 (0) | 258,015 (0) |
+| e3-m2p | plaza route | 1,667,313 | 304 M | 4,298,345 (0) | 1,666,619 (0) |
+| e3-open2 | the new game's opening (city-falls, bus, emerge, reveal, lift cutscenes, the pier) | 1,999,050 | 926 M | 4,773,273 (0) | 1,995,358 (0) |
+
+The opening crosses area loads: 70 stream entries were invalidated by writes to their pages and refilled, 858 spans
+were on pages the tracker would not arm (part A's path for those segments), and still nothing differed.
+
+**Caches (mode 1).** Hit rates over whole runs:
+
+| Run (mode 1, edge3c unless stated) | Stream lookups | Hits | Fills | Invalidated | Index-list lookups | Hits | Fills |
+|---|---|---|---|---|---|---|---|
+| e3c-m1s quick street | 1,616,200 | 99.95 % | 848 | 40 | 650,849 | 99.96 % | 279 |
+| e3c-lc-st street standing (in-run A/B) | 3,551,189 | 99.97 % | 1,070 | 40 | 1,399,380 | 99.97 % | 355 |
+| e3c-lg-s2 spot 2 standing | 1,324,891 | 99.94 % | 787 | 6 | 485,001 | 99.95 % | 265 |
+| pgomg7-plaza (instrumented, the plaza route) | 3,110,327 | 99.98 % | 619 | 7 | 1,198,686 | 99.98 % | 210 |
+| pgomg7-street (instrumented, the full street route) | 2,640,312 | 99.97 % | 898 | 39 | 1,064,852 | 99.97 % | 296 |
+
+A run's fills are its first frames plus what new areas bring (~600-1,100 streams, ~200-360 lists); the invalidations
+(6-40 a run) are writes to stream pages, mostly while the level loads. The working set is small: 500-1,100 entries,
+3 MB of the 96 MB stream region, 0.3-0.7 MB of index lists. No entry was ever evicted for room; the sweep frees entries
+nobody looked up for 1,800 frames. The DMA no longer done: ~5.8 KB a segment, ~3 MB a frame on the street.
+In mode 1 through the opening (8.69 M segments, 7 min with the cutscenes): streams 99.98 % hits, index lists 99.99 %,
+82 invalidations, 2,950 spans not trackable (pages the tracker rests while areas load: part A's path for those).
+
+**B + C over part A, same build (the sub-switch).**
+
+| Measure | Street | Spot 2 / plaza |
+|---|---|---|
+| In-run A/B (16 x 300 frames, PS3_LIVEAB `PS3RECOMP_EDGE_GPU_CACHE=1\|0`), standing | +1.4 % fps (SE 0.95); pool -2.36 ms, RSX -0.42, main -0.25, GPU 0 | spot 2: +0.8 % (SE 1.0); pool -1.55, RSX -0.40 |
+| Paired runs, quick street (guest 4-20 s) | **+1.96 % (SE 0.62, ACCEPT, 6 pairs)**; pool -2.55 ms, RSX -0.56, main -0.27 | plaza route: see the route's two states below |
+
+**The whole GPU path (parts A-C) against the SPU path.**
+
+| Measure | Street | Spot 2 / plaza |
+|---|---|---|
+| In-run A/B (`PS3RECOMP_EDGE_GPU=1\|0`, the SPU side of mode 1), standing | **+11.1 %** (SE 0.5); pool -11.6 ms, RSX -2.2, main -1.8 (part A: +9.9 %) | spot 2: **+5.3 %**; pool -6.5, RSX -1.5, main -0.7 (part A: +3.6 %) |
+| Paired runs, mode 1 vs mode 0, same build | quick street **+8.0 % (SE 1.15)**; main -1.30, RSX -2.04, pool -10.4 (part A: +7.3 %) | plaza route, high state, 3 pairs: **+9.45 % (SE 0.52)**; main -1.55, RSX -1.90, pool -9.8, p99 -2.4 (part A: +6.7 %) |
+
+**The candidate edge3c against the installed build (wide4).** Quick street, paired: **+8.29 % (SE 0.91, ACCEPT after
+3 pairs)**, 48.4 -> 52.4 fps; main -1.23 ms, RSX -1.88, pool -10.2, p99 -2.8 ms, frames > 33 ms 4.7 -> 3.3. Real clock,
+spot 2 standing, 300 s at the 60 fps cap: 59.96 fps (p99 17.6 ms, worst 28 ms, 0 frames > 33 ms) vs 59.77 (p99 18.1,
+worst 33 ms, 0); no memory growth after 5 minutes in either (777 / 789 MB). Mode 0 of the candidate vs wide4, quick
+street, 8 pairs: +0.05 % (SE 1.80); main, RSX and pool within their noise: no regression measurable.
+
+**The plaza route has two states.** Each frame-stepped plaza run ends in one of two places: the umbrella plaza
+(8,000-8,400 draws a frame, 52-59 fps) or the house wall by Hank's (6,400-7,500 draws, 66-72 fps), decided ~5 s after the
+world appears. Only runs in one state compare. The state follows the first seconds' frame rate: every run faster than
+54 fps over the world's first 5 s went to the wall (7 of 7); at 52.6-53.8 fps 1 of 10; below 51 fps 2 of 13. Mode 1 with
+B + C is the fastest configuration and went to the wall in 8 of 12 runs, every other configuration in 2 of 24. So the
+candidate's plaza runs against wide4 had no same-state pair (3 of 3 at the wall vs 0 of 3), and the paired plaza series
+that mixed states are not results.
+
+Within one state the plaza compares cleanly. In-run on the plaza walk (both sides of each run landed at the wall): B + C
+over part A +1.1 % (SE 1.0), pool -2.8 ms, RSX -0.5; the whole GPU path over the SPU path +7.2 % (SE 1.1), pool -7.2,
+RSX -1.5. Paired, high state, mode 1 vs mode 0 of the candidate: +9.45 % (3 pairs, above). On the real clock (the plaza
+route of the benches before frame stepping; 4 + 4 runs alternating), the candidate went to the wall once (its first
+seconds at 57 fps), wide4 never; in the high state the candidate ran 58.1 fps against wide4's 51.7 (+12.3 %; per pair
++16.3, +8.5, +9.0 %).
+
+Why the candidate reaches the wall more often: the split follows the first seconds' frame rate, on either clock, and
+the GPU path with B + C is the fastest configuration (the wall's end shot has a pedestrian in Cole's way: where the
+crowd is when he turns the corner decides it). Two slowdowns were tried: a delay on job 223's pool runs hardly changed
+the first seconds (the main thread paces them) and settled nothing; a busy wait on every flip from the first frame
+(PS3_DBG_FLIP_DELAY_US=1500) brought the cache-on runs to mode 0's pace (50.3-51.5 fps) and their wall rate from 10 of
+16 to 1 of 4 (the fastest of the four). Nothing in parts B and C writes to anything the game logic reads: the caches only
+change where the GPU reads the job's inputs from, the job's outputs (holes, labels, ring allocations) are the same, and
+mode 2 shows the GPU's vertex words and the index lists equal to the job's.
+
+**Replays (mode 0, the default).** The merged build's replay set (valP2.sh) gives a pass / fail table and native lines
+identical to wide4's; edge1's job-218 + 223 recordings of the street and the plaza with PS3_JOBREPLAY_FULLPUT: 600 / 600
+each.
+
+**Stability.** 40 mode-1 runs of the candidate, 75.5 minutes: the paired and in-run runs, the 300 s standing run and
+the opening with its cutscenes. No crash, no hang, no Vulkan error line, every run ended as its steps asked; the caches
+never ran full.
+
+**PGO.** Retrain mg7r = the mg6 recipe (six routes; x5 + the old real-play deck.profdata x2) with the Deck preset and
+`PS3RECOMP_EDGE_GPU=1` in every run; the street run steered (an unsteered one left its route and was dropped).
+Profiles in work/pgo-edge3 (a real directory, not the player's work/pgo). Stale after the use build: the engine's
+`main` only (the instrumented build's dump code); job 223's TU and edge223's compiled by hand: none. With the old mg5r
+the same TU had seven stale functions (0x41F8, 0x4DF8, 0xD030, 0x7570, 0x76C0, 0x9950, 0x99E8).
+
+**Cost of the new path.** perf on a mode-1 street run: the plan's lookups and checks (api_stream, eg_plan, api_ilookup)
+~0.45 % of the process's samples, ~0.5 ms of pool CPU a frame, inside the measured -2.4 to -2.8 ms.
+
+### 9.6 Left and open
+
+- **Part D** (the job's control code natively: claims, ring, commands) is not started.
+- **Other output formats** (the stride-16 position + normal, custom descriptors 0x42E8 does not resolve): 1-3 % of
+  segments stay on the SPU, with part A's path and the full DMA.
+- **The odd draws** (part A 8.5): in the opening's cutscenes ~100 k in 7 minutes (up to ~9,000 per 5 s; the street ~270):
+  3- and 24-vertex float4 draws whose array 0 sits on a GPU segment's vertices. Mode 1 gives them the ring's zeros (w = 0:
+  degenerate), mode 0 the CPU's packed words (nonsense as float4 too). No cutscene picture was compared.
+- **The plaza route's two states** (above): a bench issue for every fast build; the frame-stepped plaza needs its end
+  state checked per run (draws) or a steering of its own, as the street route has.
+- **A cheaper hit path**: the stream lookups take a spin lock and the tracker's two loads a page; a lock-free read of
+  ready entries could take part of the ~0.5 ms.
+- **mode 0 vs wide4** measured +0.05 % (SE 1.8): no regression seen, but this check's noise was three times part A's.
+- **Platforms**: Vulkan only, as part A; the caches need rsx_wtrack (Windows and Linux); without it parts B and C stay off
+  and part A runs.
