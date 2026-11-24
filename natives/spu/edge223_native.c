@@ -3316,6 +3316,11 @@ static int eg_hook_dec(spu_context* ctx)
     return edge_entry(ctx, &g_kern[3]);
 }
 
+/* (fe1) part D's check modes (edge223_job.inc): what the job's steps make is compared with the native's prediction */
+typedef struct EgExpect EgExpect;
+static _Thread_local EgExpect* t_exp;
+static NOINL void eg_exp_mats(const float* mo, uint32_t cnt);
+static NOINL void eg_exp_rec(const rsx_edge_seg* s);
 /* 0xD0A8: the skinning's inputs (edge_skin_core's decode), the weights and the matrices into the upload */
 static NOINL int eg_skin_snap(spu_context* ctx, EgSeg* e)
 {
@@ -3393,6 +3398,7 @@ static NOINL int eg_skin_snap(spu_context* ctx, EgSeg* e)
         } else for (int j = 0; j < 12; j++) w[j] = be32(ls + M + 48 * mi + 4 * j);
         memcpy(mo + 12 * mi, w, sizeof w);
     }
+    if (unlikely(t_exp != NULL)) eg_exp_mats(mo, cnt);    /* (fe1) check mode */
     rsx_edge_seg* s = &e->seg;
     s->o_m = tmp.up_off - s->up_off;                      /* (mod 2^32) the shader adds it to up_off */
     s->up_end = tmp.up_end;
@@ -3510,9 +3516,11 @@ static int eg_hook_vput(spu_context* ctx)
         s->iid_lo = (uint32_t)e->ir.id; s->iid_hi = (uint32_t)(e->ir.id >> 32);
     }
     e->plan = 0; e->ist = 0;
+    if (unlikely(t_exp != NULL)) eg_exp_rec(s);           /* (fe1) check mode */
     api->publish(s);                                      /* (a key outside the window: counted by the engine) */
     return 1;
 }
+#include "edge223_job.inc"   /* (fe1) part D: the job's loop natively */
 
 /* at exit (a job replay, a game run): how many calls each kernel took and declined */
 static void edge_report_now(void)
@@ -3559,6 +3567,7 @@ __attribute__((constructor)) static void edge_register(void)
         spu_native_register(EDGE_IMAGE, 0x4DF8, eg_hook_lists);   /* (edge3) parts B + C */
         spu_native_register(EDGE_IMAGE, 0xD030, eg_hook_idx);
         spu_native_register(EDGE_IMAGE, 0x7570, eg_hook_iput);
+        spu_native_register(EDGE_IMAGE, 0x6020, eg_loop);         /* (fe1) part D */
     }
 }
 #endif

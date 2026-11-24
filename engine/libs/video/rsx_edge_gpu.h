@@ -127,6 +127,10 @@ typedef struct rsx_edge_iref {
 /* (edge3) the module's counters (rsx_edge_api.cnote) */
 enum { RSX_EDGE_N_PLAN_B = 0, RSX_EDGE_N_LATE, RSX_EDGE_N_SKIPPED_BYTES, RSX_EDGE_N_AUDIT_S, RSX_EDGE_N_AUDIT_S_BAD,
        RSX_EDGE_N_AUDIT_I, RSX_EDGE_N_AUDIT_I_BAD, RSX_EDGE_N_IDX_SKIP, RSX_EDGE_N_IDX_FILL, RSX_EDGE_N_NOPLAN,
+       /* (fe1) part D, the native loop (PS3RECOMP_EDGE_GPU_NATIVE): segments it made, loop passes it left to the job's
+        * lifted loop, segments it claimed and handed to the job's path after all, its checks (2 / 3) and what they found */
+       RSX_EDGE_N_NAT_SEG, RSX_EDGE_N_NAT_DECL, RSX_EDGE_N_NAT_REST, RSX_EDGE_N_NAT_JOBS, RSX_EDGE_N_NAT_CHK,
+       RSX_EDGE_N_NAT_BAD, RSX_EDGE_N_NAT_RACE, RSX_EDGE_N_NAT_LABEL, RSX_EDGE_N_NAT_FREE_CHK, RSX_EDGE_N_NAT_FREE_BAD,
        RSX_EDGE_N_N };
 
 /* The module's interface (rsx_edge_gpu_api()). Every function may be called
@@ -172,6 +176,12 @@ typedef struct rsx_edge_api {
     int   (*odd)(uint32_t ea);
     /* a kept segment's PUT: its first `n` (<= 256) packed bytes, about to land in the ring at `key` (the check) */
     void  (*oddput)(uint32_t key, const void* words, uint32_t n);
+    /* ---- (fe1) part D: job 223's loop as native code, PS3RECOMP_EDGE_GPU_NATIVE (PS3_LIVEAB can flip it); appended
+     * with the version unchanged like st1's two (a module checks the table's size before it calls it) ---- */
+    /* 0 = the job's lifted loop with the hooks above (edge3's path), 1 = native, 2 = check (the lifted loop does the work
+     * and the native predicts each segment's ring allocation, hole and record, compared), 3 = native and checked
+     * segments mixed (the lifted path then also runs after native segments) */
+    int   (*native)(void);
 } rsx_edge_api;
 /* NULL when the engine has no Edge GPU support compiled in. */
 const rsx_edge_api* rsx_edge_gpu_api(void);

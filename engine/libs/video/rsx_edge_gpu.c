@@ -62,7 +62,7 @@ static u32 s_chk_every = 30, s_chk_frame;
 static volatile int s_chk_open;
 
 static volatile u64 s_cnt[RSX_EDGE_C_N];
-static volatile u64 s_note[32];            /* the module's reasons (rsx_edge_api.note; edge3: 16.. the plan's) */
+static volatile u64 s_note[64];            /* the module's reasons (rsx_edge_api.note; edge3: 16.. the plan's; fe1: 32.. the native loop's) */
 static volatile u64 s_alloc_n, s_alloc_fail, s_pub_n, s_pub_out, s_clear_n, s_chk_sent, s_chk_drop;
 
 /* check stats: words compared by kind (0..2 position x/y/z, 3 first CMP, 4 second CMP) */
@@ -255,7 +255,7 @@ static void api_window(uint32_t lo, uint32_t hi)
     __atomic_store_n(&s_tab, t, __ATOMIC_RELEASE);
     fprintf(stderr, "[edge-gpu] key window 0x%08X-0x%08X (%u slots)\n", lo, hi, n);
 }
-static void api_note(uint32_t reason) { if (reason < 32u) __atomic_add_fetch(&s_note[reason], 1, __ATOMIC_RELAXED); }
+static void api_note(uint32_t reason) { if (reason < 64u) __atomic_add_fetch(&s_note[reason], 1, __ATOMIC_RELAXED); }
 
 /* ---- (edge3) parts B and C: the stream cache and the index cache -----------------------------------------------
  *
@@ -614,6 +614,13 @@ static void api_iabandon(const rsx_edge_iref* r)
 }
 static void api_cnote(uint32_t what, uint64_t n) { if (what < RSX_EDGE_N_N) __atomic_add_fetch(&s_ecn[what], n, __ATOMIC_RELAXED); }
 static int api_sampled(void) { return api_mode() != 2 || __atomic_load_n(&s_chk_open, __ATOMIC_RELAXED); }
+/* (fe1) part D: PS3RECOMP_EDGE_GPU_NATIVE (default 1; PS3_LIVEAB flips it) */
+static int s_nat_want = 1;
+static int api_native(void)
+{
+    const int lab = __atomic_load_n(&g_ps3_lab[PS3_LAB_EDGE_GPU_NATIVE], __ATOMIC_RELAXED);
+    return lab >= 0 ? lab : s_nat_want;
+}
 
 uint64_t rsx_edge_gpu_submitting(void) { return __atomic_add_fetch(&s_sub_seq, 1, __ATOMIC_ACQ_REL); }
 void rsx_edge_gpu_completed_seq(uint64_t seq)
@@ -694,6 +701,13 @@ static void ec_report(void)
             (unsigned long long)c[EC_C_SWEPT], (unsigned long long)c[EC_C_REAP], used, grave, blocks, s_ecr_size >> 20, ib / 1e6,
             (unsigned long long)m[RSX_EDGE_N_PLAN_B], (unsigned long long)m[RSX_EDGE_N_NOPLAN], (unsigned long long)m[RSX_EDGE_N_LATE],
             m[RSX_EDGE_N_SKIPPED_BYTES] / 1e6, (unsigned long long)m[RSX_EDGE_N_IDX_SKIP], (unsigned long long)m[RSX_EDGE_N_IDX_FILL]);
+    if (m[RSX_EDGE_N_NAT_JOBS] || m[RSX_EDGE_N_NAT_DECL] || m[RSX_EDGE_N_NAT_CHK])   /* (fe1) part D */
+        fprintf(stderr, "; native loop: %llu jobs, %llu segments made, %llu passes left to the job, %llu claimed then handed to the job; "
+                        "check: %llu segments compared, %llu differ, %llu raced, %llu label reads apart; ring free %llu compared, %llu differ",
+                (unsigned long long)m[RSX_EDGE_N_NAT_JOBS], (unsigned long long)m[RSX_EDGE_N_NAT_SEG], (unsigned long long)m[RSX_EDGE_N_NAT_DECL],
+                (unsigned long long)m[RSX_EDGE_N_NAT_REST], (unsigned long long)m[RSX_EDGE_N_NAT_CHK], (unsigned long long)m[RSX_EDGE_N_NAT_BAD],
+                (unsigned long long)m[RSX_EDGE_N_NAT_RACE], (unsigned long long)m[RSX_EDGE_N_NAT_LABEL],
+                (unsigned long long)m[RSX_EDGE_N_NAT_FREE_CHK], (unsigned long long)m[RSX_EDGE_N_NAT_FREE_BAD]);
     if (m[RSX_EDGE_N_AUDIT_S] || m[RSX_EDGE_N_AUDIT_I])
         fprintf(stderr, "; audit (mode 2): streams %llu compared, %llu differ; index lists %llu compared, %llu differ",
                 (unsigned long long)m[RSX_EDGE_N_AUDIT_S], (unsigned long long)m[RSX_EDGE_N_AUDIT_S_BAD],
@@ -705,7 +719,8 @@ static const rsx_edge_api s_api = {
     RSX_EDGE_API_VERSION, (uint32_t)sizeof(rsx_edge_api),
     api_mode, api_alloc, api_publish, api_clear, api_check, api_window, api_note,
     api_cache_on, api_sampled, api_stream, api_ilookup, api_ifill, api_iabandon, api_cnote,   /* (edge3) */
-    api_odd, api_oddput   /* (st1) */
+    api_odd, api_oddput,  /* (st1) */
+    api_native            /* (fe1) */
 };
 _Static_assert(sizeof(rsx_edge_seg) == 128, "rsx_edge_seg is the compute pass's 128-byte job record");
 const rsx_edge_api* rsx_edge_gpu_api(void) { return &s_api; }
@@ -863,6 +878,7 @@ void rsx_edge_gpu_setup(int (*edge_init)(void* user, rsx_edge_mem* mem), void* u
     if (ce && *ce) s_chk_every = (u32)atoi(ce) ? (u32)atoi(ce) : 1u;
     if (!s_want) return;
     { const char* oe = getenv("PS3RECOMP_EDGE_GPU_ODD"); s_odd_on = oe && *oe == '1'; }   /* (st1) default off */
+    { const char* ne = getenv("PS3RECOMP_EDGE_GPU_NATIVE"); s_nat_want = ne && *ne ? atoi(ne) : 1; if (s_nat_want < 0 || s_nat_want > 3) s_nat_want = 1; }   /* (fe1) */
     rsx_edge_mem mem; memset(&mem, 0, sizeof mem);
     if (!edge_init || !edge_init(user, &mem) || !mem.upload || mem.upload_size < (8u << 20)) {
         fprintf(stderr, "[edge-gpu] PS3RECOMP_EDGE_GPU=%d: the backend has no Edge compute path; the SPU path stays (mode 0)\n", s_want);
@@ -901,7 +917,7 @@ __attribute__((noinline)) void rsx_edge_gpu_frame(void)
     s_rep_t0 = t;
     u64 c[RSX_EDGE_C_N];
     for (int i = 0; i < RSX_EDGE_C_N; i++) c[i] = __atomic_exchange_n(&s_cnt[i], 0, __ATOMIC_RELAXED);
-    u64 nt[32]; for (int i = 0; i < 32; i++) nt[i] = __atomic_exchange_n(&s_note[i], 0, __ATOMIC_RELAXED);
+    u64 nt[64]; for (int i = 0; i < 64; i++) nt[i] = __atomic_exchange_n(&s_note[i], 0, __ATOMIC_RELAXED);
     fprintf(stderr, "[edge-gpu] 5 s: alloc %llu (failed %llu), published %llu (outside the window %llu), cleared %llu; draws %llu (%llu vertices), "
                     "misses fmt %llu range %llu shape %llu stale %llu; foreign ring arrays fetched %llu; ring draws of CPU segments %llu, "
                     "skipped without binding 1 %llu; "
@@ -919,6 +935,8 @@ __attribute__((noinline)) void rsx_edge_gpu_frame(void)
             (unsigned long long)c[RSX_EDGE_C_DISPATCH_SEGS], (unsigned long long)c[RSX_EDGE_C_DISPATCH_VERTS],
             (unsigned long long)c[RSX_EDGE_C_ARENA_FULL], (unsigned long long)c[RSX_EDGE_C_DBG_WORDS]);
     for (int i = 0; i < 32; i++) if (nt[i]) fprintf(stderr, " %d:%llu", i, (unsigned long long)nt[i]);
+    { int any = 0; for (int i = 32; i < 64; i++) any |= nt[i] != 0;   /* (fe1) the native loop's reasons */
+      if (any) { fprintf(stderr, "; native loop left to the job:"); for (int i = 32; i < 64; i++) if (nt[i]) fprintf(stderr, " %d:%llu", i, (unsigned long long)nt[i]); } }
     fprintf(stderr, "; index lists drawn %llu (%llu indexes), not the record's %llu, gone %llu\n",
             (unsigned long long)c[RSX_EDGE_C_IDX_DRAW], (unsigned long long)c[RSX_EDGE_C_IDX_IDX],
             (unsigned long long)c[RSX_EDGE_C_IDX_MISS], (unsigned long long)c[RSX_EDGE_C_IDX_GONE]);

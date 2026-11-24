@@ -74,6 +74,7 @@ enum {
     PS3_LAB_SMTSPIN,        /* (sz2) */
     PS3_LAB_EDGE_GPU,       /* (edge2) */
     PS3_LAB_EDGE_GPU_CACHE, /* (edge3) */
+    PS3_LAB_EDGE_GPU_NATIVE, /* (fe1) */
     PS3_LAB_N
 };
 /* The in-run A/B's value of each switch; -1 = not overridden (the site uses its own setting). */

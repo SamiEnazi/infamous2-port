@@ -65,4 +65,8 @@ jobmod_d0d15ec83992_ea2a0 0x41F8 0x76C0 0x9950:0x98B0 0x99E8:0x98B0
 # (edge3, 2026-11-23) parts B + C (docs/EDGE_GPU.md section 9): the descriptor / DMA-list builder 0x4DF8, the index
 # decompression's caller 0xD030 and the index PUT 0x7570. Registered only with the switch set, as the four above.
 jobmod_d0d15ec83992_ea2a0 0x4DF8 0xD030 0x7570
+# (fe1, 2026-11-24) part D (docs/EDGE_GPU.md section 12): the job's loop head as a native chunk going on at 0x61D8 (the
+# loop's end): edge223_job.inc runs whole passes natively (claim, ring, hole, record) or leaves a pass to the lifted loop.
+# Registered only with PS3RECOMP_EDGE_GPU set (as edge2's), so mode 0 finds no rewrite and runs the lifted loop.
+jobmod_d0d15ec83992_ea2a0 0x6020:0x61D8
 jobmod_cbb4b5c85d75_e59f8 0x7470
