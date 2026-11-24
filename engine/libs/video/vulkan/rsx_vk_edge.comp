@@ -170,7 +170,7 @@ void main()
     uint v = c.y + gl_LocalInvocationID.x;
     uint n = h0.y, fmt = h0.z, fl = h0.w, base = h1.x;
     if (v >= n) return;
-    uint nw = fmt == 1u ? 5u : 3u;
+    uint nw = fmt == 1u ? 5u : fmt == 2u ? 4u : 3u;   // (fe1) 2: position + one CMP (the normal)
     uint w[5];
     if ((fl & F_WORDS) != 0u) {                                 // debug: the job's own words
         for (uint k = 0u; k < nw; k++) w[k] = be32(base + h2.x + 4u * (nw * v + k));
@@ -218,12 +218,14 @@ void main()
         }
         w[0] = floatBitsToUint(P.x); w[1] = floatBitsToUint(P.y); w[2] = floatBitsToUint(P.z);
         if (fmt == 1u) { w[3] = pack(N); w[4] = pack(T); }
+        else if (fmt == 2u) w[3] = pack(N);           // 0x8458's CMP: 0x9C20's constants, fma order and cflts
     }
     if ((pc.flags & 2u) != 0u)
         for (uint k = 0u; k < nw; k++) wo.w[h5.z + nw * v + k] = w[k];
     if ((pc.flags & 1u) != 0u) {
-        uint o = h5.y + (fmt == 1u ? 3u : 1u) * v;
+        uint o = h5.y + (fmt != 0u ? 3u : 1u) * v;      // format 2 in format 1's arena vertex (slot 2 unused)
         ar.v[o] = vec4(uintBitsToFloat(w[0]), uintBitsToFloat(w[1]), uintBitsToFloat(w[2]), 1.0);
-        if (fmt == 1u) { ar.v[o + 1u] = dcmp(w[3]); ar.v[o + 2u] = dcmp(w[4]); }
+        if (fmt != 0u) ar.v[o + 1u] = dcmp(w[3]);
+        if (fmt == 1u) ar.v[o + 2u] = dcmp(w[4]);
     }
 }

@@ -192,9 +192,10 @@ static int nat_plan(spu_context* ctx, EgNat* N, uint32_t rec_ea, int culls_off)
             if (N->dout_n < 32u) return EGD_OUTFMT;
             const uint8_t* q1 = q0 + 16;
             if (q0[0] == 3 && q0[11] == 1 && q1[3] == 2 && q1[11] == 3 && q0[9] == 2 && q1[9] == 6 && q1[1] == 6) fmt = 1;
+            else if (eg_fmt2(q0, q1)) fmt = 2;           /* piece 3 */
         }
     }
-    if (fmt > 1) {                                       /* piece 3: the other formats */
+    if (fmt > 2) {                                       /* a format the GPU does not make */
         static int lim = -1; static volatile int said;   /* PS3RECOMP_EDGE_NATIVE_LOG=<n>: the first n such descriptors */
         if (lim < 0) { const char* le = getenv("PS3RECOMP_EDGE_NATIVE_LOG"); lim = le ? atoi(le) : 0; }
         if (lim > 0 && __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < lim) {
@@ -288,7 +289,7 @@ static void nat_mats(const EgNat* N, uint32_t* out)
     for (uint32_t i = 0; i < N->cnt; i++) {
         _Alignas(16) uint32_t w[12];
         const uint32_t o = 48u * i;
-        if (o + 48u <= N->m1n || o >= N->m1n) {         /* the matrix in one slice: three quads, byte-swapped */
+        if (g_nat_fast && (o + 48u <= N->m1n || o >= N->m1n)) {   /* the matrix in one slice: three quads, byte-swapped */
             const uint8_t* src = vm_base + (o < N->m1n ? N->m1 + o : N->m2 + (o - N->m1n));
             const __m128i bs = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
             for (int k = 0; k < 3; k++) _mm_store_si128((__m128i*)(w + 4 * k), _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(src + 16 * k)), bs));
@@ -591,6 +592,15 @@ static void nat_ring_undo_fn(uint8_t* L, void* p)   /* (a hole that did not fit)
     const EgRing* x = (const EgRing*)p;
     pbe32(L + 12, x->w3); pbe32(L + 24, x->w6);
 }
+/* PS3RECOMP_EDGE_NATIVE_FAST=0: the lock-line updates through the DMA engine's GETLLAR / PUTLLC (spu_native_atomic_line) */
+static uint32_t nat_claim_fn_a(uint8_t* L, void* p) { nat_claim_fn(L, p); return 0; }
+static uint32_t nat_ring_fn_a(uint8_t* L, void* p) { nat_ring_fn(L, p); return 0; }
+static uint32_t nat_ring_undo_fn_a(uint8_t* L, void* p) { nat_ring_undo_fn(L, p); return 0; }
+static inline void nat_line(spu_context* ctx, uint32_t ea, void (*fn)(uint8_t*, void*), uint32_t (*fa)(uint8_t*, void*), void* arg)
+{
+    if (g_nat_fast) wws_line_update(ea, fn, arg);
+    else (void)spu_native_atomic_line(ctx, ea, fa, arg);
+}
 
 static void nat_flush(EgJob* j, int job_end)
 {
@@ -759,7 +769,7 @@ static int eg_loop(spu_context* ctx)
             if (h1 <= h2 || tries > 64) {
                 if (nm >= 2) break;                          /* the job's claim below */
                 EgClaim c = { h2, 0, 0 };
-                wws_line_update(qline, nat_claim_fn, &c);
+                nat_line(ctx, qline, nat_claim_fn, nat_claim_fn_a, &c);
                 if (c.r == 0) return nat_finish(ctx, j, 0);
                 if (c.r == 1) { claimed = c.rec; planned = 0; break; }   /* (h1 grew meanwhile) the job's path for it */
                 continue;
@@ -774,7 +784,7 @@ static int eg_loop(spu_context* ctx)
             planned = 1;
             if (nm == 2 || (nm == 3 && (++j->mix & 1u))) break;    /* checked: the job's own claim and steps */
             EgClaim c = { h2, 0, 0 };
-            wws_line_update(qline, nat_claim_fn, &c);
+            nat_line(ctx, qline, nat_claim_fn, nat_claim_fn_a, &c);
             if (c.r == 0) return nat_finish(ctx, j, 0);
             if (c.r == 1) { claimed = c.rec; break; }
             planned = 0;                                     /* another job took it: read the queue again */
@@ -797,10 +807,10 @@ static int eg_loop(spu_context* ctx)
             if (!fail) {
                 j->a.size = N->size; j->a.predict = 0;
                 EgRing rg = { &j->a, 0, 0 };
-                wws_line_update(ring_line, nat_ring_fn, &rg);
+                nat_line(ctx, ring_line, nat_ring_fn, nat_ring_fn_a, &rg);
                 if (!j->a.ok) fail = EGD_RING;
                 else if (!(j->put = nat_hole(N, &j->a, j->hb, &j->dc_lo, &j->dc_hi))) {
-                    wws_line_update(ring_line, nat_ring_undo_fn, &rg);   /* only this SPU's jobs use the line */
+                    nat_line(ctx, ring_line, nat_ring_undo_fn, nat_ring_undo_fn_a, &rg);   /* only this SPU's jobs use the line */
                     fail = EGD_HOLE;
                 }
             }

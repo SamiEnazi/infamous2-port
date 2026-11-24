@@ -474,6 +474,7 @@ static inline void ec_fill_note(uint64_t t0)
  * fill's id read again (a refill or a free in between is seen), then the tracker's query as on the locked path.
  * Anything else takes the locked path. The lookup / hit counters per thread, added up every 256. */
 static _Thread_local u32 t_ecc[4];
+static int s_lf = 1;   /* PS3RECOMP_EDGE_GPU_LOCKFREE (read once in ec_setup): 0 = every lookup under the lock, as before */
 static inline void ecc_tl(int k, int which)
 {
     if (__builtin_expect(++t_ecc[k] >= 256u, 0)) { __atomic_add_fetch(&s_ecc[which], t_ecc[k], __ATOMIC_RELAXED); t_ecc[k] = 0; }
@@ -519,8 +520,9 @@ static int api_stream(uint32_t ea, uint32_t bytes, uint32_t kind, rsx_edge_sref*
 {
     if (!ec_on() || !bytes || bytes > EC_MAXSTREAM || kind > RSX_EDGE_K_W || !vm_base) return 0;
     const u32 now = s_frames;
-    ecc_tl(0, EC_C_SL);
-    {   /* (fe1) without the lock */
+    if (!s_lf) ECC(EC_C_SL);
+    else {   /* (fe1) without the lock */
+        ecc_tl(0, EC_C_SL);
         const int ef = ec_find_lf(ea, bytes, kind, 0, 0);
         u32 o, m; u8* h; u64 id;
         if (ef >= 0 && ec_hit_lf(ef, ea, bytes, kind, 0, 0, now, &o, &m, &h, &id)) {
@@ -604,8 +606,9 @@ static int api_ilookup(uint32_t ea, uint32_t bytes, uint32_t nidx, uint32_t flav
 {
     if (!ec_on() || !bytes || !nidx || nidx > 65536u || !vm_base) return 0;
     const u32 now = s_frames;
-    ecc_tl(2, EC_C_IL);
-    {   /* (fe1) without the lock */
+    if (!s_lf) ECC(EC_C_IL);
+    else {   /* (fe1) without the lock */
+        ecc_tl(2, EC_C_IL);
         const int ef = ec_find_lf(ea, bytes, RSX_EDGE_K_IDX, nidx, flavor);
         u32 o, m; u8* h; u64 id;
         if (ef >= 0 && ec_hit_lf(ef, ea, bytes, RSX_EDGE_K_IDX, nidx, flavor, now, &o, &m, &h, &id) && h) {
@@ -742,6 +745,7 @@ static void ec_setup(const rsx_edge_mem* mem)
 {
     const char* c = getenv("PS3RECOMP_EDGE_GPU_CACHE");
     s_ec_want = c && *c ? atoi(c) != 0 : 1;
+    { const char* lf = getenv("PS3RECOMP_EDGE_GPU_LOCKFREE"); s_lf = lf && *lf ? atoi(lf) != 0 : 1; }   /* (fe1) */
     s_ec = (ec_ent*)calloc(EC_ENTS, sizeof *s_ec);
     s_ech = (u32*)calloc(EC_HASH, sizeof *s_ech);
     if (!s_ec || !s_ech) { free(s_ec); free((void*)s_ech); s_ec = NULL; s_ech = NULL; return; }
@@ -749,10 +753,11 @@ static void ec_setup(const rsx_edge_mem* mem)
     s_ecr = s_up + s_up_size; s_ecr_size = mem->cache_size & ~(EC_CHUNK - 1u);
     const int wt = rsx_wt_mode();
     s_ec_ok = s_ecr_size >= (8u << 20) && wt == 1;
-    fprintf(stderr, "[edge-gpu] parts B + C (input caches): %s%s; stream cache %u MB, index lists up to %u MB\n",
+    fprintf(stderr, "[edge-gpu] parts B + C (input caches): %s%s; stream cache %u MB, index lists up to %u MB; hits %s\n",
             !s_ec_ok ? "unavailable" : s_ec_want ? "on" : "off (PS3RECOMP_EDGE_GPU_CACHE=0: part A)",
             !s_ec_ok ? (wt != 1 ? " (needs rsx_wtrack on: PS3RECOMP_WTRACK=1)" : " (no cache region)") : "",
-            s_ecr_size >> 20, (unsigned)(EC_IDX_BUDGET >> 20));
+            s_ecr_size >> 20, (unsigned)(EC_IDX_BUDGET >> 20),
+            s_lf ? "without the lock (PS3RECOMP_EDGE_GPU_LOCKFREE=1)" : "under the lock (PS3RECOMP_EDGE_GPU_LOCKFREE=0)");
 }
 static void ec_report(void)
 {
@@ -863,7 +868,7 @@ static u32 fdiff(u32 a, u32 b, int c)
 }
 void rsx_edge_gpu_check_result(const rsx_edge_seg* seg, const uint32_t* words)
 {
-    const u32 per = seg->outfmt == RSX_EDGE_OUT_F3_2CMP ? 5u : 3u;
+    const u32 per = seg->outfmt == RSX_EDGE_OUT_F3_2CMP ? 5u : seg->outfmt == RSX_EDGE_OUT_F3_CMP ? 4u : 3u;   /* (fe1) */
     const u8* cpu = s_chkw + seg->o_cpu;   /* (32 MB of later checks before it is reused: ~6 checked frames) */
     u32 bad = 0;
     lk(&s_cs_lock);

@@ -53,7 +53,10 @@ extern "C" {
 /* Output formats the GPU path makes (Edge's built-in compression ids). */
 enum {
     RSX_EDGE_OUT_F3 = 0,        /* position float x3: 12 bytes a vertex           */
-    RSX_EDGE_OUT_F3_2CMP = 1    /* position float x3 + two X11Y11Z10: 20 bytes    */
+    RSX_EDGE_OUT_F3_2CMP = 1,   /* position float x3 + two X11Y11Z10: 20 bytes    */
+    RSX_EDGE_OUT_F3_CMP = 2     /* (fe1) position float x3 + one X11Y11Z10 (a normal): 16 bytes; a custom descriptor
+                                 * the job packs with its generic packer 0x8458. Its arena vertex is format 1's
+                                 * (three 16-byte slots, the third unused), so the draw engine's key needs no new bit */
 };
 /* Segment flags. */
 #define RSX_EDGE_F_TANGENT  0x001u  /* stream B (a second unit vector) present       */

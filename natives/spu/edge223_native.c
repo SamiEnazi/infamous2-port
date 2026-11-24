@@ -2754,6 +2754,12 @@ EdgeCore edge_core_for(uint32_t addr)
 
 #ifndef EDGE_HARNESS
 static int s_init = -1;
+/* (fe1) the switches of this round's pieces, read once at start-up (edge_init); 1 = on (the default):
+ *   PS3RECOMP_EDGE_NATIVE_FAST  the native loop's claim and ring update as the runner's lock-line update (else the
+ *                               DMA engine's GETLLAR / PUTLLC, as part D first had them) and the matrices read as quads
+ *   PS3RECOMP_EDGE_GPU_FMT2     the 2-attribute output descriptor (float3 + one CMP normal, stride 16) on the GPU
+ *                               (format 2); 0 = it stays on the SPU path as before */
+static int g_nat_fast = 1, g_fmt2 = 1;
 static const char* const k_env[] = { "PS3_NATIVE_EDGE_SKIN", "PS3_NATIVE_EDGE_XF", "PS3_NATIVE_EDGE_CULL",
                                      "PS3_NATIVE_EDGE_DEC", "PS3_NATIVE_EDGE_ENC", "PS3_NATIVE_EDGE_IDX" };
 static void edge_init(void)
@@ -2770,6 +2776,8 @@ static void edge_init(void)
     { const char* eg = getenv("PS3RECOMP_EDGE_GPU_CULL"); g_gpu = eg ? atoi(eg) : 0; if (g_gpu < 0 || g_gpu > 2) g_gpu = 0; }   /* (edge2) renamed */
     { const char* et = getenv("PS3RECOMP_EDGE_TSC"); g_tsc = et && et[0] == '1'; }
     { const char* dl = getenv("PS3RECOMP_EDGE_DEC_LAYOUT"); g_dec_layout = dl ? atoi(dl) != 0 : 1; }
+    { const char* nf = getenv("PS3RECOMP_EDGE_NATIVE_FAST"); g_nat_fast = nf && *nf ? atoi(nf) != 0 : 1; }   /* (fe1) */
+    { const char* f2 = getenv("PS3RECOMP_EDGE_GPU_FMT2"); g_fmt2 = f2 && *f2 ? atoi(f2) != 0 : 1; }
     _Static_assert(sizeof k_env / sizeof k_env[0] == NKERN, "one switch per kernel");
     for (int i = 0; i < NKERN; i++) {
         EdgeKernel* k = &g_kern[i];
@@ -2789,6 +2797,9 @@ static void edge_init(void)
     fprintf(stderr, "[edge] native Edge Geometry kernels (image %d, %s, gpu-cull %d):", EDGE_IMAGE, g_avx2 ? "AVX2" : "SIMDe on AVX2", g_gpu);
     for (int i = 0; i < NKERN; i++) fprintf(stderr, " %s=%s", g_kern[i].name, g_kern[i].mode ? "on" : "off");
     fprintf(stderr, "\n");
+    if (getenv("PS3RECOMP_EDGE_GPU"))
+        fprintf(stderr, "[edge-gpu] module: native loop's lock-line updates + matrix quads %s (PS3RECOMP_EDGE_NATIVE_FAST), "
+                        "the 2-attribute descriptor on the GPU %s (PS3RECOMP_EDGE_GPU_FMT2)\n", g_nat_fast ? "on" : "off", g_fmt2 ? "on" : "off");
     __atomic_store_n(&s_init, 1, __ATOMIC_RELEASE);
 }
 static void edge_report_now(void);
@@ -2919,6 +2930,13 @@ static NOINL void eg_late(spu_context* ctx, EgSeg* e)
  * empties both lists, so the GETLs move nothing: the streams, the weights and a cached index list are never
  * fetched. A segment that goes back to the job's path later fetches what was left out (eg_late). Mode 2 keeps the
  * lists (the job's path runs in full) and compares what they fetched with the caches' bytes. */
+/* (fe1) piece 3: the custom output descriptor 0x42E8 leaves to the generic packer 0x8458 that the GPU makes: two
+ * attributes, float3 position at +0 (type 2, 3 components, id 1) and one CMP normal at +12 (type 6, 1, id 2), stride 16 */
+static inline int eg_fmt2(const uint8_t* q0, const uint8_t* q1)
+{
+    return g_fmt2 && q0[0] == 2 && q0[1] == 16 && q0[8] == 0 && q0[9] == 2 && q0[10] == 3 && q0[11] == 1 &&
+           q1[0] == 12 && q1[1] == 6 && q1[2] == 1 && q1[3] == 2;
+}
 static int eg_elem_is(const EgElem* x, uint32_t ea, uint32_t size, uint32_t lsa)
 {
     return size && x->ea == ea && x->size == size && x->lsa == (lsa & LSM);
@@ -2995,8 +3013,9 @@ static NOINL void eg_plan(spu_context* ctx, EgSeg* e, int m, uint32_t T, uint32_
         const uint8_t* q0 = ls + dsc, *q1 = ls + ((dsc + 16) & LSQ);
         if (q0[0] == 1) { if (q0[11] == 1) fmt = 0; }
         else if (q0[0] == 3 && q0[11] == 1 && q1[3] == 2 && q1[11] == 3 && q0[9] == 2 && q1[9] == 6 && q1[1] == 6) fmt = 1;
+        else if (eg_fmt2(q0, q1)) fmt = 2;
     }
-    if (fmt > 1) { api->note(EGN_OUTFMT); return; }
+    if (fmt > 2) { api->note(EGN_OUTFMT); return; }
     if (ls[C] & 0x10) { api->note(EGN_FLAG13); return; }
     const int culls = !edge_cull_trim_off() && ls[(T + 0x1A) & LSM];
     if (m == 1 && culls) { api->note(EGN_TRIM); return; }
@@ -3210,8 +3229,9 @@ static NOINL void eg_dec_begin(spu_context* ctx, EgSeg* e, int m)
         const uint8_t* q0 = ls + dsc, *q1 = ls + ((dsc + 16) & LSQ);
         if (q0[0] == 1) { if (q0[11] == 1) fmt = 0; }
         else if (q0[0] == 3 && q0[11] == 1 && q1[3] == 2 && q1[11] == 3 && q0[9] == 2 && q1[9] == 6 && q1[1] == 6) fmt = 1;
+        else if (eg_fmt2(q0, q1)) fmt = 2;
     }
-    if (fmt > 1) { api->note(EGN_OUTFMT); return; }
+    if (fmt > 2) { api->note(EGN_OUTFMT); return; }
     if (ls[S] & 0x10) { api->note(EGN_FLAG13); return; }   /* S byte 0 bit 4: no compression, no vertex PUT */
     /* mesh trimming on (PS3RECOMP_MESH_TRIM=1, not the default) and a cull mode: the job's cull (0xA798) transforms the
      * positions mode 1 does not make: such a segment stays on the CPU. The cull mode is the work record's byte T+0x1A (0x5740:
@@ -3490,7 +3510,7 @@ static int eg_hook_vput(spu_context* ctx)
     eg_window();
     rsx_edge_seg* s = &e->seg;
     s->key = key;
-    const uint32_t numv = lq(ls, S)._u32[2] >> 16, stride = e->fmt == 1 ? 20u : 12u;   /* S+8 */
+    const uint32_t numv = lq(ls, S)._u32[2] >> 16, stride = e->fmt == 1 ? 20u : e->fmt == 2 ? 16u : 12u;   /* S+8 */
     e->st = 0;
     if (numv != e->n) { api->note(EGN_LS); if (m == 1) api->clear(key); return 0; }   /* (mode 1: cannot be) */
     const uint32_t out = word_at(ls, S + 0x54);

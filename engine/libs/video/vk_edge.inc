@@ -217,7 +217,7 @@ static inline vk_eg_slot* vk_eg_cur(void) { return &s_eg.sl[vk_fif_on() ? s_fif_
 static int vk_eg_job(const rsx_edge_seg* seg, u32 first_vertex, VkBuffer* buf, VkDeviceSize* off)
 {
     vk_eg_slot* S = vk_eg_cur();
-    const u32 ns = seg->outfmt == RSX_EDGE_OUT_F3_2CMP ? 3u : 1u;
+    const u32 ns = seg->outfmt != RSX_EDGE_OUT_F3 ? 3u : 1u;   /* (fe1) format 2 in format 1's arena vertex */
     u32 abase;
     if (S->njobs && seg->serial && S->last_serial == seg->serial) abase = S->last_abase;
     else {
@@ -276,7 +276,8 @@ static __attribute__((noinline)) VkCommandBuffer vk_edge_presubmit(u32 slot)
             if (!got) break;
             for (u32 i = 0; i < got; i++) {
                 const rsx_edge_seg* seg = &tmp[i];
-                const u32 per = seg->outfmt == RSX_EDGE_OUT_F3_2CMP ? 5u : 3u, ns = per == 5u ? 3u : 1u;
+                const u32 per = seg->outfmt == RSX_EDGE_OUT_F3_2CMP ? 5u : seg->outfmt == RSX_EDGE_OUT_F3_CMP ? 4u : 3u;
+                const u32 ns = seg->outfmt != RSX_EDGE_OUT_F3 ? 3u : 1u;
                 const u32 nch = (seg->nverts + 63u) / 64u;
                 if (S->nchunks + nch > VK_EG_CHUNKS || (u64)S->wcur + per * seg->nverts > VK_EG_WORDS / 4u ||
                     (u64)S->acur + ns * seg->nverts > VK_EG_ARENA / 16u) { rsx_edge_gpu_count(RSX_EDGE_C_ARENA_FULL, 1); continue; }

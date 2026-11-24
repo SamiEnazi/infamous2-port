@@ -7509,7 +7509,7 @@ static int eng_edge_detect(rsx_vertex_layout_plan* layout)
         s_egs.flags = RSX_EDGE_F_WORDS;
         dbg = 1;
     }
-    const u32 fmt = s_egs.outfmt, stride = fmt == RSX_EDGE_OUT_F3_2CMP ? 20u : 12u;
+    const u32 fmt = s_egs.outfmt, stride = fmt == RSX_EDGE_OUT_F3_2CMP ? 20u : fmt == RSX_EDGE_OUT_F3_CMP ? 16u : 12u;   /* (fe1) 2 */
     s_eg_full = *layout;
     u32 m = 0, slots = 0, code = 0, nb = 0;
     for (u32 a = 0; a < RSX_DSP_NUM_VERTEX_ATTR; a++) {
@@ -7523,7 +7523,7 @@ static int eng_edge_detect(rsx_vertex_layout_plan* layout)
         int slot = -1;
         if (va.stride == stride && va.frequency <= 1u) {
             if (rel == 0u && va.type == RSX_VTX_TYPE_FLOAT && va.size == 3u) slot = 0;
-            else if (fmt == RSX_EDGE_OUT_F3_2CMP && rel == 12u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 1;
+            else if (fmt != RSX_EDGE_OUT_F3 && rel == 12u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 1;
             else if (fmt == RSX_EDGE_OUT_F3_2CMP && rel == 16u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 2;
         }
         if (slot < 0) {
@@ -7562,12 +7562,12 @@ static int eng_edge_detect(rsx_vertex_layout_plan* layout)
     }
     if (!m) return 0;
     s_eg_full.b1mask = m;
-    s_eg_full.b1stride = fmt == RSX_EDGE_OUT_F3_2CMP ? 48u : 16u;
+    s_eg_full.b1stride = fmt != RSX_EDGE_OUT_F3 ? 48u : 16u;   /* (fe1) format 2 in format 1's arena vertex */
     rsx_vertex_layout_plan_init(layout, layout->mask & ~m);   /* binding 0: the other attributes */
     /* the whole vertex input in the stride (rsx_vertex_layout_plan.b1mask), so the pipeline key and its memo cover it
      * with no code of their own: binding 0's stride in bits 0..8, the layout slots binding 1 feeds in 9..24, the
      * arena's format in 25, each of those slots' place in an arena vertex (2 bits, ascending) from 26 */
-    s_eg_full.stride = layout->stride | slots << 9 | (fmt == RSX_EDGE_OUT_F3_2CMP ? 1u : 0u) << 25 | code << 26;
+    s_eg_full.stride = layout->stride | slots << 9 | (fmt != RSX_EDGE_OUT_F3 ? 1u : 0u) << 25 | code << 26;
     /* (edge3) part C: the job did not PUT this segment's indexes; its draw reads the index cache's copy */
     if (s_egs.nidx && dc.n_idx) {
         rsx_dsp_index_array ia;
