@@ -1373,6 +1373,9 @@ static u32 s_r5_fno;                        /* frames seen (vk_r5_frame) */
 static unsigned long long s_r5n[6];         /* hits, new sets, tables given up (kill), pool resets, kept at completion, frames */
 static void s_r5c_drop(void);               /* (r8) R5 check: captures whose sets a pool reset freed */
 static void vk_reuse_stats(void);
+/* (st1) PS3RECOMP_VK_ARENA_PREGROW: the arenas' use before the frame's mid-frame flushes (their completion resets the
+ * cursors), so the pre-growth sees the frame's whole use */
+static VkDeviceSize s_aw_acc[3];
 static int vk_submit_and_wait_at(int line)
 {
     const int was_batch = s_batch.recording;
@@ -1401,6 +1404,7 @@ static int vk_submit_and_wait_at(int line)
       s_ha.flush_n++; s_ha.flush_ns += d;
       if (d > s_ha.flush_max) { s_ha.flush_max = d; s_ha.flush_line = line; } }
     if (ft0) ps3_ft_span(PS3_FT_GPU_WAIT, 0, was_batch ? 3u : 0u, s_batch.draws, ft0, ps3_ft_now());
+    if (was_batch) { s_aw_acc[0] += s_batch.vcur; s_aw_acc[1] += s_batch.icur; s_aw_acc[2] += s_batch.ucur; }   /* (st1) */
     if (was_batch) vk_batch_completed();
     return 0;
 }
@@ -1525,6 +1529,68 @@ static int vk_batch_arena_grow(vk_buffer* b, VkDeviceSize request, int overflowe
     s_arena_grow_off = 1;
     VK_LOG("batching: the %s arena could not grow; it stays at %llu MB\n", what, (unsigned long long)(old >> 20));
     return vk_batch_arena(b, old > request ? old : request, floor_size, usage);
+}
+
+/* (st1) PS3RECOMP_VK_ARENA_FLOOR_MB=<vertex>,<index> (default 64,16; 32,8 = before): the vertex and index arenas'
+ * first size. At 32 / 8 MB the first world frame after a load filled the index arena in nearly every one of the
+ * player's sessions (the vertex arena reached 31 of 32 MB): a submit-and-wait of 66-519 ms on that frame before it
+ * grew. Bench cost of 64,16 + the pre-growth: -0.75 % fps (SE 1.07, 5 pairs: none measurable). */
+static VkDeviceSize vk_arena_floor(int index)
+{
+    static VkDeviceSize f[2];
+    if (!f[0]) {
+        int v = 64, i = 16;
+        const char* e = getenv("PS3RECOMP_VK_ARENA_FLOOR_MB");
+        if (e && *e) { v = atoi(e); const char* c = strchr(e, ','); if (c) i = atoi(c + 1); }
+        if (v < 8) v = 8;
+        if (v > 512) v = 512;
+        if (i < 2) i = 2;
+        if (i > 256) i = 256;
+        f[0] = (VkDeviceSize)v << 20; f[1] = (VkDeviceSize)i << 20;
+    }
+    return f[index ? 1 : 0];
+}
+/* (st1) PS3RECOMP_VK_ARENA_PREGROW (default 1; 0 = off): a slot's vertex / index / uniform arena doubled (until the
+ * last frame's use is under 5/8 of it) when the slot comes round, idle, if the last frame used more than 5/8 of it --
+ * the growth the mid-frame path would make later behind a submit-and-wait of the whole GPU (14-91 ms in the player's
+ * play sessions; and the second frame after a load, the other slot's own overflow). The old buffer is freed at once:
+ * it is this slot's alone (the other slot has its own arenas) and this slot's work has completed; a uniform arena a
+ * kept descriptor set names gives those sets up, as vk_destroy_buffer does (s_vkill). */
+static VkDeviceSize s_aw_use[3];          /* the last frame's use: vertex, index, uniform */
+static unsigned long long s_aw_grown;
+static int vk_arena_grow_on(void);
+static __attribute__((noinline)) void vk_arena_pregrow(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PS3RECOMP_VK_ARENA_PREGROW"); on = !(e && *e == '0'); }
+    if (!on || !vk_arena_grow_on()) return;
+    vk_buffer* const bs[3] = { &s_batch.varena, &s_batch.iarena, &s_batch.uarena };
+    static const VkDeviceSize cap[3] = { 512ull << 20, 256ull << 20, 1024ull << 20 };
+    static const VkBufferUsageFlags us[3] = { VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                              VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT };
+    static const char* const nm[3] = { "vertex", "index", "uniform" };
+    for (int k = 0; k < 3; k++) {
+        vk_buffer* b = bs[k];
+        if (!b->buf || s_aw_use[k] * 8u <= b->size * 5u || b->size * 2u > cap[k]) continue;
+        VkDeviceSize to = b->size * 2u;          /* doubled until the last frame's use is under 5/8 of it */
+        while (s_aw_use[k] * 8u > to * 5u && to * 2u <= cap[k]) to *= 2u;
+        vk_buffer nb; memset(&nb, 0, sizeof nb);
+        if (vk_create_host_buffer(&nb, to, us[k]) || !nb.coherent) {
+            if (nb.ptr) pvkUnmapMemory(s_vk.device, nb.mem);
+            if (nb.buf) pvkDestroyBuffer(s_vk.device, nb.buf, NULL);
+            if (nb.mem) pvkFreeMemory(s_vk.device, nb.mem, NULL);
+            continue;
+        }
+        if (b->ptr) pvkUnmapMemory(s_vk.device, b->mem);
+        pvkDestroyBuffer(s_vk.device, b->buf, NULL);
+        if (b->r5ref) { s_vkill++; s_r5kn[2]++; } else s_r5kn[3]++;   /* (r8) R5: as vk_destroy_buffer */
+        if (b->mem) pvkFreeMemory(s_vk.device, b->mem, NULL);
+        if (s_aw_grown++ < 16)
+            VK_LOG("batching: the %s arena grown ahead, idle: %llu -> %llu MB (the last frame used %llu MB)\n",
+                   nm[k], (unsigned long long)(b->size >> 20), (unsigned long long)(nb.size >> 20),
+                   (unsigned long long)(s_aw_use[k] >> 20));
+        *b = nb;
+    }
 }
 
 /* (freeze) The staging arena's first size. At 64 MB the first frame of the world
@@ -8556,9 +8622,9 @@ static int vk_batch_reserve(VkDeviceSize vb, VkDeviceSize ib, VkDeviceSize ub,
         if (ov_i) rsx_lim_event(RSX_LIM_VK_ARENA_I, 0, "index arena full mid-frame: wait, then it grows");
         if (ov_u) rsx_lim_event(RSX_LIM_VK_ARENA_U, 0, "uniform arena full mid-frame: wait, then it grows");
         vk_batch_flush();                       /* idle from here: arenas may grow */
-        if (vk_batch_arena_grow(&s_batch.varena, vb, ov_v, 512ull << 20, 32u << 20,
+        if (vk_batch_arena_grow(&s_batch.varena, vb, ov_v, 512ull << 20, vk_arena_floor(0),
                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, "vertex") ||
-            vk_batch_arena_grow(&s_batch.iarena, ib ? ib : 4u, ov_i, 256ull << 20, 8u << 20,
+            vk_batch_arena_grow(&s_batch.iarena, ib ? ib : 4u, ov_i, 256ull << 20, vk_arena_floor(1),
                                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT, "index") ||
             vk_batch_arena_grow(&s_batch.uarena, ub, ov_u, 1024ull << 20, 64u << 20,
                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, "uniform"))
@@ -10196,6 +10262,8 @@ static void vk_fif_advance(void)
     vk_r5_frame();                             /* (r8) R5: the next frame's mode (before the slot's completion) */
     if (__builtin_expect(s_sz2_be != NULL, 0)) vk_sz2_frame();   /* (sz2) PS3_DBG_VK_SKIP: sizing only */
     const u32 out = s_fif_cur, in = out ^ 1u;
+    s_aw_use[0] = s_aw_acc[0] + s_batch.vcur; s_aw_use[1] = s_aw_acc[1] + s_batch.icur;   /* (st1) the frame's use, */
+    s_aw_use[2] = s_aw_acc[2] + s_batch.ucur; s_aw_acc[0] = s_aw_acc[1] = s_aw_acc[2] = 0;   /* its mid-frame flushes too */
 #define FIF_SW(f) s_fif_bs[out].f = s_batch.f; s_batch.f = s_fif_bs[in].f;
     FIF_SW(varena) FIF_SW(iarena) FIF_SW(uarena) FIF_SW(sarena) FIF_SW(garena)
     FIF_SW(dpool) FIF_SW(dsets) FIF_SW(n_dead_fb) FIF_SW(n_dead_img)
@@ -10229,6 +10297,7 @@ static void vk_fif_advance(void)
     s_batch.vcur = s_batch.icur = s_batch.ucur = s_batch.scur = s_batch.gcur = 0;
     s_batch.zrgba_pending = 0;
     s_batch.light_pending = s_batch.ssao_pending = 0;
+    vk_arena_pregrow();                        /* (st1) PS3RECOMP_VK_ARENA_PREGROW: this slot's arenas, idle now */
 }
 
 /* A backend-owned RGBA8 COLOR object (cleared to transparent black). */
