@@ -76,9 +76,75 @@ static volatile u32 s_cs_lock;
 static void lk(volatile u32* l) { while (__atomic_exchange_n(l, 1u, __ATOMIC_ACQUIRE)) { } }
 static void ulk(volatile u32* l) { __atomic_store_n(l, 0u, __ATOMIC_RELEASE); }
 
+/* (st1) PS3RECOMP_EDGE_GPU_ODD=1: the odd draws' parity. An odd draw (8.5, 9.6, 10.1) reads a GPU segment's vertex
+ * area as float4s; mode 1 never PUT those bytes. Its mesh (stream A's guest EA, from the record's stream-cache entry)
+ * goes into the odd set, and the module keeps that mesh's later segments on the SPU path (the job PUTs its words: the
+ * ring holds what mode 0 holds). The check: a kept segment's first bytes as the module PUT them, against the ring's
+ * bytes at the first draw that reads the segment. */
+#define ODD_SET 4096u
+#define ODD_CHK 512u
+static int s_odd_on;
+static volatile u32 s_odd_ea[ODD_SET];
+static volatile u64 s_odd_marks, s_odd_nomark, s_odd_kept, s_odd_ok, s_odd_bad, s_odd_lost;
+static u32 s_odd_last_ent = ~0u;         /* the RSX thread: the last record rsx_edge_gpu_find returned */
+static struct { u32 key, n; u64 h; } s_odd_chk[ODD_CHK];
+static volatile u32 s_odd_chk_lock;
+static inline u64 odd_hash(const u8* p, u32 n) { u64 h = 1469598103934665603ull; for (u32 i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; } return h; }
+static int odd_has(u32 ea)
+{
+    u32 i = (ea * 2654435761u) >> 20;
+    for (u32 k = 0; k < 32u; k++, i = (i + 1u) & (ODD_SET - 1u)) {
+        const u32 v = __atomic_load_n(&s_odd_ea[i], __ATOMIC_ACQUIRE);
+        if (v == ea) return 1;
+        if (!v) return 0;
+    }
+    return 0;
+}
+static void odd_add(u32 ea)
+{
+    u32 i = (ea * 2654435761u) >> 20;
+    for (u32 k = 0; k < 32u; k++, i = (i + 1u) & (ODD_SET - 1u)) {
+        u32 v = __atomic_load_n(&s_odd_ea[i], __ATOMIC_ACQUIRE);
+        if (v == ea) return;
+        if (!v && __atomic_compare_exchange_n(&s_odd_ea[i], &v, ea, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_add_fetch(&s_odd_marks, 1, __ATOMIC_RELAXED); return;
+        }
+        if (v == ea) return;
+    }
+}
+static void ec_odd_mark(u32 ent);   /* below: the entry's EA into the set */
 void rsx_edge_gpu_count(int which, uint64_t n)
 {
     if (which >= 0 && which < RSX_EDGE_C_N) __atomic_add_fetch(&s_cnt[which], n, __ATOMIC_RELAXED);
+    if (which == RSX_EDGE_C_MISS_FMT && s_odd_on) ec_odd_mark(s_odd_last_ent);   /* (st1) an odd draw on a GPU segment */
+}
+static int api_odd(uint32_t ea) { if (!s_odd_on || !odd_has(ea)) return 0; __atomic_add_fetch(&s_odd_kept, 1, __ATOMIC_RELAXED); return 1; }
+static void api_oddput(uint32_t key, const void* words, uint32_t n)
+{
+    if (!s_odd_on || !n) return;
+    if (n > 256u) n = 256u;
+    const u64 h = odd_hash((const u8*)words, n);
+    lk(&s_odd_chk_lock);
+    u32 i = (key >> 4) & (ODD_CHK - 1u);
+    if (s_odd_chk[i].key && s_odd_chk[i].key != key) __atomic_add_fetch(&s_odd_lost, 1, __ATOMIC_RELAXED);   /* never drawn */
+    s_odd_chk[i].key = key; s_odd_chk[i].n = n; s_odd_chk[i].h = h;
+    ulk(&s_odd_chk_lock);
+}
+u32 cellGcmResolveLocated(int local, u32 offset);
+extern uint8_t* vm_base;
+/* the RSX thread at the present (the frame's draws are done): the kept segments' ring bytes against what their PUT
+ * wrote (the next frame's segments go to new ring offsets; a slot whose key is not read back is counted lost) */
+static void odd_frame_check(void)
+{
+    if (!s_odd_on || !vm_base) return;
+    lk(&s_odd_chk_lock);
+    for (u32 i = 0; i < ODD_CHK; i++) {
+        if (!s_odd_chk[i].key) continue;
+        const u32 ea = cellGcmResolveLocated(1, s_odd_chk[i].key);
+        if (ea) __atomic_add_fetch(odd_hash(vm_base + ea, s_odd_chk[i].n) == s_odd_chk[i].h ? &s_odd_ok : &s_odd_bad, 1, __ATOMIC_RELAXED);
+        s_odd_chk[i].key = 0;
+    }
+    ulk(&s_odd_chk_lock);
 }
 
 /* ---- the module's interface ------------------------------------------------ */
@@ -359,6 +425,16 @@ static int ec_on(void)
     return lab >= 0 ? lab != 0 : s_ec_want != 0;
 }
 static int api_cache_on(void) { return ec_on() && __atomic_load_n(&g_rsx_edge_mode, __ATOMIC_ACQUIRE) != 0; }
+/* (st1) the odd draws' parity: the stream-A entry's guest EA into the odd set */
+static void ec_odd_mark(u32 ent)
+{
+    if (!s_ec || ent >= EC_ENTS) { __atomic_add_fetch(&s_odd_nomark, 1, __ATOMIC_RELAXED); return; }
+    lk(&s_ec_lock);
+    const u32 ea = s_ec[ent].kind == RSX_EDGE_K_A ? s_ec[ent].ea : 0u;
+    ulk(&s_ec_lock);
+    if (ea) odd_add(ea); else __atomic_add_fetch(&s_odd_nomark, 1, __ATOMIC_RELAXED);
+}
+static u32 odd_count(void) { u32 n = 0; for (u32 i = 0; i < ODD_SET; i++) n += s_odd_ea[i] != 0; return n; }
 static _Thread_local u8* t_ec_buf;   /* a stream's bytes on their way (per thread, EC_MAXSTREAM) */
 static void api_iabandon(const rsx_edge_iref* r);
 /* (st1) the caches' fills (stream fills, index-list arms + fills) since the start, on every thread: the HITCH
@@ -612,7 +688,8 @@ static void ec_report(void)
 static const rsx_edge_api s_api = {
     RSX_EDGE_API_VERSION, (uint32_t)sizeof(rsx_edge_api),
     api_mode, api_alloc, api_publish, api_clear, api_check, api_window, api_note,
-    api_cache_on, api_sampled, api_stream, api_ilookup, api_ifill, api_iabandon, api_cnote   /* (edge3) */
+    api_cache_on, api_sampled, api_stream, api_ilookup, api_ifill, api_iabandon, api_cnote,   /* (edge3) */
+    api_odd, api_oddput   /* (st1) */
 };
 _Static_assert(sizeof(rsx_edge_seg) == 128, "rsx_edge_seg is the compute pass's 128-byte job record");
 const rsx_edge_api* rsx_edge_gpu_api(void) { return &s_api; }
@@ -634,6 +711,7 @@ int rsx_edge_gpu_find(uint32_t key, rsx_edge_seg* out)
     if (__atomic_load_n(&r->serial, __ATOMIC_RELAXED) != s1 || out->key != key) { rsx_edge_gpu_count(RSX_EDGE_C_STALE, 1); return 0; }
     /* (edge3) a record with no upload (part B, unskinned: its streams are the cache's) has nothing to go stale */
     if (out->up_len && __atomic_load_n(&s_up_head, __ATOMIC_RELAXED) - out->up_end > s_up_size / 4u) { rsx_edge_gpu_count(RSX_EDGE_C_STALE, 1); return 0; }
+    s_odd_last_ent = out->sent[0];   /* (st1) the odd draws' parity: the record's stream A */
     return 1;
 }
 uint64_t rsx_edge_gpu_upload_head(void) { return __atomic_load_n(&s_up_head, __ATOMIC_ACQUIRE); }
@@ -764,6 +842,7 @@ void rsx_edge_gpu_setup(int (*edge_init)(void* user, rsx_edge_mem* mem), void* u
     const char* ce = getenv("PS3RECOMP_EDGE_GPU_CHECK_EVERY");
     if (ce && *ce) s_chk_every = (u32)atoi(ce) ? (u32)atoi(ce) : 1u;
     if (!s_want) return;
+    { const char* oe = getenv("PS3RECOMP_EDGE_GPU_ODD"); s_odd_on = oe && *oe == '1'; }   /* (st1) default off */
     rsx_edge_mem mem; memset(&mem, 0, sizeof mem);
     if (!edge_init || !edge_init(user, &mem) || !mem.upload || mem.upload_size < (8u << 20)) {
         fprintf(stderr, "[edge-gpu] PS3RECOMP_EDGE_GPU=%d: the backend has no Edge compute path; the SPU path stays (mode 0)\n", s_want);
@@ -792,6 +871,7 @@ extern unsigned long long ps3_ms_now(void);   /* the engine's clock (every platf
 __attribute__((noinline)) void rsx_edge_gpu_frame(void)
 {
     if (__builtin_expect(!g_rsx_edge_mode, 1)) return;
+    odd_frame_check();   /* (st1) PS3RECOMP_EDGE_GPU_ODD's check */
     ec_frame();   /* (edge3) */
     s_chk_frame++;
     __atomic_store_n(&s_chk_open, s_chk_every <= 1u || (s_chk_frame % s_chk_every) == 0u, __ATOMIC_RELAXED);
@@ -823,6 +903,15 @@ __attribute__((noinline)) void rsx_edge_gpu_frame(void)
             (unsigned long long)c[RSX_EDGE_C_IDX_DRAW], (unsigned long long)c[RSX_EDGE_C_IDX_IDX],
             (unsigned long long)c[RSX_EDGE_C_IDX_MISS], (unsigned long long)c[RSX_EDGE_C_IDX_GONE]);
     ec_report();   /* (edge3) */
+    if (s_odd_on)   /* (st1) */
+        fprintf(stderr, "[edge-gpu] odd draws' parity 5 s: meshes marked %llu (no stream entry %llu), %llu in the set; "
+                        "segments kept on the SPU path %llu; at the frame's end their ring bytes = the job's PUT %llu, differ %llu (slots reused before: %llu)\n",
+                (unsigned long long)__atomic_exchange_n(&s_odd_marks, 0, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_exchange_n(&s_odd_nomark, 0, __ATOMIC_RELAXED), (unsigned long long)odd_count(),
+                (unsigned long long)__atomic_exchange_n(&s_odd_kept, 0, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_exchange_n(&s_odd_ok, 0, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_exchange_n(&s_odd_bad, 0, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_exchange_n(&s_odd_lost, 0, __ATOMIC_RELAXED));
     if (g_rsx_edge_mode == 2) {
         lk(&s_cs_lock);
         fprintf(stderr, "[edge-gpu] check: %llu segments (%llu all words equal), %llu vertices; sent %llu, dropped %llu; "

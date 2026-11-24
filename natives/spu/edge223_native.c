@@ -2834,7 +2834,7 @@ static const rsx_edge_api* s_eg_api;
 static int s_eg_off_mode(void) { return 0; }
 static void s_eg_off_cnote(uint32_t w, uint64_t n) { (void)w; (void)n; }
 static const rsx_edge_api s_eg_none = { RSX_EDGE_API_VERSION, sizeof(rsx_edge_api), s_eg_off_mode, 0, 0, 0, 0, 0, 0,
-                                        s_eg_off_mode, s_eg_off_mode, 0, 0, 0, 0, s_eg_off_cnote };   /* (edge3) */
+                                        s_eg_off_mode, s_eg_off_mode, 0, 0, 0, 0, s_eg_off_cnote, 0, 0 };   /* (edge3, st1) */
 static volatile int s_eg_win;
 enum { EGN_OUTFMT = 1, EGN_INFMT, EGN_SEL, EGN_NOTAN, EGN_ALLOC, EGN_SKIN, EGN_TAB, EGN_FLAG13, EGN_WINDOW,
        EGN_STREAMS, EGN_ALLOC2, EGN_NOOUT, EGN_LS, EGN_FMTPRED, EGN_TRIM };
@@ -2886,11 +2886,13 @@ typedef struct {
     rsx_edge_iref ir;
     uint32_t inidx, ikey;            /* the count; the ring offset of the index area (0x7570) */
     EgElem sk[4]; int nsk;
+    int odd;                         /* (st1) an odd draw read this mesh: the SPU path (PS3RECOMP_EDGE_GPU_ODD) */
 } EgSeg;
 static _Thread_local EgSeg t_eg;
 int spu_native_get(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size);   /* the DMA engine's GET (engine) */
 int spu_native_ea_ok(uint32_t ea, uint32_t size);
 enum { EGN_PLAN_LS = 16, EGN_PLAN_LIST, EGN_PLAN_STREAM, EGN_PLAN_SEL, EGN_PLAN_ALIGN, EGN_PLAN_MATCH, EGN_PLAN_IDXN };
+enum { EGN_ODD = 24 };   /* (st1) a segment kept on the SPU path: an odd draw read its mesh (PS3RECOMP_EDGE_GPU_ODD) */
 /* A segment planned for parts B + C goes back to the job's path: the elements its plan left out are fetched now
  * (static data: the bytes the GETL would have read), a pending index fill is dropped. */
 static NOINL void eg_late(spu_context* ctx, EgSeg* e)
@@ -2972,6 +2974,13 @@ static NOINL void eg_plan(spu_context* ctx, EgSeg* e, int m, uint32_t T, uint32_
         }
     }
     if (iA < 0) { api->note(EGN_PLAN_MATCH); return; }
+    if (m == 1 && api->odd && api->odd(el[iA].ea)) {   /* (st1) an odd draw read this mesh: kept on the SPU path */
+        /* planned with no stream entry: eg_dec_begin's plan check refuses it (EGN_PLAN_MATCH) and eg_late leaves it to
+         * the job, its lists intact (nothing was skipped): the job's DMA, kernels and vertex PUT as in mode 0 */
+        for (int k = 0; k < 3; k++) e->sr[k].ent = RSX_EDGE_NOENT;
+        e->odd = 1; e->plan = 1; e->nsk = 0; e->skipped = 0; e->ist = 0;
+        return;
+    }
     /* the elements the job's path always needs: here, as the GETL would have moved them */
     for (int i = 0; i < ne; i++) if (i != iA && i != iB && i != iW && i != iI) spu_native_get(ctx, el[i].lsa, el[i].ea, el[i].size);
     /* eg_dec_begin's checks, on the config (= S+0..15) and the descriptors just fetched */
@@ -3044,7 +3053,7 @@ static int eg_hook_lists(spu_context* ctx)
     EgSeg* e = &t_eg;
     const rsx_edge_api* api = eg_api();
     if (e->plan && e->ist == 2) api->iabandon(&e->ir);   /* a segment that never reached 0x7570 */
-    e->plan = 0; e->ist = 0; e->nsk = 0; e->skipped = 0;
+    e->plan = 0; e->ist = 0; e->nsk = 0; e->skipped = 0; e->odd = 0;
     const int m = api->mode();
     if (!m || !api->cache_on()) return 0;
     const uint32_t T = ctx->gpr[3]._u32[0], C = ctx->gpr[4]._u32[0], D = ctx->gpr[5]._u32[0];
@@ -3443,6 +3452,19 @@ static inline int eg_pack(spu_context* ctx, uint32_t fmt)
 static int eg_hook_pack0(spu_context* ctx) { return eg_pack(ctx, 0); }
 static int eg_hook_pack(spu_context* ctx) { return eg_pack(ctx, 1); }
 /* 0x76C0: the vertex PUT. r3 = S, r4 = the allocation (EA, RSX offset, ...), r5 = the vertex info the commands read */
+/* (st1) PS3RECOMP_EDGE_GPU_ODD: a segment kept on the SPU path hands the first bytes its PUT writes to the check */
+static NOINL void eg_odd_put(spu_context* ctx, EgSeg* e, uint32_t S, uint32_t key)
+{
+    if (!e->odd || e->ctx != ctx) return;
+    e->odd = 0;
+    const rsx_edge_api* api = eg_api();
+    if (!api->oddput) return;
+    const uint8_t* ls = ctx->ls;
+    const uint32_t out = word_at(ls, S + 0x54) & LSM, nv = lq(ls, S)._u32[2] >> 16;
+    const uint32_t n = 12u * nv < 192u ? 12u * nv : 192u;
+    if (out + n <= SPU_LS_SIZE) api->oddput(key, ls + out, n);
+    api->note(EGN_ODD);
+}
 static int eg_hook_vput(spu_context* ctx)
 {
     EgSeg* e = &t_eg;
@@ -3453,7 +3475,11 @@ static int eg_hook_vput(spu_context* ctx)
     Q a = lq(ls, A);
     const uint32_t key = a._u32[1];
     /* a CPU segment clears its key whenever the table exists (also while PS3_LIVEAB runs new segments on the SPU) */
-    if (!mine) { if (__atomic_load_n(&s_eg_win, __ATOMIC_ACQUIRE) || (api->mode() && (eg_window(), 1))) api->clear(key); return 0; }
+    if (!mine) {
+        if (__atomic_load_n(&s_eg_win, __ATOMIC_ACQUIRE) || (api->mode() && (eg_window(), 1))) api->clear(key);
+        eg_odd_put(ctx, e, S, key);   /* (st1) a call, no branch: 0x76C0 keeps its PGO profile */
+        return 0;
+    }
     const int m = e->st;
     eg_window();
     rsx_edge_seg* s = &e->seg;

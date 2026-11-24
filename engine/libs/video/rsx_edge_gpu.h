@@ -166,6 +166,12 @@ typedef struct rsx_edge_api {
     void  (*iabandon)(const rsx_edge_iref* r);
     /* Counters for the report (RSX_EDGE_N_*). */
     void  (*cnote)(uint32_t what, uint64_t n);
+    /* ---- (st1) the odd draws' parity, PS3RECOMP_EDGE_GPU_ODD: added at the end with the version unchanged (a module
+     * built before has a smaller table and never calls them; a module built with them checks the engine's size) ---- */
+    /* 1 = an odd draw read a GPU segment of the mesh whose stream A is at `ea`: keep its segments on the SPU path */
+    int   (*odd)(uint32_t ea);
+    /* a kept segment's PUT: its first `n` (<= 256) packed bytes, about to land in the ring at `key` (the check) */
+    void  (*oddput)(uint32_t key, const void* words, uint32_t n);
 } rsx_edge_api;
 /* NULL when the engine has no Edge GPU support compiled in. */
 const rsx_edge_api* rsx_edge_gpu_api(void);
