@@ -1463,7 +1463,7 @@ What Edge taught: CPU work removed from the shared cores speeds up the main thre
 on the GPU only for a job whose output only the GPU reads (Edge: 10 ms of CPU -> 0.2 ms of GPU), otherwise as native
 CPU code. Job CPU a frame (street, 19 Nov, m13 runner stats; to re-measure on hd8): 218 animation ~18 ms, the job
 runtime's own overhead (DMA commands, M8) ~12, 204 render lists ~9.4 (output read by our CPU RSX thread: no GPU), 220
-BSP walk ~8.4 (feeds the CPU-side lists: unlikely), 213 game logic ~5.6 (branchy, the main thread waits: no), 216
+collision queries ~8.4 (sz3: not a BSP walk; the PPU reads its results through an atomic reservation, so it stays on the CPU), 213 game logic ~5.6 (branchy, the main thread waits: no), 216
 render manager ~4.3 (no). Job 218 is the one Edge-sized candidate left; its 19 Nov speed-up of 8.6 % measured 0
 (SE 0.61), which at Edge's rate (~0.13 ms of frame per ms of job CPU) was ~+1 % expected: within the noise, not a
 verdict.
