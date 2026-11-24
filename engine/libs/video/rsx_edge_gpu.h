@@ -216,6 +216,8 @@ enum { RSX_EDGE_C_DRAW = 0, RSX_EDGE_C_DRAW_VERTS, RSX_EDGE_C_MISS_FMT, RSX_EDGE
 void rsx_edge_gpu_count(int which, uint64_t n);
 /* The 5 s report (draw engine, once a frame). */
 void rsx_edge_gpu_frame(void);
+/* (st1) the caches' fills since the start (count, ns on every thread): the HITCH line's eg= */
+void rsx_edge_gpu_fill_totals(unsigned long long* n, unsigned long long* ns);
 /* PS3RECOMP_EDGE_GPU_DBG=words:<lo>-<hi>: the draw engine makes a record of the job's own output words for every
  * ring draw (the module's hooks not needed): tests the binding, the arena and the decode against mode 0's picture. */
 int rsx_edge_gpu_dbg_words(void);

@@ -52,6 +52,13 @@ static struct {
     PFN_vkCmdBindPipeline BindPipe; PFN_vkCmdBindDescriptorSets BindSets; PFN_vkCmdPushConstants Push;
     PFN_vkCmdDispatch Dispatch; PFN_vkCmdPipelineBarrier Barrier; PFN_vkUpdateDescriptorSets UpdateDS;
     u64 n_nob1;
+    /* (st1) with PS3RECOMP_VK_GPU_PROF: the dispatch's own GPU time, which the frame's stamps (vk_gprof_*: the frame
+     * command buffer only) never saw. Two bottom-of-pipe stamps in the compute command buffer: before the dispatch
+     * (= everything submitted earlier has finished) and after it: what the dispatch adds to the queue's timeline
+     * beyond the work in front of it. */
+    PFN_vkCmdWriteTimestamp Ts; PFN_vkCmdResetQueryPool ResetQ;
+    VkQueryPool qp[VK_FIF_MAX]; int qp_on, qp_used[VK_FIF_MAX];
+    double ts_ms; u64 ts_n, ts_t0;
 } s_eg;
 
 static int vk_edge_wanted(void)
@@ -189,6 +196,14 @@ static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
     EG_FN(BindPipe, CmdBindPipeline) EG_FN(BindSets, CmdBindDescriptorSets) EG_FN(Push, CmdPushConstants)
     EG_FN(Dispatch, CmdDispatch) EG_FN(Barrier, CmdPipelineBarrier)
 #undef EG_FN
+    if (getenv("PS3RECOMP_VK_GPU_PROF")) {   /* (st1) the dispatch's GPU time */
+        s_eg.Ts = (PFN_vkCmdWriteTimestamp)pvkGetDeviceProcAddr(s_vk.device, "vkCmdWriteTimestamp");
+        s_eg.ResetQ = (PFN_vkCmdResetQueryPool)pvkGetDeviceProcAddr(s_vk.device, "vkCmdResetQueryPool");
+        VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 };
+        s_eg.qp_on = s_eg.Ts && s_eg.ResetQ;
+        for (u32 k = 0; k < VK_FIF_MAX && s_eg.qp_on; k++)
+            if (pvkCreateQueryPool(s_vk.device, &qi, NULL, &s_eg.qp[k]) != VK_SUCCESS) s_eg.qp_on = 0;
+    }
     s_eg.ok = 1;
     mem->upload = s_eg.up.ptr; mem->upload_size = VK_EG_UPLOAD; mem->cache_size = VK_EG_CACHE;
     VK_LOG("[edge-gpu] compute pass ready (fp32 RTZ + FTZ + SZINP); upload %u MB + stream cache %u MB, arena %u MB x %u slots\n",
@@ -280,11 +295,13 @@ static __attribute__((noinline)) VkCommandBuffer vk_edge_presubmit(u32 slot)
     if (s_eg.Reset(S->cb, 0) != VK_SUCCESS) return VK_NULL_HANDLE;
     VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     if (s_eg.Begin(S->cb, &bi) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (s_eg.qp_on) { s_eg.ResetQ(S->cb, s_eg.qp[slot], 0, 2); s_eg.Ts(S->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_eg.qp[slot], 0); }
     s_eg.BindPipe(S->cb, VK_PIPELINE_BIND_POINT_COMPUTE, s_eg.pipe);
     s_eg.BindSets(S->cb, VK_PIPELINE_BIND_POINT_COMPUTE, s_eg.pl, 0, 1, &S->set, 0, NULL);
     const u32 pc[2] = { S->nchunks, 1u | (S->nchk ? 2u : 0u) };
     s_eg.Push(S->cb, s_eg.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     s_eg.Dispatch(S->cb, S->nchunks, 1, 1);
+    if (s_eg.qp_on) { s_eg.Ts(S->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_eg.qp[slot], 1); s_eg.qp_used[slot] = 1; }
     VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                            .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_HOST_READ_BIT };
     s_eg.Barrier(S->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_HOST_BIT,
@@ -305,6 +322,24 @@ static __attribute__((noinline)) void vk_edge_completed(void)
 {
     if (!s_eg.ok) return;
     vk_eg_slot* S = vk_eg_cur();
+    const u32 cs = vk_fif_on() ? s_fif_cur : 0u;
+    if (s_eg.qp_on && S->submitted && s_eg.qp_used[cs]) {   /* (st1) the dispatch's GPU time */
+        uint64_t t2[2];
+        s_eg.qp_used[cs] = 0;
+        if (pvkGetQueryPoolResults(s_vk.device, s_eg.qp[cs], 0, 2, sizeof t2, t2, sizeof(uint64_t),
+                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS && t2[1] >= t2[0]) {
+            const double ms = (double)(t2[1] - t2[0]) * s_gp.ns_per_tick / 1e6;
+            s_eg.ts_ms += ms; s_eg.ts_n++;
+            g_ps3_liveab_gpu_ns += (unsigned long long)(ms * 1e6);   /* PS3_LIVEAB's GPU ms: the frame's stamps + this */
+        }
+        const uint64_t now = ps3_ft_now();
+        if (!s_eg.ts_t0) s_eg.ts_t0 = now;
+        if (now - s_eg.ts_t0 >= 5000000000ull) {
+            fprintf(stderr, "[gpu-prof] edge dispatch (outside the frame stamps): %.3f ms a dispatch, %llu dispatches in %.1f s\n",
+                    s_eg.ts_n ? s_eg.ts_ms / (double)s_eg.ts_n : 0.0, (unsigned long long)s_eg.ts_n, (now - s_eg.ts_t0) / 1e9);
+            s_eg.ts_ms = 0; s_eg.ts_n = 0; s_eg.ts_t0 = now;
+        }
+    }
     if (S->submitted && S->nchk) {
         vk_invalidate(&S->words);
         for (u32 i = 0; i < S->nchk; i++)

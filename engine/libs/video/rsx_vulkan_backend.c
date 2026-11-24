@@ -4207,8 +4207,10 @@ static void vk_shot_record(VkCommandBuffer cmd, VkImage img, VkImageLayout now, 
 }
 /* The RSX thread, after waiting for `fence`: the copy is in the buffer */
 static void vk_invalidate(vk_buffer* b);
+static void vk_seq_fence_done(VkFence fence);
 static void vk_shot_fence_done(VkFence fence)
 {
+    vk_seq_fence_done(fence);                /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
     if (__atomic_load_n(&s_shot.state, __ATOMIC_ACQUIRE) != SHOT_RECORDED || s_shot.fence != fence) return;
     vk_invalidate(&s_shot.buf);
     __atomic_store_n(&s_shot.state, SHOT_READY, __ATOMIC_RELEASE);
@@ -4232,6 +4234,159 @@ static void vk_shot_init(void)
     FILE* f = fopen(ready, "wb");
     if (f) { fputs("1\n", f); fclose(f); }
     VK_LOG("[shot] game-side screenshots: requests in %s\n", s_shot.req);
+}
+
+/* ---- (st1) PS3RECOMP_SHOT_SEQ=<dir>[,<count>[,<rise>]]: a frame-exact picture sequence -------------
+ * DIAGNOSTIC for picture A/Bs of two runs (Edge on / off through a cutscene). Every presented frame's
+ * display image (the game's own picture at its internal size: before postfx, the window blit and the
+ * HUD) is copied in the frame's own command buffer and written as <dir>/f<n>.ppm once that frame's
+ * fence has passed, n = 0, 1, ... in present order, for <count> frames (default 3000) from the trigger:
+ * the <rise>-th time (default 2) the guest draws of a frame go above 2500 after 120 or more frames in a
+ * row below 500 (frames of 500..2500 between keep it armed; the opening: rise 1 = the title menu,
+ * rise 2 = the first cutscene after the montage).
+ * <dir>/frames.tsv: one line per present from the start (present number, guest draws, sequence
+ * number or -1). With the frame-stepped clock a frame's guest time is fixed, so two runs' sequences
+ * align to within the trigger's frame (tools: work/bench/st1/seqcmp.py searches the offset). Three
+ * host-cached copies (two frames in flight); the RSX thread waits for none: a frame with no free copy
+ * is counted and logged. Off (unset): one load and a return in each of the four hooks. */
+static struct {
+    int on;                                  /* -1 unread, 0 off, 1 on */
+    char dir[400];
+    u32 count, rise, quiet, rises, present;
+    volatile int active;                     /* the RSX thread starts it, the presenting thread reads it */
+    u32 rec_n, missed;                       /* presenting thread: frames recorded so far, frames without a copy */
+    u32 w, h; int bgra;
+    struct { vk_buffer buf; VkFence fence; u32 w, h, n; int bgra; volatile int state; } s[3];
+    FILE* tsv;
+} s_seq = { .on = -1 };
+static int vk_seq_host_cached(vk_buffer* b, VkDeviceSize size)
+{
+    VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
+                               .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
+    if (pvkCreateBuffer(s_vk.device, &bci, NULL, &b->buf) != VK_SUCCESS) return -1;
+    VkMemoryRequirements req;
+    pvkGetBufferMemoryRequirements(s_vk.device, b->buf, &req);
+    const VkMemoryPropertyFlags vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, cac = VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                coh = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    u32 type;
+    if (vk_find_memory_type(req.memoryTypeBits, vis | cac | coh, &type) == 0) b->coherent = 1;
+    else if (vk_find_memory_type(req.memoryTypeBits, vis | cac, &type) == 0) b->coherent = 0;
+    else if (vk_find_memory_type(req.memoryTypeBits, vis | coh, &type) == 0) b->coherent = 1;
+    else return -1;
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size,
+                                 .memoryTypeIndex = type };
+    if (pvkAllocateMemory(s_vk.device, &mai, NULL, &b->mem) != VK_SUCCESS) return -1;
+    if (pvkBindBufferMemory(s_vk.device, b->buf, b->mem, 0) != VK_SUCCESS) return -1;
+    if (pvkMapMemory(s_vk.device, b->mem, 0, VK_WHOLE_SIZE, 0, &b->ptr) != VK_SUCCESS) return -1;
+    b->size = size;
+    return 0;
+}
+u32 rsx_vulkan_backend_guest_draws(void);
+/* The RSX thread, after each present: the trigger (and the buffers, once) */
+static __attribute__((noinline)) void vk_seq_frame(void)
+{
+    if (s_seq.on == 0) return;
+    if (s_seq.on < 0) {
+        const char* e = getenv("PS3RECOMP_SHOT_SEQ");
+        s_seq.on = 0;
+        if (!e || !*e) return;
+        char tmp[400]; snprintf(tmp, sizeof tmp, "%s", e);
+        char* c1 = strchr(tmp, ',');
+        s_seq.count = 3000u; s_seq.rise = 2u;
+        if (c1) { *c1 = 0; s_seq.count = (u32)strtoul(c1 + 1, NULL, 10);
+                  char* c2 = strchr(c1 + 1, ','); if (c2) s_seq.rise = (u32)strtoul(c2 + 1, NULL, 10); }
+        snprintf(s_seq.dir, sizeof s_seq.dir, "%s", tmp);
+        char p[480]; snprintf(p, sizeof p, "%s/frames.tsv", s_seq.dir);
+        s_seq.tsv = fopen(p, "w");
+        if (!s_seq.tsv) { VK_LOG("[seq] cannot write %s: off\n", p); return; }
+        s_seq.on = 1;
+        VK_LOG("[seq] picture sequence: %u frames from rise %u -> %s\n", s_seq.count, s_seq.rise, s_seq.dir);
+    }
+    const u32 d = rsx_vulkan_backend_guest_draws();
+    const u32 pn = s_seq.present++;
+    if (!s_seq.active) {
+        if (d > 2500u && s_seq.quiet >= 120u) {   /* quiet: armed by 120 frames below 500 in a row, until the rise */
+            s_seq.rises++;
+            VK_LOG("[seq] rise %u at present %u (%u draws, %u quiet frames before)\n", s_seq.rises, pn, d, s_seq.quiet);
+            if (s_seq.rises >= s_seq.rise) {
+                const vk_image* di = vk_disp_img();
+                s_seq.w = vk_disp_w(); s_seq.h = vk_disp_h();
+                s_seq.bgra = di->fmt == VK_FORMAT_B8G8R8A8_UNORM || di->fmt == VK_FORMAT_B8G8R8A8_SRGB;
+                int ok = 1;
+                for (int k = 0; k < 3 && ok; k++)
+                    ok = vk_seq_host_cached(&s_seq.s[k].buf, (VkDeviceSize)s_seq.w * s_seq.h * 4u) == 0;
+                if (!ok) { VK_LOG("[seq] no host buffers: off\n"); s_seq.on = 0; return; }
+                VK_LOG("[seq] started: display image %ux%u (%s)\n", s_seq.w, s_seq.h, s_seq.bgra ? "BGRA" : "RGBA");
+                __atomic_store_n(&s_seq.active, 1, __ATOMIC_RELEASE);
+            }
+        }
+        if (d > 2500u) s_seq.quiet = 0;
+        else if (d < 500u) s_seq.quiet++;
+        else if (s_seq.quiet < 120u) s_seq.quiet = 0;   /* 500..2500 (a title fading in): keeps an armed trigger */
+    }
+    fprintf(s_seq.tsv, "%u\t%u\t%d\n", pn, d, s_seq.active ? (int)s_seq.rec_n : -1);
+    if ((pn & 255u) == 0u) fflush(s_seq.tsv);
+}
+/* The presenting thread, in the frame's command buffer: copy the display image (GENERAL, left in it) */
+static __attribute__((noinline)) void vk_seq_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, VkFence fence)
+{
+    if (s_seq.on <= 0 || !__atomic_load_n(&s_seq.active, __ATOMIC_ACQUIRE) || s_seq.rec_n >= s_seq.count) return;
+    if (!img || w != s_seq.w || h != s_seq.h) { s_seq.missed++; return; }
+    int k = 0;
+    while (k < 3 && __atomic_load_n(&s_seq.s[k].state, __ATOMIC_ACQUIRE) != 0) k++;
+    if (k == 3) { s_seq.missed++; VK_LOG("[seq] frame %u: no free copy (missed %u)\n", s_seq.rec_n, s_seq.missed); s_seq.rec_n++; return; }
+    VkImageMemoryBarrier b = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+    };
+    pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    VkBufferImageCopy region = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { w, h, 1 } };
+    pvkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_GENERAL, s_seq.s[k].buf.buf, 1, &region);
+    VkBufferMemoryBarrier hb = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = s_seq.s[k].buf.buf, .offset = 0, .size = VK_WHOLE_SIZE,
+    };
+    b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; b.dstAccessMask = 0;
+    pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                          0, 0, NULL, 1, &hb, 1, &b);
+    s_seq.s[k].fence = fence; s_seq.s[k].w = w; s_seq.s[k].h = h; s_seq.s[k].n = s_seq.rec_n++; s_seq.s[k].bgra = s_seq.bgra;
+    __atomic_store_n(&s_seq.s[k].state, 1, __ATOMIC_RELEASE);
+}
+/* The RSX thread, after waiting for `fence`: write the copies made under it */
+static __attribute__((noinline)) void vk_seq_fence_done(VkFence fence)
+{
+    if (s_seq.on <= 0) return;
+    for (int k = 0; k < 3; k++) {
+        if (__atomic_load_n(&s_seq.s[k].state, __ATOMIC_ACQUIRE) != 1 || s_seq.s[k].fence != fence) continue;
+        vk_buffer* bf = &s_seq.s[k].buf;
+        if (!bf->coherent) {
+            VkMappedMemoryRange r = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = bf->mem, .offset = 0, .size = VK_WHOLE_SIZE };
+            pvkInvalidateMappedMemoryRanges(s_vk.device, 1, &r);
+        }
+        const u32 w = s_seq.s[k].w, h = s_seq.s[k].h;
+        static unsigned char* rgb; static size_t cap;
+        const size_t need = (size_t)w * h * 3u;
+        if (cap < need) { free(rgb); rgb = (unsigned char*)malloc(need); cap = rgb ? need : 0; }
+        if (rgb) {
+            const unsigned char* src = (const unsigned char*)bf->ptr;
+            const int bg = s_seq.s[k].bgra;
+            for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
+                const unsigned char* q = src + i * 4u;
+                rgb[3 * i] = bg ? q[2] : q[0]; rgb[3 * i + 1] = q[1]; rgb[3 * i + 2] = bg ? q[0] : q[2];
+            }
+            char p[480]; snprintf(p, sizeof p, "%s/f%05u.ppm", s_seq.dir, s_seq.s[k].n);
+            FILE* f = fopen(p, "wb");
+            if (f) { fprintf(f, "P6\n%u %u\n255\n", w, h); fwrite(rgb, 1, need, f); fclose(f); }
+        }
+        if (s_seq.s[k].n + 1u == s_seq.count) { VK_LOG("[seq] done: %u frames, %u missed\n", s_seq.count, s_seq.missed); fflush(s_seq.tsv); }
+        __atomic_store_n(&s_seq.s[k].state, 0, __ATOMIC_RELEASE);
+    }
 }
 
 static int vk_create_swapchain(void)
@@ -4709,6 +4864,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     } else {
         vk_shot_record(cmd, cimg, VK_IMAGE_LAYOUT_GENERAL, cw, ch, s_shot.disp_bgra, fence);   /* (rsx5) not shown */
     }
+    vk_seq_record(cmd, cimg, cw, ch, fence);   /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
     /* Not shown (no swapchain, minimized, acquire failed): the frame is still
      * submitted -- its targets are read by later frames. */
     if (pvkEndCommandBuffer(cmd) != VK_SUCCESS) VK_LOG("vkEndCommandBuffer failed\n");
@@ -4904,6 +5060,7 @@ static void vk_present_window_body(void)
                        s_vk.sc_extent.width, s_vk.sc_extent.height, s_shot.sc_bgra, s_vk.fence);
     else
         vk_shot_record(s_vk.cmd, di->img, VK_IMAGE_LAYOUT_GENERAL, di_w, di_h, s_shot.disp_bgra, s_vk.fence);
+    vk_seq_record(s_vk.cmd, di->img, di_w, di_h, s_vk.fence);   /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
     if (pvkEndCommandBuffer(s_vk.cmd) != VK_SUCCESS) { VK_LOG("vkEndCommandBuffer failed\n"); return; }
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -11635,6 +11792,7 @@ void cellGcm_hattr_take(unsigned long long* drain_ns, unsigned long long* sema_n
  *   spv      shader translations (n/ms)    alloc vkAllocateMemory calls
  * The rest of the frame is the RSX thread waiting for commands: the guest's
  * PPU/SPU side was behind. */
+void rsx_wt_totals(unsigned long long* faults, unsigned long long* arms);   /* rsx_wtrack.h (st1) */
 static void vk_playlog_attr(int write, double ms)
 {
     static unsigned long long l_pipes, l_pipe_ns, l_spv_n, l_spv_ns, l_alloc;
@@ -11662,6 +11820,14 @@ static void vk_playlog_attr(int write, double ms)
     const unsigned long long acq = s_pt.acq_max, qp = s_pt.qp_max;
     s_pt.acq_max = 0; s_pt.qp_max = 0;
     const unsigned long long aio = vk_aio_take_max();
+    /* (st1) eg = Edge's input caches: fills since the last line (count / ms on all threads: mprotect + copy);
+     * wt = the write tracker: faults / protect calls since the last line (every cache's: textures, vertices, Edge) */
+    static unsigned long long l_eg_n, l_eg_ns, l_wt_f, l_wt_a;
+    unsigned long long eg_n, eg_ns, wt_f, wt_a;
+    rsx_edge_gpu_fill_totals(&eg_n, &eg_ns); rsx_wt_totals(&wt_f, &wt_a);
+    { const unsigned long long a = eg_n, b = eg_ns, c = wt_f, d = wt_a;
+      eg_n -= l_eg_n; eg_ns -= l_eg_ns; wt_f -= l_wt_f; wt_a -= l_wt_a;
+      l_eg_n = a; l_eg_ns = b; l_wt_f = c; l_wt_a = d; }
     if (!write) {   /* (rsx5) a frame that was not slow: its limit events go on the second's LIMIT line */
         char lim0[256];
         if (rsx_lim_take_frame(lim0, sizeof lim0)[0]) s_pl.lim_pending = 1;
@@ -11681,14 +11847,15 @@ static void vk_playlog_attr(int write, double ms)
     plb_printf("\tdraws=%u\tdrain=%.1f\tsema=%.1f/%llu\tflush=%llu/%.1f@%d\tfif=%.1f"
                "\ttex=%llu+%llu/%llu,%.1fMB,%.1f\thash=%.1f\tmod=%llu/%.1f\ttexc=%llu"
                "\tpipe=%llu/%.1f\tspv=%llu/%.1f\talloc=%llu\tlim=%s"
-               "\tio=%.1f\taio=%.1f\tacq=%.1f\tqp=%.1f\ttqw=%.1f\tslow=%s:%.1f\tdisp=%s\tpwait=%llu/%.1f\tpskip=%llu",
+               "\tio=%.1f\taio=%.1f\tacq=%.1f\tqp=%.1f\ttqw=%.1f\tslow=%s:%.1f\tdisp=%s\tpwait=%llu/%.1f\tpskip=%llu"
+               "\teg=%llu/%.1f\twt=%llu/%llu",
             rsx_vulkan_backend_guest_draws(), drain / 1e6, sema / 1e6, gaveup,
             fl_n, fl_ns / 1e6, fl_line, fif / 1e6,
             h.tex_new, h.tex_reup, h.tex_evict, h.tex_bytes / 1048576.0, h.tex_ns / 1e6,
             h.hash_ns / 1e6, h.mod_n, h.mod_ns / 1e6, cached,
             pipes, pipe_ns / 1e6, spv_n, spv_ns / 1e6, alloc, lim,
             io / 1e6, aio / 1e6, acq / 1e6, qp / 1e6, tqw / 1e6, slow_what, slow / 1e6, vk_disp_name(),
-            pw_n, pw_ns / 1e6, pskip);
+            pw_n, pw_ns / 1e6, pskip, eg_n, eg_ns / 1e6, wt_f, wt_a);
     (void)ms;
 }
 static void vk_playlog_frame(void)
@@ -11702,6 +11869,7 @@ static void vk_playlog_frame(void)
             const char* hm = getenv("PS3RECOMP_PLAYLOG_HITCH_MS");
             s_pl.hitch_s = (hm && atof(hm) > 0.0) ? atof(hm) / 1000.0 : 0.050;
             fprintf(s_pl.f, "#t_s	fps	p50_ms	p99_ms	max_ms	n17	n25	n33	n50	draws_per_frame\n");
+            fprintf(s_pl.f, "# t0 %.6f (the clock of t_s: CLOCK_MONOTONIC / QueryPerformanceCounter seconds; st1: perf -k CLOCK_MONOTONIC lines up)\n", s_pl.t0);
             fflush(s_pl.f);
             s_aio.f[VK_AIO_PL] = s_pl.f;     /* (rsx5) the log writer owns the file from here */
             vk_aio_start();
@@ -11995,6 +12163,7 @@ void rsx_vulkan_backend_present(void)
       rsx_lim_frame();
       s_io_ns += ps3_ft_now() - t0; }
     vk_playlog_frame();
+    vk_seq_frame();                  /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
     ps3_rl_ach_frame();              /* RecompLauncher achievements: a no-op unless it started the game */
     vk_liveab_frame();               /* (ft1) PS3_LIVEAB (a call, no branch here: the function keeps its PGO profile) */
 }

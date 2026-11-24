@@ -53,6 +53,8 @@ void rsx_wt_note_verified(void);
  * pages before, bump their versions and unpin after. */
 void rsx_wt_host_io_begin(uint32_t ea, uint32_t len);
 void rsx_wt_host_io_end(uint32_t ea, uint32_t len);
+/* (st1) since the start: write faults taken, protect calls made (the HITCH line's wt=) */
+void rsx_wt_totals(unsigned long long* faults, unsigned long long* arms);
 
 #ifdef __cplusplus
 }

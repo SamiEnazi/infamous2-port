@@ -27,6 +27,7 @@
 #include "rsx_vertex_compact.h"
 #include "rsx_vertex_formats.h"
 #include "../../include/ps3emu/ps3_liveab.h"   /* (edge2) PS3_LIVEAB flips the SPU side of mode 1 */
+#include "../../include/ps3emu/ps3_ftrace.h"   /* (st1) ps3_ft_now: the fills' time for the HITCH line */
 
 #include <stddef.h>
 #include <stdio.h>
@@ -360,6 +361,13 @@ static int ec_on(void)
 static int api_cache_on(void) { return ec_on() && __atomic_load_n(&g_rsx_edge_mode, __ATOMIC_ACQUIRE) != 0; }
 static _Thread_local u8* t_ec_buf;   /* a stream's bytes on their way (per thread, EC_MAXSTREAM) */
 static void api_iabandon(const rsx_edge_iref* r);
+/* (st1) the caches' fills (stream fills, index-list arms + fills) since the start, on every thread: the HITCH
+ * line's eg= (count, ms: arming the pages = mprotect, the copy, the scan) */
+static volatile unsigned long long s_fill_n, s_fill_ns;
+void rsx_edge_gpu_fill_totals(unsigned long long* n, unsigned long long* ns)
+{ *n = __atomic_load_n(&s_fill_n, __ATOMIC_RELAXED); *ns = __atomic_load_n(&s_fill_ns, __ATOMIC_RELAXED); }
+static inline void ec_fill_note(uint64_t t0)
+{ __atomic_add_fetch(&s_fill_n, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&s_fill_ns, ps3_ft_now() - t0, __ATOMIC_RELAXED); }
 static int api_stream(uint32_t ea, uint32_t bytes, uint32_t kind, rsx_edge_sref* r)
 {
     if (!ec_on() || !bytes || bytes > EC_MAXSTREAM || kind > RSX_EDGE_K_W || !vm_base) return 0;
@@ -398,6 +406,7 @@ static int api_stream(uint32_t ea, uint32_t bytes, uint32_t kind, rsx_edge_sref*
     ec_ent* E = &s_ec[e];
     E->state = EC_FILLING; E->cls = (u8)cls; E->off = off; E->born = now; E->last_frame = now;
     ulk(&s_ec_lock);
+    const uint64_t ft0 = ps3_ft_now();   /* (st1) */
     /* protect first, then read: a write after this faults and bumps a version */
     u64 st = 0;
     const int armed = rsx_wt_arm(vm_base + ea, bytes, &st);
@@ -411,6 +420,7 @@ static int api_stream(uint32_t ea, uint32_t bytes, uint32_t kind, rsx_edge_sref*
         E->state = EC_NEG; E->born = now + EC_NEGF;   /* stays in the hash: not tried again for a while */
         ulk(&s_ec_lock);
         ECC(EC_C_SNEG);
+        ec_fill_note(ft0);
         return 0;
     }
     memcpy(buf, vm_base + ea, bytes);
@@ -430,6 +440,7 @@ static int api_stream(uint32_t ea, uint32_t bytes, uint32_t kind, rsx_edge_sref*
     __atomic_store_n(&E->state, (u8)EC_READY, __ATOMIC_RELEASE);
     ulk(&s_ec_lock);
     ECC(EC_C_SFILL);
+    ec_fill_note(ft0);
     r->off = s_up_size + off; r->ent = (u32)e; r->meta = meta; r->pad = 0; r->host = sh;
     return 1;
 }
@@ -469,7 +480,10 @@ static int api_ilookup(uint32_t ea, uint32_t bytes, uint32_t nidx, uint32_t flav
     const u64 id = E->id;
     ulk(&s_ec_lock);
     u64 st = 0;
-    if (!rsx_wt_arm(vm_base + ea, bytes, &st)) {
+    const uint64_t ft0 = ps3_ft_now();   /* (st1) */
+    const int armed_ok = rsx_wt_arm(vm_base + ea, bytes, &st);
+    ec_fill_note(ft0);
+    if (!armed_ok) {
         lk(&s_ec_lock);
         if (E->state == EC_FILLING && E->id == id) { E->state = EC_NEG; E->born = now + EC_NEGF; }
         ulk(&s_ec_lock);

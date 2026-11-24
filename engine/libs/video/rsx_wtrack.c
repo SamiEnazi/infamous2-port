@@ -53,6 +53,9 @@ static volatile LONG   s_frame = 1;
 static SRWLOCK s_lock = SRWLOCK_INIT;    /* arm vs kernel-write bracketing */
 static int s_mode = -1;
 static volatile LONG s_faults, s_arms, s_rests, s_misses, s_ios, s_verified;
+static volatile unsigned long long s_tot_faults, s_tot_arms;   /* (st1) never reset: the HITCH line's wt= */
+void rsx_wt_totals(unsigned long long* faults, unsigned long long* arms)
+{ *faults = __atomic_load_n(&s_tot_faults, __ATOMIC_RELAXED); *arms = __atomic_load_n(&s_tot_arms, __ATOMIC_RELAXED); }
 
 static LONG CALLBACK wt_veh(EXCEPTION_POINTERS* ep)
 {
@@ -74,6 +77,7 @@ static LONG CALLBACK wt_veh(EXCEPTION_POINTERS* ep)
     InterlockedIncrement(&s_ver[P]);
     __atomic_fetch_and(&s_prot[P], (char)~1, __ATOMIC_SEQ_CST);
     InterlockedIncrement(&s_faults);
+    __atomic_add_fetch(&s_tot_faults, 1, __ATOMIC_RELAXED);
     /* Hot page: three faults with no more than s_hot_gap frames between
      * them (double-buffered data is written every other frame, a ring of
      * dynamic buffers every third or fourth). */
@@ -171,6 +175,7 @@ int rsx_wt_arm(const void* p, size_t n, uint64_t* stamp)
                 }
         }
         InterlockedIncrement(&s_arms);
+        __atomic_add_fetch(&s_tot_arms, 1, __ATOMIC_RELAXED);
         P = Q + 1u;
     }
     ReleaseSRWLockExclusive(&s_lock);
@@ -246,5 +251,6 @@ void rsx_wt_report_miss(const char* what, const void* p, size_t n) { (void)what;
 void rsx_wt_note_verified(void) {}
 void rsx_wt_host_io_begin(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
 void rsx_wt_host_io_end(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+void rsx_wt_totals(unsigned long long* faults, unsigned long long* arms) { *faults = 0; *arms = 0; }
 
 #endif
