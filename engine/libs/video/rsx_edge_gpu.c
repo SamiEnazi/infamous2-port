@@ -781,6 +781,10 @@ static void ec_report(void)
                 (unsigned long long)m[RSX_EDGE_N_NAT_REST], (unsigned long long)m[RSX_EDGE_N_NAT_CHK], (unsigned long long)m[RSX_EDGE_N_NAT_BAD],
                 (unsigned long long)m[RSX_EDGE_N_NAT_RACE], (unsigned long long)m[RSX_EDGE_N_NAT_LABEL],
                 (unsigned long long)m[RSX_EDGE_N_NAT_FREE_CHK], (unsigned long long)m[RSX_EDGE_N_NAT_FREE_BAD]);
+    if (m[RSX_EDGE_N_NAT_TSC])
+        fprintf(stderr, "; native loop TSC %.1f Mcycles (%.0f a job, %.0f a segment)", m[RSX_EDGE_N_NAT_TSC] / 1e6,
+                m[RSX_EDGE_N_NAT_JOBS] ? (double)m[RSX_EDGE_N_NAT_TSC] / (double)m[RSX_EDGE_N_NAT_JOBS] : 0.0,
+                m[RSX_EDGE_N_NAT_SEG] ? (double)m[RSX_EDGE_N_NAT_TSC] / (double)m[RSX_EDGE_N_NAT_SEG] : 0.0);
     if (m[RSX_EDGE_N_AUDIT_S] || m[RSX_EDGE_N_AUDIT_I])
         fprintf(stderr, "; audit (mode 2): streams %llu compared, %llu differ; index lists %llu compared, %llu differ",
                 (unsigned long long)m[RSX_EDGE_N_AUDIT_S], (unsigned long long)m[RSX_EDGE_N_AUDIT_S_BAD],

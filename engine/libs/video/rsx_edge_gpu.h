@@ -131,6 +131,7 @@ enum { RSX_EDGE_N_PLAN_B = 0, RSX_EDGE_N_LATE, RSX_EDGE_N_SKIPPED_BYTES, RSX_EDG
         * lifted loop, segments it claimed and handed to the job's path after all, its checks (2 / 3) and what they found */
        RSX_EDGE_N_NAT_SEG, RSX_EDGE_N_NAT_DECL, RSX_EDGE_N_NAT_REST, RSX_EDGE_N_NAT_JOBS, RSX_EDGE_N_NAT_CHK,
        RSX_EDGE_N_NAT_BAD, RSX_EDGE_N_NAT_RACE, RSX_EDGE_N_NAT_LABEL, RSX_EDGE_N_NAT_FREE_CHK, RSX_EDGE_N_NAT_FREE_BAD,
+       RSX_EDGE_N_NAT_TSC,   /* (fe1) PS3RECOMP_EDGE_NATIVE_TSC=1: TSC cycles inside the native loop (its passes) */
        RSX_EDGE_N_N };
 
 /* The module's interface (rsx_edge_gpu_api()). Every function may be called

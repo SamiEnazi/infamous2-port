@@ -573,7 +573,7 @@ typedef struct {
     uint32_t dc_lo, dc_hi, put;
     EgAlloc a;
     EgExpect x;
-    uint64_t seg, decl, rest, skb, chk, bad, race, label, fchk, fbad;
+    uint64_t seg, decl, rest, skb, chk, bad, race, label, fchk, fbad, tsc, t0;
     uint32_t mix;
 } EgJob;
 static _Thread_local EgJob* t_job;
@@ -606,6 +606,9 @@ static void nat_flush(EgJob* j, int job_end)
     if (j->label) api->cnote(RSX_EDGE_N_NAT_LABEL, j->label);
     if (j->fchk) api->cnote(RSX_EDGE_N_NAT_FREE_CHK, j->fchk);
     if (j->fbad) api->cnote(RSX_EDGE_N_NAT_FREE_BAD, j->fbad);
+    if (j->t0) { j->tsc += __rdtsc() - j->t0; j->t0 = 0; }
+    if (j->tsc) api->cnote(RSX_EDGE_N_NAT_TSC, j->tsc);
+    j->tsc = 0;
     j->seg = j->decl = j->rest = j->skb = j->chk = j->bad = j->race = j->label = j->fchk = j->fbad = 0;
 }
 /* the loop's end: 0x61BC (the completion counter += 1, the job's own 0xE3E8) when `completion`, then 0x61D8 */
@@ -715,6 +718,11 @@ static int eg_loop(spu_context* ctx)
     if (!t_job) { t_job = (EgJob*)calloc(1, sizeof(EgJob)); if (!t_job) return 0; }
     EgJob* j = t_job;
     EgNat* N = &j->n;
+    {   /* PS3RECOMP_EDGE_NATIVE_TSC=1: the cycles inside the loop (diagnostic) */
+        static int tsc = -1;
+        if (unlikely(tsc < 0)) { const char* te = getenv("PS3RECOMP_EDGE_NATIVE_TSC"); tsc = te && *te == '1'; }
+        j->t0 = tsc ? __rdtsc() : 0;
+    }
     u128* g = ctx->gpr;
     const uint8_t* ls = ctx->ls;
     const uint32_t A = g[82]._u32[0] & LSM, sp = g[1]._u32[0] & LSM;
