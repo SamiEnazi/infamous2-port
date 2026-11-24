@@ -347,7 +347,7 @@ static void ec_unhash(u32 e)
     /* backward-shift deletion (linear probing) */
     u32 q = p;
     for (;;) {
-        s_ech[p] = 0;
+        __atomic_store_n(&s_ech[p], 0u, __ATOMIC_RELEASE);   /* (fe1) slots stored atomically: lock-free readers */
         for (;;) {
             q = (q + 1) & (EC_HASH - 1u);
             const u32 v = s_ech[q];
@@ -355,7 +355,7 @@ static void ec_unhash(u32 e)
             const ec_ent* F = &s_ec[v - 1u];
             const u32 h = ec_hash(F->ea, F->bytes, F->kind, F->nidx, F->flavor);
             /* may v move to p? only if its home h is not in (p, q] (cyclically) */
-            if (p <= q ? (h <= p || h > q) : (h <= p && h > q)) { s_ech[p] = v; p = q; break; }
+            if (p <= q ? (h <= p || h > q) : (h <= p && h > q)) { __atomic_store_n(&s_ech[p], v, __ATOMIC_RELEASE); p = q; break; }
         }
     }
 }
@@ -370,7 +370,7 @@ static int ec_new(u32 ea, u32 bytes, u32 kind, u32 nidx, u32 flavor)
     E->cls = 0xFF; E->link = ~0u;
     u32 p = ec_hash(ea, bytes, kind, nidx, flavor);
     while (s_ech[p]) p = (p + 1) & (EC_HASH - 1u);
-    s_ech[p] = e + 1u;
+    __atomic_store_n(&s_ech[p], e + 1u, __ATOMIC_RELEASE);   /* (fe1) after the entry's key (a lock-free probe) */
     s_ec_used++;
     return (int)e;
 }
@@ -403,6 +403,16 @@ static inline int ec_safe(const ec_ent* E)
 {
     return s_frames - E->last_frame >= EC_COLD && __atomic_load_n(&E->last_sub, __ATOMIC_ACQUIRE) <= __atomic_load_n(&s_done_seq, __ATOMIC_ACQUIRE);
 }
+/* (fe1) a READY entry freed at once (cold: evicted or swept) is marked DEAD first, then its use mark read again: a
+ * lock-free hit (api_stream / api_ilookup) stores the mark and then reads the state, so one of the two sees the other's
+ * store (seq_cst fences on both sides) and the entry is either kept or not used. 0 = a hit marked it meanwhile: kept. */
+static int ec_take(ec_ent* E, u32 cold)
+{
+    __atomic_store_n(&E->state, (u8)EC_DEAD, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (s_frames - __atomic_load_n(&E->last_frame, __ATOMIC_RELAXED) < cold) { __atomic_store_n(&E->state, (u8)EC_READY, __ATOMIC_RELEASE); return 0; }
+    return 1;
+}
 /* drop a READY entry: out of the hash now, its memory once it is safe (a draw may still read it) */
 static void ec_kill(u32 e)
 {
@@ -429,7 +439,7 @@ static int ec_evict(int idx, u32 cls)
         const u32 e = s_ec_cursor; s_ec_cursor = (s_ec_cursor + 1u) & (EC_ENTS - 1u);
         ec_ent* E = &s_ec[e];
         if (E->state != EC_READY || (idx ? E->kind != RSX_EDGE_K_IDX : (E->kind == RSX_EDGE_K_IDX || E->cls != cls))) continue;
-        if (!ec_safe(E)) continue;
+        if (!ec_safe(E) || !ec_take(E, EC_COLD)) continue;
         ec_unhash(e); ec_release(e); freed++; ECC(EC_C_EVICT);
     }
     return freed;
@@ -460,11 +470,65 @@ void rsx_edge_gpu_fill_totals(unsigned long long* n, unsigned long long* ns)
 { *n = __atomic_load_n(&s_fill_n, __ATOMIC_RELAXED); *ns = __atomic_load_n(&s_fill_ns, __ATOMIC_RELAXED); }
 static inline void ec_fill_note(uint64_t t0)
 { __atomic_add_fetch(&s_fill_n, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&s_fill_ns, ps3_ft_now() - t0, __ATOMIC_RELAXED); }
+/* (fe1) the hit path without the lock: a READY entry with the key, its fields, the use mark, a fence, the state and the
+ * fill's id read again (a refill or a free in between is seen), then the tracker's query as on the locked path.
+ * Anything else takes the locked path. The lookup / hit counters per thread, added up every 256. */
+static _Thread_local u32 t_ecc[4];
+static inline void ecc_tl(int k, int which)
+{
+    if (__builtin_expect(++t_ecc[k] >= 256u, 0)) { __atomic_add_fetch(&s_ecc[which], t_ecc[k], __ATOMIC_RELAXED); t_ecc[k] = 0; }
+}
+static inline int ec_find_lf(u32 ea, u32 bytes, u32 kind, u32 nidx, u32 flavor)
+{
+    u32 p = ec_hash(ea, bytes, kind, nidx, flavor);
+    for (u32 n = 0; n < 16u; n++, p = (p + 1) & (EC_HASH - 1u)) {
+        const u32 v = __atomic_load_n(&s_ech[p], __ATOMIC_ACQUIRE);
+        if (!v) return -1;
+        if (v - 1u < EC_ENTS) {
+            const ec_ent* E = &s_ec[v - 1u];
+            if (__atomic_load_n(&E->ea, __ATOMIC_RELAXED) == ea && __atomic_load_n(&E->bytes, __ATOMIC_RELAXED) == bytes &&
+                __atomic_load_n(&E->kind, __ATOMIC_RELAXED) == kind && __atomic_load_n(&E->nidx, __ATOMIC_RELAXED) == nidx &&
+                __atomic_load_n(&E->flavor, __ATOMIC_RELAXED) == flavor) return (int)(v - 1u);
+        }
+    }
+    return -1;
+}
+/* 1 = a valid hit: *off_meta / *host / *id filled */
+static inline int ec_hit_lf(int e, u32 ea, u32 bytes, u32 kind, u32 nidx, u32 flavor, u32 now, u32* off, u32* meta, u8** host, u64* id)
+{
+    ec_ent* E = &s_ec[e];
+    if (__atomic_load_n(&E->state, __ATOMIC_ACQUIRE) != EC_READY) return 0;
+    const u64 i0 = __atomic_load_n(&E->id, __ATOMIC_RELAXED), st0 = __atomic_load_n(&E->stamp, __ATOMIC_RELAXED);
+    const u32 o = __atomic_load_n(&E->off, __ATOMIC_RELAXED), m = __atomic_load_n(&E->meta, __ATOMIC_RELAXED);
+    u8* h = __atomic_load_n(&E->host, __ATOMIC_RELAXED);
+    /* marked this frame already: an eviction's ec_take sees that mark (stored before this load), no handshake needed */
+    if (__atomic_load_n(&E->last_frame, __ATOMIC_RELAXED) != now) {
+        __atomic_store_n(&E->last_frame, now, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    } else __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&E->state, __ATOMIC_RELAXED) != EC_READY || __atomic_load_n(&E->id, __ATOMIC_RELAXED) != i0 ||
+        __atomic_load_n(&E->ea, __ATOMIC_RELAXED) != ea || __atomic_load_n(&E->bytes, __ATOMIC_RELAXED) != bytes ||
+        __atomic_load_n(&E->kind, __ATOMIC_RELAXED) != kind || __atomic_load_n(&E->nidx, __ATOMIC_RELAXED) != nidx ||
+        __atomic_load_n(&E->flavor, __ATOMIC_RELAXED) != flavor) return 0;
+    u64 st = 0;
+    if (!rsx_wt_query(vm_base + ea, bytes, &st) || st != st0) return 0;
+    *off = o; *meta = m; *host = h; *id = i0;
+    return 1;
+}
 static int api_stream(uint32_t ea, uint32_t bytes, uint32_t kind, rsx_edge_sref* r)
 {
     if (!ec_on() || !bytes || bytes > EC_MAXSTREAM || kind > RSX_EDGE_K_W || !vm_base) return 0;
     const u32 now = s_frames;
-    ECC(EC_C_SL);
+    ecc_tl(0, EC_C_SL);
+    {   /* (fe1) without the lock */
+        const int ef = ec_find_lf(ea, bytes, kind, 0, 0);
+        u32 o, m; u8* h; u64 id;
+        if (ef >= 0 && ec_hit_lf(ef, ea, bytes, kind, 0, 0, now, &o, &m, &h, &id)) {
+            r->off = s_up_size + o; r->ent = (u32)ef; r->meta = m; r->pad = 0; r->host = h;
+            ecc_tl(1, EC_C_SHIT);
+            return 1;
+        }
+    }
     lk(&s_ec_lock);
     int e = ec_find(ea, bytes, kind, 0, 0);
     if (e >= 0) {
@@ -540,7 +604,16 @@ static int api_ilookup(uint32_t ea, uint32_t bytes, uint32_t nidx, uint32_t flav
 {
     if (!ec_on() || !bytes || !nidx || nidx > 65536u || !vm_base) return 0;
     const u32 now = s_frames;
-    ECC(EC_C_IL);
+    ecc_tl(2, EC_C_IL);
+    {   /* (fe1) without the lock */
+        const int ef = ec_find_lf(ea, bytes, RSX_EDGE_K_IDX, nidx, flavor);
+        u32 o, m; u8* h; u64 id;
+        if (ef >= 0 && ec_hit_lf(ef, ea, bytes, RSX_EDGE_K_IDX, nidx, flavor, now, &o, &m, &h, &id) && h) {
+            r->list = h; r->id = id; r->ent = (u32)ef; r->nidx = nidx;
+            ecc_tl(3, EC_C_IHIT);
+            return 1;
+        }
+    }
     lk(&s_ec_lock);
     int e = ec_find(ea, bytes, RSX_EDGE_K_IDX, nidx, flavor);
     if (e >= 0) {
@@ -659,7 +732,7 @@ static void ec_frame(void)
     for (u32 n = 0; n < 1024u; n++) {
         const u32 e = s_ec_sweep; s_ec_sweep = (s_ec_sweep + 1u) & (EC_ENTS - 1u);
         ec_ent* E = &s_ec[e];
-        if (E->state == EC_READY && now - E->last_frame >= EC_SWEEP && ec_safe(E)) { ec_unhash(e); ec_release(e); ECC(EC_C_SWEPT); }
+        if (E->state == EC_READY && now - E->last_frame >= EC_SWEEP && ec_safe(E) && ec_take(E, EC_SWEEP)) { ec_unhash(e); ec_release(e); ECC(EC_C_SWEPT); }
         else if (E->state == EC_FILLING && E->kind == RSX_EDGE_K_IDX && now - E->born >= 120u) { ec_unhash(e); ec_release(e); ECC(EC_C_IAB); }
         else if (E->state == EC_NEG && (int32_t)(now - E->born) >= 0) { ec_unhash(e); ec_release(e); }
     }
