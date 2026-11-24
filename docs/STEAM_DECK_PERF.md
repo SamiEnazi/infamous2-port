@@ -1426,6 +1426,33 @@ with FULLPUT). 75 min of mode 1, no error. Caveat for benches: the plaza route e
 when its first seconds run faster than ~54 fps (B + C: 10 of 16 frame-stepped runs; slowed back to mode 0's pace by a
 flip delay: 1 of 4; other builds 2 of 24): compare plaza runs only within one end state.
 
+**Cutscene check, GPU-bound frames, hitches (st1, 2026-11-24; branch `edge-gpu` 0dac67a / f0c0f8a / 9da4525, not
+pushed, not installed; docs/EDGE_GPU.md section 10, NOTES.md "Cutscene check, GPU-bound waits, area-load hitches").**
+- Cutscene pictures, Edge on vs off: a frame-exact capture (`PS3RECOMP_SHOT_SEQ`) and a pixel compare were built, but
+  two mode-0 runs of the opening do not repeat each other (they drift from frame ~7 even with the stepped clock, a
+  stepped audio clock and a quantized clock: diagnostics kept out of the tree), so there is no frame-exact verdict;
+  mode 0 vs mode 1 differs no more than mode 0 vs mode 0, and no anomaly was seen. The odd draws can write pixels in
+  mode 0 (depth off, RGBA on): `PS3RECOMP_EDGE_GPU_ODD=1` (default off) keeps a mesh an odd draw read on the SPU path,
+  so the ring holds mode 0's bytes there (opening: odd draws on GPU segments ~100 k -> 39; street cost -1.0 %, SE 0.7).
+- GPU-bound: hd8 does not lose. Deck preset 800p (the realistic setting): mode 1 53.1 vs mode 0 49.4 fps, the GPU at
+  11.7 ms either way. 1080p 16:10 stress copy (render scale 1.5, FSR, SSAO 2): mode 1 vs mode 0 +1.4 % (SE 0.5), vs hd7
+  (wide4) +1.7 % (SE 0.5); in-run standing (GPU-bound) equal fps, GPU +0.1 ms (noise), CPU -20 ms a frame. The Edge
+  dispatch costs ~0.2 ms of GPU a frame (now stamped). hd8's extra "fif" waits are the CPU finishing earlier and
+  waiting; the player's 20-fps stretch was a GPU-heavy place with the session's least Edge work.
+- Hitches while streaming, Deck preset: the street (full route) and the plaza have no in-play frame over 50 ms on the
+  real clock (one 50 ms frame in 12 runs), only the load's first frames (262-292, 135-143, 117-123 ms; plaza 239-248,
+  114-116), in hd7, mode 0 and mode 1 alike; Edge's cache fills sit in the load's first frame (645 fills, 22 ms of pool
+  time over 4 threads), none in play. In the load's frames the RSX thread is busy (~268 ms in user mode, 12 page faults
+  a ms in an unsymbolised driver library); no cheap fix was found for them.
+- The player's own logs show one renderer stall the bench does not: 45 batch-arena overflows since 15 Nov (39 on the
+  first world frame after a load: frames of 350-906 ms; 6 in play: 62-224 ms), each a submit-and-wait of the whole GPU.
+  Fix (f0c0f8a, `PS3RECOMP_VK_ARENA_FLOOR_MB=64,16` and `PS3RECOMP_VK_ARENA_PREGROW=1`, both default; `32,8` + `0` =
+  before): larger first sizes for the vertex / index arenas, and each slot's arenas grown while idle when the last frame
+  used more than 5/8 of them. Forced on the bench (floors 8,2): the second load frame's overflow (the other slot) is
+  gone; fps cost on the quick street: -0.7 % (SE 0.7, 9 pairs): none measurable.
+- Candidate edge4g (HEAD 9da4525's code; engine daa45532..., module 747e0bd4...): vs edge3c (hd8) +1.0 % (SE 1.0, 5
+  pairs, measured on edge4f = the same code without the pre-growth's flush counting). Not installed.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

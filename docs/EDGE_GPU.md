@@ -795,3 +795,93 @@ the same TU had seven stale functions (0x41F8, 0x4DF8, 0xD030, 0x7570, 0x76C0, 0
 - **mode 0 vs wide4** measured +0.05 % (SE 1.8): no regression seen, but this check's noise was three times part A's.
 - **Platforms**: Vulkan only, as part A; the caches need rsx_wtrack (Windows and Linux); without it parts B and C stay off
   and part A runs.
+
+## 10. Cutscene pictures, GPU-bound frames, area loads (agent st1, 2026-11-24)
+
+Branch `edge-gpu`. Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-24 Cutscene check, GPU-bound waits,
+area-load hitches (agent st1)"; scripts and pictures in work/bench/st1.
+
+### 10.1 The cutscene picture, mode 0 against mode 1
+
+- Tool: `PS3RECOMP_SHOT_SEQ=<dir>[,<count>[,<rise>]]` (rsx_vulkan_backend.c) writes the display image of every
+  presented frame (the game's own picture at its internal size, before postfx, the window blit and the HUD) as
+  f<n>.ppm from a trigger (the <rise>-th rise of a frame's draws above 2500 after 120 quiet frames: the opening's
+  first in-engine cutscene). work/bench/st1/seqcmp compares two sequences pixel by pixel.
+- A frame-exact comparison across runs was NOT reached. The opening's cutscenes follow more than the guest timebase:
+  with the frame-stepped clock armed, the audio clock stepped with the flips and the clock's real-time floors
+  quantized (three diagnostics, kept out of the tree: work/bench/st1/diag-cutscene-determinism.patch), two mode-0 runs
+  still drift apart from frame ~7 on (mean |difference| 2 at frames 0-100, 35-42 later); mode 0 against mode 1 drifts
+  the same amount (2.0 / 38-44). No anomaly in the mode-1 pictures looked at; that is a look, not a pixel test.
+- The odd draws (8.5, 9.6), from their logged render state: 3 vertices, depth test off, RGBA written, no blend, target
+  A. In mode 0 they can draw a triangle made of the CPU's positions read as float4 (x, y, z of vertex 4i, x of 4i+1);
+  in mode 1 they read the ring's zeros (w = 0: nothing). ~10 a frame in the cutscenes, ~1 on the street.
+
+### 10.2 GPU-bound frames: no loss
+
+The player's hd8 session waited on the GPU more often than hd7's (HITCH lines with fif > 20 ms: 162 in 235 s against
+29 in 1,322 s). Checked against the code and measured:
+
+- vk_edge.inc: the compute command buffer rides in the frame's own vkQueueSubmit (in front), one dispatch, one barrier
+  COMPUTE_SHADER -> VERTEX_INPUT | HOST (it waits for earlier compute work only, not for the previous frame's fragment
+  work); no semaphore, no fence of its own; the arena is per frame-in-flight slot and reused after the slot's own fence
+  wait, which the frame makes anyway. Nothing adds a wait.
+- The dispatch's GPU time was never in the "GPU ms" figures (vk_gprof stamps only the frame's command buffer). With
+  PS3RECOMP_VK_GPU_PROF it is now stamped (`[gpu-prof] edge dispatch (outside the frame stamps)`, and PS3_LIVEAB's GPU
+  column includes it): 0.17-0.26 ms a frame on the street (~100 k vertices).
+- Measured at the GPU-heavy copy of the Deck preset (render scale 1.5 = 1728x1080, FSR, SSAO 2, 16:10: a stress test;
+  the player's realistic setting is the Deck preset at 800p), quick street, frame-stepped: mode 1 vs mode 0 +1.42 %
+  (SE 0.49, 6 pairs), mode 1 vs wide4 (hd7) +1.65 % (SE 0.49, ACCEPT); standing in-run (GPU-bound: both sides 43.5
+  fps) equal fps, GPU +0.10 ms (SE 0.16), CPU -20 ms a frame. Mode 1's longer fif wait (+2.8 ms a frame) is the CPU
+  side finishing ~3 ms earlier and waiting for the GPU, as the player's log shows; the frame still ends earlier.
+- The player's slow stretch (121-129 s, ~20 fps, 6,500-7,200 draws) had the session's fewest Edge vertices (9-12 M per
+  5 s); the Edge-heaviest stretch ran at its normal rate. A GPU-heavy place, not Edge.
+
+### 10.3 The odd draws' parity switch (`PS3RECOMP_EDGE_GPU_ODD`, default off)
+
+Mode 1 never PUTs a GPU segment's vertex words, so an odd draw (8.5, 9.6, 10.1) reads the ring's stale bytes where mode
+0 reads the job's packed positions. With `PS3RECOMP_EDGE_GPU_ODD=1`:
+
+- At an odd draw on a GPU segment (the draw engine's existing `misses fmt` count, so the draw engine is unchanged) the
+  engine puts the segment's mesh (stream A's guest EA, from the record's stream-cache entry) into an odd set (4,096
+  entries, insert-only).
+- The module asks (`odd(ea)`, a new function at the end of the API table; the version is unchanged, so an older module
+  keeps working with a newer engine and the other way round the module checks the table's size) at the plan
+  (0x4DF8 hook): a marked mesh gets no plan, and eg_dec_begin keeps it on the SPU path. The job then decompresses,
+  skins, packs and PUTs it as in mode 0: the ring holds mode 0's bytes, and every draw of that segment, the odd one
+  included, is drawn the mode-0 way. Only a mesh's first odd draw (before its mark) still reads the stale bytes.
+- The plan sets no stream entry for a marked mesh: eg_dec_begin's existing plan check refuses it and eg_late hands it
+  back to the job (nothing was cut from its lists), so eg_dec_begin and the other hooks keep their PGO profiles; only
+  eg_plan and eg_hook_vput (a call to eg_odd_put) lose theirs, and the engine's rsx_edge_gpu_count / _find (count gained
+  a branch and is inlined into find).
+- The check: a kept segment's PUT hands its first 12 x n (<= 192) packed bytes to the engine (`oddput`), and at the
+  present the engine compares the ring at the segment's key with them (`[edge-gpu] odd draws' parity 5 s: ... ring
+  bytes = the job's PUT n, differ m`). A verification build (`-DST1_ODD_DRAWCHECK`) compares at the segment's first
+  draw instead.
+- Results (Deck preset; sums of the 5 s reports): quick street 3 odd draws on GPU segments (each a mesh's first
+  sighting), 3 meshes marked, 1,088 segments kept (up to ~2.3 a frame), 1,066 ring checks equal, 0 differ; plaza route
+  1 / 1 / 1,937 / 1,922 / 0; the new game's opening (real clock) 39 odd draws on GPU segments (without the switch
+  ~100 k), 14 meshes, 576,784 segments kept (up to ~130 a frame in the cutscenes), 540,387 equal, 175 differ (0.03 %,
+  in the busiest cutscenes: the frame-end check runs after the next frame's jobs have begun to reuse the ring).
+  At the draw (the verification build): street 848 equal, 0 differ; the opening 249,170 equal, 0 differ (31 odd
+  draws on GPU segments, 12 meshes, 517,031 segments kept).
+  Cost, paired on the quick street: -1.00 % fps (SE 0.71, 5 pairs; RSX +0.20 ms, pool +0.58 ms). Default off: no
+  picture difference was ever shown, and the switch brings back whatever mode 0 draws there.
+
+### 10.4 Edge's cache fills at area loads
+
+The play log's HITCH line now carries `eg=<fills>/<ms>` (the stream and index-list caches' fills on every thread: the
+pages' mprotect, the copy, the scan) and `wt=<faults>/<protects>` (the write tracker, every cache's). Full street route,
+Deck preset, frame-stepped, 2 runs per build: the first world frame after the load holds all of mode 1's fills (645
+fills, 22.2 ms of pool time over 4 threads, inside a 271 ms frame whose RSX thread is busy for 268 ms with 853 new
+textures and every mesh's first sighting); in play the hitch frames have no fills at all. The load's three long frames
+are the same in mode 0, mode 1 and hd7 (263-292, 135-143, 117-123 ms). Not a new hitch source.
+
+### 10.5 Left and open
+
+- A frame-exact cutscene comparison needs a fully deterministic run: the timebase, the audio clock and a quantized
+  clock were not enough (work/bench/st1/diag-cutscene-determinism.patch); the next sources would be the streaming I/O
+  and the SPU jobs' timing.
+- The odd draws' parity stays a switch (default off): it restores mode 0's bytes; whether mode 0's triangle shows on
+  screen was not shown either way.
+- PGO: no retrain this round; rsx_edge_gpu_find / _count, eg_plan, eg_hook_vput and the dispatch functions compile
+  without profile (no regression measured: edge4f vs edge3c +1.0 %, SE 1.0).
