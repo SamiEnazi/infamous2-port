@@ -283,6 +283,13 @@ fi
 # path, so those draws see what mode 0 gives them (the job's packed words); 0 differ in the draw-time check on the street
 # and in the opening. PS3RECOMP_EDGE_GPU_ODD=0 from outside = as hd8 (those draws read the ring's stale bytes).
 : "${PS3RECOMP_EDGE_GPU_ODD:=1}"; export PS3RECOMP_EDGE_GPU_ODD
+# (edge-gpu, fe1, 2026-11-24) Step 2 of the 2026-11-24 plan (docs/EDGE_GPU.md section 12), each piece on by default in the
+# engine / the game module and read once at start-up; =0 from outside = the behaviour before that piece, exactly:
+#   PS3RECOMP_EDGE_GPU_NATIVE=1    part D: job 223's loop as native code (2 = check, 3 = native and checked mixed)
+#   PS3RECOMP_EDGE_GPU_LOCKFREE=1  the stream / index caches' hits without the lock
+#   PS3RECOMP_EDGE_NATIVE_FAST=1   the native loop's claim and ring update as one lock-line update, the matrices as quads
+#   PS3RECOMP_EDGE_GPU_FMT2=1      the last output format (float3 + one CMP normal, stride 16) on the GPU
+# (with PS3RECOMP_EDGE_GPU_CACHE=1 above: the native loop needs the caches; CACHE=0 = part A, as before)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
