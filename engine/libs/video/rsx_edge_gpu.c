@@ -132,6 +132,22 @@ static void api_oddput(uint32_t key, const void* words, uint32_t n)
 }
 u32 cellGcmResolveLocated(int local, u32 offset);
 extern uint8_t* vm_base;
+#ifdef ST1_ODD_DRAWCHECK
+static volatile u64 s_odd_dok, s_odd_dbad;
+/* the RSX thread, a draw whose array 0 is a CPU segment's vertex area: a kept segment's bytes as its PUT wrote them? */
+static __attribute__((noinline)) void odd_draw_check(u32 key)
+{
+    if (!s_odd_on || !vm_base) return;
+    u32 n = 0; u64 h = 0;
+    lk(&s_odd_chk_lock);
+    const u32 i = (key >> 4) & (ODD_CHK - 1u);
+    if (s_odd_chk[i].key == key) { n = s_odd_chk[i].n; h = s_odd_chk[i].h; s_odd_chk[i].key = 0; }
+    ulk(&s_odd_chk_lock);
+    if (!n) return;
+    const u32 ea = cellGcmResolveLocated(1, key);
+    if (ea) __atomic_add_fetch(odd_hash(vm_base + ea, n) == h ? &s_odd_dok : &s_odd_dbad, 1, __ATOMIC_RELAXED);
+}
+#endif
 /* the RSX thread at the present (the frame's draws are done): the kept segments' ring bytes against what their PUT
  * wrote (the next frame's segments go to new ring offsets; a slot whose key is not read back is counted lost) */
 static void odd_frame_check(void)
@@ -702,7 +718,11 @@ int rsx_edge_gpu_find(uint32_t key, rsx_edge_seg* out)
     u32 slot;
     if (!key_slot(key, &slot)) return 0;
     const u32 e = __atomic_load_n(&s_tab[slot], __ATOMIC_ACQUIRE);
+#ifdef ST1_ODD_DRAWCHECK   /* (st1) a verification build only: the kept segments' ring bytes at their first draw */
+    if (!e) { odd_draw_check(key); return 0; }
+#else
     if (!e) return 0;
+#endif
     const rsx_edge_seg* r = &s_rec[e - 1u];
     const u32 s1 = __atomic_load_n(&r->serial, __ATOMIC_ACQUIRE);
     if (!s1) { rsx_edge_gpu_count(RSX_EDGE_C_STALE, 1); return 0; }
@@ -903,6 +923,12 @@ __attribute__((noinline)) void rsx_edge_gpu_frame(void)
             (unsigned long long)c[RSX_EDGE_C_IDX_DRAW], (unsigned long long)c[RSX_EDGE_C_IDX_IDX],
             (unsigned long long)c[RSX_EDGE_C_IDX_MISS], (unsigned long long)c[RSX_EDGE_C_IDX_GONE]);
     ec_report();   /* (edge3) */
+#ifdef ST1_ODD_DRAWCHECK
+    if (s_odd_on)
+        fprintf(stderr, "[edge-gpu] odd draws' parity, at the draw: ring bytes = the job's PUT %llu, differ %llu\n",
+                (unsigned long long)__atomic_exchange_n(&s_odd_dok, 0, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_exchange_n(&s_odd_dbad, 0, __ATOMIC_RELAXED));
+#endif
     if (s_odd_on)   /* (st1) */
         fprintf(stderr, "[edge-gpu] odd draws' parity 5 s: meshes marked %llu (no stream entry %llu), %llu in the set; "
                         "segments kept on the SPU path %llu; at the frame's end their ring bytes = the job's PUT %llu, differ %llu (slots reused before: %llu)\n",
