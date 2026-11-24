@@ -279,6 +279,10 @@ fi
 # own default stays 0, and a backend or device without fp32 round-toward-zero / flush-to-zero keeps it off by itself.
 # PS3RECOMP_EDGE_GPU=0 from outside = the SPU path as before.
 : "${PS3RECOMP_EDGE_GPU:=1}"; export PS3RECOMP_EDGE_GPU
+# (edge-gpu, sz3, 2026-11-24) The odd draws' parity (docs/EDGE_GPU.md 10.3): a mesh an odd draw read stays on the SPU
+# path, so those draws see what mode 0 gives them (the job's packed words); 0 differ in the draw-time check on the street
+# and in the opening. PS3RECOMP_EDGE_GPU_ODD=0 from outside = as hd8 (those draws read the ring's stale bytes).
+: "${PS3RECOMP_EDGE_GPU_ODD:=1}"; export PS3RECOMP_EDGE_GPU_ODD
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
