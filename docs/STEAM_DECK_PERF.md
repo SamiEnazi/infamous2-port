@@ -1486,6 +1486,69 @@ verdict.
 Sum of 2-4, if step 1 confirms 218: the street around 60-62 fps at 800p (possible, not proven); the plaza (55-58 now)
 past 60 earlier. Parked: the load's first frames (driver page faults), a frame-exact cutscene test.
 
+**Step 1 done: the sizing on hd8's code (agent sz3, 2026-11-24; NOTES.md "Step 1: sizing on hd8's code (agent sz3)";
+EDGE_GPU.md section 11).** Build edge4g = HEAD's code with PGO mg7r, the Deck preset at 800p (the panel's fullscreen,
+`window swapchain 1280x800`), quick street guest 4-20 s, frame-stepped, HUD on, GPU 1100 MHz, Edge on.
+
+*A. The frame (4 paired runs, mode 1).* 51.98 fps = 19.24 ms. The main thread is the wall: 17.9 ms of CPU, of which (one
+timeline run, 19.00 ms frame) own code ~12.6 ms, the 218 jobs it runs itself 1.6 ms, job waits 3.4 ms (running jobs in
+them 1.1, spinning 2.4; ended mostly by 213 tokens 0.93 ms and the 204 drain 1.46 ms), off the CPU 1.4 ms. RSX thread
+14.5 ms, GPU 11.8 ms + the Edge dispatch 0.26 ms. Socket 15.0 W (CPU 9.6, GFX 2.2), cores ~3,065 MHz. Job CPU 57.8 ms a
+frame: 218 15.7, 204 10.9, 220 7.3, 223 5.4, 213 4.3, 216 3.4, 210 2.6, 201 2.3, 200 1.4, 212 1.3, the rest 2.5. Of the
+pool's CPU the SPU runtime under the jobs is ~15 ms (perf: DMA command path 8.9 ms, dispatch 3.7, the runner per job
+2.4): M8's "~12 ms" of 19 Nov.
+
+*B. Edge's CPU left.* Job 223 5.4 ms a frame in mode 1 (16.9 in mode 0): the plan and cache lookups 1.45 ms (0.6 of it
+the plan's GETs), control code 1.6 (segment loop / claims 0.55, ring + RSX commands 0.53, DMA lists + descriptors 0.53),
+matrices 0.43, hooks 0.19, output-compression control 0.13, SPU-path kernels 0.07 (the 1.5-1.8 % of segments in other
+formats), the runtime under it ~1.6. Step 2 can reach ~3-4 ms of it: ~+2..+3 % (estimated).
+
+*C. Skip tests (in-run A/B, street standing; bench hooks work/bench/sz3-hooks.patch).*
+
+| Test | fps | main ms | pool ms | Note |
+|---|---|---|---|---|
+| Job 218 skipped, frozen pose re-rooted at the character's place (4 pairs, before the game broke) | **+12.1 %** (SE 1.1) | -2.0 | -12.4 | a frozen pose for ever breaks the game logic (null reads, a hang) |
+| 218 skipped in 59 % of its jobs (refreshed every 70 ms; 8 pairs) | **+9.0 %** (SE 1.2) | -1.54 | -8.2 | the game ran on; plaza walk (65 %): +5.5 % (SE 1.2) |
+| 218 run twice (exact, +100 % of its work; 8 pairs) | -14.6 % (SE 0.5) | +3.14 | +11.3 | |
+| 218 +60 us a job as a PAUSE spin (4.0 ms) | -1.7 % (SE 1.1) | +0.35 | +1.4 | a spin reads ~3x lower than real work |
+| 220 +40 us a job as a spin (2.9 ms) | -0.7 % (SE 1.0) | +0.15 | +1.0 | within noise |
+| +25 ns spin per SPU MFC command (52,949 a frame, ~2.9 ms) | -1.0 % (SE 0.8) | +0.17 | +0.7 | within noise |
+
+Real job work costs the frame 0.17-0.19 ms a ms in the speed-up direction (0.25 slowing down). All of 218 is worth about
+**+12..+15 %** on the street at 800p; 220 and a quarter of the DMA path only by analogy (estimates): ~+5..+7 % and ~+2 %.
+
+*D. Who reads 218's output.* Edge (its skinning matrices), job 204 (skinning and world matrices) and the main PPU thread's
+game code every frame (world matrices most, also skinning, the extra floats and the capsule records; eight lifted
+functions, e.g. func_00294BB8, func_0032557C, func_004AB698; it also writes some of those bytes). The RSX, the other PPU
+threads and every other job never touch them (a census of every SPU GET and a page-protection census of every other
+access). So 218 cannot go to the GPU alone: step 3 is a native CPU job (AVX2, exact).
+
+*E. The small items.* (1) `PS3RECOMP_EDGE_GPU_ODD=1` is the launcher's default (88efe32). Its cost by counting: 0.3-2.5
+segments a frame kept on the SPU path, <= 0.07 ms of CPU, <= ~0.1 % (estimated); measured on the candidate ODD 0 vs 1
++0.71 % (SE 0.49, 6 pairs), with st1's 5 pairs -0.07 % (SE 0.48, 11 pairs): nothing to make cheaper on the benches (only
+the opening's busiest cutscenes keep up to ~130 segments a frame, ~3.5 ms of CPU). (2) PGO mg8r = the mg7r recipe with
+`PS3RECOMP_EDGE_GPU=1 PS3RECOMP_EDGE_GPU_ODD=1` in every run, raws and profiles in work/pgo-edge4 (a real directory); the
+street run left the route once although steered and was run again. Stale after the use build: the engine's `main` only;
+job 223's and edge223's TUs none. (3) The candidate **work/port/edge4p** (engine fe1acff9..., module 9fc04452...)
+against hd8 (edge3c), the Deck preset at 800p:
+
+| Check | Result | main / RSX / pool+SPU ms (c - hd8) | GPU ms | p99, > 33 / > 50 ms a run |
+|---|---|---|---|---|
+| Quick street, 8 pairs | -0.25 % (SE 0.47), 53.09 -> 52.95 fps | +0.08 / +0.10 / +0.14 | 11.72 / 11.73 (+0.26 dispatch) | 30.1 / 31.1; 3.6 -> 3.3, 1 -> 1 |
+| Plaza route, 6 pairs (two end states) | low state -1.1 % (SE 1.4; n 5 / 3), high -1.4 % (1 / 3 runs); same-state pairs +1.5, -1.5 % | about equal within each state | 10.8 / 12.0 (low / high) both | 17-22; 0-1, 0 |
+| 1080p 16:10 copy (GPU-bound), 6 pairs | -0.03 % (SE 0.20), 43.70 -> 43.69 | +0.01 / -0.04 / +0.35 | 22.28 / 22.26 (+0.22) | 34.4 / 35.5; 4.5 -> 5.3, 1.0 -> 1.3 |
+
+As fast as hd8 within noise everywhere; it adds the exact odd draws, the arena fix (f0c0f8a) and today's PGO. Not
+installed.
+
+*Recommendation.* Step 3 next, as a native CPU 218: it is the biggest lever left (all of 218 ~+12..+15 % at 800p, by the
+skip test), its output must stay on the CPU (D), 8.6 of its 13.0 ms of own code are natives already and 4.4 ms are 170
+flat lifted functions plus 3.3 ms of runtime under it; a whole-job native could take -5..-9 ms of job CPU = ~+5..+8 %
+(estimated, weeks). Step 2 (finish Edge) is ~+2..+3 % (estimated) for about a week, lower risk; either order works. After
+218: 220 natively (collision queries the PPU reads; ~+5..+7 % if it all went, by analogy: an estimate) and M8 (the DMA
+command path, 8.9 ms a frame; ~+2 % for a quarter of it, estimated). With step 3 at +5..+8 % and step 2 at +2..+3 % the
+street goes from ~52 to ~56-58 fps at 800p; 60 needs 220 or M8 as well.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

@@ -5,7 +5,9 @@ Agent edge1, 2026-11-23, branch `edge-gpu` (from `deck-perf` 646cad5). Step 1 on
 results: bit-exact in check mode, +7.3 % on the street and +6.7 % on the plaza route in mode 1). **Parts B and C (agent
 edge3, the same night) took the job's stream DMA and its index work: section 9** (caches validated by write tracking,
 still bit-exact; B + C +2.0 % over part A on the street; the PGO-retrained candidate edge3c +8.3 % over the installed
-build on the street).
+build on the street). **What is left of Edge on the CPU (agent sz3, 2026-11-24): section 11** (5.4 ms a frame of job
+223 in mode 1: control code 1.6, plan and lookups 1.45, runtime ~1.6; step 2 can reach ~3-4 ms of it; job 218's matrices
+are read by the game logic too, so they stay on the CPU).
 Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-23 Edge on the GPU, step 1 (agent edge1)".
 
 Conditions of every number below unless noted: Steam Deck OLED, the Deck preset (work/bench/zone2/settings-deck-default.ini,
@@ -885,3 +887,54 @@ are the same in mode 0, mode 1 and hd7 (263-292, 135-143, 117-123 ms). Not a new
   screen was not shown either way.
 - PGO: no retrain this round; rsx_edge_gpu_find / _count, eg_plan, eg_hook_vput and the dispatch functions compile
   without profile (no regression measured: edge4f vs edge3c +1.0 %, SE 1.0).
+
+## 11. What is left of Edge on the CPU (agent sz3, 2026-11-24)
+
+Branch `edge-gpu`, step 1 of the plan of 2026-11-24 (docs/STEAM_DECK_PERF.md section 6). Working notes and raw numbers:
+work/bench/NOTES.md, "## 2026-11-24 Step 1: sizing on hd8's code (agent sz3)". Build edge4g (HEAD's code, PGO mg7r), the
+Deck preset at 800p, quick street (guest 4-20 s), frame-stepped, HUD on, GPU 1100 MHz.
+
+**Job 223's CPU, mode 1 against mode 0 (the runner's 5 s stats, 4 + 4 paired runs).** Mode 1: 5.37 ms a frame (16.1 jobs
+of 333 us); mode 0: 16.94 ms (25.2 jobs of 672 us). Mode 1 against mode 0 on this build: +6.66 % fps (SE 0.92, 4 pairs),
+main -0.88 ms, RSX -1.93, pool + SPU -9.60.
+
+**Where the 5.4 ms go (perf, cycles:u at 999 Hz, 10 s of the street; 1 % of the pool's samples = 0.61 ms a frame):**
+
+| Part | ms a frame | What |
+|---|---|---|
+| The plan and the cache lookups | 1.45 | the plan's own GETs (descriptors, matrices) through spu_native_get 0.61, api_stream 0.22, eg_plan 0.19, api_publish 0.10, api_ilookup 0.07, api_cnote 0.06 |
+| Control: job, segment loop, claims | 0.55 | 0x5740, 0x7198, 0x6020, 0x6138 (lifted) |
+| Control: ring and RSX commands | 0.53 | 0x7EC0, 0x7B70, 0x6AE0, 0x7860 |
+| Control: DMA lists and descriptors | 0.53 | 0x4030 (the list builder), 0x4DF8 |
+| Matrices | 0.43 | 0x5490 (lifted, adjusts them in the LS) 0.28, the 0xD0A8 snapshot into the upload ring 0.15 |
+| GPU-path hooks | 0.19 | eg_dec_begin, eg_hook_idx / iput / dec |
+| Output compression control | 0.13 | 0x98B0 / 0x9780 / 0x42E8, still run for every segment |
+| SPU-path kernels | 0.07 | the 1.5-1.8 % of segments in other output formats (cpu reasons 1) |
+| The SPU runtime under the job | ~1.6 | the runner's time minus the job's own code: the remaining DMA commands, dispatch, the runner |
+
+**Size of step 2.** Part D (the control code natively, ~1.6 ms, and most of the ~1.6 ms of runtime under it), a cheaper
+hit path (part of the 1.45 ms; the 0.6 ms of GETs stays unless the matrices are read straight from guest memory into the
+upload ring, which would also take 0x5490's 0.3 ms) and the other formats (0.07 ms plus their ring draws): ~3-4 ms of the
+5.4 ms of pool CPU. At Edge's own rate (pool -10.4 ms -> frame +8 %) that is ~+2..+3 %, the rate the 218 skip test
+measured (0.165 ms of frame per ms of pool) gives the same: 3-4 ms x 0.13-0.17 = 0.4-0.7 ms of a 19.2 ms frame.
+
+**Edge's matrix input and job 218 (part D of the plan's step 1).** Edge reads job 218's skinning matrices (the previous
+frame's, every one written < 50 ms before its GET), but it is not their only reader: job 204's render lists read the
+skinning and world matrices, and the main PPU thread's game code reads the world matrices, skinning matrices, extra
+floats and capsule records every frame (and writes some of those bytes). So the matrices cannot stay on the GPU: the
+GPU route for 218 is closed; a faster 218 has to be a native CPU job (docs/STEAM_DECK_PERF.md section 6).
+
+**The odd draws' parity is the launcher's default now** (`PS3RECOMP_EDGE_GPU_ODD=1`, commit 88efe32; =0 from outside =
+hd8). Its cost by counting: 0.3-2.5 segments a frame kept on the SPU path on the quick street (~23 us of pool CPU and
+~4 us of RSX thread each, the check ~1 us): <= 0.07 ms of CPU a frame, <= ~0.1 % fps (estimated); measured on the
+PGO-retrained candidate edge4p, ODD 0 vs 1: +0.71 % (SE 0.49, 6 pairs); with st1's 5 pairs (-1.00 %, SE 0.71) -0.07 %
+(SE 0.48, 11 pairs): no cost measurable. In the opening's busiest cutscenes (up to ~130 kept segments a frame) it costs
+~3.5 ms of CPU a frame, the only place worth making it cheaper (not attempted: it would mean running the SPU kernels on
+only the few vertices an odd draw reads).
+
+**PGO mg8r and the candidate edge4p.** The mg7r recipe with `PS3RECOMP_EDGE_GPU=1 PS3RECOMP_EDGE_GPU_ODD=1` in every
+training run (work/bench/pgotrain-mg8.sh; profiles in work/pgo-edge4). After the use build only the engine's `main` is
+without profile; rsx_edge_gpu_find / _count / _frame / _setup, vk_edge_presubmit / _completed, vk_eng_edge_init, eg_plan
+and eg_hook_vput (stale since st1's round) have theirs again. edge4p against hd8 at 800p: quick street -0.25 % (SE 0.47,
+8 pairs), plaza within each end state -1.1 % (SE 1.4) / -1.4 % (one run), the 1080p copy -0.03 % (SE 0.20): the same
+speed, with the exact odd draws.
