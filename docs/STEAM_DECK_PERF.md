@@ -1453,6 +1453,39 @@ pushed, not installed; docs/EDGE_GPU.md section 10, NOTES.md "Cutscene check, GP
 - Candidate edge4g (HEAD 9da4525's code; engine daa45532..., module 747e0bd4...): vs edge3c (hd8) +1.0 % (SE 1.0, 5
   pairs, measured on edge4f = the same code without the pre-growth's flush counting). Not installed.
 
+**The plan from 2026-11-24 (agreed with the player; goal: past 60 fps at the Deck preset, 800p).** Where hd8 stands
+(quick street, 800p, frame-stepped): 52.4-52.9 fps = 19.0 ms a frame; main thread 17.5 ms busy (the wall), RSX 14.5 ms,
+GPU ~11-12 ms, job CPU ~65 ms a frame on the shared cores. 60 fps on the street needs ~+14 %. At the player's 1080p
+the GPU is the wall (~43 fps standing on the street) and none of the steps below lifts it to 60; that needs GPU work.
+
+What Edge taught: CPU work removed from the shared cores speeds up the main thread (Edge: pool -10.4 ms -> main
+-1.3 ms, frame +8 %, through contention on the SMT siblings and the 15 W budget). So the direction is "less CPU work":
+on the GPU only for a job whose output only the GPU reads (Edge: 10 ms of CPU -> 0.2 ms of GPU), otherwise as native
+CPU code. Job CPU a frame (street, 19 Nov, m13 runner stats; to re-measure on hd8): 218 animation ~18 ms, the job
+runtime's own overhead (DMA commands, M8) ~12, 204 render lists ~9.4 (output read by our CPU RSX thread: no GPU), 220
+BSP walk ~8.4 (feeds the CPU-side lists: unlikely), 213 game logic ~5.6 (branchy, the main thread waits: no), 216
+render manager ~4.3 (no). Job 218 is the one Edge-sized candidate left; its 19 Nov speed-up of 8.6 % measured 0
+(SE 0.61), which at Edge's rate (~0.13 ms of frame per ms of job CPU) was ~+1 % expected: within the noise, not a
+verdict.
+
+1. **Measure (1-2 days, agent next):** a sizing pass on HEAD (edge4g): the frame's parts again with Edge on; Edge's
+   CPU left exactly (job 223 in mode 1: control code = part D, the cache lookups, the segments still on the SPU path);
+   skip tests (like sz2's `PS3_DBG_EDGE_SKIP`) for 218, 220 and the runtime overhead = the most each could give;
+   who reads 218's output (Edge only, other jobs, the PPU's code) = GPU or native CPU. Small items in the same round:
+   `PS3RECOMP_EDGE_GPU_ODD=1` by default in the launcher (the player wants the exact match; try to make it cheaper than
+   -1 %), a PGO retrain, a candidate and its check against hd8 (800p; the 1080p copy as the stress test).
+2. **Finish Edge (about a week):** part D (the control code natively: claims, ring, commands; it talks to the game's
+   job system on the CPU, so native code, not GPU), the cheaper cache hit path, the other output formats on the GPU.
+   Expected +1..+2 % (step 1 gives the size).
+3. **Job 218 off the CPU (weeks), if step 1's skip test pays:** on the GPU if only the GPU reads its output (then the
+   bones never leave the GPU: 218's output feeds Edge's skinning), else a native CPU job (AVX2, exact as the 218 blend
+   in a77dd5a). Expected +8..+10 % if it behaves like Edge: low confidence until step 1.
+4. **The small speed-ups, one round each:** M8 (+0.7..+1.4 %), the calling convention (+1..+2.5 %, weeks), PGO
+   retrains with each candidate.
+
+Sum of 2-4, if step 1 confirms 218: the street around 60-62 fps at 800p (possible, not proven); the plaza (55-58 now)
+past 60 earlier. Parked: the load's first frames (driver page faults), a frame-exact cutscene test.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
