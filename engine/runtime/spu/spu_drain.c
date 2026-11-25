@@ -78,12 +78,17 @@ static void spu_tlc_plain_init(void)
  * PM flow trace) keep it off. */
 PS3_MV_DEF(volatile int, g_spu_direct, , = -1)   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
 /* SPU_CONST_BI_OK (spu_context.h): constant-target `bi` gotos in --const-bi lifts.
- * PS3_SPU_CONST_BI=0 makes every one take the indirect branch again (no re-lift). */
-PS3_MV_DEF(volatile int, g_spu_const_bi, , = 1)   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
+ * PS3_SPU_CONST_BI=0 makes every one take the indirect branch again (no re-lift).
+ * (dm1, 2026-11-25) 2 = also the sites of SPU_LIFT_GETPC_BI lifts (the get-PC interrupt windows and the conditional
+ * forms; spu_lifter.py), which test g_spu_const_bi > 1: PS3_SPU_GETPC_BI=0 sets 1 = those sites take the indirect
+ * branch as before, every other const-bi site stays a goto. */
+PS3_MV_DEF(volatile int, g_spu_const_bi, , = 2)   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
 __attribute__((constructor)) static void spu_const_bi_init(void)
 {
     const char* e = getenv("PS3_SPU_CONST_BI");
+    const char* g = getenv("PS3_SPU_GETPC_BI");
     if (e && e[0] == '0') g_spu_const_bi = 0;
+    else if (g && g[0] == '0') g_spu_const_bi = 1;
 }
 static int spu_step_diag(void)
 {

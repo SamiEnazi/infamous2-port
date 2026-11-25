@@ -284,6 +284,10 @@ def run(step, cmd, cwd=PORT, env_defaults=None):
             # goto (toolkit spu_lifter.py --const-bi; exact by the replay; PS3_SPU_CONST_BI=0 at
             # run time = the indirect branch again). SPU_LIFT_CONST_BI=0 = the old lift.
             env.setdefault("SPU_LIFT_CONST_BI", "1")
+            # dm1 (2026-11-25): with it, the get-PC interrupt windows (`brsl rN,.+4; ai rN,rN,8; bid rN`) and the
+            # conditional forms (biz / bihz ...) as guarded gotos too (spu_lifter.py SPU_LIFT_GETPC_BI; run time
+            # PS3_SPU_GETPC_BI=0 = those sites take the indirect branch again). SPU_LIFT_GETPC_BI=0 = the old lift.
+            env.setdefault("SPU_LIFT_GETPC_BI", "1")
             # Native rewrites of lifted SPU functions (game-derived C in work/rewrites/spu, gitignored):
             # the lift hooks the functions natives.txt names; step_compile builds the rewrites.
             # PORT_SPU_NATIVES=0 = no hooks (and no rewrites compiled).

@@ -367,7 +367,25 @@ def _const_bi_default() -> bool:
     return os.environ.get("SPU_LIFT_CONST_BI", "0") == "1"
 
 
-def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return) -> dict:
+# (dm1, 2026-11-25) SPU_LIFT_GETPC_BI=1 (with const-bi): two more forms of the constant-target branch, both
+# Sony's interrupt windows around MFC sequences and tag waits.
+#  - the get-PC idiom `brsl $rN, .+4; ai $rN, $rN, imm; bid / bie / bi $rN`: the brsl's target (the `ai`) starts a
+#    chunk of its own, so the il/ila scan below never saw a constant; the value is the ai's address + imm (the brsl
+#    links the address after itself, which is the ai's). Taken when the `ai` is the first instruction of the bi's
+#    chunk and the instruction before it is that brsl (anything else entering the chunk is caught by the guard's
+#    pc compare at run time, as for every const-bi site);
+#  - the conditional forms biz / binz / bihz / bihnz $rC, $rN (either source of the constant): the taken side
+#    becomes the same guarded goto.
+# Every such site is emitted with `g_spu_const_bi > 1` in its guard: PS3_SPU_GETPC_BI=0 at run time (spu_drain.c)
+# sets it to 1, and these sites take the indirect branch exactly as before while the il/ila sites stay gotos.
+def _getpc_bi_default() -> bool:
+    return os.environ.get("SPU_LIFT_GETPC_BI", "0") == "1"
+
+
+_COND_BI = ("biz", "binz", "bihz", "bihnz")
+
+
+def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return, getpc=False, extra=None) -> dict:
     """{bi addr: constant target} for unconditional `bi $rN` (bie/bid included) whose
     register was last written, inside the same chunk and with no call, branch or stop in
     between, by `il`/`ila`. A chunk starts at every branch target, so nothing enters
@@ -383,7 +401,7 @@ def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return) -> dict:
         lo, hi = bisect.bisect_left(addrs, s), bisect.bisect_left(addrs, e)
         for k in range(lo, hi):
             insn = ordered[k]
-            if insn.mnemonic != "bi" or insn.addr in link_return:
+            if (insn.mnemonic != "bi" and not (getpc and insn.mnemonic in _COND_BI)) or insn.addr in link_return:
                 continue
             reg = _bi_target_reg(insn)
             if reg is None:
@@ -398,14 +416,25 @@ def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return) -> dict:
                 if w.mnemonic in _NO_RT_WRITE or _dest_reg(w) != r or _is_identity_move(w):
                     continue
                 v = None
+                kind = "il"
                 if w.mnemonic == "ila":
                     v = (w.raw >> 7) & 0x3FFFF
                 elif w.mnemonic == "il":
                     v = (w.raw >> 7) & 0xFFFF
                     v = (v - 0x10000 if v & 0x8000 else v) & 0xFFFFFFFF
+                elif getpc and w.mnemonic == "ai" and j == lo and ((w.raw >> 7) & 0x7F) == r and j > 0:
+                    p = ordered[j - 1]
+                    if (p.mnemonic == "brsl" and p.addr + 4 == w.addr and (p.raw & 0x7F) == r
+                            and SPULifter._branch_target(p) == w.addr):
+                        i10 = (w.raw >> 14) & 0x3FF
+                        i10 = i10 - 0x400 if i10 & 0x200 else i10
+                        v = (w.addr + i10) & 0xFFFFFFFF
+                        kind = "getpc"
                 if v is not None and not (v & 3) and v < 0x40000 and v not in _CB_SPECIAL \
                         and v not in call_rets:
                     out[insn.addr] = v
+                    if extra is not None and (kind == "getpc" or insn.mnemonic != "bi"):
+                        extra[insn.addr] = kind if insn.mnemonic == "bi" else insn.mnemonic + "/" + kind
                 break
     return out
 
@@ -1623,8 +1652,10 @@ class SPULifter:
             # do more than dispatch.
             ct = self.const_bi.get(addr)
             if ct is not None and func.start_addr <= ct < func.end_addr:
+                # (dm1) SPU_LIFT_GETPC_BI's sites also need g_spu_const_bi > 1 (PS3_SPU_GETPC_BI)
+                gp = "g_spu_const_bi > 1 && " if addr in getattr(self, "const_bi_new", {}) else ""
                 return (f"{_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
-                        f"if (__builtin_expect(ctx->pc == 0x{ct:X}u && SPU_CONST_BI_OK(ctx, 0x{ct:X}u), 1)) "
+                        f"if (__builtin_expect(ctx->pc == 0x{ct:X}u && {gp}SPU_CONST_BI_OK(ctx, 0x{ct:X}u), 1)) "
                         f"goto loc_{ct:08X}; "
                         f"g_spu_trampoline_fn = spu_indirect_branch; return;")
             # A constant target that is ANOTHER lifted function of this image (spurt2, SPU_LIFT_XFN_BI,
@@ -1692,6 +1723,14 @@ class SPULifter:
                 if tgt_reg != "0":
                     return f"if ({cond}) {{ {_ied}SPU_RET_REG(ctx, {tgt_reg}); }}"
                 return f"if ({cond}) {{ {_ied}SPU_RET(ctx); }}"
+            # (dm1) SPU_LIFT_GETPC_BI: a constant target inside this function (compute_const_bi_targets' conditional
+            # forms): the taken side is the guarded goto of the `bi` case, with g_spu_const_bi > 1 (PS3_SPU_GETPC_BI)
+            ct = self.const_bi.get(addr)
+            if ct is not None and addr in getattr(self, "const_bi_new", {}) and func.start_addr <= ct < func.end_addr:
+                return (f"if ({cond}) {{ {_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
+                        f"if (__builtin_expect(ctx->pc == 0x{ct:X}u && g_spu_const_bi > 1 && SPU_CONST_BI_OK(ctx, 0x{ct:X}u), 1)) "
+                        f"goto loc_{ct:08X}; "
+                        f"g_spu_trampoline_fn = spu_indirect_branch; return; }}")
             return (f"if ({cond}) {{ {_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
                     f"g_spu_trampoline_fn = spu_indirect_branch; return; }}")
 
@@ -2056,9 +2095,16 @@ def main() -> None:
               f"(`bi $rN` where rN is a brsl/bisl link reg): "
               f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
     if (args.const_bi or _const_bi_default()) and not args.trace and not args.relocatable:
-        lifter.const_bi = compute_const_bi_targets(insns, bounds, lifter.bi_r0_jump, lifter.link_return)
+        lifter.const_bi_new = {}
+        lifter.const_bi = compute_const_bi_targets(insns, bounds, lifter.bi_r0_jump, lifter.link_return,
+                                                   getpc=_getpc_bi_default(), extra=lifter.const_bi_new)
         print(f"  {len(lifter.const_bi)} constant-target `bi` site(s) (--const-bi: a guarded goto "
               f"where the target is in the same function)")
+        if lifter.const_bi_new:
+            import collections as _c
+            kinds = _c.Counter(lifter.const_bi_new.values())
+            print(f"  of them {len(lifter.const_bi_new)} SPU_LIFT_GETPC_BI site(s): "
+                  f"{', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))}")
     lifter.native_entries = load_native_entries(args.symbol_prefix or "")
     if lifter.native_entries:
         starts = {s for s, e in bounds}
