@@ -62,13 +62,13 @@ static inline void ctl_once(void) { if (__builtin_expect(__atomic_load_n(&s_init
 static inline u128 LQ(const uint8_t* ls, uint32_t a)
 {
     u128 v; const uint8_t* p = ls + LQM(a);
-    for (int k = 0; k < 4; k++) v._u32[k] = (uint32_t)p[4 * k] << 24 | (uint32_t)p[4 * k + 1] << 16 | (uint32_t)p[4 * k + 2] << 8 | p[4 * k + 3];
+    for (int k = 0; k < 4; k++) { uint32_t w; memcpy(&w, p + 4 * k, 4); v._u32[k] = __builtin_bswap32(w); }
     return v;
 }
 static inline void SQ(uint8_t* ls, uint32_t a, u128 v)
 {
     uint8_t* p = ls + LQM(a);
-    for (int k = 0; k < 4; k++) { const uint32_t w = v._u32[k]; p[4 * k] = (uint8_t)(w >> 24); p[4 * k + 1] = (uint8_t)(w >> 16); p[4 * k + 2] = (uint8_t)(w >> 8); p[4 * k + 3] = (uint8_t)w; }
+    for (int k = 0; k < 4; k++) { const uint32_t w = __builtin_bswap32(v._u32[k]); memcpy(p + 4 * k, &w, 4); }
 }
 static inline u128 ROT(u128 v, int k) { u128 r; for (int i = 0; i < 4; i++) r._u32[i] = v._u32[(i + k) & 3]; return r; }   /* rotqbyi by 4k */
 
@@ -304,18 +304,22 @@ static int n145C8(spu_context* ctx)
     if (!s_bnode || t_bypass || (g_spu_jobrec_mode & SPU_JOBREC_RECORD) || ctx->event_mask) return 0;
     P145C8 p;
     if (__builtin_expect(s_check, 0)) {
-        static _Thread_local uint8_t* cp;
+        static _Thread_local uint8_t *cp, *snap;
         if (!cp && !(cp = (uint8_t*)malloc(SPU_LS_SIZE + 64))) return 0;
+        if (!snap && !(snap = (uint8_t*)malloc(SPU_LS_SIZE + 64))) return 0;
         const int ok = p145C8(ctx->ls, ctx, &p);
         u128 gs[128];
         memcpy(gs, ctx->gpr, sizeof gs);
         const uint32_t ie = ctx->int_enable;
         uint8_t* real = ctx->ls;
-        if (ok) {   /* the native on a copy (no channel operations), the lifted node on the real local store */
+        if (ok) {   /* the native without its channel operations on the real local store (a lifted callee writes through
+                     * ctx->ls_store, not ctx->ls), its result kept aside, the local store put back; then the lifted node */
+            memcpy(snap, real, SPU_LS_SIZE);
+            t_bypass = 1;
+            run145C8(ctx, real, &p, 0);
+            t_bypass = 0;
             memcpy(cp, real, SPU_LS_SIZE);
-            ctx->ls = cp; t_bypass = 1;
-            run145C8(ctx, cp, &p, 0);
-            t_bypass = 0; ctx->ls = real;
+            memcpy(real, snap, SPU_LS_SIZE);
             memcpy(ctx->gpr, gs, sizeof gs); ctx->int_enable = ie;
         }
         const u128 r0 = ctx->gpr[0];

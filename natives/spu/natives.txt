@@ -50,6 +50,11 @@ jobmod_ab654d30fd90_efe70 0x17280
 # (an1, 2026-11-25) image 218: the world matrices' 3x4 -> 4x4 expansion 0x4F60 (native_218.c k4F60; PS3_NATIVE_ANIM_4F60=0 off)
 # the pose-slot lookup 0x14450 with its tag wait (job218_ctl_native.c; J218_SLOT=0 off) and the blend node 0x145C8 (J218_BLENDNODE=0 off)
 jobmod_ab654d30fd90_efe70 0x4F60 0x14450 0x145C8
+# (an1) the node program's type-9 kernel 0x6CE0 (job218_node_native.c; J218_NODE9=0 off)
+jobmod_ab654d30fd90_efe70 0x6CE0
+# (an1) the blend-tree evaluator's loop 0x14E58 as one native chunk going on at its exit 0x162A0 (job218_eval_native.c,
+# generated from the lift by natives/spu/gen/j218_relift.py; J218_EVAL=0 off)
+jobmod_ab654d30fd90_efe70 0x14E58:0x162A0
 #
 # From the Switch fork github.com/4evry1/infamous2-port-NX (switch-nx @ 49fc23333713, switch/natives-switch.txt):
 # job 211 water normal map + FFT passes, job 209 worker, job 208 worker, job 201 depth sort, the crt0 data-clear
