@@ -300,6 +300,7 @@ static inline int blend_math_spec8(const Y8* Bv, const Y8* Cv, Y8 vmB, Y8 vmC, Y
 }
 static int s_wide = -1;   /* J218_WIDE */
 static int s_fkraw = 1;   /* (j218) J218_FKRAW: 0x179C0's first pass raw (no per-op flush) instead of the spec forms */
+static int s_rootraw = 1; /* (an1) J218_ROOTRAW: the root loop 0x5814 two matrices at a time in raw ops (root_core8) */
 
 static void blend_store(const u128* Bv, const u128* Cv, const uint32_t* mB, const uint32_t* mC, const u128* O, u128 qb,
                         uint8_t* dst, uint8_t wout[4]);
@@ -409,10 +410,12 @@ static void j218_init(void)
     { const char* v = getenv("J218_SPEC"); s_spec = !(v && v[0] == '0'); }
     { const char* v = getenv("J218_WIDE"); s_wide = !(v && v[0] == '0'); }
     { const char* v = getenv("J218_FKRAW"); s_fkraw = !(v && v[0] == '0'); }
+    { const char* v = getenv("J218_ROOTRAW"); s_rootraw = !(v && v[0] == '0'); }
     fprintf(stderr, "[j218] natives (blend 0x16320, hierarchy 0x179C0, matrices 0x17780 / 0x18B80, root loop 0x5814): %s%s; "
-            "hierarchy first pass %s\n",
+            "hierarchy first pass %s; root loop %s\n",
             mode ? "on" : "off (PS3RECOMP_NATIVE_J218=0)", mode && s_check ? ", CHECK mode (the lifted result is kept)" : "",
-            s_fkraw ? "raw (J218_FKRAW=1)" : "spec forms (J218_FKRAW=0)");
+            s_fkraw ? "raw (J218_FKRAW=1)" : "spec forms (J218_FKRAW=0)",
+            s_rootraw ? "two matrices a pass, raw (J218_ROOTRAW=1)" : "one matrix a pass (J218_ROOTRAW=0)");
     __atomic_store_n(&s_mode, mode, __ATOMIC_RELEASE);
 }
 
@@ -768,6 +771,68 @@ static inline __attribute__((always_inline)) int root_math(const int spec, const
         O[i] = XFMA(SPL(R[3], i), X, XFMA(SPL(R[2], i), Mm[2], XFMA(SPL(R[1], i), Mm[1], XFM(SPL(R[0], i), Mm[0]))));
     return spec ? SPU_SPEC_OK(av) : 1;
 }
+/* (an1, 2026-11-25) Two matrices a pass on 256-bit registers (lanes 0-3 = matrix a's row, 4-7 = matrix a + 48's): the same
+ * fm / fma chain per output row, each op the raw x86 op under the SPU float mode with its result's magnitude gathered
+ * (fk_math_raw's and upstream b16320's method; the flush at the store, the only place a zero's sign is seen: every
+ * intermediate only feeds an fma, where a zero of either sign gives the same nonzero sum). A gathered magnitude at or
+ * above FLT_MAX sends the pair to root_math's exact form. Each matrix reads only itself, so the pairs may go in any
+ * order; an odd last matrix takes root_math as before. J218_ROOTRAW=0: one matrix a pass (root_math). */
+static inline __attribute__((always_inline)) __m256 rr_bar(__m256 x) { __asm__("" : "+x"(x)); return x; }
+static inline __attribute__((always_inline)) __m256i rr_acc(__m256i* acc, __m256 r)
+{
+    const __m256i v = _mm256_castps_si256(r);
+    *acc = _mm256_max_epu32(*acc, _mm256_and_si256(v, _mm256_set1_epi32(0x7FFFFFFF)));
+    return v;
+}
+static inline __attribute__((always_inline)) __m256i rr_fl(__m256i x)
+{
+    return _mm256_andnot_si256(_mm256_cmpeq_epi32(_mm256_and_si256(x, _mm256_set1_epi32(0x7F800000)), _mm256_setzero_si256()), x);
+}
+static inline __attribute__((always_inline)) __m256i rr_ld2(const uint8_t* ls, uint32_t a)
+{
+    return _mm256_inserti128_si256(_mm256_castsi128_si256(LDQ(ls, a)), LDQ(ls, a + 48u), 1);
+}
+static int root_core8(uint8_t* ls, uint32_t a, uint32_t end, const u128 R[4], u128 X)
+{
+    if ((a & 15u) || !(end > a) || end > SPU_LS_SIZE || (end - a) > 48u * 4096u) return 0;
+    const __m256 Xv = _mm256_castsi256_ps(_mm256_broadcastsi128_si256(M(X)));
+    __m256 Rs[4][3];
+    for (int k = 0; k < 4; k++)
+        for (int i = 0; i < 3; i++) Rs[k][i] = _mm256_castsi256_ps(_mm256_set1_epi32((int)R[k]._u32[i]));
+    while (end > a + 48u) {            /* two matrices: a and a + 48 (both inside the do-while's range) */
+        const __m256 M0 = _mm256_castsi256_ps(rr_ld2(ls, a)), M1 = _mm256_castsi256_ps(rr_ld2(ls, a + 16u)),
+                     M2 = _mm256_castsi256_ps(rr_ld2(ls, a + 32u));
+        __m256i acc = _mm256_setzero_si256(), O[3];
+        for (int i = 0; i < 3; i++) {
+            const __m256 p0 = _mm256_castsi256_ps(rr_acc(&acc, _mm256_mul_ps(rr_bar(Rs[0][i]), M0)));
+            const __m256 p1 = _mm256_castsi256_ps(rr_acc(&acc, _mm256_fmadd_ps(rr_bar(Rs[1][i]), M1, p0)));
+            const __m256 p2 = _mm256_castsi256_ps(rr_acc(&acc, _mm256_fmadd_ps(rr_bar(Rs[2][i]), M2, p1)));
+            O[i] = rr_fl(rr_acc(&acc, _mm256_fmadd_ps(rr_bar(Rs[3][i]), Xv, p2)));
+        }
+        if (__builtin_expect(!_mm256_testz_si256(_mm256_cmpgt_epi32(acc, _mm256_set1_epi32(0x7F7FFFFE)), _mm256_set1_epi32(-1)), 0)) {
+            for (int h = 0; h < 2; h++) {   /* the exact per-op form for both */
+                const uint32_t b = a + 48u * (uint32_t)h;
+                u128 Mm[3], Oe[3];
+                for (int r = 0; r < 3; r++) Mm[r] = U(LDQ(ls, b + 16u * (uint32_t)r));
+                CNT(s_root_fail); root_math(0, R, X, Mm, Oe);
+                for (int r = 0; r < 3; r++) STQ(ls, b + 16u * (uint32_t)r, M(Oe[r]));
+            }
+        } else {
+            for (int r = 0; r < 3; r++) {
+                STQ(ls, a + 16u * (uint32_t)r, _mm256_castsi256_si128(O[r]));
+                STQ(ls, a + 48u + 16u * (uint32_t)r, _mm256_extracti128_si256(O[r], 1));
+            }
+        }
+        a += 96u;
+    }
+    if (end > a) {                     /* the last one alone */
+        u128 Mm[3], O[3];
+        for (int r = 0; r < 3; r++) Mm[r] = U(LDQ(ls, a + 16u * (uint32_t)r));
+        if (__builtin_expect(!s_spec || !root_math(1, R, X, Mm, O), 0)) { CNT(s_root_fail); root_math(0, R, X, Mm, O); }
+        for (int r = 0; r < 3; r++) STQ(ls, a + 16u * (uint32_t)r, M(O[r]));
+    }
+    return 1;
+}
 static int root_core(uint8_t* ls, uint32_t a, uint32_t end, const u128 R[4], u128 X)
 {
     if ((a & 15u) || !(end > a) || end > SPU_LS_SIZE || (end - a) > 48u * 4096u) return 0;
@@ -870,7 +935,7 @@ static int j218_root(spu_context* ctx)
     CNT(s_root_calls);
     const u128 R[4] = {ctx->gpr[22], ctx->gpr[21], ctx->gpr[24], ctx->gpr[23]};
     const uint32_t a = LSM(ctx->gpr[18]._u32[0]), end = ctx->gpr[25]._u32[0];
-    const int ok = root_core(ctx->ls, a, end, R, ctx->gpr[86]);
+    const int ok = s_rootraw && s_spec ? root_core8(ctx->ls, a, end, R, ctx->gpr[86]) : root_core(ctx->ls, a, end, R, ctx->gpr[86]);
     if (!ok) CNT(s_root_decl);
     return ok;
 }

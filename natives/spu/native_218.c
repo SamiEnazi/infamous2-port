@@ -62,10 +62,10 @@ typedef void (*a218_lifted_fn)(spu_context*);
 extern a218_lifted_fn spu_lookup(uint32_t addr, int image_id);
 
 /* ------------------------------------------------------------------ switches, counters, logs */
-enum { K_16320, K_17780, K_18B80, K_13FC0, K_1D8E8, K_1DAC0, K_17280, K_N };
-static const uint32_t s_kaddr[K_N] = { 0x16320u, 0x17780u, 0x18B80u, 0x13FC0u, 0x1D8E8u, 0x1DAC0u, 0x17280u };
+enum { K_16320, K_17780, K_18B80, K_13FC0, K_1D8E8, K_1DAC0, K_17280, K_4F60, K_N };
+static const uint32_t s_kaddr[K_N] = { 0x16320u, 0x17780u, 0x18B80u, 0x13FC0u, 0x1D8E8u, 0x1DAC0u, 0x17280u, 0x4F60u };
 static const char* const s_kname[K_N] = { "blend 16320", "pose3x4 17780", "palette 18B80", "copy 13FC0", "memmove 1D8E8", "memset 1DAC0",
-                                          "channels 17280" };
+                                          "channels 17280", "world4x4 4F60" };
 static int s_mode = -1, s_stats = 1, s_stats_sec = 10, s_check_every = 1;
 static uint8_t s_koff[K_N];
 static volatile long long s_calls[K_N], s_decl[K_N], s_items[K_N], s_cyc[K_N], s_chk[K_N], s_bad[K_N];
@@ -90,16 +90,17 @@ static __attribute__((noinline, cold)) void a218_init(void)
         }
     { const char* ze = getenv("PS3_NATIVE_ANIM_ZSKIP"); s_zmode = !(ze && ze[0] == '0'); }      /* (j218) */
     { const char* ce = getenv("PS3_NATIVE_ANIM_CHAN"); if (ce && ce[0] == '0') s_koff[K_17280] = 1; } /* (an1) */
+    { const char* we = getenv("PS3_NATIVE_ANIM_4F60"); if (we && we[0] == '0') s_koff[K_4F60] = 1; }  /* (an1) */
     const char* st = getenv("PS3_NATIVE_STATS");
     s_stats = !(st && st[0] == '0');
     const char* ce = getenv("PS3_NATIVE_ANIM_CHECK"); if (ce && atoi(ce) > 0) s_check_every = atoi(ce);
     const char* ss = getenv("PS3_NATIVE_STATS_SEC");
     if (ss && atoi(ss) > 0) s_stats_sec = atoi(ss);
     fprintf(stderr, "[native-218] animation job rewrites: %s (blend 0x16320%s, pose 0x17780%s, palette 0x18B80%s, channels 0x17280%s; "
-            "zero-weight shortcut %s)\n",
+            "world 4x4 0x4F60%s; zero-weight shortcut %s)\n",
             m == 0 ? "OFF (PS3_NATIVE_ANIM=0)" : m == 2 ? "CHECK mode (PS3_NATIVE_ANIM=2: native on a copy vs lifted)" : "on",
             s_koff[K_16320] ? " off" : "", s_koff[K_17780] ? " off" : "", s_koff[K_18B80] ? " off" : "",
-            s_koff[K_17280] ? " off" : "", s_zmode ? "on" : "off (PS3_NATIVE_ANIM_ZSKIP=0)");
+            s_koff[K_17280] ? " off" : "", s_koff[K_4F60] ? " off" : "", s_zmode ? "on" : "off (PS3_NATIVE_ANIM_ZSKIP=0)");
     __atomic_store_n(&s_mode, m, __ATOMIC_RELEASE);
 }
 static inline int a218_mode(void)
@@ -724,12 +725,78 @@ static int k17280(u128* g, uint8_t* ls, long long* items)
     return 1;
 }
 
+/* ------------------------------------------------------------------ 0x4F60: 3x4 -> 4x4, backwards */
+/* (an1, 2026-11-25; written by j218 on 2026-11-19 as work/bench/j218-4f60-kernel.c.txt, not built then: the native
+ * registry was full) The finalize's last step before the world-matrix PUT (called once a job at 0x59E8, r3 = n, r4 =
+ * source 3x4 records (48 bytes), r5 = destination 4x4 records (64 bytes), in place in every call): from the last record
+ * to the first, three lqd of the record, eight shufb with the module's pattern quads (0x1DC80, 0x1DC90) and the
+ * constant row at 0x1DCA0, four stqd. Pure byte moves: the patterns are read from the local store at each call and
+ * composed into one byte map per output quad (shufb's special selectors included), so the output is the SPU's byte for
+ * byte; the order (a record's loads, then its stores, last record first) is the SPU loop's, which makes the in-place
+ * expansion safe. The loop is a do-while (n = 0 would run once on the record before the array): n = 0 and unaligned or
+ * wrapping arrays go to the lifted code. A leaf without stack use; the caller reads no register after it.
+ * PS3_NATIVE_ANIM_4F60=0 (or PS3_NATIVE_ANIM_OFF=4F60): the lifted function. */
+static void s4f_shufb(const int16_t* a, const int16_t* b, const uint8_t* c, int16_t* out)
+{
+    /* sources: 0..47 = the record's bytes, 0x100 | v = the constant byte v */
+    for (int i = 0; i < 16; i++) {
+        const uint8_t x = c[i];
+        if (x & 0x80) out[i] = (int16_t)(0x100 | ((x & 0xE0) == 0xE0 ? 0x80 : (x & 0xC0) == 0xC0 ? 0xFF : 0x00));
+        else out[i] = (x & 0x10) ? b[x & 15] : a[x & 15];
+    }
+}
+static int k4F60(u128* g, uint8_t* ls, long long* items)
+{
+    const uint32_t N = g[3]._u32[0], S = g[4]._u32[0], Dd = g[5]._u32[0];
+    if (N == 0 || N > 0x1000u || ((S | Dd) & 15u) || S + 48u * N > SPU_LS_SIZE || Dd + 64u * N > SPU_LS_SIZE) {
+        a218_warn_once(14, "0x4F60 n 0x%X src 0x%X dst 0x%X: lifted", N, S, Dd);
+        return 0;
+    }
+    /* in place from the end: a later record's stores must not reach an earlier record's source before it is read */
+    if (!(Dd == S || S + 48u * N <= Dd || Dd + 64u * N <= S)) {
+        a218_warn_once(15, "0x4F60 overlapping arrays (n 0x%X src 0x%X dst 0x%X): lifted", N, S, Dd);
+        return 0;
+    }
+    /* the byte map of the four output quads (r15 -> +0, r16 -> +0x10, r3 -> +0x20, r5 -> +0x30) */
+    const uint8_t* p12 = ls + 0x1DC80u; const uint8_t* p11 = ls + 0x1DC90u; const uint8_t* p14 = ls + 0x1DCA0u;
+    int16_t q0[16], q1[16], q2[16], q14[16], r20[16], r19[16], r17[16], r18[16], o[4][16];
+    for (int i = 0; i < 16; i++) { q0[i] = (int16_t)i; q1[i] = (int16_t)(16 + i); q2[i] = (int16_t)(32 + i); q14[i] = (int16_t)(0x100 | p14[i]); }
+    s4f_shufb(q1, q14, p11, r20); s4f_shufb(q0, q2, p11, r19); s4f_shufb(q0, q2, p12, r17); s4f_shufb(q1, q14, p12, r18);
+    s4f_shufb(r19, r20, p11, o[3]); s4f_shufb(r19, r20, p12, o[2]); s4f_shufb(r17, r18, p11, o[1]); s4f_shufb(r17, r18, p12, o[0]);
+    uint8_t m[4][3][16], k[4][16];
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 16; i++) {
+            const int16_t v = o[j][i];
+            for (int q = 0; q < 3; q++) m[j][q][i] = (v < 0x100 && v / 16 == q) ? (uint8_t)(v & 15) : 0x80u;
+            k[j][i] = v >= 0x100 ? (uint8_t)(v & 0xFF) : 0u;
+        }
+    __m128i M[4][3], K[4];
+    for (int j = 0; j < 4; j++) {
+        for (int q = 0; q < 3; q++) M[j][q] = _mm_loadu_si128((const __m128i*)m[j][q]);
+        K[j] = _mm_loadu_si128((const __m128i*)k[j]);
+    }
+    for (uint32_t i = N; i-- > 0; ) {
+        const uint8_t* src = ls + S + 48u * i;
+        uint8_t* dst = ls + Dd + 64u * i;
+        const __m128i a = _mm_loadu_si128((const __m128i*)src), b = _mm_loadu_si128((const __m128i*)(src + 16)),
+                      c = _mm_loadu_si128((const __m128i*)(src + 32));
+        __m128i out[4];
+        for (int j = 0; j < 4; j++)
+            out[j] = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(a, M[j][0]), _mm_shuffle_epi8(b, M[j][1])),
+                                  _mm_or_si128(_mm_shuffle_epi8(c, M[j][2]), K[j]));
+        _mm_storeu_si128((__m128i*)(dst + 48), out[3]); _mm_storeu_si128((__m128i*)(dst + 32), out[2]);
+        _mm_storeu_si128((__m128i*)(dst + 16), out[1]); _mm_storeu_si128((__m128i*)dst, out[0]);
+    }
+    *items += N;
+    return 1;
+}
+
 /* ------------------------------------------------------------------ the entry points */
 typedef int (*a218_kernel)(u128* g, uint8_t* ls, long long* items);
 static int k16320_(u128* g, uint8_t* ls, long long* it) { return k16320(g, ls, it); }
 static int k17780_(u128* g, uint8_t* ls, long long* it) { return k17780(g, ls, it); }
 static int k18B80_(u128* g, uint8_t* ls, long long* it) { return k18B80(g, ls, it); }
-static const a218_kernel s_kfn[K_N] = { k16320_, k17780_, k18B80_, k13FC0, k1D8E8, k1DAC0, k17280 };
+static const a218_kernel s_kfn[K_N] = { k16320_, k17780_, k18B80_, k13FC0, k1D8E8, k1DAC0, k17280, k4F60 };
 
 static __attribute__((noinline, cold)) int a218_check(spu_context* ctx, int k)
 {
@@ -806,6 +873,7 @@ static int e13FC0(spu_context* ctx) { return a218_entry(ctx, K_13FC0); }
 static int e1D8E8(spu_context* ctx) { return a218_entry(ctx, K_1D8E8); }
 static int e1DAC0(spu_context* ctx) { return a218_entry(ctx, K_1DAC0); }
 static int e17280(spu_context* ctx) { return a218_entry(ctx, K_17280); }
+static int e4F60(spu_context* ctx) { return a218_entry(ctx, K_4F60); }
 
 /* (deck-merge) J218_PICK: whose native takes 0x16320 (blend), 0x17780 (pose -> 3x4) and 0x18B80 (palette), both
  * rewrites have one (this file and natives/spu/{job218_native.c,native_218.c}); spu_native_entry runs the FIRST
@@ -833,4 +901,5 @@ __attribute__((constructor)) static void a218_register(void)
     spu_native_register(ANIM_IMAGE, 0x1D8E8u, e1D8E8);
     spu_native_register(ANIM_IMAGE, 0x1DAC0u, e1DAC0);
     spu_native_register(ANIM_IMAGE, 0x17280u, e17280);   /* (deck, j218) */
+    spu_native_register(ANIM_IMAGE, 0x4F60u, e4F60);     /* (an1) */
 }
