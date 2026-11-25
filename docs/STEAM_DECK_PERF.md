@@ -1611,6 +1611,79 @@ now 15.5 ms of the pool's ~55): take its work with the runner's lock-line update
 job 223 1.2 ms), reuse part D's peek / plan / claim with the lifted fallback and the check modes, a switch per piece,
 and measure first how much of the waits on jobs is main waiting on 218.
 
+**Step 3: job 218 natively (agent an1, 2026-11-25; branch `edge-gpu` 1cb5134 .. fd3b07b, not pushed, not installed;
+the candidate work/port/an1z = HEAD fd3b07b, PGO mg11r; docs/JOB218_NATIVE.md, NOTES.md "2026-11-25 Step 3: job 218
+natively (agent an1)").** Job 218 (character animation: blend tree, clip sampling, node program, FK, skinning
+matrices) was the largest pool item (15.5-16 ms a frame on edge5d, 260 us x 60 jobs). Ten pieces, each exact and with
+its own switch (on by default; `=0` = the code before it), listed in tools/play.sh:
+
+| # | Switch | What |
+|---|---|---|
+| 1a | `PS3_NATIVE_ANIM_ZSKIP` | blend 0x16320: blocks whose bones all have a zero weight on one side take that side whole |
+| 1b | `J218_FKRAW` | hierarchy 0x179C0's first pass in raw ops (magnitudes gathered, the flush where a zero's sign shows) |
+| 1c | `PS3_NATIVE_ANIM_CHAN` | the float-channel blend 0x17280 natively |
+| 2a | `J218_ROOTRAW` | the root loop 0x5814 two matrices a pass, raw |
+| 2b | `J218_SLOT` | the pose-slot lookup 0x14450 natively (its tag wait and interrupt window as the lift) |
+| 2c | `PS3_NATIVE_ANIM_4F60` | the world matrices' 3x4 -> 4x4 expansion 0x4F60 natively |
+| 3 | `J218_BLENDNODE` | the blend node 0x145C8 natively |
+| 4 | `J218_NODE9` | node type 9 (pose overrides, 0x6CE0) natively |
+| 5 | `J218_EVAL` | the blend-tree evaluator's loop 0x14E58 as one C function generated from the lifter's own translation (natives/spu/gen/j218_relift.py) |
+| 6 | `J218_EVALN` | that loop by hand for the node kinds the game uses; any other stage handed to the generated chunk at its dispatch |
+| 7 | `J218_CLIPLS` | the clip sampler native's local-store accesses as whole words / quads |
+| 8 | `PS3_NATIVE_ANIM_QCOPY` | the quad copy 0x13FC0 as one memcpy when its ranges are apart |
+| 9 | `PS3_NATIVE_STATS_BATCH` | native_218.c's (default-on) counters per thread instead of three shared atomics a call |
+| 10 | `PS3_SPU_NATIVE_HASH` | (engine, all jobs) spu_native_entry by a hash table instead of a scan of the 44 natives |
+
+All exact: job replays with every PUT and the whole local store compared (`PS3_JOBREPLAY_FULLPUT=1`: j218rec-st-jr /
+-pl-jr 400 + 400, rec-210-218 102, edge1-strec / -plrec 300 + 300, mgrec's 300), the check modes in the replays and in
+live check runs (the street and the plaza with every check mode on: 0 differ), GPU mode 2, job 223's native check, the
+opening in mode 2, the valP2 set (details in NOTES). Pieces 5 and 6 rest on two tools in natives/spu/gen/: j218_relift.py
+lifts a region again as one C function from the lifter's own translation (gotos, the get-PC interrupt windows and the
+jump tables resolved, register locals), optionally with extra entry points; and a register liveness pass over the
+evaluator showed that only seven registers carry state between its pipeline stages, so the hand-written loop can hand
+any single stage it does not take to the generated chunk.
+
+**Headline (one sitting, an1/way4.sh, quick street, Deck preset 800p, Williams order, 8 rounds, every run 1280x800):**
+
+| Arm | fps | main | RSX | pool | p99 | >33 / >50 | GPU busy | job 218 |
+|---|---|---|---|---|---|---|---|---|
+| hd8 (installed) | 52.27 | 17.76 | 14.64 | 65.70 | 30.9 | 3.75 / 1.25 | 11.75 | 262 us x 60.4 = 15.82 ms |
+| edge5d | 53.50 | 17.44 | 14.49 | 62.12 | 29.2 | 3.25 / 1.00 | 11.71 | 261 us x 60.1 = 15.69 ms |
+| an1z | 54.86 | 16.85 | 14.51 | 59.67 | 29.9 | 3.38 / 1.00 | 11.69 | 189 us x 60.8 = 11.48 ms |
+| an1z, step 3 off | 52.81 | 17.67 | 14.56 | 62.98 | 30.2 | 3.12 / 1.00 | 11.74 | 269 us x 61.3 = 16.51 ms |
+
+Rounds as pairs: an1z vs edge5d **+2.55 % fps (SE 0.25)**, main -0.59 ms (SE 0.04), pool -2.45 ms (SE 0.40); vs hd8
++4.96 % (SE 0.56); vs its own all-off arm +3.88 % (SE 0.44). The all-off arm is slower than edge5d (-1.27 %, SE 0.38)
+because PGO mg11r was trained with everything on (as fe1 saw for edge5d). Plaza: bimodal end states that followed the
+build; within a state +2.6 % and +6.7 % against single runs (shown, not a measure). 1080p 16:10: GPU-bound, +0.37 %
+(SE 0.49), GPU busy unchanged, main -1.12 ms. Leave-one-out: no switch measured as a cost (fps does not resolve single
+switches in 4 rounds; job 218's time per arm resolves the larger ones: zero-weight shortcut -11 us, evaluator by hand
+-20 us, clip LS -8 us, hash lookup -4 us).
+
+**What is left in 218 (189 us a job, 11.5 ms a frame):** natives ~65 % (clip + decoders 41 us, blend 37, FK 25, the
+rest 18), lifted code ~15 % (29 us: node types 16, 8, 10, 4, 14 and their float helpers, the clip-leaf callback, the
+node dispatch), the runtime under it ~20 % (39 us: DMA commands ~4-6 us, the lifted code's calls / returns / dispatch,
+native entries, the runner). A second 218 round (wider or fused exact natives, the float kernels by hand, the control
+code left) might take another 30-40 us a job (~2-2.5 ms of pool a frame) at high effort. For gain per effort, the
+candidates elsewhere look better (same profile, ~1.1-1.4 ms of pool CPU a frame per 1 % of all samples): job 220 is
+7.4 ms a frame and mostly lifted, with one function (0x7470) at 2.5 % of all samples; the DMA / channel command path
+of all jobs (M8) is ~6.7 % (spu_wrch_cmd_fast 3.6, spu_wrch 2.1, coherence notify 0.4, ...); spu_indirect_branch 1.9 %
+(the get-PC idiom below is part of it); main's own code is flat (no PPU function above 0.2 %), so it moves only through
+broad codegen work or by taking jobs off its path.
+
+A side finding for M8 / step 4 (not changed in this round): Sony's interrupt
+windows around every MFC sequence and tag wait often take the form `brsl $rN, .+4; ai $rN, $rN, 8; bid / bihz $rN`. The
+lifter's const-bi (`SPU_LIFT_CONST_BI`, the guarded goto) only sees the `ila $rN, <next>; bid $rN` form: the brsl's
+target starts a new chunk, merge_chunk_groups treats it as a call target, and the `ai`'s value is not followed. So each
+such window still returns to the drain loop and goes through spu_indirect_branch. Counted in the Python emulator on 5
+street jobs of job 218 (native-runner recordings j218rec-st-jr): 149 of these a job, of ~300 non-return indirect
+branches (and ~290 returns). The lifted 218 has 48 such sites against 24 that const-bi already turns into gotos; most
+DMA-heavy job modules show the same split (e.g. 204: 81 slow sites, 86 const-bi). A lifter change (a get-PC brsl as
+no group boundary, `ai` after it folded into the constant, the conditional forms too) would take them in every job.
+Effect not measured; at the replay's ~3 ns and an estimated ~7-15 ns live per trampoline, ~1-2 us a 218 job, more over
+all jobs. (Counted on edge5d's code. After step 3 most of 218's windows run in its natives (the evaluator, the slot
+lookup), so for 218 little is left; for the other DMA-heavy jobs the count stands.)
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
