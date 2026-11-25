@@ -302,6 +302,9 @@ fi
 #   J218_NODE9=1                   node type 9 (the pose overrides, 0x6CE0) natively
 #   J218_EVAL=1                    the blend-tree evaluator's loop 0x14E58 as one native chunk (generated from the lift)
 #   J218_EVALN=1                   ... and that loop by hand for the node kinds the game uses (0 = the generated chunk only)
+#   J218_CLIPLS=1                  the clip sampler native's local-store accesses as whole words / quads (0 = byte at a time)
+#   PS3_NATIVE_ANIM_QCOPY=1        the quad copy 0x13FC0 as one memcpy when its ranges are apart (0 = per quad)
+#   PS3_NATIVE_STATS_BATCH=1       native_218.c's counters per thread, added every 256 calls (0 = shared atomics a call)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

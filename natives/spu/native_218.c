@@ -38,6 +38,10 @@
  *   PS3_NATIVE_ANIM_ZSKIP=0  (deck, j218) the blend's zero-weight shortcut off (b16320_zrun; default 1 = on).
  *   PS3_NATIVE_ANIM_CHAN=0   (deck, j218/an1) the float-channel blend 0x17280 off (the lifted function; default 1 = on;
  *                            PS3_NATIVE_ANIM_OFF=17280 does the same).
+ *   PS3_NATIVE_ANIM_QCOPY=0  (an1) the quad copy 0x13FC0 per quad as before (default 1: one memcpy when the source and
+ *                            destination quads are inside the local store and apart).
+ *   PS3_NATIVE_STATS_BATCH=0 (an1) the counters added to the shared ones on every call as before (default 1: per thread,
+ *                            added every 256 calls).
  *   PS3_NATIVE_STATS=0       no counters line (default: one line every PS3_NATIVE_STATS_SEC = 10 s with
  *                            calls, declines and kcycles per call of each rewrite).
  * PS3_SPU_NATIVE=0 turns off every native rewrite of every job.
@@ -72,6 +76,8 @@ static volatile long long s_calls[K_N], s_decl[K_N], s_items[K_N], s_cyc[K_N], s
 static volatile long long s_exact[K_N];   /* blocks redone on the exact per-op path (a lane at or above FLT_MAX) */
 static volatile long long s_zskip;        /* (j218) 0x16320 blocks of eight taken by the zero-weight shortcut (b16320_zrun) */
 static int s_zmode = 1;                   /* (j218) PS3_NATIVE_ANIM_ZSKIP: 1 (default) the shortcut on, 0 off (a218_init) */
+static int s_qcopy = 1;                   /* (an1) PS3_NATIVE_ANIM_QCOPY: 0x13FC0 as one memcpy when the ranges allow (0: per quad) */
+static int s_sbatch = 1;                  /* (an1) PS3_NATIVE_STATS_BATCH: the per-call counters per thread, added every 256 calls */
 static volatile unsigned long long s_last_ms;
 static volatile long s_warned[32];
 static _Thread_local int t_bypass;
@@ -91,16 +97,19 @@ static __attribute__((noinline, cold)) void a218_init(void)
     { const char* ze = getenv("PS3_NATIVE_ANIM_ZSKIP"); s_zmode = !(ze && ze[0] == '0'); }      /* (j218) */
     { const char* ce = getenv("PS3_NATIVE_ANIM_CHAN"); if (ce && ce[0] == '0') s_koff[K_17280] = 1; } /* (an1) */
     { const char* we = getenv("PS3_NATIVE_ANIM_4F60"); if (we && we[0] == '0') s_koff[K_4F60] = 1; }  /* (an1) */
+    { const char* qe = getenv("PS3_NATIVE_ANIM_QCOPY"); s_qcopy = !(qe && qe[0] == '0'); }       /* (an1) */
+    { const char* be = getenv("PS3_NATIVE_STATS_BATCH"); s_sbatch = !(be && be[0] == '0'); }     /* (an1) */
     const char* st = getenv("PS3_NATIVE_STATS");
     s_stats = !(st && st[0] == '0');
     const char* ce = getenv("PS3_NATIVE_ANIM_CHECK"); if (ce && atoi(ce) > 0) s_check_every = atoi(ce);
     const char* ss = getenv("PS3_NATIVE_STATS_SEC");
     if (ss && atoi(ss) > 0) s_stats_sec = atoi(ss);
     fprintf(stderr, "[native-218] animation job rewrites: %s (blend 0x16320%s, pose 0x17780%s, palette 0x18B80%s, channels 0x17280%s; "
-            "world 4x4 0x4F60%s; zero-weight shortcut %s)\n",
+            "world 4x4 0x4F60%s; zero-weight shortcut %s; quad copy %s; stats %s)\n",
             m == 0 ? "OFF (PS3_NATIVE_ANIM=0)" : m == 2 ? "CHECK mode (PS3_NATIVE_ANIM=2: native on a copy vs lifted)" : "on",
             s_koff[K_16320] ? " off" : "", s_koff[K_17780] ? " off" : "", s_koff[K_18B80] ? " off" : "",
-            s_koff[K_17280] ? " off" : "", s_koff[K_4F60] ? " off" : "", s_zmode ? "on" : "off (PS3_NATIVE_ANIM_ZSKIP=0)");
+            s_koff[K_17280] ? " off" : "", s_koff[K_4F60] ? " off" : "", s_zmode ? "on" : "off (PS3_NATIVE_ANIM_ZSKIP=0)",
+            s_qcopy ? "one copy" : "per quad (PS3_NATIVE_ANIM_QCOPY=0)", s_sbatch ? "batched per thread" : "per call (PS3_NATIVE_STATS_BATCH=0)");
     __atomic_store_n(&s_mode, m, __ATOMIC_RELEASE);
 }
 static inline int a218_mode(void)
@@ -578,6 +587,17 @@ static int k13FC0(u128* g, uint8_t* ls, long long* items)
     const uint32_t D = g[3]._u32[0], S = g[4]._u32[0], Q = g[5]._u32[0];
     const uint32_t nb = Q >> 3, rem = Q & 7u;
     uint32_t d = D, s = S;
+    /* (an1, PS3_NATIVE_ANIM_QCOPY) the quads [S, S + 16 Q) and [D, D + 16 Q) (as lqd / stqd take them: the quad
+     * addresses S & ~15 + 16 k) inside the local store and apart: then the loops below write exactly the bytes one
+     * copy writes (no store meets a later load), so one memcpy */
+    if (__builtin_expect(s_qcopy, 1) && Q <= 0x4000u) {
+        const uint32_t s0 = S & 0x3FFF0u, d0 = D & 0x3FFF0u, nby = 16u * Q;
+        if (s0 + nby <= SPU_LS_SIZE && d0 + nby <= SPU_LS_SIZE && (s0 + nby <= d0 || d0 + nby <= s0)) {
+            memcpy(ls + d0, ls + s0, nby);
+            s += nby; d += nby;
+            goto done;
+        }
+    }
     for (uint32_t b = 0; b < nb; b++) {
         __m128i t[8];
         for (int k = 0; k < 8; k++) t[k] = _mm_loadu_si128((const __m128i*)(ls + ((s + 16u * (uint32_t)k) & 0x3FFF0u)));
@@ -589,6 +609,8 @@ static int k13FC0(u128* g, uint8_t* ls, long long* items)
         _mm_storeu_si128((__m128i*)(ls + (d & 0x3FFF0u)), t);
         s += 16u; d += 16u;
     }
+done:
+    (void)s; (void)d;
     for (int i = 0; i < 4; i++)   /* the remainder loop runs on word 0's count and steps every word */
         g[3]._u32[i] = g[4]._u32[i] + (nb ? ((g[5]._u32[i] >> 3) << 7) : 0u) + 16u * rem;   /* the block loop ran: (r5 >> 3) << 7 per word */
     *items += Q;
@@ -856,13 +878,31 @@ static inline int a218_entry(spu_context* ctx, int k)
     const int r = s_kfn[k](ctx->gpr, ctx->ls, &it);
     const unsigned long long c1 = __rdtsc();
     if (s_stats) {
-        if (r) {
-            __atomic_fetch_add(&s_calls[k], 1, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&s_items[k], it, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&s_cyc[k], (long long)(c1 - c0), __ATOMIC_RELAXED);
-        } else __atomic_fetch_add(&s_decl[k], 1, __ATOMIC_RELAXED);
         static _Thread_local unsigned t_n;
-        if ((++t_n & 255) == 0) a218_stats_print(ps3_ms_now());
+        if (__builtin_expect(s_sbatch, 1)) {
+            /* (an1, PS3_NATIVE_STATS_BATCH) this thread's counts, added to the shared ones every 256 calls: three atomic
+             * adds on shared cache lines a call were a line transfer between the pool threads each */
+            static _Thread_local long long t_c[K_N], t_it[K_N], t_cy[K_N];
+            if (r) { t_c[k]++; t_it[k] += it; t_cy[k] += (long long)(c1 - c0); }
+            else __atomic_fetch_add(&s_decl[k], 1, __ATOMIC_RELAXED);
+            if ((++t_n & 255) == 0) {
+                for (int j = 0; j < K_N; j++)
+                    if (t_c[j]) {
+                        __atomic_fetch_add(&s_calls[j], t_c[j], __ATOMIC_RELAXED);
+                        __atomic_fetch_add(&s_items[j], t_it[j], __ATOMIC_RELAXED);
+                        __atomic_fetch_add(&s_cyc[j], t_cy[j], __ATOMIC_RELAXED);
+                        t_c[j] = t_it[j] = t_cy[j] = 0;
+                    }
+                a218_stats_print(ps3_ms_now());
+            }
+        } else {
+            if (r) {
+                __atomic_fetch_add(&s_calls[k], 1, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&s_items[k], it, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&s_cyc[k], (long long)(c1 - c0), __ATOMIC_RELAXED);
+            } else __atomic_fetch_add(&s_decl[k], 1, __ATOMIC_RELAXED);
+            if ((++t_n & 255) == 0) a218_stats_print(ps3_ms_now());
+        }
     }
     return r;
 }
