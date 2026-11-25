@@ -113,7 +113,7 @@ static int s_entry_atomic = 1;   /* PS3_NATIVE_JOBS_ENTRY_ATOMIC (below, ent_rea
 static inline void ent_read(uint32_t base, uint32_t i, uint32_t* hi, uint32_t* lo)
 {
     const uint32_t a = base + 8u * i;
-    if (__builtin_expect(s_entry_atomic, 1) && !(a & 7u)) {
+    if (__builtin_expect(s_entry_atomic == 1, 1) && !(a & 7u)) {
         const uint64_t v = __builtin_bswap64(__atomic_load_n((const uint64_t*)(const void*)(vm_base + a), __ATOMIC_ACQUIRE));
         *hi = (uint32_t)(v >> 32); *lo = (uint32_t)v;
     } else if (__builtin_expect(s_entry_atomic == 2, 0)) {
