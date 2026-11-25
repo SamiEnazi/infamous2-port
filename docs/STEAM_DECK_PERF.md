@@ -1782,6 +1782,100 @@ samples; sizes are estimates):*
 7. Main's own code: still flat (no PPU function above 0.2 %); it moves through the pool (this round: pool -2.03 ms gave
    main -0.20 ms, ~0.1 ms of main a ms of pool, below an1's ~0.24) or broad codegen work.
 
+**Step 6: M8, the DMA / channel command path (agent dm1, 2026-11-25; branch `edge-gpu` 254dee9 .. 936309b, not pushed, not
+installed; the candidate work/port/dm1z, PGO mg13r; docs/SPU_DMA_PATH.md, NOTES.md "2026-11-25 Step 6: M8, the DMA /
+channel command path (agent dm1)").** The Deck preset at 800p (`window swapchain 1280x800`), quick street guest 4-20 s,
+frame-stepped, HUD on, GPU 1100 MHz, Edge on (ODD=1).
+
+*Step 0, the sizing on cq1z's code* (DM1_DIAG counters, 254dee9: diag builds only; perf with frame-pointer call
+graphs; the job timeline). The DMA / channel / coherence path was 8.76 % of all samples (~1.3 ms of pool a frame per
+1 %): pool 6.65 % (lifted job code 2.79, the runner's staging 2.02 -- six out-of-line spu_wrch calls a DMA, 85 % of all
+spu_wrch calls --, natives 1.32 with 220's sync GETs 0.90, natives' atomics 0.31), SPU threads 0.88, main 1.22 % of which
+0.89 = main's own coherent stores / store-conditionals into lines some SPU or PPU once reserved (6.7-9 k a frame; each
+notify walked 16.5 PPU reservation slots, 0.4 of them valid, and 11.6 SPU contexts). Inside: the GET copy 2.16 %, the
+per-command set-up ~1.8, the overlay note ~1.1, coherence ~1.6, the PUT copy 0.5. A frame: ~35 k GETs (lifted 28.6 k,
+sync 7.4 k), 3.4 k PUTs, 1.8 k GETLLAR / 1.6 k PUTLLC, 1.2 k lists, ~20 k tag updates. By job: 220 11.7 k GETs, 213 10.6 k
+(82 a job), 204 7.0 k GETs + 1.6 k PUTs + 1.1 k atomic pairs (13.7 / 3 / 2 a job), 218 2.7 k. Main's waits 3.45 ms a frame
+(one timeline run): ended by 204 1.50 (the drain 0.96 + a token 0.54), 200 0.67, 213 tokens 0.62; main runs 218 itself
+0.79 ms and 204 0.62. The DMA share of those jobs: 213 ~25 %, 204 ~18 %, 218 ~9 %.
+
+| # | Switch | What | Pairs (same build) |
+|---|---|---|---|
+| 1 | `PS3_COH_WALK_LEAN` | (engine) the notify walks filtered: a context only when its last GETLLAR's line is the written line, a PPU slot only while its owner may hold a reservation; 2 = check | 8: fps +0.11 % (SE 0.54), main -0.08 ms (SE 0.10); main's notify_spus + ppu_resv_clear 0.80 -> 0.28 % of all samples |
+| 2 | `PS3_SPU_CMD_LEAN` | (engine) a plain GET / PUT with its run-wide gates decided once, the PUT's line test inline; 2 = check | 8: fps +0.37 % (SE 0.63) |
+| 3 | `PS3_WWS_DMA_LEAN` | (engine) the runner's staging DMAs' channel accesses in the lifted code's own forms | 6: fps -0.57 % (SE 0.54); spu_wrch 1.92 -> 1.00 % |
+| 4 | `PS3_SPU_GETPC_BI` (lift `SPU_LIFT_GETPC_BI`) | (lifter + engine) the get-PC interrupt windows `brsl .+4; ai; bi*` and the conditional const-target forms as guarded gotos | 6: fps +2.12 % (SE 0.92), main -0.31 ms (SE 0.16); 218 -4.8 us, 216 -38 us a job |
+| fix | `PS3_NATIVE_JOBS_ENTRY_ATOMIC` | (runner) a job-array entry read with one 8-byte load: a pre-existing torn read (below) | correctness |
+
+Pieces 2+3 together (one profile an arm): the pool's DMA path 6.66 -> 6.21 % of all samples. The joint test the
+coordinator asked for (the job timeline, five arms x 2 runs): all on vs all off frame -0.15 ms (+0.9 %), main's waits
+-0.11 ms (all of it the 204 drain), main's own code equal; each piece alone within the noise. Piece 4 measured larger
+than its ~1.3 k windows a frame suggest: after an indirect branch into the middle of a merged group, the rest of the
+group ran as its single-chunk functions; the goto keeps it merged.
+
+*A pre-existing race, found and fixed (PS3_NATIVE_JOBS_ENTRY_ATOMIC, 2237409 + d5e3cf6).* The first PGO training runs
+aborted with `[jobs] FATAL: job 00B01D00:0 #131 (desc 0047D180, module 0) not run: RunJob: code buffer not in use`.
+An abort-time dump (an LD_PRELOAD shim, the binary unchanged) showed the array entry as 00400001 : 4047D080 and the
+runner's descriptor as 0047D080 (first byte 0, PPU code). The game appends by storing the write index, then the 8-byte
+entry with one std (an unwritten entry is 0 = "not visible yet"); the claim read it as two 4-byte values of byte loads,
+which every PGO-instrumented engine (before this round too) ordered descriptor bytes first -- a std landing in between
+gave a torn entry. The installed hd9 and cq1z load the type first, which x86 orders safely, by the compiler's choice.
+On the failing instrumented layout: 14 FATAL in 18 runs, one of them with every switch of this round at 0 (so the
+pieces only moved the timing); with the 8-byte load 0 in 10 (4 beside two CPU-bound loops), 0 in the training and in
+every run since. Not reproduced on cq1's instrumented build in 3 runs.
+
+*Exactness* (the candidate): FULLPUT replays with PS3_SPU_GETPC_BI 1 and 0 (213 400, 218 2,000, 220 1,000, 220-211-208 as
+before); valP2's table as cq1z's; the check modes of pieces 1 and 2 live over the full street twice, the plaza twice and
+the opening: 1.16 G walks (7.2 M reservations broken) and 1.46 G plain commands, 0 differ; no FATAL anywhere since the fix.
+
+*The candidate* **work/port/dm1z** (HEAD 936309b's code, PGO mg13r retrained on it in work/pgo-edge8: the six runs on their
+routes by the draws; every module function matched its profile, the engine's `main` (start-up) did not, as always;
+sha256 engine 7ee0ab6b...f3ad, module 5454984d...a159; not installed).
+
+**Headline (one sitting, dm1/way4.sh, quick street, Deck preset 800p, a 4x4 Williams square, 8 rounds, every run 1280x800):**
+
+| Arm | fps | main | RSX | pool | p99 | >33 / >50 | GPU busy | runner waits | 213 / 218 / 216 us a job |
+|---|---|---|---|---|---|---|---|---|---|
+| hd9 (installed) | 55.48 | 16.68 | 14.41 | 58.85 | 29.7 | 3.25 / 0.88 | 11.65 | 2.97 | 33.8 / 188.9 / 570 |
+| cq1z | 56.17 | 16.38 | 14.41 | 56.33 | 29.0 | 3.38 / 1.38 | 11.67 | 2.86 | 33.3 / 184.0 / 550 |
+| dm1z | 56.72 | 16.21 | 14.46 | 55.30 | 28.7 | 3.25 / 0.88 | 11.72 | 2.57 | 31.7 / 180.1 / 521 |
+| dm1z, step 6 off | 55.59 | 16.62 | 14.32 | 56.98 | 29.6 | 3.25 / 1.12 | 11.67 | 2.92 | 33.3 / 186.3 / 575 |
+
+Rounds as pairs: dm1z vs cq1z **+1.00 % fps (SE 0.75)**, main -0.17 ms (SE 0.13), pool -1.03 ms (SE 0.53); vs hd9
+**+2.24 % (SE 0.47; all eight rounds positive)**, main -0.47 ms (SE 0.08), pool -3.55 (0.50); vs its own all-off arm
++1.96 % (SE 0.55), main -0.41 (0.11). The all-off arm is slower than cq1z (-1.01 %, SE 0.47; PGO mg13r was trained with
+every switch on, not proven to be the cause) and like hd9 (+0.22 %, SE 0.32), so the like-for-like gain of step 6 is
+the one against cq1z, +1.00 %, not +1.96 %. dm1z runs 17.63 ms a frame; 60 fps needs ~0.96 ms more.
+
+(The leave-one-out, the plaza, the 1080p copy and the candidate's profile follow after the player's checkpoint session:
+below when done.)
+
+*What is next, ranked by what can still move the frame (sizes from this round's profiles and timelines; estimates
+marked). The frame waits on main, and main's own code is no longer the whole story: piece 1 took ~0.35 ms of main's own
+code a frame and main's CPU moved -0.08 ms, because main reaches its waits earlier and spins longer. Main moves only
+when the jobs it waits for end sooner:*
+1. **Job 200's long job** (jobmod_10071fac1d5e_ec7b8; float-heavy, 8 DMA sites; 0x5F00 its hottest function, 0.36 % of
+   all samples): when it shows (0.7 a frame in one timeline, absent in ten others) main waits ~0.9 ms for one 1.65 ms
+   job 200 with the pool 25 % asleep -- serial, its own run time is the path: up to ~0.67 ms of main a frame, 1:1.
+   Size the job first (its share of frames, its functions, a native port of the hot loop).
+2. **Job 213's time per job** (manager 218's token waits: 0.6-0.9 ms a frame, 20-33 waits of ~30 us): each awaited
+   213 starts as main begins to wait and main waits its whole run (38-41 us), so every us off a 213 job is ~20-30 us of
+   main's wait a frame. 213 makes 82 GETs, 52 tag waits and ~168 indirect branches a job; 84 unguarded `bi` sites in its
+   lift (62 through r2: interrupt windows whose target lies in another merged group). A guarded direct tail call for
+   those (SPU_LIFT_XFN_BI exists, rejected in Nov for a cathedral regression; piece 4 showed what such a site costs)
+   or a native 213 (deep, branchy) could take ~5-10 us a job (estimate) = ~0.15-0.3 ms of main a frame.
+3. **Job 204's throughput at the frame end** (the 204 drain: ~0.95 ms a frame at 16.6-17.2 ms after the flip; the pool
+   85 % on 204, main runs jobs in 61-65 % of the wait): 514 jobs, 11.4 ms a frame; the runner's staging and its atomics
+   are ~18 % of it. Ends sooner with less 204 work or less of 216 / 210 interleaved (the joint test's -0.11 ms came from
+   here). The runner's per-job cost (staging, the claim) and 204's lifted / native code: ~0.2-0.4 ms of main (estimate).
+4. **Code size / layout of the frontend-bound pool** (IPC 1.47, IC stalls 54 %): unknown size; it would help 204 / 213
+   throughput (items 2-3). Measure per function first (i-cache / iTLB events sampled on their own).
+5. **Pool-only items** (218 again ~2-2.5 ms of pool, 220's phase 1 ~1.7 ms, 216 / 210, the overlay note's lift-source
+   compares 0.6 %, the GET copy 2.2 %): reach main only through the bursts' throughput (~0.1-0.24 ms of main per ms of
+   pool) -- below items 1-3 per unit of work.
+6. **Main's own code** (flat; the coherence path now 0.9 -> ~0.5 % of all samples): shorter own code alone does not
+   end the frame sooner while main spins on 204 / 200 / 213; it pays only together with 1-3.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
