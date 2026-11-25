@@ -320,6 +320,8 @@ fi
 #   PS3_WWS_DMA_LEAN=1             (engine) the runner's staging DMAs' channel accesses inline, as the lifted code makes them
 #   PS3_SPU_GETPC_BI=1             (lift SPU_LIFT_GETPC_BI=1 + engine) the get-PC interrupt windows (brsl .+4; ai; bid) and the
 #                                  conditional const-target branches as guarded gotos (0 = those sites take the indirect branch)
+#   PS3_NATIVE_JOBS_ENTRY_ATOMIC=1 (engine, a fix) the job runner reads a job-array entry with one 8-byte load (0 = two
+#                                  4-byte reads, which the compiler may order so that a concurrent append reads torn)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
