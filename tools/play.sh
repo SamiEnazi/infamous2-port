@@ -318,6 +318,8 @@ fi
 #                                  line is the written one, a PPU slot only while its owner may hold a reservation; 2 = check)
 #   PS3_SPU_CMD_LEAN=1             (engine) a plain GET / PUT with the run-wide gates decided once (2 = check)
 #   PS3_WWS_DMA_LEAN=1             (engine) the runner's staging DMAs' channel accesses inline, as the lifted code makes them
+#   PS3_SPU_GETPC_BI=1             (lift SPU_LIFT_GETPC_BI=1 + engine) the get-PC interrupt windows (brsl .+4; ai; bid) and the
+#                                  conditional const-target branches as guarded gotos (0 = those sites take the indirect branch)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
