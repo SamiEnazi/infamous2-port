@@ -1686,6 +1686,102 @@ Effect not measured; at the replay's ~3 ns and an estimated ~7-15 ns live per tr
 all jobs. (Counted on edge5d's code. After step 3 most of 218's windows run in its natives (the evaluator, the slot
 lookup), so for 218 little is left; for the other DMA-heavy jobs the count stands.)
 
+**Step 5: job 220 natively (agent cq1, 2026-11-25; branch `edge-gpu` c21d0fc / 56b0952 / 1485e93, not pushed, not
+installed; the candidate work/port/cq1z, PGO mg12r; docs/JOB220_NATIVE.md, NOTES.md "2026-11-25 Step 5: job 220
+natively (agent cq1)").** Job 220 (the batched ray / segment collision
+queries the PPU reads back) on hd9's code: 7.36 ms of pool CPU a frame (~110 us x 67 jobs), main's waits ended by it
+0.08 ms a frame plus 0.07 ms of 220 jobs main runs itself.
+
+*Where a 220 job's time goes live (TSC brackets per phase, quick street).* Runner set-up ~4-5 us; phase 1 (BVH 0x6BA0)
+41-45 us = node-block fetch / wait 0x65E8 10-12 us + candidate callback 0x41B8 18 us + the loop ~14 us; phase 2 60 us =
+the BSP traversal 0x7470 57 us (lifted) + the atomic 0x9B40 ~1 us (no reservation retries); ~4 % off the CPU. In the
+native 0x7470 (piece 1) the GETs are about half (106-108 a call at ~200-250 ns) and the compute ~21 us (~4 us in a
+replay). The GET sources are in cache (reading them first costs 14-17 ns a GET); inside the GET, the runtime's overlay
+note was ~330 of ~570 TSC cycles: spu_overlay_note_get compares every GET into LS < 0x18570 with the fixed-lift raw-SPU
+image 2 (a candidate list, a sort, gm_equal + bcmp) -- piece 3 below.
+
+*Plan item from this round: code size / layout over all jobs (a measurement to start from, not a result).* The pool
+threads are frontend-bound: IPC 1.47, instruction-fetch stalls (ic_fetch_stall.ic_stall_any) 54 % of their cycles,
+cycles waiting on L2 fills 21 % (perf, an event group sampled on cycles, quick street; the group's counters are read at
+each cycles sample, so only the pool's totals are reliable, not the split by function). The lifted job code is large
+(0x7470 alone 76 KB of x86 code, the module 118 MB) and every job runs a little of a lot of code next to its SMT
+sibling. Worth a round of its own: per-function i-cache / iTLB events sampled independently, then code-size measures
+(hot / cold splitting of the lifted functions, PGO's function ordering, large pages for the module's text).
+
+| # | Switch | What | Status |
+|---|---|---|---|
+| 1 | `PS3RECOMP_NATIVE_J220` | 0x7470 natively: the per-node math, the per-fragment distances and the split parameter as speculative regions (exact rerun out of line), LS as words / quads | on (commit c21d0fc) |
+| 1b | `J220_LEANGET` | its GETs through the engine's one-call sync GET `spu_native_get_sync` (0 = the lifted 0x91B8) | on (c21d0fc) |
+| 2 | `J220_FILTER` | the candidate filter 0x9670 natively: an opcode interpreter (~18 opcodes a call, ~12 calls a job) whose every opcode was an indirect branch through the drain loop | on (1485e93) |
+| 3 | `PS3_SPU_OVL_LEAN` | (engine, all jobs) the overlay note's common case written out: a GET whose address / signature chains are empty and whose head differs from every lift source's has no effect, decided without the full function (2 = check mode) | on (56b0952) |
+
+Each piece in the same build, off vs on, quick street (pairs; job 220 from sz3/jobs.py):
+
+| Piece | Pairs | Job 220 us a job | Pool ms | Main ms | fps |
+|---|---|---|---|---|---|
+| 1 + 1b (cq1a) | 4 | 108.3 -> 90.9 | -1.15 (SE 0.43) | -0.26 (SE 0.03) | +1.36 % (SE 0.29) |
+| 3 (cq1j) | 6 | 94.0 -> 82.2 | -0.87 (SE 0.67); all jobs -1.2 | -0.11 (SE 0.10) | +0.53 % (SE 0.69) |
+| 2 (cq1k) | 6 | 81.2 -> 74.9 | -1.27 (SE 0.62) | -0.21 (SE 0.09) | +1.15 % (SE 0.64) |
+
+Piece 3 over all jobs: spu_wrch_cmd_fast 4.08 -> 3.58 % of all samples (one profile run an arm); the other modules'
+times move within +-0.3 ms, so its gain is mostly job 220's (its GETs land in LS < 0x18570).
+
+Exact (each piece when committed): FULLPUT replays (j220rec-st 500, j220rec-pl 500, rec-220-211-208 100; 0x7470 also
+with J220_SPEC=0); live checks on the quick street: 0x7470 105,000 + 80,000 calls, the filter 1,000,000 calls, the
+overlay note 24 M + 28 M GETs, 0 differ.
+
+*The candidate* **work/port/cq1z** (HEAD 1485e93's code, PGO mg12r retrained on it: raws and profiles in
+work/pgo-edge7; every module function matched its profile, the engine's `main` (start-up) did not, as before; sha256
+engine 7ed985e0...d5d7, module 755ed47a...3a28; not installed). Its exactness: FULLPUT replays 1,100 jobs; the valP2
+set with hd9's pass / fail table; live checks with every check mode on, 0 differ: 0x7470 2.55 M calls on the street
+(3 full routes, 1.30 M) and the plaza (3 routes, 1.25 M) plus 0.5 M in the opening (6 declined there as an instance
+without a BSP: the lifted function ran, as designed), the filter 32.5 M calls, the overlay note 977 M GETs.
+
+**Headline (one sitting, cq1/way3.sh, quick street, Deck preset 800p, Williams order, 8 rounds, every run 1280x800):**
+
+| Arm | fps | main | RSX | pool | p99 | >33 / >50 | GPU busy | job 220 |
+|---|---|---|---|---|---|---|---|---|
+| hd9 (installed) | 55.20 | 16.75 | 14.33 | 58.89 | 29.1 | 3.38 / 1.00 | 11.65 | 110.6 us x 66.0 = 7.30 ms |
+| cq1z | 55.91 | 16.55 | 14.37 | 56.86 | 27.9 | 3.50 / 1.00 | 11.68 | 71.7 us x 66.6 = 4.77 ms |
+| cq1z, step 5 off | 54.87 | 16.91 | 14.35 | 59.61 | 28.0 | 3.12 / 1.00 | 11.68 | 114.5 us x 62.7 = 7.18 ms |
+
+Rounds as pairs: cq1z vs hd9 **+1.28 % fps (SE 0.64)**, main -0.20 ms (SE 0.11), pool -2.03 ms (SE 0.60); vs its own
+all-off arm +1.90 % (SE 0.57), main -0.37 ms (SE 0.08), pool -2.75 ms (SE 0.53); the all-off arm vs hd9 -0.60 % (SE
+0.62, within the noise). Job 220 -35 % a job (-2.53 ms of pool a frame); job 218 unchanged (189.6 / 187.9 us a job). The
+candidate's runs drew ~1.6 % more a frame than hd9's (8,245 vs 8,114; the all-off arm 8,132): more work per frame, so the
+fps comparison is not flattered. The likely cause is the jobs' timing, not proven (an1's candidate drew 1.7 % fewer
+than its edge5d; every compared 220 call was exact).
+
+Leave-one-out in one sitting (cq1/loo.sh, all on and each of the four switches at 0, 4 rounds): the fps column does not
+resolve single switches (the all-on arm had two low rounds, 54.70 and 54.72, so every off arm reads 0.2-1.6 % faster with
+SE 0.7-1.0); job 220's time per arm resolves each piece: the native 0x7470 -18.5 us a job, its sync GETs -4.3 us, the
+filter -7.6 us, the lean overlay note -19.6 us. The two that read fastest off were measured again in the candidate, 6 pairs
+each against all on: J220_FILTER -0.15 % (SE 0.34; job 220 78.2 -> 72.4 us), PS3_SPU_OVL_LEAN +1.10 % (SE 0.75; job 220
+90.6 -> 71.8 us, all jobs -2.7 ms): no switch measures as a cost, all kept. Plaza (6 pairs, every pair in the same end state on both sides): within
+the slow state +0.26 % (4 + 4 runs), fast +0.36 % (2 + 2), as pairs +0.32 % (SE 0.74); job 220 over the route 117.3 ->
+77.4 us a job (7.31 -> 4.76 ms a frame). 1080p 16:10 copy (GPU-bound, 6 pairs): -0.12 % (SE 0.39), GPU busy 22.18 / 22.25
+ms (unchanged), main -0.44 ms (SE 0.18), pool -3.25 ms (SE 0.87).
+
+*What is next, ranked (the candidate's profile cq1z-prof, quick street, ~1.3 ms of pool CPU a frame per 1 % of all
+samples; sizes are estimates):*
+1. **M8, the DMA / channel path of every job**: spu_wrch_cmd_fast 2.47 % + the sync GET's inlined copy 0.84 % + spu_wrch
+   2.22 % + coherence and lock-line 1.6 % + tag updates 0.19 % ~ 7.3 % (~9-10 ms of pool a frame). Inside one GET (job
+   220's window, TSC): set-up ~73 cycles, copy ~75, the overlay note's fast test ~91 + lean part ~146, tag ~45. A leaner
+   command path for all jobs (what spu_native_get_sync does for 220, and fewer cold globals per command) might take
+   ~2-3 ms of pool a frame.
+2. **Code size / layout over all jobs** (the frontend-bound pool above): unknown size, possibly the largest; measure
+   per function first.
+3. **spu_indirect_branch** 1.82 % (hd9 2.05 %; the filter's dispatch went): the get-PC idiom in the lifter (noted by
+   an1; 3 sites a 220 job, more in 204 / 218-like modules) and the other jump tables, ~1-2 ms of pool.
+4. **Job 218 again**: ~2-2.5 ms of pool a frame at high effort (an1's estimate: wider / fused natives, the float node
+   kernels, the control code).
+5. **Job 220's phase 1**: the BVH loop 0x6C64 0.81 %, the node fetch 0x65E8 0.32 %, the callback 0x41B8 0.19 % (~1.7 ms
+   of pool a frame); hand ports of quad-shuffle control code with GETs inside: maybe ~0.8 ms.
+6. Job 204 (11.3 ms of pool a frame, the largest module; its native "run" 4.48 %), job 210's walk 2.33 %, job 216's bsp
+   1.48 %: unexplored this round.
+7. Main's own code: still flat (no PPU function above 0.2 %); it moves through the pool (this round: pool -2.03 ms gave
+   main -0.20 ms, ~0.1 ms of main a ms of pool, below an1's ~0.24) or broad codegen work.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
