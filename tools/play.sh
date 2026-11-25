@@ -298,6 +298,7 @@ fi
 #   J218_ROOTRAW=1                 the root loop 0x5814 two matrices at a time in raw float ops (the magnitudes gathered)
 #   J218_SLOT=1                    the pose-slot lookup 0x14450 (with its tag wait) natively
 #   PS3_NATIVE_ANIM_4F60=1         the world matrices' 3x4 -> 4x4 expansion 0x4F60 natively
+#   J218_BLENDNODE=1               the blend node 0x145C8 (its three slot lookups, the bone / channel blends) natively
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
