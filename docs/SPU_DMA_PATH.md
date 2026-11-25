@@ -193,3 +193,6 @@ The joint test (the job timeline, five arms x two runs): all on vs all off, fram
 One sitting (hd9 / cq1z / the candidate dm1z / dm1z with every switch of this round at 0; 8 rounds): dm1z 56.72 fps vs
 cq1z 56.17 (+1.00 %, SE 0.75) and hd9 55.48 (+2.24 %, SE 0.47); main 16.21 / 16.38 / 16.68 ms; the all-off arm 55.59
 (slower than cq1z, -1.01 %, SE 0.47).
+
+Open (stopped by the player's session on hd10 = dm1z): the leave-one-out, the plaza, the 1080p copy and the candidate's
+profile; commands in NOTES.md, step 6, "To resume (open items, 2026-11-25 21:20)".

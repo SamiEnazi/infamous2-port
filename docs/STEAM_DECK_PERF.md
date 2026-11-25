@@ -1848,8 +1848,8 @@ Rounds as pairs: dm1z vs cq1z **+1.00 % fps (SE 0.75)**, main -0.17 ms (SE 0.13)
 every switch on, not proven to be the cause) and like hd9 (+0.22 %, SE 0.32), so the like-for-like gain of step 6 is
 the one against cq1z, +1.00 %, not +1.96 %. dm1z runs 17.63 ms a frame; 60 fps needs ~0.96 ms more.
 
-(The leave-one-out, the plaza, the 1080p copy and the candidate's profile follow after the player's checkpoint session:
-below when done.)
+(Open, stopped by the player's checkpoint session on hd10 = dm1z: the leave-one-out, the plaza, the 1080p copy and the
+candidate's profile. The exact commands and dirs: NOTES.md, step 6, "To resume (open items, 2026-11-25 21:20)".)
 
 *What is next, ranked by what can still move the frame (sizes from this round's profiles and timelines; estimates
 marked). The frame waits on main, and main's own code is no longer the whole story: piece 1 took ~0.35 ms of main's own
