@@ -9,8 +9,8 @@ build on the street). **What is left of Edge on the CPU (agent sz3, 2026-11-24):
 223 in mode 1: control code 1.6, plan and lookups 1.45, runtime ~1.6; step 2 can reach ~3-4 ms of it; job 218's matrices
 are read by the game logic too, so they stay on the CPU). **Part D, job 223's loop as native code (agent fe1, 2026-11-24):
 section 12** (a native chunk at the loop head makes ~99 % of the segments from guest memory, byte for byte; the last
-output format on the GPU too; job 223 5.4 -> 2.0 ms of pool CPU a frame; all of it together +2.2 % on the quick street
-on the same build, one switch a piece (12.3, 12.7); only the odd draws' meshes stay on the SPU path, by choice).
+output format on the GPU too; job 223 5.4 -> 2.0 ms of pool CPU a frame; all of it together ~+1 % at the frame (edge5d vs the build before, one sitting; the pool 2.4-3 ms lighter), one switch a piece (12.3,
+12.7); only the odd draws' meshes stay on the SPU path, by choice).
 Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-23 Edge on the GPU, step 1 (agent edge1)".
 
 Conditions of every number below unless noted: Steam Deck OLED, the Deck preset (work/bench/zone2/settings-deck-default.ini,
@@ -1081,8 +1081,11 @@ The candidate edge5d (the final code, PGO mg10r), quick street, 6 rotated pairs 
 
 Part D carries most of it; the fast lock-line updates are worth 1.2 ms of job 223 (the emulated GETLLAR / PUTLLC are
 dear); the lock-free hits save 0.6 ms of job 223 with no frame effect measurable in 6 pairs; format 2 saves 0.15 ms
-of job 223 and measured RSX -0.26 ms (more than estimated). Together: +2.2 % fps on the same build, every pair the
-same sign. Gains within noise are kept (they remove CPU work, none measures as a cost).
+of job 223 and measured RSX -0.26 ms (more than estimated). Gains within noise are kept (they remove CPU work, none
+measures as a cost). The job 223 and pool columns are the solid per-piece numbers; the fps column's batches have SE
+0.4-1.0 and differ between sittings: the all-off row's -2.11 % is the high end. In one sitting with all arms
+interleaved (12.8) edge5d on vs all off is +0.97 % (SE 0.58), and edge5d all off runs like edge4p (-0.16 %, SE 0.74;
+job 223 5.60 vs 5.50 ms): the profile trained with the switches on costs the off paths ~0.1 ms of job 223, no more.
 
 ### 12.8 The candidate edge5d
 
@@ -1094,8 +1097,9 @@ ba54292ef166ab5db57009ab5ac12f22ca6c766b82f3da091d6c1adee13a05ba. Not installed.
 
 | Check (the Deck preset 800p unless said) | Result |
 |---|---|
-| Quick street vs edge4p (sz3's), 8 pairs | +1.39 % (SE 0.90; one pair +6.5 %, without it +0.66 %), pool -2.44 ms (SE 0.54), main -0.17, RSX -0.11, p99 -1.4 ms |
-| Quick street vs hd8 (edge3c, installed), 8 pairs | -0.09 % (SE 0.33), pool -2.61 ms (SE 0.27), main +0.16 (0.07; sz3's ODD=1, not this round), RSX +0.03 |
+| **Quick street, one sitting, four arms interleaved (hd8, edge4p, edge5d, edge5d all off), 8 rounds** | edge5d vs hd8 **+1.26 % (SE 0.54)**, pool -3.00 ms (SE 0.65), main -0.11 (0.07); vs edge4p +0.78 % (SE 0.48), pool -2.39; edge5d all off vs edge4p -0.16 % (SE 0.74), vs hd8 +0.30 % (SE 0.39); edge4p vs hd8 +0.49 % (SE 0.56) |
+| Quick street vs edge4p (sz3's), 8 pairs, a separate sitting | +1.39 % (SE 0.90; one pair +6.5 %, without it +0.66 %), pool -2.44 ms (SE 0.54), main -0.17, RSX -0.11, p99 -1.4 ms |
+| Quick street vs hd8 (edge3c, installed), 8 pairs, a separate sitting | -0.09 % (SE 0.33), pool -2.61 ms (SE 0.27), main +0.16 (0.07), RSX +0.03 (hd8 ran 0.8 fps faster in that sitting than in the four-arm one) |
 | Plaza vs edge4p, 6 pairs, within each end state | slow state (8.2 k draws) 58.75 vs 57.77 fps (+1.7 %, SE ~1.4, 3 vs 5 runs), pool -4.2 ms; fast state 70.56 vs one run 69.31 |
 | The 1080p 16:10 copy vs edge4p, 6 pairs | +0.07 % (SE 0.19), GPU-bound (GPU busy 22.8 ms both), main -0.38 ms (0.09), pool -3.65 (0.62) |
 | GPU busy, 800p | 11.70-11.72 ms on every side (the Edge dispatch 0.26 ms a frame) |
@@ -1103,6 +1107,8 @@ ba54292ef166ab5db57009ab5ac12f22ca6c766b82f3da091d6c1adee13a05ba. Not installed.
 | Job replays (mode 0) | edge1's street and plaza recordings 600 / 600 each (FULLPUT); valP2 the same as edge3c's |
 | Cutscene frames | the opening's first in-engine cutscene: whole and right (work/bench/fe1/frames/fe1d-frames) |
 
-The pool's 2.4-4.1 ms a frame are clear in every comparison; the frame moves by about +0.7..+1.4 % against edge4p
-and by noise against hd8 in this window, where the main thread sets the pace (17.5 ms).
+The pool's 2.4-4.1 ms a frame are clear in every comparison. At the frame, like for like (the four-arm sitting):
+edge5d vs hd8 +1.3 % (SE 0.5); the two two-arm series in other sittings give -0.1 % (SE 0.3) and, for edge5c, +1.9 %
+(SE 0.9): 0 to +1.3 % is the honest range. Step 2's gain at the frame is about +1 % (edge5d vs edge4p +0.8 %, on vs
+off +1.0 %, one sitting); the main thread sets the pace here (17.6 ms), so the pool's 3 ms show up as ~1 %.
 

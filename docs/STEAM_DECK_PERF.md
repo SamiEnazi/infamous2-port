@@ -1590,16 +1590,21 @@ the draw 0 differ (street 179, opening 303,766); the job replays (mode 0) identi
 *Each piece alone and together* (the candidate, quick street, 6 pairs a switch; off vs all on): NATIVE=0 job 223
 1.99 -> 5.39 ms, fps -1.34 % (SE 0.51), pool +3.3 ms; LOCKFREE=0 job 223 2.03 -> 2.65, fps +0.37 % (SE 1.00, noise),
 pool -0.4 (SE 0.6, noise); NATIVE_FAST=0 job 223 1.96 -> 3.20, fps -0.36 % (SE 0.47), pool +1.2 ms (SE 0.4), p99 +1.1
-ms (SE 0.4); FMT2=0 as above; **all four off: job 223 2.02 -> 5.52 ms, fps -2.11 % (SE 0.37, all 6 pairs the same
-sign), main +0.26 ms (SE 0.04), RSX +0.23, pool +4.1 ms**. Every piece kept (none measures as a cost; the player's
-rule on small gains).
+ms (SE 0.4); FMT2=0 as above; all four off: job 223 2.02 -> 5.52 ms, fps -2.11 % (SE 0.37, all 6 pairs the same
+sign), main +0.26 ms (SE 0.04), RSX +0.23, pool +4.1 ms. Every piece kept (none measures as a cost; the player's rule
+on small gains). The job 223 and pool numbers are the solid ones; the fps of these 6-pair batches is the high end
+(the same all-off comparison in one four-arm sitting: +0.97 %, SE 0.58; below).
 
 *The candidate edge5d* (work/port/edge5d, HEAD 8e86fd8's code, PGO mg10r retrained on it in work/pgo-edge5; sha256
-engine 1b86c4c5...2f91, module ba54292e...05ba; not installed; docs/EDGE_GPU.md 12.8): quick street vs edge4p +1.39 %
-(SE 0.90, 8 pairs; one pair +6.5 %, +0.66 % without it), pool -2.4 ms; vs hd8 (installed) -0.09 % (SE 0.33), pool
--2.6 ms, main +0.16 ms (sz3's ODD=1); plaza within each end state +1.7 % (slow state, SE ~1.4) and +1.8 % (fast, one
-edge4p run); the 1080p copy +0.07 % (SE 0.19, GPU-bound); GPU busy unchanged (11.7 ms at 800p). The pool's 2.4-4.1 ms
-are clear everywhere; the frame, main-bound in these windows, moves by noise-sized amounts against hd8. Left of Edge
+engine 1b86c4c5...2f91, module ba54292e...05ba; not installed; docs/EDGE_GPU.md 12.8). **Like for like (one sitting,
+hd8 / edge4p / edge5d / edge5d all off interleaved, 8 rounds, quick street): edge5d vs hd8 +1.26 % (SE 0.54), pool
+-3.0 ms; vs edge4p +0.78 % (SE 0.48); edge5d all off runs like edge4p (-0.16 %, SE 0.74) and hd8 (+0.30 %, SE 0.39)**,
+so the PGO trained with the switches on does not slow the off paths measurably (job 223 5.60 vs 5.50 ms). Two-arm series
+in other sittings: vs edge4p +1.39 % (SE 0.90; one pair +6.5 %), vs hd8 -0.09 % (SE 0.33; hd8 ran 0.8 fps faster in
+that sitting): edge5d vs hd8 is 0 to +1.3 %. **Step 2's gain at the frame: about +1 %** (the pool 2.4-3 ms a frame
+lighter, job 223 5.5 -> 2.0 ms; the frame is main-bound here). Plaza within each end state +1.7 % (slow state, SE
+~1.4) and +1.8 % (fast, one edge4p run); the 1080p copy +0.07 % (SE 0.19, GPU-bound); GPU busy unchanged (11.7 ms at
+800p). Left of Edge
 on the CPU: job 223 ~2.0 ms a frame (the native loop's 3.3-3.8 us a segment: the game's queue, ring, hole and record
 protocols, the matrices job 218 just wrote) and the odd draws' meshes on the SPU path by choice. For step 3 (job 218,
 now 15.5 ms of the pool's ~55): take its work with the runner's lock-line update, not the emulated atomics (they cost
