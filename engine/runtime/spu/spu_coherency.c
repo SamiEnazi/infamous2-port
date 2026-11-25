@@ -14,6 +14,7 @@
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
 #include "spu_coherency.h"
 #include "spu_dm1_diag.h"   /* (dm1) -DDM1_DIAG only */
+#include "spu_jobrec.h"     /* g_spu_jobrec_mode (PS3_COH_WALK_LEAN) */
 #include "../../include/ps3emu/ps3_limits.h"   /* PS3RECOMP_LIMITS: runtime gauges */
 #ifndef _WIN32
 #include <execinfo.h>
@@ -457,6 +458,55 @@ static ps3_lim s_lim_coh_ctx = PS3_LIM_INIT("spu_coh_ctx", SPU_COH_MAX_CTX);
 static ps3_lim s_lim_coh_ppu = PS3_LIM_INIT("spu_coh_ppu", 256);
 #define COH_CTX_HI() __atomic_load_n(&s_coh_ctx_hi, __ATOMIC_ACQUIRE)
 
+/* (dm1, 2026-11-25) PS3_COH_WALK_LEAN (default 1; 0 = every notify walks every registered context and every PPU
+ * reservation slot, as before; 2 = check mode). Every store to a line some SPU or PPU once reserved -- the main
+ * thread's coherent stores and store-conditionals (~7-9 k a frame on the street), the SPUs' PUTs, PUTLLC / PUTLLUC
+ * commits and the runner's line updates -- ends in a notify that walks all registered SPU contexts (11.6 on the
+ * street, one pointer and one reservation word of a context each, written by other cores) and all PPU reservation
+ * slots below the high mark (16.5, of which 0.4 hold a reservation). Two filters, one per walk, each a compact array
+ * read in one or two cache lines:
+ *  - s_coh_hint[slot]: the line of the slot's context's latest GETLLAR, stored by spu_coh_reserve -- which every
+ *    GETLLAR runs after dropping its old reservation and before it publishes the new one (RESV_SET) -- so a
+ *    context whose reservation is valid on line L always has hint L (the hint changes only after the reservation
+ *    was dropped). The walk looks at a context only when its hint is the written line; any other context cannot
+ *    hold a reservation on it at the moment the hint is read, so the old walk reading it then would not break it
+ *    either. With the job recorder on (it restores reservation words directly) the SPU walk is the old one.
+ *  - s_ppu_live (a byte per PPU slot): set by the slot's owner (seq_cst) before it publishes a reservation, cleared
+ *    by the owner only after it dropped its own; a notifier skips a slot whose byte is 0 -- it holds no valid
+ *    reservation then -- and reads the rest as before (a reservation another writer broke leaves its byte at 1).
+ *    The Dekker pair of spu_coh_ppu_reserve / ppu_resv_clear holds with the byte in place of the slot word: the
+ *    owner's byte store precedes its slot store and fence, the notifier's fence precedes its byte read.
+ * The breaks themselves (the CAS, the event, the wake, their order) are the old code's. Check mode: the old walks
+ * run; every reservation they break is tested against the filter (read between the reservation's load and its
+ * CAS, where it cannot change); a break the filter would have skipped is counted and printed. */
+static int s_walk_lean = -1;
+static uint32_t s_coh_hint[SPU_COH_MAX_CTX] __attribute__((aligned(64)));
+static unsigned long long s_walk_chk_n, s_walk_chk_brk, s_walk_chk_bad;
+static __attribute__((noinline, cold)) int coh_walk_init(void)
+{
+    const char* e = getenv("PS3_COH_WALK_LEAN");
+    const int v = !e ? 1 : e[0] == '0' ? 0 : e[0] == '2' ? 2 : 1;
+    fprintf(stderr, "[spu-coh] lean notify walks (PS3_COH_WALK_LEAN): %s\n", v == 2 ? "check mode (the old walks run, the filters are checked)" : v ? "on" : "off");
+    __atomic_store_n(&s_walk_lean, v, __ATOMIC_RELAXED);
+    return v;
+}
+static inline int coh_walk_mode(void)
+{
+    const int v = __atomic_load_n(&s_walk_lean, __ATOMIC_RELAXED);
+    return __builtin_expect(v >= 0, 1) ? v : coh_walk_init();
+}
+static __attribute__((noinline, cold)) void coh_walk_chk_note(int bad, unsigned nbrk, uint32_t line, int kind)
+{
+    const unsigned long long n = __atomic_add_fetch(&s_walk_chk_n, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&s_walk_chk_brk, nbrk, __ATOMIC_RELAXED);
+    if (bad && __atomic_add_fetch(&s_walk_chk_bad, 1, __ATOMIC_RELAXED) <= 8)
+        fprintf(stderr, "[spu-coh] walk CHECK: a %s reservation on line 0x%08X broken by the old walk, skipped by the filter\n",
+                kind ? "PPU" : "SPU", line);
+    if ((n & ((1u << 22) - 1)) == 0)
+        fprintf(stderr, "[spu-coh] walk check: %llu walks, %llu reservations broken, %llu differ\n",
+                n, s_walk_chk_brk, s_walk_chk_bad);
+}
+
 unsigned long g_spu_lr_raise = 0;
 
 /* A memory barrier executed on behalf of every thread of the process: when it
@@ -581,6 +631,16 @@ static __declspec(thread) int t_ppu_slot = -1;
 #else
 static __thread int t_ppu_slot = -1;
 #endif
+/* PS3_COH_WALK_LEAN: byte i = PPU slot i may hold a reservation (see s_coh_hint) */
+static uint64_t s_ppu_live_w[SPU_COH_MAX_PPU / 8] __attribute__((aligned(64)));
+#define PPU_LIVE(i) (((unsigned char*)s_ppu_live_w)[i])
+static inline void ppu_resv_clear_slot(int i, uint32_t line)
+{
+    uint64_t v = PSLOT_LV(i);
+    if ((v >> 32) && (uint32_t)v == line)
+        __atomic_compare_exchange_n(&s_ppu_resv[i].lv, &v, v & 0xFFFFFFFFull, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
 
 static void ppu_resv_clear(uint32_t line, int except)
 {
@@ -596,13 +656,30 @@ static void ppu_resv_clear(uint32_t line, int except)
     if (__builtin_expect(g_dm1_on > 0, 0)) { uint32_t nv = 0; for (int i = 0; i < hi; i++) nv += (uint32_t)(PSLOT_LV(i) >> 32);
         DM1_COUNT(DK_PRC_SLOTS, hi); DM1_COUNT(DK_PRC_VALID, nv); }
 #endif
+    const int wl = coh_walk_mode();
+    if (__builtin_expect(wl == 1, 1)) {      /* PS3_COH_WALK_LEAN: only the slots whose byte is set */
+        for (int k = 0; k * 8 < hi; k++) {
+            uint64_t m = __atomic_load_n(&s_ppu_live_w[k], __ATOMIC_RELAXED);
+            while (m) {
+                const int b = __builtin_ctzll(m) >> 3;
+                m &= ~(0xFFull << (8 * b));
+                const int i = k * 8 + b;
+                if (i < hi && i != except) ppu_resv_clear_slot(i, line);
+            }
+        }
+        return;
+    }
+    unsigned nbrk = 0; int bad = 0;
     for (int i = 0; i < hi; i++) {
         if (i == except) continue;
         uint64_t v = PSLOT_LV(i);
-        if ((v >> 32) && (uint32_t)v == line)
-            __atomic_compare_exchange_n(&s_ppu_resv[i].lv, &v, v & 0xFFFFFFFFull, 0,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        if ((v >> 32) && (uint32_t)v == line) {
+            const int live = wl == 2 ? __atomic_load_n(&PPU_LIVE(i), __ATOMIC_RELAXED) : 1;
+            if (__atomic_compare_exchange_n(&s_ppu_resv[i].lv, &v, v & 0xFFFFFFFFull, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { nbrk++; bad |= !live; }
+        }
     }
+    if (wl == 2) coh_walk_chk_note(bad, nbrk, line, 1);
 }
 
 void spu_coh_ppu_reserve(uint32_t ea)
@@ -627,6 +704,10 @@ void spu_coh_ppu_reserve(uint32_t ea)
             return;
         }
     }
+    /* PS3_COH_WALK_LEAN: this slot's byte, before the reservation (only this thread writes it; a 1 read back is
+     * this thread's own earlier seq_cst store, already globally visible) */
+    if (coh_walk_mode() && __atomic_load_n(&PPU_LIVE(t_ppu_slot), __ATOMIC_RELAXED) != 1)
+        __atomic_store_n(&PPU_LIVE(t_ppu_slot), (unsigned char)1, __ATOMIC_SEQ_CST);
     /* SEQ_CST, not RELEASE: this is one half of a Dekker pair. The PPU
      * publishes "I hold the line" and then READS other words of it; a writer
      * (an SPU PUTLLC) stores into the line and then READS this record to break
@@ -659,8 +740,10 @@ int spu_coh_ppu_holds(uint32_t ea)
 
 void spu_coh_ppu_drop(void)
 {
-    if (t_ppu_slot >= 0)
+    if (t_ppu_slot >= 0) {
         __atomic_store_n(&s_ppu_resv[t_ppu_slot].lv, PSLOT_LV(t_ppu_slot) & 0xFFFFFFFFull, __ATOMIC_RELEASE);
+        if (coh_walk_mode()) __atomic_store_n(&PPU_LIVE(t_ppu_slot), (unsigned char)0, __ATOMIC_RELEASE);   /* after the drop */
+    }
 }
 
 void spu_coh_ppu_thread_exit(void)
@@ -668,6 +751,7 @@ void spu_coh_ppu_thread_exit(void)
     if (t_ppu_slot < 0) return;
     spu_lockline_lock();
     __atomic_store_n(&s_ppu_resv[t_ppu_slot].lv, 0ull, __ATOMIC_RELEASE);
+    __atomic_store_n(&PPU_LIVE(t_ppu_slot), (unsigned char)0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_ppu_resv[t_ppu_slot].used, 0u, __ATOMIC_RELEASE);
     spu_lockline_unlock();
     t_ppu_slot = -1;
@@ -686,8 +770,12 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
      * race another add of the same context; the slot is claimed by CAS because
      * other contexts join under other lines' stripes. */
     const int hi0 = COH_CTX_HI();
+    const int wl = coh_walk_mode();   /* PS3_COH_WALK_LEAN: the slot's hint, before the caller publishes the reservation */
     for (int i = 0; i < hi0; i++)
-        if (__atomic_load_n(&s_coh_ctxs[i], __ATOMIC_ACQUIRE) == ctx) return;
+        if (__atomic_load_n(&s_coh_ctxs[i], __ATOMIC_ACQUIRE) == ctx) {
+            if (wl) __atomic_store_n(&s_coh_hint[i], ea & ~127u, __ATOMIC_RELAXED);
+            return;
+        }
     if (s_coh_ctx_cap < 0) {
         const char* e = getenv("PS3_COH_CTX_MAX");
         const int v = e ? atoi(e) : 0;
@@ -698,6 +786,7 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
         spu_context* none = NULL;
         if (__atomic_compare_exchange_n(&s_coh_ctxs[i], &none, ctx, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            if (wl) __atomic_store_n(&s_coh_hint[i], ea & ~127u, __ATOMIC_RELAXED);
             { int hi = __atomic_load_n(&s_coh_ctx_hi, __ATOMIC_RELAXED);
               while (hi < i + 1 &&
                      !__atomic_compare_exchange_n(&s_coh_ctx_hi, &hi, i + 1, 0,
@@ -798,21 +887,38 @@ int spu_coh_is_reserved(uint32_t addr)
  *
  * The PUTLLC path already guards this case by dropping its own reservation
  * before notifying; this gives the DMA path the same ability. */
+/* PS3_COH_WALK_LEAN=2: spu_resv_break, with the slot's hint read between the reservation's load and its CAS (a
+ * successful CAS means the reservation was valid on `line` throughout, so the hint was `line` then) */
+static inline int coh_resv_break_chk(spu_context* c, uint32_t line, int slot, unsigned* nbrk, int* bad)
+{
+    uint64_t v = SPU_RESV_LOAD(c);
+    if (!(v >> 32) || ((uint32_t)v & ~127u) != line) return 0;
+    const uint32_t h = __atomic_load_n(&s_coh_hint[slot], __ATOMIC_RELAXED);
+    if (!__atomic_compare_exchange_n(&c->resv_word, &v, v & 0xFFFFFFFFull, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
+    (*nbrk)++;
+    if (h != line) *bad = 1;
+    return 1;
+}
+
 void spu_coh_notify_write_except(uint32_t ea, const void* self)
 {
     DM1_COUNT(DK_NOTIFY_EXC, 1);
     uint32_t line = ea & ~127u;
     ppu_resv_clear(line, -1);
     const int hi = COH_CTX_HI();
+    const int wl = g_spu_jobrec_mode ? 0 : coh_walk_mode();   /* PS3_COH_WALK_LEAN (the recorder: the old walk) */
+    unsigned nbrk = 0; int bad = 0;
     for (int i = 0; i < hi; i++) {
+        if (wl == 1 && __atomic_load_n(&s_coh_hint[i], __ATOMIC_RELAXED) != line) continue;
         spu_context* c = __atomic_load_n(&s_coh_ctxs[i], __ATOMIC_ACQUIRE);
         if (!c || (const void*)c == self) continue;
-        if (spu_resv_break(c, line)) {
+        if (wl == 2 ? coh_resv_break_chk(c, line, i, &nbrk, &bad) : spu_resv_break(c, line)) {
             spu_ev_raise(c, SPU_EVENT_LR);
             __atomic_fetch_add(&g_spu_lr_raise, 1ul, __ATOMIC_RELAXED);   /* raised under different stripes */
             coh_wake(c);
         }
     }
+    if (wl == 2) coh_walk_chk_note(bad, nbrk, line, 0);
 }
 
 static void notify_spus(uint32_t line);
@@ -840,10 +946,13 @@ static void notify_spus(uint32_t line)
         for (int i = 0; i < hi; i++) { spu_context* c = __atomic_load_n(&s_coh_ctxs[i], __ATOMIC_ACQUIRE); if (c) { nn++; nv += (uint32_t)(SPU_RESV_LOAD(c) >> 32); } }
         DM1_COUNT(DK_NS_CTX, hi); DM1_COUNT(DK_NS_NONNULL, nn); DM1_COUNT(DK_NS_VALID, nv); }
 #endif
+    const int wl = g_spu_jobrec_mode ? 0 : coh_walk_mode();   /* PS3_COH_WALK_LEAN (the recorder: the old walk) */
+    unsigned nbrk = 0; int bad = 0;
     for (int i = 0; i < hi; i++) {
+        if (wl == 1 && __atomic_load_n(&s_coh_hint[i], __ATOMIC_RELAXED) != line) continue;
         spu_context* c = __atomic_load_n(&s_coh_ctxs[i], __ATOMIC_ACQUIRE);
         if (!c) continue;
-        if (spu_resv_break(c, line)) {        /* lost: PUTLLC must fail */
+        if (wl == 2 ? coh_resv_break_chk(c, line, i, &nbrk, &bad) : spu_resv_break(c, line)) {        /* lost: PUTLLC must fail */
             spu_ev_raise(c, SPU_EVENT_LR);
             /* SPU_PUTLLC_WHY=1: name the agent that killed it. A PUTLLC that
              * always fails for "no reservation" is useless without knowing who
@@ -862,6 +971,7 @@ static void notify_spus(uint32_t line)
             coh_wake(c);
         }
     }
+    if (wl == 2) coh_walk_chk_note(bad, nbrk, line, 0);
 }
 
 #ifdef __cplusplus
