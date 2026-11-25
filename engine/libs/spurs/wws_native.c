@@ -504,7 +504,24 @@ void wws_native_run(wws_worker* w, const wws_job* j, wws_result* out)
         }
         memcpy(w->vctx->ls, c->ls, SPU_LS_SIZE);
     }
-    if (!stage_commands(w, &st, len)) { out->why = st.why; return; }
+    if (!stage_commands(w, &st, len)) {
+        out->why = st.why;
+        /* (dm1) the failure's evidence, once: the command list as the guest holds it now and as staged in LS, and the
+         * MFC fields the list's GET left (a fatal path only) */
+        static int s_said;
+        if (!__atomic_exchange_n(&s_said, 1, __ATOMIC_RELAXED)) {
+            fprintf(stderr, "[wws] stage failed (%s): desc %08X len %u; mfc lsa %05X eah %X eal %08X size %u tag %u; tag status %08X\n",
+                    st.why ? st.why : "?", j->desc_ea, len, c->mfc_lsa, c->mfc_eah, c->mfc_eal, c->mfc_size, c->mfc_tag, c->mfc_tag_status);
+            for (uint32_t o = 0; o < len && o < 128; o += 16) {
+                const uint8_t* g = vm_base + j->desc_ea + o; const uint8_t* l = c->ls + LS_CMDS + o;
+                fprintf(stderr, "[wws]   +%03X guest %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X  LS %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X\n", o,
+                        g[0],g[1],g[2],g[3],g[4],g[5],g[6],g[7],g[8],g[9],g[10],g[11],g[12],g[13],g[14],g[15],
+                        l[0],l[1],l[2],l[3],l[4],l[5],l[6],l[7],l[8],l[9],l[10],l[11],l[12],l[13],l[14],l[15]);
+            }
+            fflush(stderr);
+        }
+        return;
+    }
     WSPLAT(c, LS_SETPTR, st.set_ptr);
     WQ(c, LS_CODE, st.code_lsa, 0, 0, 0);
     WSPLAT(c, LS_PARAMS, st.params);
