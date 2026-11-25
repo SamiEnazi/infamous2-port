@@ -2796,6 +2796,7 @@ int spu_native_get(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size)
 /* PS3_SPU_GETSYNC_TSC=1 (measurement only): TSC cycles of the three parts (the checks and field stores, the command, the
  * tag update) summed, a line every 2^20 calls. */
 static int s_gs_tsc = -1, s_gs_lean = -1;
+static unsigned long long s_gs_o[3];  /* the overlay note's parts (spu_overlay_note_get): the fast test, the lean part, calls */
 /* mfc_ea_range_committed's steady state: every 64 KB page of the range in the committed-page bitmap (else 0: the
  * caller takes the general path, which runs the full test) */
 static inline int spu_gs_committed(uint32_t e, uint32_t size)
@@ -2815,6 +2816,9 @@ static __attribute__((noinline, cold)) void spu_gs_note(unsigned long long a, un
         fprintf(stderr, "[getsync] %llu GETs, TSC cycles a GET: checks + fields %.0f, command %.0f (set-up %.0f, copy %.0f, notes %.0f), tag update %.0f\n", n,
                 (double)s_gs_c[0] / (double)n, (double)s_gs_c[1] / (double)n, (double)s_gs_x[0] / (double)n, (double)s_gs_x[1] / (double)n,
                 (double)s_gs_x[2] / (double)n, (double)s_gs_c[2] / (double)n);
+    if ((n & ((1u << 20) - 1)) == 0 && s_gs_o[2])
+        fprintf(stderr, "[getsync] overlay note (all GETs that reach the lean part): fast test %.0f, lean part %.0f cycles (%llu)\n",
+                (double)s_gs_o[0] / (double)s_gs_o[2], (double)s_gs_o[1] / (double)s_gs_o[2], s_gs_o[2]);
 }
 int spu_native_get_sync(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size, uint32_t tagw)
 {
@@ -3391,6 +3395,60 @@ static __attribute__((noinline, cold)) int spu_ovl_fast_init(void)
     return on;
 }
 
+/* (cq1, 2026-11-25) PS3_SPU_OVL_LEAN (default 1; 0 = the full function for every GET the fast test lets through, as
+ * before; 2 = check mode): the common case of the full function, written out. A GET that overlaps no resident span
+ * but lands on a page a fixed-address lift covers (the raw-SPU image 2's lift spans LS 0x80..0x18570, so nearly every
+ * job's GET into low local store) went to spu_overlay_note_get_full: its diagnostics' checks, the slot loop (nothing
+ * to do: no span overlaps), ovl_cannot_match again, a candidate list of every lift source plus the address chain, an
+ * insertion sort, ovl_try_source per candidate and gm_equal's head compare (a copy into a buffer and bcmp) -- ~330
+ * TSC cycles a GET measured on job 220's window GETs. Here, when the address chain and (for a GET of 512 bytes or
+ * more) the signature chain of the GET are empty, the candidates are the lift sources alone, already in table order;
+ * each is tried with ovl_try_source's own first tests (the LS overlap, its length rule, the 16-byte head compare,
+ * done as two 8-byte loads per side): a source whose head differs cannot hit, and ovl_try_source then returns 0
+ * with no effect. If every lift source misses so, the GET has no effect, as in the full function; anything else
+ * (a chain not empty, a head that matches, an overlap shorter than 16 bytes, the index being rebuilt, PS3_SPU_OVL_HEAD
+ * or PS3_SPU_OVL_INDEX off, SPU_GET_RANGE set) goes to the full function, which then does everything as before.
+ * Check mode: the lean verdict, then the full function anyway; a "no effect" verdict whose full run changed the
+ * context's resident spans, resident_ovl or ib_gen is counted and printed (the full run's effects stand). */
+static int s_ovl_lean = -1;
+static unsigned long long s_ovl_lean_fall, s_ovl_lean_chk, s_ovl_lean_bad;
+static inline int ovl_index_on(void);
+static inline int ovl_head_on(void);
+static __attribute__((noinline, cold)) int ovl_lean_init(void)
+{
+    const char* e = getenv("PS3_SPU_OVL_LEAN");
+    int v = !e ? 1 : e[0] == '0' ? 0 : e[0] == '2' ? 2 : 1;
+    if (getenv("SPU_GET_RANGE")) v = 0;
+    fprintf(stderr, "[spu-ovl] lean GET note (PS3_SPU_OVL_LEAN): %s\n", v == 2 ? "check mode (the full function runs too)" : v ? "on" : "off");
+    __atomic_store_n(&s_ovl_lean, v, __ATOMIC_RELAXED);
+    return v;
+}
+/* 1 = this GET has no effect on the overlay state (decided exactly), 0 = ask the full function */
+static inline int ovl_note_lean(uint32_t ea, const uint8_t* ls, uint32_t lsa, uint32_t size)
+{
+    const int n_now = s_ovl_src_count;
+    if (!ovl_index_on() || !ovl_head_on() || __atomic_load_n(&s_ovl_summary_n, __ATOMIC_ACQUIRE) != n_now) return 0;
+    if (s_ovl_ix_ea[ovl_ea_hash(ea)] >= 0) return 0;
+    if (size >= 512) { uint32_t w; memcpy(&w, ls, 4); if (s_ovl_ix_sig[ovl_ea_hash(w)] >= 0) return 0; }
+    const int nl = s_ovl_ix_nlift;
+    for (int k = 0; k < nl; k++) {
+        const int i = s_ovl_ix_lift[k];
+        if (i < 0 || i >= n_now) return 0;
+        const spu_ovl_src* o = &s_ovl_src[i];
+        const uint32_t lo = lsa > o->lift_lsa ? lsa : o->lift_lsa;
+        const uint32_t hi = (lsa + size) < (o->lift_lsa + o->span) ? (lsa + size) : (o->lift_lsa + o->span);
+        if (!(lo < hi && (hi - lo >= 128 || hi - lo == size))) continue;   /* ovl_try_source: hit = 0, no effect */
+        if (hi - lo < 16) return 0;
+        const uint8_t* g = vm_base + o->src_ea + (lo - o->lift_lsa);
+        const uint8_t* l = ls + (lo - lsa);
+        uint64_t g0, g1, l0, l1;
+        g0 = gm_load64(g); g1 = gm_load64(g + 8);
+        memcpy(&l0, l, 8); memcpy(&l1, l + 8, 8);
+        if (g0 == l0 && g1 == l1) return 0;                                  /* the head matches: the full test decides */
+    }
+    return 1;
+}
+
 void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint32_t size)
 {
     int fast = __atomic_load_n(&s_ovl_fast, __ATOMIC_RELAXED);
@@ -3426,7 +3484,38 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
             const uint32_t end = base + ctx->resident_code[slot].size;
             if (lsa < end && lsa + size > base) { overlap = 1; break; }
         }
+        const unsigned long long tq0 = s_gs_tsc > 0 ? __builtin_ia32_rdtsc() : 0;
         if (!overlap && ovl_cannot_match(ea, ls, lsa, size)) return;
+        if (!overlap) {
+            int lean = __atomic_load_n(&s_ovl_lean, __ATOMIC_RELAXED);
+            if (__builtin_expect(lean < 0, 0)) lean = ovl_lean_init();
+            if (lean == 1) {
+                const unsigned long long tq1 = s_gs_tsc > 0 ? __builtin_ia32_rdtsc() : 0;
+                const int v = ovl_note_lean(ea, ls, lsa, size);
+                if (s_gs_tsc > 0) { const unsigned long long tq2 = __builtin_ia32_rdtsc();
+                    __atomic_add_fetch(&s_gs_o[0], tq1 - tq0, __ATOMIC_RELAXED); __atomic_add_fetch(&s_gs_o[1], tq2 - tq1, __ATOMIC_RELAXED);
+                    __atomic_add_fetch(&s_gs_o[2], 1, __ATOMIC_RELAXED); }
+                if (v) return;
+            } else if (lean == 2) {
+                const int v = ovl_note_lean(ea, ls, lsa, size);
+                if (v) {
+                    static _Thread_local unsigned char before[sizeof ctx->resident_code];
+                    memcpy(before, ctx->resident_code, sizeof ctx->resident_code);
+                    const int ovl0 = ctx->resident_ovl; const uint32_t gen0 = (uint32_t)ctx->ib_gen;
+                    spu_overlay_note_get_full(ctx, ea, ls, size);
+                    const int bad = memcmp(before, ctx->resident_code, sizeof ctx->resident_code) ||
+                                    ctx->resident_ovl != ovl0 || (uint32_t)ctx->ib_gen != gen0;
+                    const unsigned long long c = __atomic_add_fetch(&s_ovl_lean_chk, 1, __ATOMIC_RELAXED);
+                    if (bad && __atomic_add_fetch(&s_ovl_lean_bad, 1, __ATOMIC_RELAXED) <= 8)
+                        fprintf(stderr, "[spu-ovl] lean CHECK: the full function changed the overlay state for GET ea=0x%08X lsa=0x%05X size=%u\n", ea, lsa, size);
+                    if ((c & ((1u << 20) - 1)) == 0)
+                        fprintf(stderr, "[spu-ovl] lean check: %llu GETs decided 'no effect', %llu differ; %llu sent to the full function\n",
+                                c, s_ovl_lean_bad, s_ovl_lean_fall);
+                    return;
+                }
+                __atomic_add_fetch(&s_ovl_lean_fall, 1, __ATOMIC_RELAXED);
+            }
+        }
     }
     spu_overlay_note_get_full(ctx, ea, ls, size);
 }
