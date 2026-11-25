@@ -301,6 +301,7 @@ fi
 #   J218_BLENDNODE=1               the blend node 0x145C8 (its three slot lookups, the bone / channel blends) natively
 #   J218_NODE9=1                   node type 9 (the pose overrides, 0x6CE0) natively
 #   J218_EVAL=1                    the blend-tree evaluator's loop 0x14E58 as one native chunk (generated from the lift)
+#   J218_EVALN=1                   ... and that loop by hand for the node kinds the game uses (0 = the generated chunk only)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
