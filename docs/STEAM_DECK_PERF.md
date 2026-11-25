@@ -1653,8 +1653,9 @@ any single stage it does not take to the generated chunk.
 | an1z, step 3 off | 52.81 | 17.67 | 14.56 | 62.98 | 30.2 | 3.12 / 1.00 | 11.74 | 269 us x 61.3 = 16.51 ms |
 
 Rounds as pairs: an1z vs edge5d **+2.55 % fps (SE 0.25)**, main -0.59 ms (SE 0.04), pool -2.45 ms (SE 0.40); vs hd8
-+4.96 % (SE 0.56); vs its own all-off arm +3.88 % (SE 0.44). The all-off arm is slower than edge5d (-1.27 %, SE 0.38)
-because PGO mg11r was trained with everything on (as fe1 saw for edge5d). Plaza: bimodal end states that followed the
++4.96 % (SE 0.56); vs its own all-off arm +3.88 % (SE 0.44). The all-off arm is slower than edge5d (-1.27 %, SE 0.38),
+probably because PGO mg11r was trained with everything on (not proven; fe1 found no such effect for edge5d: all-off vs
+edge4p -0.16 %, SE 0.74). So the like-for-like gain of step 3 is the one against edge5d, +2.55 %, not +3.88 %. Plaza: bimodal end states that followed the
 build; within a state +2.6 % and +6.7 % against single runs (shown, not a measure). 1080p 16:10: GPU-bound, +0.37 %
 (SE 0.49), GPU busy unchanged, main -1.12 ms. Leave-one-out: no switch measured as a cost (fps does not resolve single
 switches in 4 rounds; job 218's time per arm resolves the larger ones: zero-weight shortcut -11 us, evaluator by hand
