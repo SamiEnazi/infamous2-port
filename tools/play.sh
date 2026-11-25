@@ -310,6 +310,8 @@ fi
 # natively (docs/JOB220_NATIVE.md), each piece on by default and read once at start-up; =0 from outside = before it:
 #   PS3RECOMP_NATIVE_J220=1        the BSP traversal + hit sort 0x7470 natively (speculative float regions, exact rerun)
 #   J220_LEANGET=1                 ... its GETs through the engine's one-call sync GET (0 = the lifted 0x91B8)
+#   J220_FILTER=1                  the candidate filter 0x9670 (an opcode interpreter: one indirect branch an opcode) natively
+#   PS3_SPU_OVL_LEAN=1             (engine, all jobs) the overlay note's common case written out (0 = the full function)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

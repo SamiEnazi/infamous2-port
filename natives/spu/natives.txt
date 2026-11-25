@@ -86,3 +86,5 @@ jobmod_d0d15ec83992_ea2a0 0x6020:0x61D8
 # main 0x47F0, the work function 0x4030, the BVH traversal 0x6BA0, its callback 0x41B8 and node fetch 0x65E8, the phase-2
 # driver 0x8B48 and its atomic 0x9B40
 jobmod_cbb4b5c85d75_e59f8 0x7470 0x47F0 0x4030 0x6BA0 0x41B8 0x65E8 0x8B48 0x9B40
+# (cq1) the candidate filter 0x9670, a small opcode interpreter (job220_filter_native.c; J220_FILTER=0 off)
+jobmod_cbb4b5c85d75_e59f8 0x9670
