@@ -43,6 +43,10 @@ jobmod_ab654d30fd90_efe70 0x16320
 jobmod_ab654d30fd90_efe70 0x179C0 0x17780 0x18B80 0x5814:0x5928
 # image 218: the clip sampler 0x18EC0 (Edge Animation evaluate + its decoders; job218_clip_native.c, spec work/bench/job218-decoders-spec.md)
 jobmod_ab654d30fd90_efe70 0x18EC0
+# (deck, j218 2026-11-19) image 218: the float-channel blend 0x17280, 0x16320's companion (native_218.c; the model is the
+# Switch fork's j218_chan, github.com/4evry1/infamous2-port-NX, MIT; PS3_NATIVE_ANIM_CHAN=0 or PS3_NATIVE_ANIM_OFF=17280 turns it
+# off). (an1, 2026-11-25) committed with the j218 round's other two pieces (PS3_NATIVE_ANIM_ZSKIP, J218_FKRAW).
+jobmod_ab654d30fd90_efe70 0x17280
 #
 # From the Switch fork github.com/4evry1/infamous2-port-NX (switch-nx @ 49fc23333713, switch/natives-switch.txt):
 # job 211 water normal map + FFT passes, job 209 worker, job 208 worker, job 201 depth sort, the crt0 data-clear

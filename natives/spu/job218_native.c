@@ -14,7 +14,8 @@
  * J218_CHECK=1: the native computes into scratch, the lifted function runs, and every written byte is
  * compared (the lifted result is kept); J218_STATS=1: a summary line every 20000 calls; J218_SPEC=0: the
  * per-op exact math only (no speculative run). J218_WIDE=0: one group per pass (the 128-bit run) instead of two
- * (deck, the speculative math on 256-bit registers). */
+ * (deck, the speculative math on 256-bit registers). J218_FKRAW=0 (deck, j218): the hierarchy 0x179C0's first pass in the
+ * spec forms again instead of the raw ops (fk_math_raw). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -298,6 +299,7 @@ static inline int blend_math_spec8(const Y8* Bv, const Y8* Cv, Y8 vmB, Y8 vmC, Y
     return _mm256_testz_si256(_mm256_cmpgt_epi32(a, Y1(0x7F7FFFFEu)), _mm256_set1_epi32(-1));
 }
 static int s_wide = -1;   /* J218_WIDE */
+static int s_fkraw = 1;   /* (j218) J218_FKRAW: 0x179C0's first pass raw (no per-op flush) instead of the spec forms */
 
 static void blend_store(const u128* Bv, const u128* Cv, const uint32_t* mB, const uint32_t* mC, const u128* O, u128 qb,
                         uint8_t* dst, uint8_t wout[4]);
@@ -400,14 +402,18 @@ static inline int disjoint(uint32_t a, uint32_t an, uint32_t b, uint32_t bn) { r
 static void j218_init(void)
 {
     const char* e = getenv("PS3RECOMP_NATIVE_J218");
-    s_mode = e ? atoi(e) : 1;
+    const int mode = e ? atoi(e) : 1;   /* (an1) stored last: a thread that sees s_mode >= 0 sees the switches too */
     s_check = getenv("J218_CHECK") != 0;
     s_stats = getenv("J218_STATS") != 0;
     if (s_stats) { const long long v = atoll(getenv("J218_STATS")); if (v > 1) s_every = (unsigned long long)v; }
     { const char* v = getenv("J218_SPEC"); s_spec = !(v && v[0] == '0'); }
     { const char* v = getenv("J218_WIDE"); s_wide = !(v && v[0] == '0'); }
-    fprintf(stderr, "[j218] natives (blend 0x16320, hierarchy 0x179C0, matrices 0x17780 / 0x18B80, root loop 0x5814): %s%s\n",
-            s_mode ? "on" : "off (PS3RECOMP_NATIVE_J218=0)", s_mode && s_check ? ", CHECK mode (the lifted result is kept)" : "");
+    { const char* v = getenv("J218_FKRAW"); s_fkraw = !(v && v[0] == '0'); }
+    fprintf(stderr, "[j218] natives (blend 0x16320, hierarchy 0x179C0, matrices 0x17780 / 0x18B80, root loop 0x5814): %s%s; "
+            "hierarchy first pass %s\n",
+            mode ? "on" : "off (PS3RECOMP_NATIVE_J218=0)", mode && s_check ? ", CHECK mode (the lifted result is kept)" : "",
+            s_fkraw ? "raw (J218_FKRAW=1)" : "spec forms (J218_FKRAW=0)");
+    __atomic_store_n(&s_mode, mode, __ATOMIC_RELEASE);
 }
 
 static int j218_blend(spu_context* ctx)
@@ -543,6 +549,73 @@ static inline __attribute__((always_inline)) int fk_math(const int spec, const u
     Oq[0] = XFM(qx, r); Oq[1] = XFM(qy, r); Oq[2] = XFM(qz, r); Oq[3] = XFM(qw, r);
     return spec ? SPU_SPEC_OK(av) : 1;
 }
+/* (j218, 2026-11-19) fk_math's first pass without the per-op flush. Every op is the raw x86 op (MXCSR at round toward
+ * zero + FTZ + DAZ, spu_float_mode_enter: a raw op's bits are the per-op form's except the sign of a zero result) and
+ * gathers its result's magnitude, as the spec forms do (any lane at or above FLT_MAX -> 0: the caller redoes the group
+ * on the exact form). A -0 where the per-op form has +0 only changes later results' zero signs (x * +-0, +-0 + +-0,
+ * fma with a zero product: the same nonzero values, zeros of either sign), so the flush is applied only where the sign of
+ * a zero could be seen: the stored outputs and the frsqest input n2 (frest's input PLs is a loaded word, not a result).
+ * The method of upstream's native_218.c b16320 (raw ops, magnitudes gathered, FL at the stores); credit there.
+ * J218_FKRAW=0: the spec forms as before. */
+static inline __attribute__((always_inline)) __m128i fr_acc(__m128i* acc, __m128i r)
+{
+    *acc = _mm_max_epu32(*acc, _mm_and_si128(r, _mm_set1_epi32(0x7FFFFFFF)));
+    return r;
+}
+static inline __attribute__((always_inline)) __m128 fr_bar(__m128 x) { __asm__("" : "+x"(x)); return x; }
+static inline __attribute__((always_inline)) __m128i fr_fl(__m128i x)
+{
+    return _mm_andnot_si128(_mm_cmpeq_epi32(_mm_and_si128(x, _mm_set1_epi32(0x7F800000)), _mm_setzero_si128()), x);
+}
+static inline __attribute__((always_inline)) __m128i fr_sel(__m128i a, __m128i b, __m128i m) { return _mm_or_si128(_mm_andnot_si128(m, a), _mm_and_si128(m, b)); }
+#define RFM(a, b)      fr_acc(acc, _mm_castps_si128(_mm_mul_ps(fr_bar(_mm_castsi128_ps(a)), _mm_castsi128_ps(b))))
+#define RFA(a, b)      fr_acc(acc, _mm_castps_si128(_mm_add_ps(fr_bar(_mm_castsi128_ps(a)), _mm_castsi128_ps(b))))
+#define RFMA(a, b, c)  fr_acc(acc, _mm_castps_si128(_mm_fmadd_ps(fr_bar(_mm_castsi128_ps(a)), _mm_castsi128_ps(b), _mm_castsi128_ps(c))))
+#define RFNMS(a, b, c) fr_acc(acc, _mm_castps_si128(_mm_fnmadd_ps(fr_bar(_mm_castsi128_ps(a)), _mm_castsi128_ps(b), _mm_castsi128_ps(c))))
+static inline __attribute__((always_inline)) int fk_math_raw(const __m128i* Pq, const __m128i* Pt, const __m128i* Ps,
+                                                             const __m128i* PLs_in, const __m128i* Cq, const __m128i* Ct,
+                                                             const __m128i* Cs, __m128i flag, __m128i* Oq, __m128i* Ot, __m128i* Os)
+{
+    __m128i av = _mm_setzero_si128(), *acc = &av;
+    const __m128i one = _mm_set1_epi32((int)F_ONE), two = _mm_set1_epi32((int)F_TWO), half = _mm_set1_epi32((int)F_HALF);
+    for (int k = 0; k < 4; k++) {
+        const __m128i PLs = fr_sel(one, PLs_in[k], flag);
+        const __m128i y = M(spu_fi(U(PLs), spu_frest(U(PLs))));
+        const __m128i F = fr_sel(one, RFMA(RFNMS(PLs, y, one), y, y), flag);
+        Os[k] = fr_fl(RFM(RFM(Cs[k], Ps[k]), F));
+    }
+    const __m128i Sx = RFM(Ct[0], Ps[0]), Sy = RFM(Ct[1], Ps[1]), Sz = RFM(Ct[2], Ps[2]);
+    const __m128i px = Pq[0], py = Pq[1], pz = Pq[2], pw = Pq[3], cx = Cq[0], cy = Cq[1], cz = Cq[2], cw = Cq[3];
+    const __m128i tx = RFMA(pw, Sx, RFNMS(pz, Sy, RFM(py, Sz)));
+    const __m128i ty = RFMA(pw, Sy, RFNMS(px, Sz, RFM(pz, Sx)));
+    const __m128i tz = RFMA(pw, Sz, RFNMS(py, Sx, RFM(px, Sy)));
+    const __m128i ux = RFNMS(pz, ty, RFM(py, tz));
+    const __m128i uy = RFNMS(px, tz, RFM(pz, tx));
+    const __m128i uz = RFNMS(py, tx, RFM(px, ty));
+    Ot[0] = fr_fl(RFA(RFMA(two, ux, Sx), Pt[0]));
+    Ot[1] = fr_fl(RFA(RFMA(two, uy, Sy), Pt[1]));
+    Ot[2] = fr_fl(RFA(RFMA(two, uz, Sz), Pt[2]));
+    Ot[3] = fr_fl(RFA(one, Pt[3]));
+    const __m128i qx = RFNMS(pz, cy, RFMA(py, cz, RFMA(px, cw, RFM(pw, cx))));
+    const __m128i qy = RFMA(pz, cx, RFMA(py, cw, RFNMS(px, cz, RFM(pw, cy))));
+    const __m128i qz = RFMA(pz, cw, RFNMS(py, cx, RFMA(px, cy, RFM(pw, cz))));
+    const __m128i qw = RFNMS(pz, cz, RFNMS(py, cy, RFNMS(px, cx, RFM(pw, cw))));
+    const __m128i n2 = fr_fl(RFMA(qw, qw, RFMA(qz, qz, RFMA(qy, qy, RFM(qx, qx)))));
+    const __m128i y0 = M(spu_fi(U(n2), spu_frsqest(U(n2))));
+    const __m128i r = RFMA(RFM(y0, half), RFNMS(RFM(n2, y0), y0, one), y0);
+    Oq[0] = fr_fl(RFM(qx, r)); Oq[1] = fr_fl(RFM(qy, r)); Oq[2] = fr_fl(RFM(qz, r)); Oq[3] = fr_fl(RFM(qw, r));
+    return _mm_testz_si128(_mm_cmpgt_epi32(av, _mm_set1_epi32(0x7F7FFFFE)), _mm_set1_epi32(-1));
+}
+#undef RFM
+#undef RFA
+#undef RFMA
+#undef RFNMS
+/* four quads at a[j] (+off) -> v[0..3] = component k across the lanes, as host vectors */
+static inline void gather4m(const uint8_t* ls, const uint32_t a[4], uint32_t off, __m128i v[4])
+{
+    v[0] = LDQ(ls, a[0] + off); v[1] = LDQ(ls, a[1] + off); v[2] = LDQ(ls, a[2] + off); v[3] = LDQ(ls, a[3] + off);
+    TRANSPOSE(&v[0], &v[1], &v[2], &v[3]);
+}
 /* four quads at a[j] (+off) -> v[0..3] = component k across the lanes */
 static inline void gather4(const uint8_t* ls, const uint32_t a[4], uint32_t off, u128 v[4])
 {
@@ -581,6 +654,32 @@ static int fk_core(uint8_t* ls, const u128* gpr, uint32_t OUT, uint32_t IN, uint
             fm_[j] = (p & 0x8000u) ? -1 : 0;     /* the flag: 1/PLs applies to this lane's scale */
         }
         const __m128i fl = _mm_setr_epi32(fm_[0], fm_[1], fm_[2], fm_[3]);
+        if (__builtin_expect(s_fkraw && s_spec, 1)) {   /* (j218) the raw first pass */
+            __m128i Rq[4], Rt[4], Rs[4], RL[4], Hq[4], Ht[4], Hs[4], q[4], t[4], sc[4];
+            gather4m(ls, pa, 0, Rq); gather4m(ls, pa, 16, Rt); gather4m(ls, pa, 32, Rs); gather4m(ls, pls, 0, RL);
+            gather4m(ls, ca, 0, Hq); gather4m(ls, ca, 16, Ht); gather4m(ls, ca, 32, Hs);
+            if (__builtin_expect(fk_math_raw(Rq, Rt, Rs, RL, Hq, Ht, Hs, fl, q, t, sc), 1)) {
+                TRANSPOSE(&q[0], &q[1], &q[2], &q[3]); TRANSPOSE(&t[0], &t[1], &t[2], &t[3]); TRANSPOSE(&sc[0], &sc[1], &sc[2], &sc[3]);
+                for (int j = 0; j < 4; j++) {          /* lane order: a duplicate child keeps the last lane's record */
+                    const uint32_t o = OUT + 48u * child[j];
+                    STQ(ls, o, q[j]); STQ(ls, o + 16u, t[j]); STQ(ls, o + 32u, sc[j]);
+                }
+                continue;
+            }
+            CNT(s_fk_fail);   /* nothing stored: the exact form below (the spec pass would fail the same way) */
+            u128 Pq[4], Pt[4], Ps[4], PLs[4], Cq[4], Ct[4], Cs[4], Oq[4], Ot[4], Os[4];
+            gather4(ls, pa, 0, Pq); gather4(ls, pa, 16, Pt); gather4(ls, pa, 32, Ps); gather4(ls, pls, 0, PLs);
+            gather4(ls, ca, 0, Cq); gather4(ls, ca, 16, Ct); gather4(ls, ca, 32, Cs);
+            fk_math(0, Pq, Pt, Ps, PLs, Cq, Ct, Cs, U(fl), Oq, Ot, Os);
+            __m128i q2[4] = {M(Oq[0]), M(Oq[1]), M(Oq[2]), M(Oq[3])}, t2[4] = {M(Ot[0]), M(Ot[1]), M(Ot[2]), M(Ot[3])},
+                    s2[4] = {M(Os[0]), M(Os[1]), M(Os[2]), M(Os[3])};
+            TRANSPOSE(&q2[0], &q2[1], &q2[2], &q2[3]); TRANSPOSE(&t2[0], &t2[1], &t2[2], &t2[3]); TRANSPOSE(&s2[0], &s2[1], &s2[2], &s2[3]);
+            for (int j = 0; j < 4; j++) {
+                const uint32_t o = OUT + 48u * child[j];
+                STQ(ls, o, q2[j]); STQ(ls, o + 16u, t2[j]); STQ(ls, o + 32u, s2[j]);
+            }
+            continue;
+        }
         u128 Pq[4], Pt[4], Ps[4], PLs[4], Cq[4], Ct[4], Cs[4], Oq[4], Ot[4], Os[4];
         gather4(ls, pa, 0, Pq); gather4(ls, pa, 16, Pt); gather4(ls, pa, 32, Ps); gather4(ls, pls, 0, PLs);
         gather4(ls, ca, 0, Cq); gather4(ls, ca, 16, Ct); gather4(ls, ca, 32, Cs);

@@ -290,6 +290,11 @@ fi
 #   PS3RECOMP_EDGE_NATIVE_FAST=1   the native loop's claim and ring update as one lock-line update, the matrices as quads
 #   PS3RECOMP_EDGE_GPU_FMT2=1      the last output format (float3 + one CMP normal, stride 16) on the GPU
 # (with PS3RECOMP_EDGE_GPU_CACHE=1 above: the native loop needs the caches; CACHE=0 = part A, as before)
+# (edge-gpu, an1, 2026-11-25) Step 3 of the 2026-11-24 plan, job 218 (character animation) natively (docs/JOB218_NATIVE.md),
+# each piece on by default in the game module and read once at start-up; =0 from outside = the behaviour before it:
+#   PS3_NATIVE_ANIM_ZSKIP=1        the blend 0x16320: blocks whose every bone has a zero weight on one side copied whole
+#   J218_FKRAW=1                   the hierarchy 0x179C0's first pass in raw float ops (the magnitudes gathered)
+#   PS3_NATIVE_ANIM_CHAN=1         the float-channel blend 0x17280 natively
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
