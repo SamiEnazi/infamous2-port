@@ -1549,6 +1549,63 @@ flat lifted functions plus 3.3 ms of runtime under it; a whole-job native could 
 command path, 8.9 ms a frame; ~+2 % for a quarter of it, estimated). With step 3 at +5..+8 % and step 2 at +2..+3 % the
 street goes from ~52 to ~56-58 fps at 800p; 60 needs 220 or M8 as well.
 
+**Step 2 done: finishing Edge (agent fe1, 2026-11-24; branch `edge-gpu` 36f5068 / 8692445 / 2e0ddaf / 1cd60de / 8e86fd8 + the docs, not pushed,
+not installed; docs/EDGE_GPU.md section 12, NOTES.md "Step 2: finishing Edge (agent fe1)").** The Deck preset at 800p
+(`window swapchain 1280x800`), quick street guest 4-20 s, frame-stepped, HUD on, GPU 1100 MHz, Edge on (ODD=1).
+
+*Piece 1, part D: job 223's loop as native code.* main's loop head (0x6020) is a native chunk: each pass reads the work
+queue, the segment's record, config and descriptors from guest memory, applies the plan's rules and the caches, claims
+the segment (a lock-line update, only if still the one it read), snapshots the matrices with 0x5490's math (camera,
+extra matrix) and 0xD0A8's layout, allocates in the ring, publishes the record and PUTs the hole (the job's commands
+byte for byte: vertex arrays from the output descriptor, draw packets, the label's semaphore, the 128-byte-line
+splits, the NOP). Any other segment goes to the unchanged lifted pass before it is claimed (~2 %).
+`PS3RECOMP_EDGE_GPU_NATIVE` 1 (default) / 0 (edge3's path) / 2 check / 3 mixed. Same build, 8 pairs: job 223 **5.41 ->
+3.42 ms** a frame, pool + SPU -2.29 ms (SE 0.39), main -0.23, RSX -0.10, fps **+1.79 % (SE 0.77)**; in-run on the
+street standing pool -2.86 ms (SE 0.68), fps +0.9 % (SE 0.86).
+
+*Piece 2, cheaper lookups and matrices.* The caches' hits without the lock (ec_hit_lf, the evictions' handshake
+ec_take), the claim and the ring update through the runner's lock-line update instead of emulated GETLLAR / PUTLLC, the
+matrices as byte-swapped quads (they already go straight from guest memory into the upload ring with 0x5490's math, and
+GPU segments run no compression control, both with part D). Piece 2 against piece 1, 8 pairs: job 223 **3.52 -> 2.22
+ms**, pool + SPU -1.64 ms (SE 0.16), RSX -0.26 (0.07), main +0.02 (0.12), fps +0.29 % (SE 0.57): the pool's relief did
+not reach the frame this time (the pool runs 73-75 % busy in this window).
+
+*Piece 3, the last output format on the GPU.* Left on the SPU path for its format was one descriptor: two attributes
+(float3 position + one CMP normal, stride 16) that 0x42E8 hands to 0x8458, the generic packer; 2.5-6 segments a frame on
+the street. Its CMP code uses 0x9C20's constants and order, so the GPU makes it as format 2 (`RSX_EDGE_OUT_F3_CMP`: 4
+words, format 1's 48-byte arena vertex, so the draw engine's pipeline key needs no new bit). GPU mode 2 every word equal
+on the street, the plaza and the opening (~1.3 M format-2 vertices in the opening alone). No segment stays on the SPU
+path for its format now. Against FMT2=0 on the candidate (6 pairs): job 223 2.13 -> 1.98 ms, RSX -0.26 ms (SE 0.08),
+fps +0.8 % (SE 0.63). *Piece 4* (the odd draws in the busy cutscenes) not attempted.
+
+*Switches* (each read once at start-up, on by default, =0 = before that piece; tools/play.sh lists them):
+`PS3RECOMP_EDGE_GPU_NATIVE` (piece 1), `PS3RECOMP_EDGE_GPU_LOCKFREE` and `PS3RECOMP_EDGE_NATIVE_FAST` (piece 2's two
+halves: the engine's hits, the module's lock-line updates and quads), `PS3RECOMP_EDGE_GPU_FMT2` (piece 3).
+
+*Exactness.* GPU mode 2 bit-exact on the quick street (172 k segments), the plaza route (1.45 M) and the opening's
+cutscenes (1.94 M segments, 880 M vertices, cache audits 0 differ); the native loop's own check mode 0 differences over
+~1 M (street), 2.5 M (plaza) and 2.4 M (opening, mixed with 3.4 M native segments) predicted segments; the odd draws at
+the draw 0 differ (street 179, opening 303,766); the job replays (mode 0) identical to edge3c's; mode 0 and
+`PS3RECOMP_EDGE_GPU_CACHE=0` run as before.
+*Each piece alone and together* (the candidate, quick street, 6 pairs a switch; off vs all on): NATIVE=0 job 223
+1.99 -> 5.39 ms, fps -1.34 % (SE 0.51), pool +3.3 ms; LOCKFREE=0 job 223 2.03 -> 2.65, fps +0.37 % (SE 1.00, noise),
+pool -0.4 (SE 0.6, noise); NATIVE_FAST=0 job 223 1.96 -> 3.20, fps -0.36 % (SE 0.47), pool +1.2 ms (SE 0.4), p99 +1.1
+ms (SE 0.4); FMT2=0 as above; **all four off: job 223 2.02 -> 5.52 ms, fps -2.11 % (SE 0.37, all 6 pairs the same
+sign), main +0.26 ms (SE 0.04), RSX +0.23, pool +4.1 ms**. Every piece kept (none measures as a cost; the player's
+rule on small gains).
+
+*The candidate edge5d* (work/port/edge5d, HEAD 8e86fd8's code, PGO mg10r retrained on it in work/pgo-edge5; sha256
+engine 1b86c4c5...2f91, module ba54292e...05ba; not installed; docs/EDGE_GPU.md 12.8): quick street vs edge4p +1.39 %
+(SE 0.90, 8 pairs; one pair +6.5 %, +0.66 % without it), pool -2.4 ms; vs hd8 (installed) -0.09 % (SE 0.33), pool
+-2.6 ms, main +0.16 ms (sz3's ODD=1); plaza within each end state +1.7 % (slow state, SE ~1.4) and +1.8 % (fast, one
+edge4p run); the 1080p copy +0.07 % (SE 0.19, GPU-bound); GPU busy unchanged (11.7 ms at 800p). The pool's 2.4-4.1 ms
+are clear everywhere; the frame, main-bound in these windows, moves by noise-sized amounts against hd8. Left of Edge
+on the CPU: job 223 ~2.0 ms a frame (the native loop's 3.3-3.8 us a segment: the game's queue, ring, hole and record
+protocols, the matrices job 218 just wrote) and the odd draws' meshes on the SPU path by choice. For step 3 (job 218,
+now 15.5 ms of the pool's ~55): take its work with the runner's lock-line update, not the emulated atomics (they cost
+job 223 1.2 ms), reuse part D's peek / plan / claim with the lifted fallback and the check modes, a switch per piece,
+and measure first how much of the waits on jobs is main waiting on 218.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

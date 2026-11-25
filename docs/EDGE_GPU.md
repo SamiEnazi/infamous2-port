@@ -7,7 +7,10 @@ edge3, the same night) took the job's stream DMA and its index work: section 9**
 still bit-exact; B + C +2.0 % over part A on the street; the PGO-retrained candidate edge3c +8.3 % over the installed
 build on the street). **What is left of Edge on the CPU (agent sz3, 2026-11-24): section 11** (5.4 ms a frame of job
 223 in mode 1: control code 1.6, plan and lookups 1.45, runtime ~1.6; step 2 can reach ~3-4 ms of it; job 218's matrices
-are read by the game logic too, so they stay on the CPU).
+are read by the game logic too, so they stay on the CPU). **Part D, job 223's loop as native code (agent fe1, 2026-11-24):
+section 12** (a native chunk at the loop head makes ~99 % of the segments from guest memory, byte for byte; the last
+output format on the GPU too; job 223 5.4 -> 2.0 ms of pool CPU a frame; all of it together +2.2 % on the quick street
+on the same build, one switch a piece (12.3, 12.7); only the odd draws' meshes stay on the SPU path, by choice).
 Working notes and raw numbers: work/bench/NOTES.md, "## 2026-11-23 Edge on the GPU, step 1 (agent edge1)".
 
 Conditions of every number below unless noted: Steam Deck OLED, the Deck preset (work/bench/zone2/settings-deck-default.ini,
@@ -938,3 +941,168 @@ without profile; rsx_edge_gpu_find / _count / _frame / _setup, vk_edge_presubmit
 and eg_hook_vput (stale since st1's round) have theirs again. edge4p against hd8 at 800p: quick street -0.25 % (SE 0.47,
 8 pairs), plaza within each end state -1.1 % (SE 1.4) / -1.4 % (one run), the 1080p copy -0.03 % (SE 0.20): the same
 speed, with the exact odd draws.
+
+## 12. Part D: job 223's loop as native code (agent fe1, 2026-11-24)
+
+Branch `edge-gpu`, step 2 of the plan of 2026-11-24 (docs/STEAM_DECK_PERF.md section 6). Working notes and raw numbers:
+work/bench/NOTES.md, "## 2026-11-24 Step 2: finishing Edge (agent fe1)". Code: natives/spu/edge223_job.inc (included by
+edge223_native.c), the engine's switch and the lock-free cache hits in rsx_edge_gpu.c, output format 2 in the
+shader, vk_edge.inc, the checker and the draw engine.
+
+### 12.1 How a segment goes now (mode 1)
+
+1. The job is staged and its lifted prologue runs as before (the job manager's buffers and tags, the start time).
+2. Every pass of main's loop enters the native chunk at 0x6020 (natives.txt `0x6020:0x61D8`):
+   - with r84 (the ring's free bytes as the job tracks them) at or below 0xBFFF: the ring's info line and the RSX's
+     label are read (0x5210's rule); still at or below 0xBFFF: the loop ends with the completion;
+   - the work queue's line, the next segment's work record, config, format info and descriptors are read from guest
+     memory; the segment is checked with edge3's plan rules (the two DMA lists as 0x4DF8 builds them), edge2's
+     decompression and skinning rules, and the caches are looked up (streams A, B, the weights, the index list);
+   - a segment the native cannot make goes to the lifted pass, unclaimed: the job claims and makes it as before
+     (other output formats, an odd draw's mesh, a cache fill, ...);
+   - otherwise it claims the segment (a lock-line update, only if the index is still the one it read), then:
+     the matrices from guest memory (0x5490: translation minus the camera; the extra matrix; 0xD0A8's layout) into
+     the upload ring; the ring allocation in the ring's info line (0x7860 / 0x6608); the record published; the hole
+     built and PUT (vertex arrays from the output descriptor, index array, draw packets, the label's semaphore, the
+     128-byte-line splits, the NOP); r84 and the time budget as main keeps them.
+3. The loop's end (0x61D8, lifted): the completion counter (0xE3E8, when the loop ends that way), the tag freed.
+4. The draw: as in section 9 (the record by the vertex area's ring offset, binding 1, the cached index list).
+
+### 12.2 What is the same as before, byte for byte
+
+The queue line, the ring's info line (current position, the label last read), the hole's command words, the record,
+the matrices in the upload ring, the completion counter. Not reproduced: the job's local store (descriptors, lists,
+stack frames: dead at the loop head, a lifted pass fetches and rebuilds what it reads), the NOP's argument words in
+the hole (stale local store in the job; the RSX skips them), the 4-byte fenced GET before the hole's PUT, the job's
+own reservations.
+
+### 12.3 Pieces, switches, checks
+
+| Piece | Where | What |
+|---|---|---|
+| The native loop | natives/spu/edge223_job.inc, natives.txt `0x6020:0x61D8` | registered with the other edge2/edge3 rewrites (only with PS3RECOMP_EDGE_GPU set at start) |
+| `PS3RECOMP_EDGE_GPU_NATIVE` | rsx_edge_gpu.c `api_native` (appended to the API table, version unchanged), PS3_LIVEAB slot `PS3_LAB_EDGE_GPU_NATIVE` | 1 native (default), 0 edge3's path, 2 check, 3 native and checked segments alternating |
+| Check (2 / 3) | edge223_job.inc `nat_check_pass`, eg_skin_snap / eg_hook_vput (`eg_exp_*`) | the lifted pass makes the segment; the native's prediction of the hole's bytes (all but the NOP's arguments), the ring line's current / last label, the allocation size, the record (all but the matrices' upload offsets) and the matrices are compared; another segment claimed in between or a cache entry refilled = "raced"; both reading the label at different moments = "label reads apart" |
+| Lock-free cache hits | rsx_edge_gpu.c `ec_find_lf`, `ec_hit_lf`, `ec_take` | 9.6's "cheaper hit path" |
+| Format 2 | rsx_edge_gpu.h `RSX_EDGE_OUT_F3_CMP`, the shader, vk_edge.inc, the checker, eng_edge_detect; the module's `eg_fmt2` | piece 3 (12.6) |
+| Diagnostics | `PS3RECOMP_EDGE_NATIVE_TSC=1` (cycles in the loop), `PS3RECOMP_EDGE_NATIVE_LOG=<n>` (descriptors left for their format) | default off |
+
+The switches of this round, each read once at start-up, on by default (the engine / the module; tools/play.sh lists
+them); =0 gives the behaviour before that piece exactly:
+
+| Switch | Default | Piece | 0 = |
+|---|---|---|---|
+| `PS3RECOMP_EDGE_GPU_NATIVE` | 1 | 1: part D, the native loop (2 = check, 3 = native and checked mixed; PS3_LIVEAB can flip it) | edge3's path (the lifted loop with the hooks) |
+| `PS3RECOMP_EDGE_GPU_LOCKFREE` | 1 | 2: the caches' hits without the lock (engine) | every lookup under the lock |
+| `PS3RECOMP_EDGE_NATIVE_FAST` | 1 | 2: the native loop's claim and ring update as one lock-line update, the matrices read as quads (module) | the DMA engine's GETLLAR / PUTLLC, the matrices word by word |
+| `PS3RECOMP_EDGE_GPU_FMT2` | 1 | 3: the 2-attribute descriptor on the GPU (module) | that format on the SPU path |
+
+The 5 s report's "native loop" part: jobs, segments made, passes left to the job (reasons 32.. in "native loop left to
+the job": 36 an odd draw's mesh, 38 another output format, 44 / 46 / 47 a cache miss / busy / index fill, 50 (before
+the extra matrix was added) ...), segments claimed then handed to the job, and the checks' counts.
+
+### 12.4 Results
+
+Conditions: Steam Deck OLED undocked (`window swapchain 1280x800` in every run), the Deck preset, HUD on, PROF=ours,
+GPU 1100 MHz, frame-stepped clock + idle 2000, PS3RECOMP_EDGE_GPU=1 PS3RECOMP_EDGE_GPU_ODD=1; quick street (guest 4-20
+s), paired runs of edge2-abseq.sh's rotation, 8 pairs, no early stop. Job 223's CPU from the runner's 5 s lines.
+
+| Step | Job 223 ms a frame (us x jobs) | fps | main ms | RSX ms | pool + SPU ms |
+|---|---|---|---|---|---|
+| edge3's path (NATIVE=0, fe1a) | 5.41 (335 x 16.2) | 52.32 | 17.75 | 14.67 | 65.66 |
+| piece 1: the native loop (fe1a) | 3.42 (223 x 15.4) | +1.79 % (SE 0.77) | -0.23 (0.14) | -0.10 (0.05) | -2.29 (0.39) |
+| piece 2: + lock-free hits, wws_line_update, matrices as quads (fe1c vs fe1a) | 2.22 (145 x 15.3) | +0.29 % (SE 0.57) | +0.02 (0.12) | -0.26 (0.07) | -1.64 (0.16) |
+| piece 3: + format 2 (edge5d, FMT2 1 vs 0, 6 pairs; 12.7) | 1.98 (129 x 15.3) from 2.13 | +0.8 % (SE 0.63) | -0.12 (0.13) | -0.26 (0.08) | -0.17 (0.30) |
+
+Each row against the row before it, on that row's build (pieces 1 and 2: PGO mg8r, no retrain; piece 3: the
+candidate). 12.7 has each piece against the candidate with only that piece off, and all of them together.
+
+In-run A/B of piece 1 on the street standing (16 x 300 frames): pool -2.86 ms (SE 0.68), RSX -0.30 (0.13), main -0.15
+(0.14), fps +0.9 % (SE 0.86). What is left in a native segment (PS3RECOMP_EDGE_NATIVE_TSC): 9,300-10,800 cycles (3.3-3.8
+us) inside the loop: the plan's guest reads and rules, the cache lookups, the matrices (data job 218 wrote on another
+core), the hole's PUT (the DMA engine's coherence and the RSX put hook), two lock-line updates.
+
+Exactness: GPU mode 2 bit-exact on the quick street (172 k segments), the plaza route (1.45 M) and the opening (1.94 M,
+880 M vertices; cache audits 0 differ); the native check 0 differences over ~1 M segments on the street, 2.5 M on the
+plaza, 2.4 M in the opening (mixed with 3.4 M native ones); the odd draws at the draw (verification build) 0 differ on
+the street (179) and the opening (303,766); the job replays (mode 0) identical to edge3c's (edge1's recordings 600 /
+600 each with FULLPUT, the valP2 set).
+
+### 12.5 What is left of Edge on the CPU, and why it stays
+
+Job 223 in mode 1 now takes ~2.0 ms of pool CPU a frame on the quick street (5.4 before part D, 16.9 in mode 0):
+- The native loop, 3.3-3.8 us a segment: the claim on the work queue (the game's job system: other jobs and the PPU
+  share those lines), the ring's info line and the RSX's label (the ring protocol with the RSX), the hole's command
+  words (the RSX parks at the hole until they are in guest memory; the draw engine reads them through its FIFO
+  walker), the record (the draw engine's lookup), the matrices (job 218's output of the frame, read every frame and
+  read by the game logic too: section 11), the cache lookups (their validation by write tracking). The single largest
+  costs are memory traffic (the matrices a core of job 218 just wrote, the meshes' static descriptors) and the
+  DMA engine's PUT path for the hole (coherence, the RSX put hook).
+- Per job (~15 a frame): the job's staging by the runner and main's lifted prologue / epilogue (the job manager's
+  buffers and tags, the completion counter): ~10 us a job.
+- The segments on the SPU path (~1 % of them): the odd draws' meshes (PS3RECOMP_EDGE_GPU_ODD=1, the player's
+  choice: 0-2.5 a frame on the street, up to ~130 in the opening's busiest cutscenes), segments whose inputs are being
+  cached (an area's first frames). No output format is left on the SPU path (12.6).
+Not on the CPU any more for a GPU segment: the decompression, skinning, normal offset and packing (part A), the stream
+and index DMA and the index decompression (parts B, C), the list building, the descriptors' DMA, the lifted control
+code, 0x5490, the output-compression control, the DMA command emulation and dispatch under them (part D).
+
+### 12.6 Piece 3: the last output format on the GPU
+
+- What was left (PS3RECOMP_EDGE_NATIVE_LOG on the quick street): one custom output descriptor, two attributes, float3
+  position at +0 (type 2, 3 components, Edge id 1, RSX attribute 0) and one CMP normal at +12 (type 6, 1 component, id
+  2, attribute 2), stride 16: edge1's "pos + normal" (section 1.4). Tiny skinned segments (9-42 vertices, skinning
+  type 3), 600-1,540 per 5 s on the quick street (2.5-6 a frame). 0x42E8 resolves only 1- and 3-attribute descriptors
+  to the built-in packers; this one goes through 0x8458, the generic attribute packer (~2,000 instructions). Its CMP
+  handler (0x927C) uses 0x9C20's constants (scale / bias at 0xE920 / 0xE930), the same fma(v, scale, bias) and cflts 142,
+  only its bit assembly is written with shuffles.
+- Format 2 (`RSX_EDGE_OUT_F3_CMP`): the shader writes the position words and pack(N) (4 words), its arena vertex is
+  format 1's (three 16-byte slots, the third unused), so the draw engine maps attributes 0 and 2 at +0 / +12 with
+  stride 16 and the pipeline key keeps its bits; the checker compares 4 words a vertex. The module resolves the
+  descriptor (every field: count, stride, offsets, types, components, ids) in eg_plan, eg_dec_begin and the native
+  loop's plan; the lifted path's 0x8458 still runs for such a segment when the lifted pass makes it (harmless: its LS
+  output is never PUT for a GPU segment).
+- Exact: GPU mode 2 on the quick street with format 2 on: every word equal, ~25 k format-2 vertices among them (the
+  CMP words counted beside format 1's); the native loop's mixed check 0 differences. `PS3RECOMP_EDGE_GPU_FMT2=0`: the
+  format goes back to the SPU path (the reasons return).
+
+### 12.7 Each piece alone and together (leave-one-out on the candidate edge5d)
+
+The candidate edge5d (the final code, PGO mg10r), quick street, 6 rotated pairs a switch, "on" = all defaults, "off"
+= the one switch at 0 (the last row: all four at 0 = the code before this round); job 223 from the runner's 5 s lines.
+
+| Switch at 0 | Job 223 ms a frame on -> off | fps off vs on | main ms | RSX ms | pool + SPU ms |
+|---|---|---|---|---|---|
+| `PS3RECOMP_EDGE_GPU_NATIVE` | 1.99 -> 5.39 | -1.34 % (SE 0.51) | +0.14 (0.10) | +0.21 (0.12) | +3.32 (0.52) |
+| `PS3RECOMP_EDGE_GPU_LOCKFREE` | 2.03 -> 2.65 | +0.37 % (SE 1.00) | -0.02 (0.17) | -0.04 (0.10) | -0.40 (0.58) |
+| `PS3RECOMP_EDGE_NATIVE_FAST` | 1.96 -> 3.20 | -0.36 % (SE 0.47) | +0.06 (0.09) | +0.14 (0.08) | +1.23 (0.37) |
+| `PS3RECOMP_EDGE_GPU_FMT2` | 1.98 -> 2.13 | -0.83 % (SE 0.63) | +0.12 (0.13) | +0.26 (0.08) | +0.17 (0.30) |
+| all four | 2.02 -> 5.52 | -2.11 % (SE 0.37) | +0.26 (0.04) | +0.23 (0.09) | +4.08 (0.52) |
+
+Part D carries most of it; the fast lock-line updates are worth 1.2 ms of job 223 (the emulated GETLLAR / PUTLLC are
+dear); the lock-free hits save 0.6 ms of job 223 with no frame effect measurable in 6 pairs; format 2 saves 0.15 ms
+of job 223 and measured RSX -0.26 ms (more than estimated). Together: +2.2 % fps on the same build, every pair the
+same sign. Gains within noise are kept (they remove CPU work, none measures as a cost).
+
+### 12.8 The candidate edge5d
+
+work/port/edge5d: the final code (edge-gpu 8e86fd8), PGO mg10r (work/pgo-edge5, trained on build-pgogen10 with the
+launcher's defaults incl. Edge on and ODD=1; every route checked by its draws). The module's functions all matched
+their profile; the engine's `main` (start-up) without. sha256: engine
+1b86c4c580f57b85398b6bc388f73b1e532967ef1bfd20e6ced789a9178c2f91, module
+ba54292ef166ab5db57009ab5ac12f22ca6c766b82f3da091d6c1adee13a05ba. Not installed.
+
+| Check (the Deck preset 800p unless said) | Result |
+|---|---|
+| Quick street vs edge4p (sz3's), 8 pairs | +1.39 % (SE 0.90; one pair +6.5 %, without it +0.66 %), pool -2.44 ms (SE 0.54), main -0.17, RSX -0.11, p99 -1.4 ms |
+| Quick street vs hd8 (edge3c, installed), 8 pairs | -0.09 % (SE 0.33), pool -2.61 ms (SE 0.27), main +0.16 (0.07; sz3's ODD=1, not this round), RSX +0.03 |
+| Plaza vs edge4p, 6 pairs, within each end state | slow state (8.2 k draws) 58.75 vs 57.77 fps (+1.7 %, SE ~1.4, 3 vs 5 runs), pool -4.2 ms; fast state 70.56 vs one run 69.31 |
+| The 1080p 16:10 copy vs edge4p, 6 pairs | +0.07 % (SE 0.19), GPU-bound (GPU busy 22.8 ms both), main -0.38 ms (0.09), pool -3.65 (0.62) |
+| GPU busy, 800p | 11.70-11.72 ms on every side (the Edge dispatch 0.26 ms a frame) |
+| GPU mode 2, the opening | 2.21 M segments, 980 M vertices, every word equal |
+| Job replays (mode 0) | edge1's street and plaza recordings 600 / 600 each (FULLPUT); valP2 the same as edge3c's |
+| Cutscene frames | the opening's first in-engine cutscene: whole and right (work/bench/fe1/frames/fe1d-frames) |
+
+The pool's 2.4-4.1 ms a frame are clear in every comparison; the frame moves by about +0.7..+1.4 % against edge4p
+and by noise against hd8 in this window, where the main thread sets the pace (17.5 ms).
+
