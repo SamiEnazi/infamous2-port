@@ -2715,6 +2715,15 @@ static int spu_image_is_reloc(int image_id)
 #define SPU_NATIVE_MAX 64   /* (edge2) 31 were in use; PS3RECOMP_EDGE_GPU registers four more */
 static struct { int image_id; uint32_t addr; int (*fn)(spu_context*); } s_native[SPU_NATIVE_MAX];
 static int s_native_n, s_native_on = -1;
+/* (an1, 2026-11-25) PS3_SPU_NATIVE_HASH (default 1): the lookup by address through a small open-addressing table
+ * (index + 1 of an entry, linear probing, filled at registration in registration order, so along an address's probe
+ * sequence its entries come in the order the scan below meets them: the first one whose image matches is the
+ * scan's). 0 = the scan over every registered entry (44 with the Edge parts on: the lifted code calls this at the head
+ * of every function that has a native, in every job). */
+#define SPU_NATIVE_HBITS 8
+static uint8_t s_native_h[1u << SPU_NATIVE_HBITS];
+static int s_native_hash = 1;
+static inline unsigned spu_native_hk(uint32_t a) { return (a * 2654435761u) >> (32 - SPU_NATIVE_HBITS); }
 SPU_THREAD_LOCAL unsigned g_spu_native_ran;
 int spu_native_register(int image_id, uint32_t addr, int (*fn)(spu_context*))
 {
@@ -2723,17 +2732,38 @@ int spu_native_register(int image_id, uint32_t addr, int (*fn)(spu_context*))
     s_native[s_native_n].addr = addr;
     s_native[s_native_n].fn = fn;
     s_native_n++;
+    unsigned h = spu_native_hk(addr);
+    while (s_native_h[h]) h = (h + 1u) & ((1u << SPU_NATIVE_HBITS) - 1u);   /* 64 entries in 256 slots: never full */
+    s_native_h[h] = (uint8_t)s_native_n;
     return 0;
+}
+static __attribute__((noinline, cold)) void spu_native_init(void)
+{
+    const char* e = getenv("PS3_SPU_NATIVE");
+    const char* h = getenv("PS3_SPU_NATIVE_HASH");
+    const int on = !(e && e[0] == '0');
+    s_native_hash = !(h && h[0] == '0');
+    fprintf(stderr, "[spu-native] %d native rewrite(s) registered, %s%s\n", s_native_n,
+            on ? "on" : "off (PS3_SPU_NATIVE=0)", s_native_hash ? "" : ", looked up by a scan (PS3_SPU_NATIVE_HASH=0)");
+    __atomic_store_n(&s_native_on, on, __ATOMIC_RELEASE);
 }
 int spu_native_entry(spu_context* ctx, uint32_t addr)
 {
-    if (__builtin_expect(s_native_on < 0, 0)) {
-        const char* e = getenv("PS3_SPU_NATIVE");
-        s_native_on = !(e && e[0] == '0');
-        fprintf(stderr, "[spu-native] %d native rewrite(s) registered, %s\n", s_native_n,
-                s_native_on ? "on" : "off (PS3_SPU_NATIVE=0)");
-    }
+    if (__builtin_expect(__atomic_load_n(&s_native_on, __ATOMIC_ACQUIRE) < 0, 0)) spu_native_init();
     if (!s_native_on) return 0;
+    if (__builtin_expect(s_native_hash, 1)) {
+        for (unsigned h = spu_native_hk(addr);; h = (h + 1u) & ((1u << SPU_NATIVE_HBITS) - 1u)) {
+            const unsigned k = s_native_h[h];
+            if (!k) return 0;
+            const int i = (int)k - 1;
+            if (s_native[i].addr == addr &&
+                (s_native[i].image_id == ctx->resident_ovl || s_native[i].image_id == ctx->image_id)) {
+                const int r = s_native[i].fn(ctx);
+                if (r) g_spu_native_ran++;
+                return r;
+            }
+        }
+    }
     for (int i = 0; i < s_native_n; i++)
         if (s_native[i].addr == addr &&
             (s_native[i].image_id == ctx->resident_ovl || s_native[i].image_id == ctx->image_id)) {

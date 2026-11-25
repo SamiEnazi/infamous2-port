@@ -305,6 +305,7 @@ fi
 #   J218_CLIPLS=1                  the clip sampler native's local-store accesses as whole words / quads (0 = byte at a time)
 #   PS3_NATIVE_ANIM_QCOPY=1        the quad copy 0x13FC0 as one memcpy when its ranges are apart (0 = per quad)
 #   PS3_NATIVE_STATS_BATCH=1       native_218.c's counters per thread, added every 256 calls (0 = shared atomics a call)
+#   PS3_SPU_NATIVE_HASH=1          (engine) the native rewrites looked up by address in a hash table (0 = a scan of all)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
