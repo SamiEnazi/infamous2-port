@@ -312,6 +312,12 @@ fi
 #   J220_LEANGET=1                 ... its GETs through the engine's one-call sync GET (0 = the lifted 0x91B8)
 #   J220_FILTER=1                  the candidate filter 0x9670 (an opcode interpreter: one indirect branch an opcode) natively
 #   PS3_SPU_OVL_LEAN=1             (engine, all jobs) the overlay note's common case written out (0 = the full function)
+# (edge-gpu, dm1, 2026-11-25) Step 6 of the 2026-11-24 plan, M8: the SPU runtime's DMA / channel command path
+# (docs/SPU_DMA_PATH.md), each piece on by default and read once at start-up; =0 from outside = before it:
+#   PS3_COH_WALK_LEAN=1            (engine) the coherence notifies' walks filtered (a context only when its last GETLLAR's
+#                                  line is the written one, a PPU slot only while its owner may hold a reservation; 2 = check)
+#   PS3_SPU_CMD_LEAN=1             (engine) a plain GET / PUT with the run-wide gates decided once (2 = check)
+#   PS3_WWS_DMA_LEAN=1             (engine) the runner's staging DMAs' channel accesses inline, as the lifted code makes them
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

@@ -162,20 +162,66 @@ static void pm_template(wws_worker* w)
 }
 
 /* ---- DMA through the context's MFC (the engine's own semantics: lists, overlay notes) ---- */
+/* (dm1, 2026-11-25) PS3_WWS_DMA_LEAN (default 1; 0 = every channel access through spu_wrch / spu_rdch, as before):
+ * the staging DMAs' channel accesses the way the lifted code makes them (spu_helpers.h spu_wrch_inl / spu_rdch_inl,
+ * under the same conditions: the inline stores published by spu_wrch, the fast channels on, the recorder off) --
+ * the parameter channels as context-field stores, MFC_Cmd through spu_wrch_cmd_fast, MFC_WrTagUpdate through
+ * spu_wrch_tagupd_fast, MFC_RdTagStat as the context field -- instead of six out-of-line spu_wrch calls (the u128
+ * through memory, its gates and channel switch) a DMA: 85 % of all spu_wrch calls on the street (~14 k a frame).
+ * Each form does what spu_wrch does for that channel under those conditions. */
+extern void spu_wrch_cmd_fast(spu_context* ctx, uint32_t cmd);
+extern void spu_wrch_tagupd_fast(spu_context* ctx, uint32_t v);
+static int s_wws_dma_lean = -1;
+static __attribute__((noinline, cold)) int wws_dma_lean_init(void)
+{
+    const char* e = getenv("PS3_WWS_DMA_LEAN");
+    const int on = !(e && e[0] == '0');
+    fprintf(stderr, "[wws] the staging DMAs' channel accesses inline (PS3_WWS_DMA_LEAN): %s\n", on ? "on" : "off");
+    __atomic_store_n(&s_wws_dma_lean, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline int wws_dma_lean(void)
+{
+    const int v = __atomic_load_n(&s_wws_dma_lean, __ATOMIC_RELAXED);
+    return __builtin_expect(v >= 0, 1) ? v : wws_dma_lean_init();
+}
+/* a parameter channel (LSA, EAH, EAL, Size, TagID, WrTagMask) */
+static inline __attribute__((always_inline)) void WRP(spu_context* c, uint32_t ch, uint32_t v)
+{
+    if (wws_dma_lean() && __builtin_expect(g_spu_wrch_inline > 0 && !g_spu_jobrec_mode, 1)) {
+        switch (ch) {
+        case MFC_LSA:       c->mfc_lsa = v; return;
+        case MFC_EAH:       c->mfc_eah = v; return;
+        case MFC_EAL:       c->mfc_eal = v; return;
+        case MFC_Size:      c->mfc_size = v; return;
+        case MFC_TagID:     c->mfc_tag = v & 0x1F; return;
+        case MFC_WrTagMask: c->mfc_tag_mask = v; return;
+        default: break;
+        }
+    }
+    WR(c, ch, v);
+}
+static inline __attribute__((always_inline)) void WRC(spu_context* c, uint32_t cmd)
+{
+    if (wws_dma_lean() && __builtin_expect(g_spu_fastch > 0 && !g_spu_jobrec_mode, 1)) { spu_wrch_cmd_fast(c, cmd); return; }
+    WR(c, MFC_Cmd, cmd);
+}
 static void dma(spu_context* c, uint32_t lsa, uint32_t ea, uint32_t size, uint32_t tag, uint32_t cmd)
 {
-    WR(c, MFC_LSA, lsa);
-    WR(c, MFC_EAH, 0);
-    WR(c, MFC_EAL, ea);
-    WR(c, MFC_Size, size);
-    WR(c, MFC_TagID, tag);
-    WR(c, MFC_Cmd, cmd);
+    WRP(c, MFC_LSA, lsa);
+    WRP(c, MFC_EAH, 0);
+    WRP(c, MFC_EAL, ea);
+    WRP(c, MFC_Size, size);
+    WRP(c, MFC_TagID, tag);
+    WRC(c, cmd);
 }
 static void dma_wait_all(spu_context* c)
 {
-    WR(c, MFC_WrTagMask, 0xFFFFFFFFu);
-    WR(c, MFC_WrTagUpdate, 2);
-    (void)spu_rdch(c, MFC_RdTagStat);
+    WRP(c, MFC_WrTagMask, 0xFFFFFFFFu);
+    if (wws_dma_lean() && __builtin_expect(g_spu_fastch > 0 && !g_spu_jobrec_mode, 1)) spu_wrch_tagupd_fast(c, 2);
+    else WR(c, MFC_WrTagUpdate, 2);
+    if (wws_dma_lean() && __builtin_expect(g_spu_rdch_inline > 0 && !g_spu_jobrec_mode, 1)) (void)c->mfc_tag_status;
+    else (void)spu_rdch(c, MFC_RdTagStat);
 }
 
 /* ---- the command list (0x1AE8 and its handlers), for ONE job in load slot `L` -------------- */
@@ -237,9 +283,9 @@ static int cmd_use(wws_worker* w, stage_state* st, uint32_t F, uint32_t D)
                 const uint32_t list_bytes = size16 << 4;
                 const uint32_t lls = ((page + ppb) << 10) - list_bytes - ((D & 7) << 4);
                 dma(c, lls, D & ~15u, list_bytes, tag, 0x40);
-                WR(c, MFC_LSA, lsa);
-                WR(c, MFC_EAL, lls);
-                WR(c, MFC_Cmd, 0x45);                  /* GETLB (size and tag as above) */
+                WRP(c, MFC_LSA, lsa);
+                WRP(c, MFC_EAL, lls);
+                WRC(c, 0x45);                          /* GETLB (size and tag as above) */
             } else {
                 uint32_t left = size16 << 4, at = lsa, ea = D & ~15u;
                 for (;;) {                             /* 16 KB pieces, as the module issues them */
