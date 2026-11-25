@@ -25,9 +25,10 @@ enum {
     DK_OVL_FULL,                                      /* GETs that went to spu_overlay_note_get_full */
     DK_PRC_SLOTS, DK_PRC_VALID,                       /* ppu_resv_clear: PPU slots walked, of them holding a valid reservation */
     DK_NS_CTX, DK_NS_NONNULL, DK_NS_VALID,            /* notify_spus / _except: contexts walked, registered, holding a valid reservation */
+    DK_IB, DK_IB_GETPC,                               /* spu_indirect_branch calls; of them the target after a get-PC window (brsl .+4; ai; bi*) */
     DK_N
 };
-enum { DMF_WRCH, DMF_RDCH, DMF_CMDF, DMF_TAGF, DMF_NOTIFY_PPU, DMF_LLOCK, DMF_N };
+enum { DMF_WRCH, DMF_RDCH, DMF_CMDF, DMF_TAGF, DMF_NOTIFY_PPU, DMF_LLOCK, DMF_IB, DMF_N };   /* DMF_IB: key = module << 20 | target pc */
 extern int g_dm1_on;
 extern SPU_THREAD_LOCAL int t_dm1_mod;
 void dm1_count_slow(int k, uint32_t n);

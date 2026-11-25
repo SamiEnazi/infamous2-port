@@ -64,9 +64,9 @@ static struct { void* ra; uint64_t n; } s_dm1_ra[DM1_SLOTS][DMF_N][256];
 static const char* const s_dm1_kn[DK_N] = { "cmdf_get", "cmdf_put", "cmdf_slow", "sync_get", "w_cmd_fast", "w_param",
     "w_tagupd", "w_atomic", "w_cmd_other", "w_otherch", "tagupd_fast", "rdch", "getllar", "putllc_ok", "putllc_fail",
     "putlluc", "list", "gets", "get_bytes", "puts", "put_bytes", "coh_test", "notify_exc", "notify", "notify_ppu",
-    "ll_lock", "ovl_full", "prc_slots", "prc_valid", "ns_ctx", "ns_nonnull", "ns_valid" };
+    "ll_lock", "ovl_full", "prc_slots", "prc_valid", "ns_ctx", "ns_nonnull", "ns_valid", "ib", "ib_getpc" };
 static const char* const s_dm1_fn[DMF_N] = { "spu_wrch", "spu_rdch", "spu_wrch_cmd_fast", "spu_wrch_tagupd_fast",
-    "spu_coh_notify_write_from_ppu", "spu_lockline_lock_mask" };
+    "spu_coh_notify_write_from_ppu", "spu_lockline_lock_mask", "spu_indirect_branch(mod<<20|pc)" };
 static __attribute__((noinline, cold)) int dm1_slot_init(void)
 {
     if (g_dm1_on < 0) { const char* e = getenv("PS3_DM1_COUNT"); g_dm1_on = e && e[0] == '1'; }
@@ -901,10 +901,13 @@ int spu_dma_fast_init(void)
     __atomic_store_n(&g_spu_dma_fast, on, __ATOMIC_RELAXED);
     return on;
 }
+static void spu_cmd_ok_set(void);
+static int s_cmd_ok = -1;   /* (dm1) PS3_SPU_CMD_LEAN's verdict (below); -1 = not decided yet */
 static void spu_dma_lean_set(int id, int on)
 {
     (void)id;
     __atomic_store_n(&g_spu_dma_lean, on ? 1 : 0, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&s_cmd_ok, __ATOMIC_ACQUIRE) >= 0) spu_cmd_ok_set();   /* (dm1) the live toggle moves it */
 }
 static void spu_dma_lean_init(void)
 {
@@ -1711,6 +1714,216 @@ static inline int spu_mfc_cmd_fast(spu_context* ctx, uint32_t cmd)
     if (__builtin_expect(s_fastch_fence, 0)) __atomic_thread_fence(__ATOMIC_SEQ_CST);
     return 1;
 }
+/* (dm1) PS3_SPU_CMD_LEAN: mfc_do_transfer_lean (spu_dma.h) for the lean command path, transcribed with three changes
+ * that its decided gates allow: PS3_SPU_GET_WIDE known on (spu_get_copy_wide), no SPU_LS_WATCH (known 0), and a PUT's
+ * line test in the coherence bitmap inline (spu_coh_reserved_inl: the two loads spu_coh_is_reserved makes, without the
+ * call into spu_coherency.c). Everything else is the header's function, statement for statement. Kept as a copy so
+ * the header's function, and every caller of it, compiles as before (their PGO profiles stay). */
+extern int* const g_spu_coh_armed;
+extern unsigned char* const g_spu_coh_bitmap;
+static inline __attribute__((always_inline)) int spu_coh_reserved_inl(uint32_t a)
+{
+    if (!__atomic_load_n(g_spu_coh_armed, __ATOMIC_ACQUIRE)) return 0;
+    const uint32_t line = a >> 7;
+    return (__atomic_load_n(&g_spu_coh_bitmap[line >> 3], __ATOMIC_RELAXED) >> (line & 7)) & 1u;
+}
+/* spu_get_copy (spu_dma.h) with PS3_SPU_GET_WIDE on: its wide branch */
+static inline __attribute__((always_inline)) void spu_get_copy_wide(void* dst, const uint8_t* g, size_t n)
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    if (n >= 32) {
+        uint8_t* d = (uint8_t*)dst;
+        size_t i = 0;
+        for (; ((uintptr_t)(g + i)) & 7u; i++) d[i] = gm_load8(g + i);
+        for (; i + 64 <= n; i += 64) {
+            const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
+            const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));
+            const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 32));
+            const __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 48));
+            _mm_storeu_si128((__m128i*)(void*)(d + i), v0);
+            _mm_storeu_si128((__m128i*)(void*)(d + i + 16), v1);
+            _mm_storeu_si128((__m128i*)(void*)(d + i + 32), v2);
+            _mm_storeu_si128((__m128i*)(void*)(d + i + 48), v3);
+        }
+        for (; i + 16 <= n; i += 16)
+            _mm_storeu_si128((__m128i*)(void*)(d + i), _mm_loadu_si128((const __m128i*)(const void*)(g + i)));
+        if (i < n) gm_copy_from(d + i, g + i, n - i);
+        return;
+    }
+#endif
+    gm_copy_from(dst, g, n);
+}
+static inline __attribute__((always_inline)) int mfc_do_transfer_lean_x(spu_context* spu, uint32_t lsa, uint64_t ea,
+                                                                         uint32_t size, uint32_t cmd)
+{
+    /* mfc_do_transfer_raw with SPU_DMA_LAX unset: malformed transfers are rejected. */
+    if (size == 0) return 0;
+    if ((size > 0x4000) || (size >= 16 && (size & 15)) || (((lsa ^ (uint32_t)ea) & 15) != 0) ||
+        (mfc_is_put(cmd) && (uint32_t)ea < 0x10000u)) {
+        static int _n = 0;
+        if (PS3_LOG_FIRST(_n, 8))
+            fprintf(stderr, "[mfc] REJECTED malformed transfer: img=%d pc=0x%05X"
+                            " cmd=0x%X lsa=0x%05X ea=0x%08X size=%u\n",
+                    spu->image_id, (uint32_t)spu->pc & SPU_LS_MASK, cmd,
+                    lsa, (uint32_t)ea, size);
+        return 0;
+    }
+    if (size > MFC_MAX_DMA_SIZE)
+        return -1;
+    lsa &= SPU_LS_MASK;
+    if ((uint64_t)lsa + (uint64_t)size > (uint64_t)SPU_LS_SIZE)
+        return -1;
+    if (!mfc_ea_range_committed(ea, size)) {
+        static int s_warned = 0;
+        if (PS3_LOG_FIRST(s_warned, 32))
+            fprintf(stderr, "[spu-dma] SKIP %s img=%d pc=0x%05X lsa=0x%05X ea=0x%08X "
+                    "size=%u%s (EA not committed -- bad/garbage DMA target)\n",
+                    mfc_is_get(cmd) ? "GET" : "PUT", spu->image_id,
+                    (uint32_t)spu->pc & SPU_LS_MASK, lsa, (uint32_t)ea, size,
+                    (size <= 8 && ((uint32_t)ea & (size - 1))) ? " MISALIGNED" : "");
+        return -1;
+    }
+    uint8_t* ls_ptr = &spu->ls[lsa];
+    uint8_t* ea_ptr = vm_base + (uint32_t)ea;
+    { extern int g_cri_video_dma;
+      if (spu->image_id == 22 && mfc_is_get(cmd) && size > 0x100)
+          g_cri_video_dma = 1; }
+    if (mfc_is_get(cmd)) {
+        spu_get_copy_wide(ls_ptr, (const uint8_t*)ea_ptr, size);   /* (dm1) PS3_SPU_GET_WIDE known on */
+        SPU_EDGE_VP_AFTER_GET(ls_ptr, size);   /* (edgevp) */
+        { extern void spu_overlay_note_get(spu_context*, uint32_t, const uint8_t*, uint32_t);
+          spu_overlay_note_get(spu, (uint32_t)ea, (const uint8_t*)ls_ptr, size); }
+        /* no SPU_LS_WATCH (known once read): no out-of-line list call per GET */
+        /* (dm1) no SPU_LS_WATCH: known once */
+    } else if (mfc_is_put(cmd)) {
+        /* mfc_do_transfer_raw's PUT: the same copy-and-notify protocol. */
+        extern int  spu_coh_is_reserved(uint32_t);
+        extern void spu_coh_notify_write_except(uint32_t, const void*);
+        extern uint64_t spu_lockline_mask_ea(uint32_t);
+        extern uint64_t spu_lockline_mask_range(uint32_t, uint32_t);
+        extern void spu_lockline_lock_mask(uint64_t);
+        extern void spu_lockline_unlock_mask(uint64_t);
+        uint32_t a0 = (uint32_t)ea & ~127u;
+        uint32_t a1 = ((uint32_t)ea + size - 1u) & ~127u;
+        int span_reserved = 0;
+        for (uint32_t a = a0; ; a += 128u) {
+            if (spu_coh_reserved_inl(a)) { span_reserved = 1; break; }
+            if (a == a1) break;
+        }
+        if (span_reserved) {
+            const uint64_t llm = spu_lockline_mask_range((uint32_t)ea, size);
+            spu_lockline_lock_mask(llm);
+            spu_put_copy((uint32_t)ea, (uint8_t*)ea_ptr, ls_ptr, size);   /* (critic2) */
+            for (uint32_t a = a0; ; a += 128u) {
+                if (spu_coh_reserved_inl(a)) spu_coh_notify_write_except(a, spu);
+                if (a == a1) break;
+            }
+            spu_lockline_unlock_mask(llm);
+        } else {
+            spu_put_copy((uint32_t)ea, (uint8_t*)ea_ptr, ls_ptr, size);   /* (critic2) */
+            for (uint32_t a = a0; ; a += 128u) {
+                if (spu_coh_reserved_inl(a)) {
+                    const uint64_t llm = spu_lockline_mask_ea(a);
+                    spu_lockline_lock_mask(llm);
+                    spu_coh_notify_write_except(a, spu);
+                    spu_lockline_unlock_mask(llm);
+                }
+                if (a == a1) break;
+            }
+        }
+        { extern void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
+          if (g_spu_put_hook) g_spu_put_hook((uint32_t)ea, size); }
+        { extern uint32_t g_barrier_sync_watch;
+          uint32_t b = g_barrier_sync_watch;
+          if (b && (uint32_t)ea < b + 0xC0 && (uint32_t)ea + size > b + 0x40) {
+              static int _n = 0;
+              if (PS3_LOG_FIRST(_n, 64)) {
+                  uint32_t sn = ((uint32_t)spu->ls[0x1C8]<<24)|((uint32_t)spu->ls[0x1C9]<<16)|
+                                ((uint32_t)spu->ls[0x1CA]<<8)|spu->ls[0x1CB];
+                  const uint8_t* lp = (const uint8_t*)ls_ptr;
+                  fprintf(stderr, "[sync-PUT] spuNum=%u pc=0x%05X ea=0x%08X (sync+0x%X) row={%02X%02X %02X%02X %02X%02X %02X%02X %02X%02X %02X%02X %02X%02X %02X%02X}\n",
+                          sn, (uint32_t)spu->pc, (uint32_t)ea, (uint32_t)ea - b,
+                          lp[0],lp[1],lp[2],lp[3],lp[4],lp[5],lp[6],lp[7],
+                          lp[8],lp[9],lp[10],lp[11],lp[12],lp[13],lp[14],lp[15]);
+              }
+          } }
+    }
+    return 0;
+}
+
+/* (dm1, 2026-11-25) PS3_SPU_CMD_LEAN (default 1; 0 = the path as before; 2 = check mode): a plain GET / PUT from
+ * the lifted code (spu_wrch_cmd_fast), the sync GET and the runner went spu_wrch_cmd_fast -> spu_mfc_cmd_fast ->
+ * mfc_do_transfer -> mfc_do_transfer_lean, testing on every command gates that are fixed for the whole run: the DMA
+ * statistics (PS3_SPU_DMASTAT), the bench delay (spu_dbg_dma_delay: a call; PS3_DBG_DMA_DELAY_NS / PS3_LIVEAB),
+ * PS3_SPU_FASTCH, PS3_SPU_DMA_FAST and PS3_SPU_DMA_LEAN twice each, PS3_SPU_FASTCH_FENCE twice, PS3_SPU_GET_WIDE,
+ * SPU_LS_WATCH; and every PUT called spu_coh_is_reserved (another TU) twice per 128-byte line. Here those gates are
+ * read once (s_cmd_ok: 1 when every one is at the value the fast path needs; PS3_SPU_DMA_LEAN's live toggle sets it
+ * again), and the command runs the same steps in the same order: the MFC engine, the tag bit cleared, the transfer
+ * (mfc_do_transfer_lean_k: the same checks, copy, overlay note, coherence and PUT hook; the bitmap test inline; the
+ * recorder's path when it is on), the tag bit set unless the tag's list is stalled. What stays per command: the
+ * command kind, the context's policy mode and image (2 = the raw SPU's own path), the recorder, the edge viewport and
+ * the overlay note's own state. Check mode: the old path runs; each plain command's verdict (lean or not) is compared
+ * with what the old path's gates say at that command; a difference is counted and printed. */
+static int s_dmastat = -1, s_ds_ovl = -1;   /* PS3_SPU_DMASTAT (below); PS3_SPU_DMASTAT_OVL=<id>: that overlay's DMA sites too */
+static int s_cmd_lean = -1, s_cmd_dd_off, s_cmd_dd_env;
+static unsigned long long s_cmd_chk_n, s_cmd_chk_bad;
+static void spu_cmd_ok_set(void)
+{
+    const int ok = s_cmd_lean > 0 && __atomic_load_n(&g_spu_fastch, __ATOMIC_ACQUIRE) > 0 &&
+                   __atomic_load_n(&g_spu_dma_fast, __ATOMIC_RELAXED) > 0 && __atomic_load_n(&g_spu_dma_lean, __ATOMIC_RELAXED) &&
+                   !s_fastch_fence && s_dmastat == 0 && s_cmd_dd_off &&
+                   __atomic_load_n(&g_spu_get_wide, __ATOMIC_RELAXED) > 0 && __atomic_load_n(&g_spu_ls_watch_n, __ATOMIC_RELAXED) == 0;
+    __atomic_store_n(&s_cmd_ok, ok, __ATOMIC_RELEASE);
+}
+static __attribute__((noinline, cold)) void spu_cmd_lean_init(void)
+{
+    const char* e = getenv("PS3_SPU_CMD_LEAN");
+    s_cmd_lean = !e ? 1 : e[0] == '0' ? 0 : e[0] == '2' ? 2 : 1;
+    if (__atomic_load_n(&g_spu_fastch, __ATOMIC_ACQUIRE) < 0) (void)spu_fastch_init();   /* also PS3_SPU_DMA_LEAN's watch */
+    (void)spu_dma_fast();                                                                 /* PS3_SPU_DMA_FAST */
+    if (__atomic_load_n(&g_spu_get_wide, __ATOMIC_RELAXED) < 0) (void)spu_get_wide_init();
+    if (g_spu_ls_watch_n < 0) { int n; (void)spu_ls_watch_list(&n); }
+    if (s_dmastat < 0) {   /* spu_wrch_cmd_fast's own read of the same variables */
+        const char* d = getenv("PS3_SPU_DMASTAT"); s_dmastat = d ? atoi(d) : 0;
+        const char* o = getenv("PS3_SPU_DMASTAT_OVL"); s_ds_ovl = o ? atoi(o) : -1;
+    }
+    const char* n = getenv("PS3_DBG_DMA_DELAY_NS");
+    s_cmd_dd_env = n && atoi(n) > 0;                                /* spu_dbg_dma_delay's own (read-once) setting */
+    s_cmd_dd_off = !s_cmd_dd_env && !getenv("PS3_LIVEAB");          /* no delay can be asked for in this run */
+    spu_cmd_ok_set();
+    fprintf(stderr, "[spu] lean DMA command path (PS3_SPU_CMD_LEAN): %s, gates %s\n",
+            s_cmd_lean == 2 ? "check mode (the old path runs)" : s_cmd_lean ? "on" : "off",
+            __atomic_load_n(&s_cmd_ok, __ATOMIC_ACQUIRE) ? "all at their fast values" : "not all at their fast values: the old path");
+}
+/* the old path's gates for one plain command, read as spu_mfc_cmd_fast / mfc_do_transfer read them (check mode) */
+static __attribute__((noinline)) void spu_cmd_lean_chk(const spu_context* ctx, uint32_t cmd)
+{
+    if (!spu_cmd_plain_xfer(cmd) || ctx->policy_mode || ctx->image_id == 2) return;
+    int lab = -1;
+    if (&g_ps3_lab) lab = g_ps3_lab[9];
+    const int old = s_dmastat == 0 && !s_cmd_dd_env && lab < 0 && __atomic_load_n(&g_spu_fastch, __ATOMIC_ACQUIRE) > 0 &&
+                    spu_dma_fast() && !s_fastch_fence && __atomic_load_n(&g_spu_get_wide, __ATOMIC_RELAXED) > 0 && g_spu_ls_watch_n == 0;
+    const int pred = __atomic_load_n(&s_cmd_ok, __ATOMIC_ACQUIRE) > 0;
+    const unsigned long long c = __atomic_add_fetch(&s_cmd_chk_n, 1, __ATOMIC_RELAXED);
+    if (old != pred && __atomic_add_fetch(&s_cmd_chk_bad, 1, __ATOMIC_RELAXED) <= 8)
+        fprintf(stderr, "[spu] lean command CHECK: cmd 0x%X predicted %s, the old path's gates say %s\n", cmd, pred ? "lean" : "old", old ? "lean" : "old");
+    if ((c & ((1u << 22) - 1)) == 0)
+        fprintf(stderr, "[spu] lean command check: %llu plain commands, %llu differ\n", c, s_cmd_chk_bad);
+}
+/* The plain GET / PUT, gates decided: spu_mfc_cmd_fast's steps after its gates (the bench delay does nothing with
+ * them off), with mfc_do_transfer's two branches (the recorder; spu_dma_fast() known on). */
+static inline __attribute__((always_inline)) void spu_cmd_lean_xfer(spu_context* ctx, uint32_t cmd)
+{
+    mfc_engine* mfc = mfc_for(ctx);
+    const uint32_t tag = ctx->mfc_tag & 0x1F;
+    mfc->tag_completed &= ~(1u << tag);
+    const uint32_t lsa = ctx->mfc_lsa, size = ctx->mfc_size;
+    const uint64_t ea = ((uint64_t)ctx->mfc_eah << 32) | ctx->mfc_eal;
+    int rc;
+    if (!(__builtin_expect(g_spu_jobrec_mode != 0, 0) && spu_jobrec_dma(ctx, lsa, ea, size, cmd, &rc)))
+        (void)mfc_do_transfer_lean_x(ctx, lsa, ea, size, cmd);
+    if (!(ctx->list_stall_mask & (1u << tag))) mfc->tag_completed |= (1u << tag);
+}
 /* MFC_WrTagUpdate: mfc_channel_write's case plus spu_wrch's event raise. */
 static inline void spu_mfc_tagupd_do(spu_context* ctx, uint32_t v)
 {
@@ -1724,7 +1937,7 @@ static inline void spu_mfc_tagupd_do(spu_context* ctx, uint32_t v)
 void spu_wrch(spu_context* ctx, uint32_t channel, u128 value);
 /* (deck) PS3_SPU_DMASTAT=<seconds>: DMA commands, bytes and TSC cycles in this function, per resident job
  * overlay (job module id; 0 = none), printed every <seconds>. Off: one load and a branch. */
-static int s_dmastat = -1, s_ds_ovl = -1;   /* PS3_SPU_DMASTAT_OVL=<id>: that overlay's DMA sites too */
+/* (s_dmastat, s_ds_ovl: above, with PS3_SPU_CMD_LEAN) */
 static unsigned long long s_ds_n[256], s_ds_b[256], s_ds_c[256], s_ds_t0;
 static struct { uint32_t key; unsigned long long n, b; } s_ds_site[512];   /* key = pc | cmd << 20 */
 static __attribute__((noinline, cold)) void spu_dmastat_print(unsigned long long now)
@@ -1761,6 +1974,17 @@ static __attribute__((noinline, cold)) void spu_dmastat_print(unsigned long long
 /* Called from the lifted code's inline wrch (spu_helpers.h), recorder off. */
 void spu_wrch_cmd_fast(spu_context* ctx, uint32_t cmd)
 {
+    /* (dm1) PS3_SPU_CMD_LEAN */
+    {   const int ok = __atomic_load_n(&s_cmd_ok, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(ok > 0, 1) && s_cmd_lean == 1) {
+            if (__builtin_expect(spu_cmd_plain_xfer(cmd) && !ctx->policy_mode && ctx->image_id != 2, 1)) {
+                DM1_RA(DMF_CMDF); DM1_COUNT(mfc_is_get(cmd) ? DK_CMDF_GET : DK_CMDF_PUT, 1);
+                spu_cmd_lean_xfer(ctx, cmd);
+                return;
+            }
+        } else if (__builtin_expect(ok < 0 || s_cmd_lean < 0, 0)) spu_cmd_lean_init();
+        if (__builtin_expect(s_cmd_lean == 2, 0)) spu_cmd_lean_chk(ctx, cmd);
+    }
     if (__builtin_expect(s_dmastat != 0, 0)) {
         if (s_dmastat < 0) {
             const char* e = getenv("PS3_SPU_DMASTAT"); s_dmastat = e ? atoi(e) : 0;
@@ -5151,6 +5375,24 @@ static inline int spu_ibcache_slot_on(void)
 
 void spu_indirect_branch(spu_context* ctx)
 {
+#ifdef DM1_DIAG
+    if (__builtin_expect(g_dm1_on > 0, 0)) {
+        const uint32_t p = ctx->pc & SPU_LS_MASK;
+        DM1_COUNT(DK_IB, 1);
+        dm1_ra_slow(DMF_IB, (void*)(uintptr_t)(((uint32_t)(t_dm1_mod & 255) << 20) | p));
+        if (p >= 12) {
+            const uint8_t* q = ctx->ls + p - 12;
+            const uint32_t w0 = ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | q[3];
+            const uint32_t w1 = ((uint32_t)q[4] << 24) | ((uint32_t)q[5] << 16) | ((uint32_t)q[6] << 8) | q[7];
+            const uint32_t w2 = ((uint32_t)q[8] << 24) | ((uint32_t)q[9] << 16) | ((uint32_t)q[10] << 8) | q[11];
+            const uint32_t b = w2 >> 21;
+            if ((w0 >> 23) == 0x066u && ((w0 >> 7) & 0xFFFFu) == 1u && (w1 >> 24) == 0x1Cu &&
+                (w1 & 0x7F) == (w0 & 0x7F) && ((w1 >> 7) & 0x7F) == (w0 & 0x7F) &&
+                (b == 0x1A8u || (b >= 0x128u && b <= 0x12Bu)))
+                DM1_COUNT(DK_IB_GETPC, 1);
+        }
+    }
+#endif
     /* PS3_JOBREC / PS3_JOBSTAT: the job manager calling a job module is run
      * inside the recorder's wrapper (spu_jobrec.c), which comes back here for
      * the job's entry. */
