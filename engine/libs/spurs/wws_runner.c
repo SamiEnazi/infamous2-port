@@ -61,6 +61,7 @@
 #include "wws_native.h"
 #include "wws_njob.h"
 #include "../../runtime/spu/spu_context.h"
+#include "../../runtime/spu/spu_dm1_diag.h"   /* (dm1) -DDM1_DIAG only: t_dm1_mod, dm1_print */
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../runtime/platform/win32_compat.h"
 #include "../../runtime/platform/host_place.h"
@@ -824,8 +825,14 @@ static void run_one(wws_worker* w, uint32_t own_spu, mgr_state* m, const qjob* q
     wws_result r;
     /* Track B2: a native job module (wws_njob.c, PS3_NATIVE_CULL) instead of the lifted job; 0 = declined */
     const uint64_t tp = prio_job_t0(m);   /* (s1) PS3_NATIVE_JOBS_PRIO 1: the job's length (a call) */
+#ifdef DM1_DIAG
+    const int dm1_prev = t_dm1_mod; t_dm1_mod = (int)(q->module & 255);
+#endif
     const int nat = wws_njob_try(w, &j, q->module, &r);
     if (!nat) wws_native_run(w, &j, &r);
+#ifdef DM1_DIAG
+    t_dm1_mod = dm1_prev;
+#endif
     jd_after(r.module);               /* (ft1) PS3_JOBDELAY (a call, no branch here: run_one keeps its PGO profile) */
     prio_job_t1(m, tp);
     if (tok != 0xFF) token_give(tok);
@@ -1373,6 +1380,9 @@ static DWORD WINAPI stats_main(LPVOID arg)
             }
         }
         fprintf(stderr, "\n");
+#ifdef DM1_DIAG
+        dm1_print();
+#endif
         {   /* claim -> start latency over the last 10 s */
             static uint64_t ll = 0, ln = 0, lb[4];
             const uint64_t a = s_lat_ns, n2 = s_lat_n, b0 = s_lat_b[0], b1 = s_lat_b[1], b2 = s_lat_b[2], b3 = s_lat_b[3];

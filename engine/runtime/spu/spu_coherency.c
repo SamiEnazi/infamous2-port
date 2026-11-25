@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
 #include "spu_coherency.h"
+#include "spu_dm1_diag.h"   /* (dm1) -DDM1_DIAG only */
 #include "../../include/ps3emu/ps3_limits.h"   /* PS3RECOMP_LIMITS: runtime gauges */
 #ifndef _WIN32
 #include <execinfo.h>
@@ -344,6 +345,7 @@ static void coh_wait_unpinned(spu_context* ctx)
 
 void spu_lockline_lock_mask(uint64_t mask)
 {
+    DM1_RA(DMF_LLOCK); DM1_COUNT(DK_LL_LOCK, 1);
     if (!mask) return;
     if (ll_global()) ll_take(&g_ll_single);
     else
@@ -590,6 +592,10 @@ static void ppu_resv_clear(uint32_t line, int except)
      * store and the break. A release store (RESV_DROP) orders nothing here. */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     const int hi = __atomic_load_n(&s_ppu_resv_hi, __ATOMIC_ACQUIRE);
+#ifdef DM1_DIAG
+    if (__builtin_expect(g_dm1_on > 0, 0)) { uint32_t nv = 0; for (int i = 0; i < hi; i++) nv += (uint32_t)(PSLOT_LV(i) >> 32);
+        DM1_COUNT(DK_PRC_SLOTS, hi); DM1_COUNT(DK_PRC_VALID, nv); }
+#endif
     for (int i = 0; i < hi; i++) {
         if (i == except) continue;
         uint64_t v = PSLOT_LV(i);
@@ -776,6 +782,7 @@ void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
 
 int spu_coh_is_reserved(uint32_t addr)
 {
+    DM1_COUNT(DK_COH_TEST, 1);
     if (!__atomic_load_n(&s_coh_armed, __ATOMIC_ACQUIRE)) return 0;
     uint32_t line = addr >> SPU_COH_LINE_SHIFT;
     return (__atomic_load_n(&s_coh_bitmap[line >> 3], __ATOMIC_RELAXED) >> (line & 7)) & 1u;
@@ -793,6 +800,7 @@ int spu_coh_is_reserved(uint32_t addr)
  * before notifying; this gives the DMA path the same ability. */
 void spu_coh_notify_write_except(uint32_t ea, const void* self)
 {
+    DM1_COUNT(DK_NOTIFY_EXC, 1);
     uint32_t line = ea & ~127u;
     ppu_resv_clear(line, -1);
     const int hi = COH_CTX_HI();
@@ -811,6 +819,7 @@ static void notify_spus(uint32_t line);
 
 void spu_coh_notify_write(uint32_t ea)
 {
+    DM1_COUNT(DK_NOTIFY, 1);
     ppu_resv_clear(ea & ~127u, -1);
     notify_spus(ea & ~127u);
 }
@@ -818,6 +827,7 @@ void spu_coh_notify_write(uint32_t ea)
 /* A store by the current PPU thread: its own reservation survives it. */
 void spu_coh_notify_write_from_ppu(uint32_t ea)
 {
+    DM1_RA(DMF_NOTIFY_PPU); DM1_COUNT(DK_NOTIFY_PPU, 1);
     ppu_resv_clear(ea & ~127u, t_ppu_slot);
     notify_spus(ea & ~127u);
 }
@@ -825,6 +835,11 @@ void spu_coh_notify_write_from_ppu(uint32_t ea)
 static void notify_spus(uint32_t line)
 {
     const int hi = COH_CTX_HI();
+#ifdef DM1_DIAG
+    if (__builtin_expect(g_dm1_on > 0, 0)) { uint32_t nn = 0, nv = 0;
+        for (int i = 0; i < hi; i++) { spu_context* c = __atomic_load_n(&s_coh_ctxs[i], __ATOMIC_ACQUIRE); if (c) { nn++; nv += (uint32_t)(SPU_RESV_LOAD(c) >> 32); } }
+        DM1_COUNT(DK_NS_CTX, hi); DM1_COUNT(DK_NS_NONNULL, nn); DM1_COUNT(DK_NS_VALID, nv); }
+#endif
     for (int i = 0; i < hi; i++) {
         spu_context* c = __atomic_load_n(&s_coh_ctxs[i], __ATOMIC_ACQUIRE);
         if (!c) continue;

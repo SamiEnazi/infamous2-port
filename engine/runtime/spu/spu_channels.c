@@ -42,9 +42,100 @@
 #include <mach-o/dyld.h>
 #endif
 #include "../platform/win32_compat.h"
+#include "spu_dm1_diag.h"   /* (dm1) -DDM1_DIAG only: command counts by job / kind / caller */
 
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+#ifdef DM1_DIAG
+#include <dlfcn.h>
+#include <pthread.h>
+/* (dm1, diag build only) see spu_dm1_diag.h. One slot of counters per host thread (one writer each, plain adds; the
+ * printer reads them racily: diagnostics). */
+#define DM1_SLOTS 48
+int g_dm1_on = -1;
+SPU_THREAD_LOCAL int t_dm1_mod;
+static SPU_THREAD_LOCAL int t_dm1_slot = -1;
+static int s_dm1_nslot;
+static char s_dm1_grp[DM1_SLOTS];
+static uint64_t s_dm1_c[DM1_SLOTS][256][DK_N];
+static struct { void* ra; uint64_t n; } s_dm1_ra[DM1_SLOTS][DMF_N][256];
+static const char* const s_dm1_kn[DK_N] = { "cmdf_get", "cmdf_put", "cmdf_slow", "sync_get", "w_cmd_fast", "w_param",
+    "w_tagupd", "w_atomic", "w_cmd_other", "w_otherch", "tagupd_fast", "rdch", "getllar", "putllc_ok", "putllc_fail",
+    "putlluc", "list", "gets", "get_bytes", "puts", "put_bytes", "coh_test", "notify_exc", "notify", "notify_ppu",
+    "ll_lock", "ovl_full", "prc_slots", "prc_valid", "ns_ctx", "ns_nonnull", "ns_valid" };
+static const char* const s_dm1_fn[DMF_N] = { "spu_wrch", "spu_rdch", "spu_wrch_cmd_fast", "spu_wrch_tagupd_fast",
+    "spu_coh_notify_write_from_ppu", "spu_lockline_lock_mask" };
+static __attribute__((noinline, cold)) int dm1_slot_init(void)
+{
+    if (g_dm1_on < 0) { const char* e = getenv("PS3_DM1_COUNT"); g_dm1_on = e && e[0] == '1'; }
+    const int s = __atomic_fetch_add(&s_dm1_nslot, 1, __ATOMIC_RELAXED);
+    if (s >= DM1_SLOTS) { t_dm1_slot = DM1_SLOTS - 1; return t_dm1_slot; }
+    char nm[16] = "";
+    pthread_getname_np(pthread_self(), nm, sizeof nm);
+    s_dm1_grp[s] = !strncmp(nm, "ps3-spuj", 8) ? 'p' : !strcmp(nm, "Infamous2Recomp") ? 'm' : 'o';
+    t_dm1_slot = s;
+    return s;
+}
+void dm1_count_slow(int k, uint32_t n)
+{
+    int s = t_dm1_slot; if (s < 0) s = dm1_slot_init();
+    s_dm1_c[s][t_dm1_mod & 255][k] += n;
+}
+void dm1_ra_slow(int fn, void* ra)
+{
+    int s = t_dm1_slot; if (s < 0) s = dm1_slot_init();
+    unsigned h = (unsigned)(((uintptr_t)ra * 0x9E3779B97F4A7C15ull) >> 56);
+    for (int i = 0; i < 256; i++, h = (h + 1) & 255u) {
+        if (s_dm1_ra[s][fn][h].ra == ra) { s_dm1_ra[s][fn][h].n++; return; }
+        if (!s_dm1_ra[s][fn][h].ra) { s_dm1_ra[s][fn][h].ra = ra; s_dm1_ra[s][fn][h].n = 1; return; }
+    }
+}
+__attribute__((constructor)) static void dm1_env_init(void)
+{
+    const char* e = getenv("PS3_DM1_COUNT"); g_dm1_on = e && e[0] == '1';
+    if (g_dm1_on) fprintf(stderr, "[dm1] PS3_DM1_COUNT=1: DMA / channel counters on (diag build)\n");
+}
+void dm1_print(void)
+{
+    if (g_dm1_on <= 0) return;
+    static uint64_t sum[3][256][DK_N];
+    memset(sum, 0, sizeof sum);
+    const int ns = s_dm1_nslot < DM1_SLOTS ? s_dm1_nslot : DM1_SLOTS;
+    for (int s = 0; s < ns; s++) {
+        const int g = s_dm1_grp[s] == 'p' ? 0 : s_dm1_grp[s] == 'm' ? 1 : 2;
+        for (int m = 0; m < 256; m++) for (int k = 0; k < DK_N; k++) sum[g][m][k] += s_dm1_c[s][m][k];
+    }
+    static const char* const gn[3] = { "pool", "main", "other" };
+    for (int g = 0; g < 3; g++) for (int m = 0; m < 256; m++) {
+        int any = 0; for (int k = 0; k < DK_N; k++) any |= sum[g][m][k] != 0;
+        if (!any) continue;
+        fprintf(stderr, "[dm1] %s %d", gn[g], m);
+        for (int k = 0; k < DK_N; k++) if (sum[g][m][k]) fprintf(stderr, " %s=%llu", s_dm1_kn[k], (unsigned long long)sum[g][m][k]);
+        fputc('\n', stderr);
+    }
+    /* return addresses: merged over the slots, the 48 most frequent of each function */
+    static struct { void* ra; uint64_t n; char g; } m[4096];
+    for (int f = 0; f < DMF_N; f++) {
+        int nm = 0;
+        for (int s = 0; s < ns; s++) for (int i = 0; i < 256; i++) {
+            void* ra = s_dm1_ra[s][f][i].ra; if (!ra) continue;
+            int j = 0; for (; j < nm; j++) if (m[j].ra == ra && m[j].g == s_dm1_grp[s]) break;
+            if (j == nm) { if (nm >= 4096) continue; m[nm].ra = ra; m[nm].n = 0; m[nm].g = s_dm1_grp[s]; nm++; }
+            m[j].n += s_dm1_ra[s][f][i].n;
+        }
+        for (int r = 0; r < 48; r++) {
+            int b = -1; for (int j = 0; j < nm; j++) if (m[j].n && (b < 0 || m[j].n > m[b].n)) b = j;
+            if (b < 0) break;
+            Dl_info di; const char* fnm = "?"; uintptr_t base = 0;
+            if (dladdr(m[b].ra, &di) && di.dli_fname) { fnm = strrchr(di.dli_fname, '/') ? strrchr(di.dli_fname, '/') + 1 : di.dli_fname; base = (uintptr_t)di.dli_fbase; }
+            fprintf(stderr, "[dm1ra] %s %c %s+0x%llx %llu\n", s_dm1_fn[f], m[b].g, fnm,
+                    (unsigned long long)((uintptr_t)m[b].ra - base), (unsigned long long)m[b].n);
+            m[b].n = 0;
+        }
+    }
+}
 #endif
 
 /* The SPU decrementer ticks at the PS3 timebase, 79.8 MHz -- the same clock
@@ -1489,6 +1580,9 @@ static inline __attribute__((always_inline)) int spu_mfc_atomic(spu_context* ctx
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     int r = spu_mfc_atomic_body(ctx, cmd);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#ifdef DM1_DIAG
+    if (r) DM1_COUNT(cmd == MFC_GETLLAR_CMD ? DK_GETLLAR : cmd == MFC_PUTLLC_CMD ? (ctx->atomic_stat == 0 ? DK_PUTLLC_OK : DK_PUTLLC_FAIL) : DK_PUTLLUC, 1);
+#endif
     return r;
 }
 
@@ -1692,10 +1786,18 @@ void spu_wrch_cmd_fast(spu_context* ctx, uint32_t cmd)
         return;
     }
 plain:
+#ifdef DM1_DIAG
+    DM1_RA(DMF_CMDF);
+    if (spu_mfc_cmd_fast(ctx, cmd)) { DM1_COUNT(mfc_is_get(cmd) ? DK_CMDF_GET : DK_CMDF_PUT, 1); return; }
+    DM1_COUNT(DK_CMDF_SLOW, 1);
+    spu_wrch(ctx, MFC_Cmd, spu_make_preferred_u32(cmd));
+#else
     if (!spu_mfc_cmd_fast(ctx, cmd)) spu_wrch(ctx, MFC_Cmd, spu_make_preferred_u32(cmd));
+#endif
 }
 void spu_wrch_tagupd_fast(spu_context* ctx, uint32_t v)
 {
+    DM1_RA(DMF_TAGF); DM1_COUNT(DK_TAGUPD_FAST, 1);
     if (__builtin_expect(__atomic_load_n(&g_spu_fastch, __ATOMIC_ACQUIRE) <= 0, 0) &&
         !(g_spu_fastch < 0 && spu_fastch_init() > 0)) { spu_wrch(ctx, MFC_WrTagUpdate, spu_make_preferred_u32(v)); return; }
     spu_mfc_tagupd_do(ctx, v);
@@ -1707,6 +1809,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      * checks a replayed one's against its recording. Off: a load and a branch. */
     if (__builtin_expect(g_spu_jobrec_mode != 0, 0) && spu_jobrec_wrch(ctx, channel, value._u32[0]))
         return;
+    DM1_RA(DMF_WRCH);
     if (__builtin_expect(g_spu_wrch_inline < 0, 0)) spu_wrch_inline_init();
     spu_dma_lean_init();
     /* SPU_CHHIST=1: which channels a job actually touches, and how often. A
@@ -1724,13 +1827,18 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
     if (channel_is_mfc(channel)) {
         /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
          * not the plain GET/PUT the DMA engine would do. */
-        if (channel == MFC_Cmd && spu_mfc_cmd_fast(ctx, v)) return;   /* PS3_SPU_FASTCH */
+        if (channel == MFC_Cmd && spu_mfc_cmd_fast(ctx, v)) { DM1_COUNT(DK_W_CMD_FAST, 1); return; }   /* PS3_SPU_FASTCH */
         if (channel == MFC_WrTagUpdate && __atomic_load_n(&g_spu_fastch, __ATOMIC_RELAXED) > 0) {
+            DM1_COUNT(DK_W_TAGUPD, 1);
             spu_mfc_tagupd_do(ctx, v);
             return;
         }
-        if (channel == MFC_Cmd && spu_mfc_atomic(ctx, v))
-            return;
+        if (channel == MFC_Cmd && spu_mfc_atomic(ctx, v)) { DM1_COUNT(DK_W_ATOMIC, 1); return; }
+#ifdef DM1_DIAG
+        if (channel == MFC_Cmd) { DM1_COUNT(DK_W_CMD_OTHER, 1); if (v & 4u) DM1_COUNT(DK_LIST, 1); }
+        else if (channel != MFC_WrTagUpdate) DM1_COUNT(DK_W_PARAM, 1);
+        else DM1_COUNT(DK_W_TAGUPD, 1);
+#endif
         /* PS3_SPU_CH_LEAN (default 1): the parameter channels only latch a
          * context field (mfc_channel_write's own cases, verbatim) -- five of
          * the ~eight writes of every DMA, each of which looked up the MFC
@@ -1763,6 +1871,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
         return;
     }
 
+    DM1_COUNT(DK_W_OTHERCH, 1);
     switch (channel) {
     case SPU_WrOutMbox:
         /* A raw SPU's outbound mailbox is one entry deep and wrch stalls while
@@ -2215,6 +2324,7 @@ static __attribute__((noinline, cold)) void spu_rdch_inline_init(void)
 
 u128 spu_rdch(spu_context* ctx, uint32_t channel)
 {
+    DM1_RA(DMF_RDCH); DM1_COUNT(DK_RDCH, 1);
     if (__builtin_expect(g_spu_rdch_inline < 0, 0)) spu_rdch_inline_init();
     /* A recorded job's channel reads are logged; a replayed one's are served or
      * checked (spu_jobrec.h). */
@@ -2877,6 +2987,7 @@ int spu_native_get_sync(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t si
     } while (ctx->mfc_tag_status != mask);
     ctx->int_enable = 1;
     if (__builtin_expect(s_gs_tsc, 0)) spu_gs_note(t1 - t0, t2 - t1, __builtin_ia32_rdtsc() - t2);
+    DM1_COUNT(DK_SYNC_GET, 1);
     return 1;
 }
 
@@ -3451,6 +3562,7 @@ static inline int ovl_note_lean(uint32_t ea, const uint8_t* ls, uint32_t lsa, ui
 
 void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint32_t size)
 {
+    DM1_COUNT(DK_GETS, 1); DM1_COUNT(DK_GET_BYTES, size);
     int fast = __atomic_load_n(&s_ovl_fast, __ATOMIC_RELAXED);
     if (__builtin_expect(fast < 0, 0)) fast = spu_ovl_fast_init();
     if (fast) {
@@ -3517,6 +3629,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
             }
         }
     }
+    DM1_COUNT(DK_OVL_FULL, 1);
     spu_overlay_note_get_full(ctx, ea, ls, size);
 }
 

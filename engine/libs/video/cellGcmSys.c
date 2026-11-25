@@ -1814,8 +1814,14 @@ void gcm_forget_spu_blocks(void)
 }
 
 static void gcm_sema_kick_if(u32 ea, u32 size);   /* (critic) below, with the kick event */
+#ifdef DM1_DIAG
+extern int g_dm1_on; void dm1_count_slow(int k, uint32_t n);   /* (dm1) spu_dm1_diag.h: DK_PUTS 19, DK_PUT_BYTES 20 */
+#endif
 void gcm_note_spu_put(u32 ea, u32 size)
 {
+#ifdef DM1_DIAG
+    if (__builtin_expect(g_dm1_on > 0, 0)) { dm1_count_slow(19, 1); dm1_count_slow(20, size); }
+#endif
     gcm_sema_kick_if(ea, size);   /* (critic) PS3RECOMP_GCM_SEMA_KICK: a label the walker waits on */
     if (!size || size > 0x40000u) return;
     u32 room = 0;
