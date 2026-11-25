@@ -2782,6 +2782,100 @@ int spu_native_get(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size)
     return mfc_do_transfer(ctx, lsa, (uint64_t)ea, size, MFC_GET_CMD);
 }
 
+/* (cq1, 2026-11-25) A native's synchronous GET with the effects of Sony's usual SPU sequence
+ *     int off; wrch LSA, EAL, Size, TagID(tagw); wrch Cmd(GET 0x40); int on;
+ *     mask = 1 << tagw; loop { int off; wrch WrTagMask(mask); wrch WrTagUpdate(1 = any); s = rdch RdTagStat; int on }
+ *     until s == mask
+ * (job 220's 0x91B8; the lifted code's interrupt windows are const-bi gotos) on the fast channel paths, in one call:
+ * the same context fields (mfc_lsa / eal / size / tag, mfc_tag_mask, mfc_tag_status, int_enable = 1 at the end; EAH
+ * is left as it is, as the SPU code leaves it), the same command path (spu_wrch_cmd_fast: the DMA statistics, the
+ * fast plain GET or the generic chain) and the same tag update (spu_mfc_tagupd_do). Returns 1 when done; 0 (nothing
+ * done) where the lifted sequence could do anything else: the job recorder on (its channel log), the inline channel
+ * stores or the fast channels off, an event mask set (an interrupt could be taken in the windows), an interrupt state
+ * saved, a stop request, or a tag word whose mask is not one bit. The caller then runs the SPU sequence itself. */
+/* PS3_SPU_GETSYNC_TSC=1 (measurement only): TSC cycles of the three parts (the checks and field stores, the command, the
+ * tag update) summed, a line every 2^20 calls. */
+static int s_gs_tsc = -1, s_gs_lean = -1;
+/* mfc_ea_range_committed's steady state: every 64 KB page of the range in the committed-page bitmap (else 0: the
+ * caller takes the general path, which runs the full test) */
+static inline int spu_gs_committed(uint32_t e, uint32_t size)
+{
+    extern uint8_t g_vm_page_bitmap[65536 / 8];
+    const uint32_t p0 = e >> 16, p1 = (e + size - 1u) >> 16;
+    return ((__atomic_load_n(&g_vm_page_bitmap[p0 >> 3], __ATOMIC_ACQUIRE) >> (p0 & 7)) & 1) &&
+           ((__atomic_load_n(&g_vm_page_bitmap[p1 >> 3], __ATOMIC_ACQUIRE) >> (p1 & 7)) & 1);
+}
+static unsigned long long s_gs_c[3], s_gs_n, s_gs_x[3];
+static __attribute__((noinline, cold)) void spu_gs_note(unsigned long long a, unsigned long long b, unsigned long long c)
+{
+    __atomic_add_fetch(&s_gs_c[0], a, __ATOMIC_RELAXED); __atomic_add_fetch(&s_gs_c[1], b, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&s_gs_c[2], c, __ATOMIC_RELAXED);
+    const unsigned long long n = __atomic_add_fetch(&s_gs_n, 1, __ATOMIC_RELAXED);
+    if ((n & ((1u << 20) - 1)) == 0)
+        fprintf(stderr, "[getsync] %llu GETs, TSC cycles a GET: checks + fields %.0f, command %.0f (set-up %.0f, copy %.0f, notes %.0f), tag update %.0f\n", n,
+                (double)s_gs_c[0] / (double)n, (double)s_gs_c[1] / (double)n, (double)s_gs_x[0] / (double)n, (double)s_gs_x[1] / (double)n,
+                (double)s_gs_x[2] / (double)n, (double)s_gs_c[2] / (double)n);
+}
+int spu_native_get_sync(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size, uint32_t tagw)
+{
+    if (__builtin_expect(s_gs_tsc < 0, 0)) {
+        const char* e = getenv("PS3_SPU_GETSYNC_TSC"); s_gs_lean = !((e = getenv("PS3_SPU_GETSYNC_LEAN")) && e[0] == '0');
+        e = getenv("PS3_SPU_GETSYNC_TSC"); s_gs_tsc = e && e[0] == '1';
+    }
+    const unsigned long long t0 = s_gs_tsc ? __builtin_ia32_rdtsc() : 0;
+    if (__builtin_expect(g_spu_jobrec_mode != 0, 0) || g_spu_wrch_inline <= 0 || g_spu_rdch_inline <= 0 ||
+        __atomic_load_n(&g_spu_fastch, __ATOMIC_ACQUIRE) <= 0 || ctx->event_mask || ctx->irq_saved ||
+        __atomic_load_n(&ctx->stop_request, __ATOMIC_RELAXED) || (tagw & 0x3Fu) >= 32u)
+        return 0;
+    ctx->int_enable = 0;
+    ctx->mfc_lsa = lsa;
+    ctx->mfc_eal = ea;
+    ctx->mfc_size = size;
+    ctx->mfc_tag = tagw & 0x1Fu;
+    const unsigned long long t1 = s_gs_tsc ? __builtin_ia32_rdtsc() : 0;
+    /* The command. With PS3_SPU_GETSYNC_TSC=1 (measurement only) it is spu_wrch_cmd_fast -> spu_mfc_cmd_fast ->
+     * mfc_do_transfer -> mfc_do_transfer_lean's GET written out here, the same steps in the same order, so its parts
+     * can be timed (set-up, copy, overlay note + tag); anything that path would do differently (the DMA statistics, a
+     * policy module or image 2, PS3_SPU_DMA_FAST / LEAN off, an LS watch, a transfer mfc_do_transfer_lean rejects or
+     * fails, an EA range the committed-page bitmap does not know) goes through spu_wrch_cmd_fast. Measured the same
+     * as the call (468 vs 460 cycles a GET), so the default is the call. */
+    const uint32_t lsm = lsa & SPU_LS_MASK;
+    if (s_gs_tsc && s_gs_lean && !s_dmastat && !ctx->policy_mode && ctx->image_id != 2 && spu_dma_fast() &&
+        !__builtin_expect(g_spu_ls_watch_n != 0, 0) && size && size <= 0x4000u && !(size >= 16 && (size & 15)) &&
+        !((lsa ^ ea) & 15) && (uint64_t)lsm + size <= (uint64_t)SPU_LS_SIZE && vm_base &&
+        (uint64_t)ea + size <= 0x100000000ull && spu_gs_committed(ea, size)) {
+        spu_dbg_dma_delay();
+        mfc_engine* mfc = mfc_for(ctx);
+        if (__builtin_expect(s_fastch_fence, 0)) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        const uint32_t tb = 1u << (ctx->mfc_tag & 0x1F);
+        mfc->tag_completed &= ~tb;
+        uint8_t* ls_ptr = &ctx->ls[lsm];
+        { extern int g_cri_video_dma; if (ctx->image_id == 22 && size > 0x100) g_cri_video_dma = 1; }
+        const unsigned long long ta = s_gs_tsc ? __builtin_ia32_rdtsc() : 0;
+        spu_get_copy(ls_ptr, (const uint8_t*)(vm_base + ea), size);
+        const unsigned long long tb2 = s_gs_tsc ? __builtin_ia32_rdtsc() : 0;
+        SPU_EDGE_VP_AFTER_GET(ls_ptr, size);
+        spu_overlay_note_get(ctx, ea, (const uint8_t*)ls_ptr, size);
+        if (!(ctx->list_stall_mask & tb)) mfc->tag_completed |= tb;
+        if (s_gs_tsc) {
+            const unsigned long long tc = __builtin_ia32_rdtsc();
+            __atomic_add_fetch(&s_gs_x[0], ta - t1, __ATOMIC_RELAXED); __atomic_add_fetch(&s_gs_x[1], tb2 - ta, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&s_gs_x[2], tc - tb2, __ATOMIC_RELAXED);
+        }
+        if (__builtin_expect(s_fastch_fence, 0)) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    } else
+        spu_wrch_cmd_fast(ctx, MFC_GET_CMD);
+    const unsigned long long t2 = s_gs_tsc ? __builtin_ia32_rdtsc() : 0;
+    const uint32_t mask = 1u << (tagw & 0x1Fu);
+    do {
+        ctx->mfc_tag_mask = mask;
+        spu_mfc_tagupd_do(ctx, 1u);
+    } while (ctx->mfc_tag_status != mask);
+    ctx->int_enable = 1;
+    if (__builtin_expect(s_gs_tsc, 0)) spu_gs_note(t1 - t0, t2 - t1, __builtin_ia32_rdtsc() - t2);
+    return 1;
+}
+
 spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-path dispatch (spu_dispatch_mt.c) needs it */
 {
     /* Match the context's active image; image_id 0 (context or entry) matches

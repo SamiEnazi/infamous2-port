@@ -81,4 +81,8 @@ jobmod_d0d15ec83992_ea2a0 0x4DF8 0xD030 0x7570
 # loop's end): edge223_job.inc runs whole passes natively (claim, ring, hole, record) or leaves a pass to the lifted loop.
 # Registered only with PS3RECOMP_EDGE_GPU set (as edge2's), so mode 0 finds no rewrite and runs the lifted loop.
 jobmod_d0d15ec83992_ea2a0 0x6020:0x61D8
-jobmod_cbb4b5c85d75_e59f8 0x7470
+# image 220 (jobmod_cbb4b5c85d75_e59f8): the BSP traversal + hit sort 0x7470 (job220_native.c, spec work/bench/job220-spec.md;
+# PS3RECOMP_NATIVE_J220=0 off); (cq1, 2026-11-25) the timing hooks of job220_time.c (registered only with J220_TSC=1):
+# main 0x47F0, the work function 0x4030, the BVH traversal 0x6BA0, its callback 0x41B8 and node fetch 0x65E8, the phase-2
+# driver 0x8B48 and its atomic 0x9B40
+jobmod_cbb4b5c85d75_e59f8 0x7470 0x47F0 0x4030 0x6BA0 0x41B8 0x65E8 0x8B48 0x9B40

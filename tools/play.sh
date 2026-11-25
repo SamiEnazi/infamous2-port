@@ -306,6 +306,10 @@ fi
 #   PS3_NATIVE_ANIM_QCOPY=1        the quad copy 0x13FC0 as one memcpy when its ranges are apart (0 = per quad)
 #   PS3_NATIVE_STATS_BATCH=1       native_218.c's counters per thread, added every 256 calls (0 = shared atomics a call)
 #   PS3_SPU_NATIVE_HASH=1          (engine) the native rewrites looked up by address in a hash table (0 = a scan of all)
+# (edge-gpu, cq1, 2026-11-25) Step 5 of the 2026-11-24 plan, job 220 (the batched ray / segment collision queries)
+# natively (docs/JOB220_NATIVE.md), each piece on by default and read once at start-up; =0 from outside = before it:
+#   PS3RECOMP_NATIVE_J220=1        the BSP traversal + hit sort 0x7470 natively (speculative float regions, exact rerun)
+#   J220_LEANGET=1                 ... its GETs through the engine's one-call sync GET (0 = the lifted 0x91B8)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
