@@ -456,9 +456,10 @@ work/port/gpu2l, batch g2g + g2f, same settings) the GPU needs ~4 ms less and th
 
 **Recommendation: manual GPU clock 1100 MHz** (hd2: 1100-1200 are equal and best; with the light tiles 1000-1200 are
 equal, 1100 keeps headroom for busier views). The player's 1400 MHz costs 5-7 % on the street now.
-*Update 2026-11-26 (gc1, hd10; section 6, "GPU clock: manual vs auto on hd10"): still 1100 at the Deck preset 800p (auto
--3.6 %, 1400 -5.1 %); with GPU-heavy settings (the 1080p copy, the player's own) manual 1400 is best (+7 / +10 % over
-1100) and auto equals it on the mean with more slow frames.*
+*Update 2026-11-26 (gc1, hd10; section 6, "GPU clock: manual vs auto on hd10"): 1100 is still the fastest at the Deck
+preset 800p (auto -3.55 %, SE 0.38; 1400 -5.06 %); with GPU-heavy settings (the 1080p copy, the player's own) manual 1400
+is best (+7 / +10 % over 1100) and auto equals it on the mean with more slow frames. **New bench standard from
+2026-11-26: the GPU on auto** (the player's decision); the numbers above and all older ones are at manual clocks.*
 
 **Light pass per 16x16 tile (2026-11-19, gpu2; uncommitted, work/bench/gpu2-lightcull.patch, exe work/port/gpu2l).**
 The light pass (the game's SPU light job, done on the GPU) walked every light of the frame (83-129 on the street) for every
@@ -1852,7 +1853,9 @@ every switch on, not proven to be the cause) and like hd9 (+0.22 %, SE 0.32), so
 the one against cq1z, +1.00 %, not +1.96 %. dm1z runs 17.63 ms a frame; 60 fps needs ~0.96 ms more.
 
 (Open, stopped by the player's checkpoint session on hd10 = dm1z: the leave-one-out, the plaza, the 1080p copy and the
-candidate's profile. The exact commands and dirs: NOTES.md, step 6, "To resume (open items, 2026-11-25 21:20)".)
+candidate's profile. The exact commands and dirs: NOTES.md, step 6, "To resume (open items, 2026-11-25 21:20)".
+2026-11-26: started at manual 1100 by gc1 and stopped after 8 runs by the coordinator when the bench standard became the
+GPU on auto; nothing of it is used; the four items are to be redone under auto.)
 
 *What is next, ranked by what can still move the frame (sizes from this round's profiles and timelines; estimates
 marked). The frame waits on main, and main's own code is no longer the whole story: piece 1 took ~0.35 ms of main's own
@@ -1883,9 +1886,9 @@ when the jobs it waits for end sooner:*
 **GPU clock: manual vs auto on hd10 (agent gc1, 2026-11-26; NOTES.md "2026-11-26 GPU clock: manual vs auto on hd10
 (agent gc1)", tools work/bench/gc1).** The player played hd10 and found `auto` (no fixed GPU clock) much faster than
 manual 1100. Tested on work/port/dm1z (= hd10) with only the GPU performance level and manual clock changed
-(steamosctl), the player's manual 1400 put back after every series. W and clocks from the SMU's gpu_metrics (20 Hz) over
-the measured frames. Every sitting interleaved (Williams / Latin squares), SE over the rounds as pairs; no run was
-disturbed. The socket sits at the 15 W cap (14.7-15.0 W) in every arm except the player's settings at 1100 on the real
+(steamosctl), the player's manual 1400 put back after every series (at the end: auto, the new standard). W and clocks
+from the SMU's gpu_metrics (20 Hz) over the measured frames. Every sitting interleaved (Williams / Latin squares), SE
+over the rounds as pairs; no run was disturbed. The socket sits at the 15 W cap (14.7-15.0 W) in every arm except the player's settings at 1100 on the real
 clock (standing 13.1 W, plaza 14.4 W: the GPU is the wall and the CPU idles), so every GFX watt is taken from the CPU:
 ~-1 W of CPU and -120 (Deck preset) to -190 (GPU-heavy settings) MHz on all four cores per +1 W of GFX.
 
@@ -1941,15 +1944,20 @@ spread (sd 1.7 vs 0.8 ms standing).
   their frame is GPU-bound (GPU 22-23 ms, 98-99 % busy; standing the socket even stays at 13.1 W, below the cap). It is
   not a gain over their usual 1400: -0.6 % street, -0.1 / -0.3 % plaza, +2.3 / +3.0 % standing, with more slow frames.
   With the Deck preset auto is slower than 1100 (-3.6 %).
-- **Bench standard: keep manual 1100 at the Deck preset 800p** (the best clock there, so old numbers stay as they are).
-  For the GPU-heavy copies use **manual 1400**: an old 1080p-copy number at 1100 becomes ~x1.07 at 1400 (+6.98 %, SE
-  0.53), an old player-settings number ~x1.10 (+10.06 %, SE 0.58; both frame-stepped street, hd10). Never `auto` for
-  an A/B: its clock follows the load (p10-p90 spans 200-600 MHz), so a CPU change would move the GPU clock too.
+- **Bench standard (the player's decision, 2026-11-26): from 2026-11-26 the bench runs with the GPU on `auto`; older
+  numbers are at manual 1100; at the Deck preset 800p, auto = -3.55 % vs 1100 (SE 0.38) on hd10.** The player's
+  reasoning: 1100 was best for the CPU-heavy builds, and the project is moving work to the GPU. Conversions, all
+  frame-stepped quick street on hd10: an old 1100 number x0.965 at the Deck preset 800p, x1.07 at the 1080p copy
+  (+7.15 %, SE 0.48), x1.09 with the player's settings (+9.40 %, SE 0.69). Under auto the GPU clock follows the load
+  (p10-p90 spans 200-600 MHz): an A/B that moves GPU (or CPU) work also moves the GPU clock and the CPU's watts, so
+  read such A/Bs with the clocks and watts beside the fps (work/bench/gc1/power.py logs them per run). The bench
+  scripts' `set-manual-gpu-clock 1100` calls fail under auto and leave it (checked). Resting state: auto.
 - **For the plan:** at 800p the frame stays CPU-bound at every manual clock (GPU busy 9-12 ms of 17-19 ms; main
-  15.9-17.3 ms) -- CPU work remains the lever; GPU work helps there only through power. With `auto` at 800p the GPU
-  becomes a co-limit (15.4 ms of 18.0). With the
-  player's settings the frame is balanced at 1400 (main 18.7, GPU 19.4 ms): there both CPU and GPU work pay, and GPU
-  work also pays twice (fewer GPU ms, and a lower clock that gives the CPU watts).
+  15.9-17.3 ms) -- CPU work remains the lever; GPU work helps there only through power. With `auto` at 800p (the new
+  standard) the GPU becomes a co-limit (15.4 ms of 18.0, ~89 % busy, p99 38 ms): under auto, GPU-side savings should
+  show at the Deck preset too (expected, not measured). With the player's settings the frame is balanced at 1400
+  (main 18.7, GPU 19.4 ms): there both CPU and GPU work pay, and GPU work pays twice (fewer GPU ms, and a lower clock
+  that gives the CPU watts).
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
