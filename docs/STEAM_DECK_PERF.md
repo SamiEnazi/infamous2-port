@@ -1959,6 +1959,144 @@ spread (sd 1.7 vs 0.8 ms standing).
   (main 18.7, GPU 19.4 ms): there both CPU and GPU work pay, and GPU work pays twice (fewer GPU ms, and a lower clock
   that gives the CPU watts).
 
+**The player's bugs: the 16:9 cost, the audio crackle, live resolution / aspect, a Steam Deck preset (agent bx1,
+2026-11-29; NOTES.md "2026-11-28 Bugs: 16:9 cost, audio crackle, live settings, Deck preset (agent bx1)", tools
+work/bench/bx1, docs/AUDIO_TIMING.md).** The player played hd10 and reported: 720p 16:10 with far shadows reduced is a
+steady 60; 720p 16:9 is much slower; audio crackles in explosions (mostly at the 1080p copy) while fps stays >= 38; and
+asked for live resolution / aspect and a Steam Deck preset. Every A/B under the bench standard, the GPU on `auto` (the
+player's decision relayed at the round's start; the player's manual 1400 put back after every series); "800p" = the
+panel's 1280x800 fullscreen swapchain (a requested 1280x800 or 1280x720 window comes out 1280x718 on the desktop).
+
+*1. 16:9 vs 16:10 at 720p: a default, not the extra pixels.* Frame-stepped quick street, hd10, 9 arms x 4 rounds
+(pairs over rounds 2-4: round 1 of one arm was overwritten):
+
+| Settings | 16:10 fps | 16:9 fps | 16:9 vs 16:10 (SE) | GPU busy 16:10 / 16:9 | GFX MHz (auto) | CPU W | main |
+|---|---|---|---|---|---|---|---|
+| the player's (render scale 1, FBFETCH unset) | 58.05 | 48.62 | -16.2 % (0.6) | 14.7 / 20.0 ms | 824 / 1,277 | 9.00 / 6.57 | 15.64 / 17.79 |
+| the player's + FBFETCH=1 | | 57.34 | -1.2 % (1.3) | 14.9 ms | 831 | 8.98 | 15.74 |
+| Deck preset (FBFETCH=1) | 56.77 | 55.86 | -1.6 % (1.0) | 15.2 / 15.3 ms | 777 / 774 | 9.31 / 9.44 | 15.53 / 15.64 |
+
+The player's settings.ini has `PS3RECOMP_ENG_FBFETCH=` (empty: kept as theirs, so unset). Unset, the decals'
+framebuffer fetch is on when the targets are scaled (16:10 scales x by 0.9) and at render scale 1.0 only through
+PS3_RSX_FBF1X, which the draw engine leaves off on every AMD GPU (the #27 history of AMD's Windows driver). So at
+16:9 720p every decal draw copied its three targets first: the GPU at 20 ms a frame, auto raised it to ~1,280 MHz
+and took 2.4 W from the CPU (cores -283 MHz, main +2.15 ms). What 16:9 really costs is the bigger picture (1280 vs
+1152 wide, +11 % pixels) and the wider view (+6 % draws): -1.2 to -1.6 %. The 1280x718 window vs fullscreen: within
+the noise (-0.7 .. +1.4 %). Game mode's 1280x720 swapchain scaled by gamescope is not reproducible on the desktop.
+
+**Fix: `PS3_RSX_FBF1X_RADV` (default 1, engine).** On Mesa RADV (the Deck) framebuffer fetch at 1.0 is on when
+PS3_RSX_FBF1X is unset and MSAA is off: the backend sets PS3_RSX_FBF1X=1 at the device pick, before the draw engine
+reads it (the draw engine's file, and its PGO profile, unchanged: a first version inside eng_fbf_1x cost
+sink_bind_textures its profile). An explicit PS3RECOMP_ENG_FBFETCH (0 or 1) still decides (checked: =0 runs the
+copies, 48.65 fps). On one build (bx1b, the player's 16:9, 4 rounds): 58.62 fps with it vs 48.79 with
+PS3_RSX_FBF1X_RADV=0, **+20.1 % (SE 0.5)**, GPU -5.6 ms, the auto clock -438 MHz, CPU +2.6 W; now equal to their 16:10
+(58.32). Real clock, standing at spot 2 with the 60 cap (2 rounds): every arm holds 60, but the 16:9 copy path
+runs the GPU at ~1,490 MHz and 6.1 W (CPU 5.1 W, main 14.6 ms, 27-30 frames > 20 ms a run); with the fix 976 MHz,
+2.7 W (CPU 8.8 W, main 11.3 ms, 4.5 frames > 20 ms), as FBFETCH=1.
+Pictures: **not proven byte-exact.** No two runs of the game are byte-identical, even with the same setting (frame-stepped, the first 60 world frames after the load, PS3RECOMP_SHOT_SEQ): copies vs copies differ
+in 1.5-6 % of the bytes, copies vs fetch in 2.5-6 %, within that run-to-run noise (plaza frame 0: 1.50 % vs 1.37 % of
+the pixels, > 32 levels 0.005 % vs 0.004 %). In principle the two differ only where one decal draw overlaps itself at
+a pixel (fetch then sees its own earlier triangle) or by a rounding bit of the copy's sampler. RADV already runs this
+path at 16:10, at 1.5x and with the Deck and low-end presets (FBFETCH=1). For roadmap H (frame-exact picture tests):
+an in-run diagnostic that draws one frame both ways would make this a byte test.
+
+*2. The audio crackle: the audio path's threads starved (docs/AUDIO_TIMING.md).* On the Deck the game's sound goes
+through the system's SDL (sdl2-compat 2.32.70 on SDL3) to PipeWire with 256-frame buffers, so PipeWire runs the
+game's stream at a 5.3 ms quantum and SDL's device thread must answer every one; the game's mixer thread keeps
+21 ms queued. Both threads ran at nice 0 on CPUs 0-5 beside the main thread, the four job threads and the busiest SPU
+thread, which fill those CPUs in heavy scenes. A missed quantum is a PipeWire xrun (pw-top's ERR), heard as a
+crackle; the title itself was never late (no title gap in any run; at least 4 blocks, 21 ms, written ahead in
+every 10 s window logged during play).
+
+**Fix: `PS3_AUDIO_PRIO` (default 1, engine).** Both threads at nice -10 through RealtimeKit (SDL_LinuxSetThreadPriority;
+the process's RLIMIT_NICE is not raised, so the game's own threads' nice requests stay as they were); 2 = SCHED_RR,
+0 = as before. The samples, the queue (21 ms) and the device buffer (5.3 ms) are unchanged: no added latency. The
+opening played by itself (the gate's bolts, the pier collapse, the Beast), real clock, the 60 cap, PipeWire's own xrun
+count (pw-top ERR), the arms interleaved (builds bx1a for the first pair, bx1b after: the same audio path):
+
+| Settings | PS3_AUDIO_PRIO=0 (before) | PS3_AUDIO_PRIO=1 |
+|---|---|---|
+| 1080p 16:10 copy, 3 runs each (20.5 min) | 19 xruns (5, 8, 6) | 0 |
+| the player's 720p 16:10, 2 runs each (13.7 min) | 8 xruns (6, 2) | 0 |
+
+The xruns came at the change from the cutscenes to play, the gate's bolts, the pier's end and the Beast. The
+always-on counters (`[cellAudio] late audio in the last 10 s: queue empty, mixer late, device late, title gaps, lead
+min`, and the totals at exit) show such a session in the log from now on; "device late" (a pull more than two
+5.3 ms quanta after the last) follows pw-top's xruns (on bx1z, the 1080p copy, one run each: PS3_AUDIO_PRIO=1 0
+xruns / device late 0, =0 4 xruns / device late 6).
+
+*3. Live resolution / aspect: not done; why both need the restart.* The internal resolution is built into the start:
+vk_res_init (once, at the engine's init) sizes the display image, its readback and the bounce arena; every screen
+target is a scaled backend object made when the game first binds it and kept by the draw engine across frames (with
+snapshots, crops, texture aliases; some carry content from frame to frame; there is no "drop every target" path); the
+fragment-program decompiler bakes the scale into each program's text (`_rsx_wpos`, DDX, the shadow-map texel scale),
+and programs and pipelines are memoized per program; Edge's culling raster and the light / SSAO passes follow the
+targets. A live change needs all of that remade at a frame boundary (every program compiled again: a hitch of seconds
+the first time), estimated 1-2 days with its tests. The aspect adds the game's side: the camera width is a word the
+port writes before the game runs, and the camera constructor copies it into each camera when the camera is made, so
+live cameras keep the old shape (a live version must find and rewrite them, or hook SetFov), plus the HUD pinning, the
+bars and the window fit switched at the same frame. The menu rows keep saying "at the next start".
+
+*4. A "Steam Deck" preset: `PS3RECOMP_DECK_PRESET` (default 1, engine: vk_overlay.cpp kDeck, vk_overlay_lowend.inc,
+vk_overlay_menu.inc).* Values: 720p (render scale 1), 16:10, far shadows reduced (SHADOW_LOD 20), FBFETCH 1, SSAO 1,
+soft shadows 1, the game's effects resolution (FX_RES 1), the PS3's 1024 shadow maps, the low-end memory limits
+(texture cache 512 MB, VRAM pressure on), the 60 fps cap. On a Steam Deck (DMI board vendor Valve, product Jupiter = LCD or Galileo = OLED; the menu's
+Vulkan device is "AMD Custom GPU 0932 (RADV VANGOGH)"; PS3RECOMP_DECK=0|1 overrides the check) the preset's values
+are the defaults: at every start, before the game's patches read the aspect, every preset setting the player has not
+set (no variable at start, no line in the file; the launcher's PS3_OVERLAY_DEFAULTS are not a choice) takes the
+preset's value, in place of the low-end automatic choice ("[deck] Steam Deck Galileo (OLED): the Steam Deck preset
+for N setting(s): ..."; the low-end choice then stands back: "[lowend] ... the Steam Deck preset is in effect");
+nothing is written to the file, so whatever the player sets is theirs from then on. The Graphics
+page shows a "Steam Deck" pill on a Deck (before Low-end PC, Standard, Your mix) that sets all of them as the
+player's choice (saved; the aspect and the internal resolution at the next start); the menu script verb
+`preset=deck` (PS3RECOMP_OVERLAY_MENU_AT) does the same in tests. =0: the low-end choice and no pill, as before.
+
+*Choosing its values (frame-stepped quick street at the panel's 1280x800, GPU auto, 4 rounds; base k0 = the Deck preset
++ 16:10 + far shadows reduced + FBFETCH 1 + the 60 cap):*
+
+| Candidate | fps (SE) | vs k0 (SE) | p99 ms | > 33 / > 50 ms a run | GPU busy ms | GFX MHz (auto) | CPU / GFX W |
+|---|---|---|---|---|---|---|---|
+| k0 (SSAO 0, soft 0, FX 1, shadow res 1) | 58.87 (0.55) | | 38.0 | 6.00 / 0.75 | 14.06 | 773 | 9.30 / 2.38 |
+| + SSAO 1 | 59.44 (0.19) | +0.99 % (0.98) | 34.0 | 4.75 / 1.00 | 14.04 | 818 | 9.16 / 2.55 |
+| + soft shadows 1 | 58.87 (0.57) | +0.05 % (1.65) | 37.5 | 6.75 / 1.00 | 14.20 | 796 | 9.25 / 2.42 |
+| + FX_RES full | 58.51 (0.20) | -0.58 % (1.10) | 37.3 | 7.00 / 1.00 | 14.22 | 825 | 9.12 / 2.53 |
+| + shadow res 2 | 58.75 (0.19) | -0.17 % (1.24) | 38.1 | 6.50 / 1.00 | 14.41 | 903 | 9.00 / 2.63 |
+| + SSAO 1 + soft 1 + FX full (the player's look) | 58.43 (0.39) | -0.72 % (0.79) | 38.8 | 6.25 / 1.25 | 14.65 | 864 | 8.95 / 2.69 |
+
+At 16:10 with far shadows reduced the street frame is CPU-bound (GPU 14.0-14.7 ms of ~17 ms), so no option moves the
+fps beyond the noise; what each costs shows as GPU time and, under auto, GPU clock and watts taken from the CPU.
+Chosen: SSAO 1 (full ambient occlusion) and soft shadows 1, the two that cost nothing measurable here (GPU +0.0 /
++0.14 ms); FX_RES stays at the game's (full-resolution fire and smoke cost most exactly in the heavy scenes) and the
+shadow maps at the PS3's 1024 (2048 raised the auto clock the most of the single options, +130 MHz).
+Real clock, k0 vs the chosen values (SSAO 1 + soft shadows 1) on bx1z: standing at spot 2 (60 cap, 2 rounds) both
+59.99 fps, p99 17.8 ms, GPU 11.3 / 11.7 ms; the plaza walk's start (uncapped, 1-10 s, 3 rounds) 64.02 vs 64.50 fps
+(+0.75 %, SE 0.44), with the player's look (+ FX full) 63.74.
+
+*The preset's checks (start-ups only).* The player's own settings (their file now, sha256 c58ee271..., which they
+changed themselves in the menu on 2026-11-27: render scale 1.5 -> 1, SSAO 2 -> 1; the bench's copy is
+work/bench/bx1/settings-player-now.ini) on hd10 and on bx1z: their file has a line for every preset setting, so
+"[deck] ... for 0 setting(s)" (all "yours, kept") and the low-end choice stands back, as hd10's changed 0; the same
+aspect and internal-resolution lines: no value differs from hd10. Their `PS3RECOMP_ENG_FBFETCH=` (empty) stays unset:
+at their 16:10 the targets are scaled, so the decals read in place in both builds; at 16:9 720p it is now on (the
+RADV piece). A first start (a file with only the HUD line + the launcher's Deck defaults): 10 settings take the
+preset's values, 60 s standing at 60.0 fps, p99 17.1 ms. The pill through the menu's own script (preset=deck) saves
+the eleven values. On a 16:9 output (docked, or Steam's 1280x720 per-game resolution) the 16:10 picture is
+pillarboxed (fitted by its shape, from the code; no screen grab: ImageMagick is not installed); `auto` cannot replace
+16:10 on Linux (decided before the window exists, reads the screen only on Windows: in fullscreen on the panel it gives
+16:9), so the README tells docked players to pick 16:9.
+
+*The GPU clock for Deck players* (a Steam setting the game cannot set; README "The GPU clock on a Steam Deck", from
+gc1's results above): manual 1100 MHz with the light settings (the Steam Deck / Low-end presets: 1400 -5 %, 1600
+-8 %, auto -3.5 % with twice the slow frames); manual 1400, or auto, with GPU-heavy settings (1080p, SSAO 2, ...),
+where 1100 leaves the GPU as the wall (-7 to -10 %).
+
+*5. The candidate* **work/port/bx1z** (edge-gpu afc338b + 2b2f03d + 87cf241 + 3bb5587; hd10's PGO profiles mg13r: the
+changed functions are cold -- the mixer's loop on its own thread, the menu, start-up -- so no retrain; sha256 engine
+c904faac...b890, module 7fcdfc46...bbec; not installed). One sitting, hd10 vs bx1z, quick street, the Deck preset
+800p (the candidate with PS3RECOMP_DECK_PRESET=0, so both run the same settings), 8 rounds, GPU auto: **55.85 vs
+56.11 fps, +0.52 % (SE 0.75)**, main -0.07 ms, GPU -0.24 ms; one hd10 round took a lighter path (7,720 draws; without
+it +1.11 %). Nothing got slower.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
