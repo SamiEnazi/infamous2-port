@@ -229,13 +229,17 @@ enum { LOWEND_N = (int)(sizeof kLowEnd / sizeof kLowEnd[0]) };
 
 /* ---- (bx1) the "Steam Deck" preset (vk_overlay_lowend.inc deck_*; docs/STEAM_DECK_PERF.md "Steam Deck preset").
  * Chosen by measurement on a Steam Deck OLED at the panel's 1280x800, the GPU on auto (bx1, 2026-11-29; NOTES.md
- * "Bugs: 16:9 cost, audio crackle, live settings, Deck preset"): the low-end set plus the panel's 16:10 shape, the
- * far shadows reduced and the 60 fps cap. At the first start on a Steam Deck (DMI: board vendor Valve, product
- * Jupiter = LCD or Galileo = OLED; PS3RECOMP_DECK=0|1 overrides the check) every one of them the player has not set
- * (no variable at start, no line in the file; the launcher's PS3_OVERLAY_DEFAULTS are not a choice) takes this
- * value, in place of the low-end automatic choice; nothing is written to the file. The Graphics page's "Steam Deck"
- * pill (on a Deck) sets them all as the player's choice. PS3RECOMP_DECK_PRESET=0: neither (the low-end choice, as
- * before). Read before the game's patches (the picture's shape is decided once, at start). */
+ * "Bugs: 16:9 cost, audio crackle, live settings, Deck preset"): the low-end set with full AO and soft shadows, the
+ * panel's 16:10 shape, the far shadows reduced and the 60 fps cap. These are the defaults on a Steam Deck (DMI: board
+ * vendor Valve, product Jupiter = LCD or Galileo = OLED; PS3RECOMP_DECK=0|1 overrides the check): at every start,
+ * every one of them the player has not set (no variable at start, no line in the file; the launcher's
+ * PS3_OVERLAY_DEFAULTS are not a choice) takes this value, in place of the low-end automatic choice; nothing is
+ * written to the file, so a setting the player changes is theirs from then on. The Graphics page's "Steam Deck" pill
+ * (on a Deck) sets them all as the player's choice. PS3RECOMP_DECK_PRESET=0: neither (the low-end choice, as before).
+ * Read before the game's patches (the picture's shape is decided once, at start). 16:10 is the panel's shape; on a
+ * 16:9 output (docked to a TV, or Steam's 1280x720 per-game resolution) the 16:10 picture is pillarboxed (the 16:9
+ * window's sides black): a docked player picks 16:9 (Display > Aspect ratio). "auto" cannot stand in for it on Linux:
+ * it is decided before the window exists and reads the screen only on Windows (vk_postfx.c pfx_screen_size). */
 static const struct { const char* var; const char* deck; } kDeck[] = {
     { "PS3RECOMP_RENDER_SCALE",    "1"     },   /* 720p (1152x720 at 16:10, shown on the 1280x800 panel) */
     { "PS3RECOMP_ENG_FBFETCH",     "1"     },   /* the decals read their targets in place */
@@ -251,7 +255,7 @@ static const struct { const char* var; const char* deck; } kDeck[] = {
 };
 enum { DECK_N = (int)(sizeof kDeck / sizeof kDeck[0]) };
 static int s_deck = -1;          /* this PC is a Steam Deck: -1 not asked yet */
-static int s_deck_auto;          /* the automatic choice took the Deck's values (vk_overlay_lowend_auto then stands back) */
+static int s_deck_auto;          /* the Deck's defaults were applied at this start (vk_overlay_lowend_auto then stands back) */
 static int s_deck_changed;
 static char s_deck_model[24];
 static bool deck_preset_on(void)
@@ -490,7 +494,7 @@ static void preload(void)
         }
         fprintf(stderr, "[overlay] PS3_OVERLAY_DEFAULTS: %d default(s) applied\n", n);
     }
-    /* (bx1) the Steam Deck preset's automatic choice (kDeck): before anything reads these */
+    /* (bx1) the Steam Deck preset as the Deck's defaults (kDeck), at every start: before anything reads these */
     if (deck_preset_on() && deck_is_deck()) {
         char list[900];
         int k = 0, nch = 0;
@@ -2060,7 +2064,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     if (env_on("PS3RECOMP_OVERLAY_MENU_OPEN") || env_on("PS3_OVERLAY_FORCE_OPEN")) set_open(1);
     notice_for("F2: settings    F1: performance HUD", 6.0);
     lowend_attach();                 /* (lowend) the automatic lighter settings, said once */
-    deck_attach();                   /* (bx1) the Steam Deck preset's automatic choice, said once */
+    deck_attach();                   /* (bx1) the Steam Deck defaults in effect, said once */
     vk_overlay_cheats_attach();      /* remembered cheats on again, and a notice naming them */
     vk_overlay_saves_attach();       /* [saves] the save-data list dialog for cellSaveData */
     update_attach();                 /* [update] the launcher's answer about a newer version (F2 > Update) */
