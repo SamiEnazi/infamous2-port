@@ -402,6 +402,25 @@ static void page_display(Rows& R)
         .d("Blue or red menu colours.").c(0).live(V_THEME);
 }
 
+/* (bx1) the presets' pills: [Steam Deck (on a Deck),] Low-end PC, Standard, Your mix (a state, not a button) */
+enum { PK_DECK, PK_LOW, PK_STD, PK_MIX };
+static int pill_kinds(int* k)
+{
+    int n = 0;
+    if (deck_pill()) k[n++] = PK_DECK;
+    k[n++] = PK_LOW; k[n++] = PK_STD; k[n++] = PK_MIX;
+    return n;
+}
+static const char* pill_name(int kind)
+{
+    return kind == PK_DECK ? "Steam Deck" : kind == PK_LOW ? "Low-end PC" : kind == PK_STD ? "Standard" : "Your mix";
+}
+static void pill_apply(int kind)
+{
+    if (kind == PK_DECK) deck_preset();
+    else if (kind == PK_LOW || kind == PK_STD) lowend_preset(kind == PK_LOW);
+}
+
 /* (lowend) the Graphics presets' card: this PC */
 static std::string lowend_status(void)
 {
@@ -1592,7 +1611,11 @@ static void draw_menu(double now)
         const int dx = nav_dx();
         const bool ok = nav_ok();
         if (s_fi == -1) {
-            if (pills) { if (dx) s_pill = s_pill ? 0 : 1; if (ok) { const bool low = s_pill == 0; op([low] { lowend_preset(low); }); fprintf(stderr, "[overlay] menu: preset %s\n", low ? "Low-end PC" : "Standard"); } }
+            if (pills) {   /* (bx1) [Steam Deck,] Low-end PC, Standard: the selectable pills (Your mix is a state) */
+                int pk[4]; const int nsel = pill_kinds(pk) - 1;
+                if (s_pill >= nsel) s_pill = 0;
+                if (dx) s_pill = (s_pill + (dx > 0 ? 1 : nsel - 1)) % nsel;
+                if (ok) { const int kind = pk[s_pill]; op([kind] { pill_apply(kind); }); fprintf(stderr, "[overlay] menu: preset %s\n", pill_name(kind)); } }
             else if (ok) s_sub_want = SUB_NONE;
         } else if (s_fi == n) {
             if (dx) s_foot = s_foot ? 0 : 1;
@@ -1629,10 +1652,14 @@ static void draw_menu(double now)
         }
     } else if (s_fi == -1 && pills) {
         cd.title = "Presets";
-        cd.desc = "Low-end PC: 720p, PS3 effects and shadows, less video memory. Standard: the port's usual look.";
+        int pk[4]; pill_kinds(pk);
+        cd.desc = deck_pill() ? "Steam Deck: 720p at the screen's 16:10, far shadows reduced, full ambient occlusion and soft shadows, 60 fps cap. "
+                                "Low-end PC: 720p, PS3 effects and shadows, less video memory. Standard: the port's usual look."
+                              : "Low-end PC: 720p, PS3 effects and shadows, less video memory. Standard: the port's usual look.";
         cd.status = lowend_status();
-        if (s_le_auto == 1 && s_le_changed > 0) cd.note = "This PC started with the Low-end PC values for the settings you had not set.";
-        cd.cost = s_pill == 0 ? 1 : 3;
+        if (s_deck_auto && s_deck_changed > 0) cd.note = "This Steam Deck started with the Steam Deck values for the settings you had not set.";
+        else if (s_le_auto == 1 && s_le_changed > 0) cd.note = "This PC started with the Low-end PC values for the settings you had not set.";
+        cd.cost = pk[s_pill < 3 ? s_pill : 0] == PK_STD ? 3 : 1;
         cd.when = WH_INSTANT;
     } else if (s_fi == -1 && back_pill) {
         cd.title = "Back"; cd.desc = sfmt("Back to %s (Circle or Esc).", kTabName[tab_page(s_tab)]);
@@ -1676,24 +1703,27 @@ static void draw_menu(double now)
     /* the presets (Graphics) or Back (a sub-page) */
     if (pills || back_pill) {
         const int st = pills ? lowend_state() : 0;
-        static const char* const kPill[3] = { "Low-end PC", "Standard", "Your mix" };
+        const bool dk = pills && deck_pill() && deck_state();   /* (bx1) the Steam Deck preset wins the low-end pill's light */
+        int pk[4]; const int npk = pill_kinds(pk);
         float x = cx;
-        const int np = pills ? 3 : 1;
+        const int np = pills ? npk : 1;
         for (int i = 0; i < np; i++) {
-            const char* t = pills ? kPill[i] : "\xE2\x80\xB9  Back";
+            const char* t = pills ? pill_name(pk[i]) : "\xE2\x80\xB9  Back";
             const float w = tw(f_semi(), 14, t) + S(32);
             const ImVec2 a(x, y), b(x + w, y + S(34));
-            const bool active = pills && ((i == 0 && st == 1) || (i == 1 && st == 2) || (i == 2 && st == 0));
+            const int kd = pills ? pk[i] : -1;
+            const bool active = pills && ((kd == PK_DECK && dk) || (kd == PK_LOW && st == 1 && !dk) || (kd == PK_STD && st == 2) ||
+                                          (kd == PK_MIX && st == 0 && !dk));
             const bool focus = s_fi == -1 && (back_pill || s_pill == i);
             const bool h = mouse && hov(a, b);
             rect(dl, a, b, active ? acc() : h ? rgba(255, 255, 255, 0.06f) : 0, 17);
             dl->AddRect(a, b, active ? acc() : h ? C_LABEL : C_LINE, S(17), 0, S(1));
             if (focus) dl->AddRect(ImVec2(a.x - S(3), a.y - S(3)), ImVec2(b.x + S(3), b.y + S(3)), vk_ov_u32(vk_ov_theme().accent_hi, 0.9f), S(20), 0, S(2));
             txt(dl, f_semi(), 14, ImVec2(a.x + S(16), a.y + S(8)), active ? C_DARK : C_LABEL, t);
-            if (h && mouse_moved && (back_pill || i < 2)) { s_fi = -1; s_fkey = "#pills"; if (pills) s_pill = i; }
+            if (h && mouse_moved && (back_pill || kd != PK_MIX)) { s_fi = -1; s_fkey = "#pills"; if (pills) s_pill = i; }
             if (h && ImGui::IsMouseClicked(0)) {
                 if (back_pill) s_sub_want = SUB_NONE;
-                else if (i < 2) { const bool low = i == 0; op([low] { lowend_preset(low); }); fprintf(stderr, "[overlay] menu: preset %s (mouse)\n", low ? "Low-end PC" : "Standard"); }
+                else if (kd != PK_MIX) { op([kd] { pill_apply(kd); }); fprintf(stderr, "[overlay] menu: preset %s (mouse)\n", pill_name(kd)); }
             }
             x += w + S(8);
         }

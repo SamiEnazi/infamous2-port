@@ -55,6 +55,12 @@ extern "C" int vk_overlay_lowend_auto(unsigned vram_mb, int integrated, const ch
     else if (f && f[0] == '1' && !f[1]) low = 1;
     else low = integrated || (vram_mb && vram_mb <= LOWEND_VRAM_MB);
     s_le_mb = vram_mb; s_le_integrated = integrated; s_le_auto = low;
+    if (s_deck_auto) {   /* (bx1) the Steam Deck preset took these at start (vk_overlay.cpp kDeck, preload) */
+        s_le_auto = 0;
+        fprintf(stderr, "[lowend] %s, %u MB of video memory%s: the Steam Deck preset is in effect ([deck] line), no low-end change\n",
+                gpu ? gpu : "GPU", vram_mb, integrated ? " (integrated)" : "");
+        return 0;
+    }
     if (!low) {
         fprintf(stderr, "[lowend] %s, %u MB of video memory: the standard settings%s\n", gpu ? gpu : "GPU", vram_mb,
                 f && f[0] == '0' && !f[1] ? " (PS3RECOMP_LOWEND=0)" : "");
@@ -130,6 +136,51 @@ static void lowend_preset(bool low)
     snprintf(b, sizeof b, "%s settings on%s", low ? "Low-end PC" : "Standard",
              restart ? " (the internal resolution changes at the next start)" : "");
     notice_for(b, 5.0);
+}
+
+/* ---- (bx1) the Steam Deck preset (kDeck, vk_overlay.cpp) -------------------
+ * The Graphics page shows a "Steam Deck" pill on a Steam Deck (deck_pill); it
+ * sets every kDeck setting as the player's choice, saved (the picture's shape
+ * and the internal resolution at the next start, as the menu's own rows). */
+static bool deck_pill(void) { return deck_preset_on() && deck_is_deck(); }
+static bool deck_same(const char* var, const char* a, const char* b)
+{
+    if (!strcmp(var, "PS3RECOMP_RENDER_SCALE")) return fabs(atof(a) - atof(b)) < 0.01;
+    return !strcmp(a, b);
+}
+static bool deck_state(void)   /* every kDeck setting has the Deck's value now */
+{
+    for (int d = 0; d < DECK_N; d++) {
+        const char* e = getenv(kDeck[d].var);
+        const int le = le_index(kDeck[d].var);
+        const char* now = (e && *e) ? e : (le >= 0 ? kLowEnd[le].unset : "");
+        if (!deck_same(kDeck[d].var, now, kDeck[d].deck)) return false;
+    }
+    return true;
+}
+static void deck_preset(void)
+{
+    for (int d = 0; d < DECK_N; d++) {
+        const char* var = kDeck[d].var;
+        const char* v = kDeck[d].deck;
+        const int k = var_index(var);
+        if (k >= 0) apply_setting(k, v);     /* the shape and the internal resolution: saved, used at the next start */
+        else { ps3_setting_apply(var, v); extra_set(var, v); }
+    }
+    s_ui_stale = true;
+    const bool rs = fabs(1.0 - (double)vk_postfx_render_scale()) > 0.01;
+    const bool asp = fabs((double)vk_postfx_aspect_k() - 0.9) > 0.01;    /* 16:10 = 0.9 of 16:9's width */
+    char b[200];
+    snprintf(b, sizeof b, "Steam Deck settings on%s", rs || asp ? (rs && asp ? " (the internal resolution and the picture's shape change at the next start)"
+                                                                     : rs ? " (the internal resolution changes at the next start)"
+                                                                          : " (the picture's shape changes at the next start)") : "");
+    notice_for(b, 5.0);
+}
+/* At attach: say so once (as the low-end choice does) */
+static void deck_attach(void)
+{
+    if (!s_deck_auto || s_deck_changed <= 0) return;
+    notice_for("Steam Deck: the Steam Deck settings (F2 > Graphics to change)", 10.0);
 }
 
 extern "C" int rsx_vk_vram_now(unsigned* use_mb, unsigned* budget_mb, unsigned* card_mb);

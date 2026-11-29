@@ -226,6 +226,57 @@ static const struct { const char* var; const char* low; const char* std_; const 
     { "PS3RECOMP_VRAM_PRESSURE",   "1",   "0",    "0" },   /* near the budget the texture cache stops growing */
 };
 enum { LOWEND_N = (int)(sizeof kLowEnd / sizeof kLowEnd[0]) };
+
+/* ---- (bx1) the "Steam Deck" preset (vk_overlay_lowend.inc deck_*; docs/STEAM_DECK_PERF.md "Steam Deck preset").
+ * Chosen by measurement on a Steam Deck OLED at the panel's 1280x800, the GPU on auto (bx1, 2026-11-29; NOTES.md
+ * "Bugs: 16:9 cost, audio crackle, live settings, Deck preset"): the low-end set plus the panel's 16:10 shape, the
+ * far shadows reduced and the 60 fps cap. At the first start on a Steam Deck (DMI: board vendor Valve, product
+ * Jupiter = LCD or Galileo = OLED; PS3RECOMP_DECK=0|1 overrides the check) every one of them the player has not set
+ * (no variable at start, no line in the file; the launcher's PS3_OVERLAY_DEFAULTS are not a choice) takes this
+ * value, in place of the low-end automatic choice; nothing is written to the file. The Graphics page's "Steam Deck"
+ * pill (on a Deck) sets them all as the player's choice. PS3RECOMP_DECK_PRESET=0: neither (the low-end choice, as
+ * before). Read before the game's patches (the picture's shape is decided once, at start). */
+static const struct { const char* var; const char* deck; } kDeck[] = {
+    { "PS3RECOMP_RENDER_SCALE",    "1"     },   /* 720p (1152x720 at 16:10, shown on the 1280x800 panel) */
+    { "PS3RECOMP_ENG_FBFETCH",     "1"     },   /* the decals read their targets in place */
+    { "PS3RECOMP_SSAO",            "1"     },   /* the port's full ambient occlusion: no cost measured on the street */
+    { "PS3RECOMP_SOFT_SHADOWS",    "1"     },   /* soft shadow edges: no cost measured on the street */
+    { "PS3RECOMP_SHADOW_RES",      "1"     },   /* the PS3's 1024x1024 sun-shadow maps */
+    { "PS3RECOMP_FX_RES",          "1"     },   /* fire and smoke at the game's 512x288 */
+    { "PS3RECOMP_ENG_TEXCACHE_MB", "512"   },
+    { "PS3RECOMP_VRAM_PRESSURE",   "1"     },
+    { "PS3RECOMP_ASPECT",          "16:10" },   /* the panel's shape (hor+: the game's vertical view) */
+    { "PS3RECOMP_SHADOW_LOD",      "20"    },   /* far shadow detail: reduced */
+    { "PS3RECOMP_FPS_CAP",         "60"    },
+};
+enum { DECK_N = (int)(sizeof kDeck / sizeof kDeck[0]) };
+static int s_deck = -1;          /* this PC is a Steam Deck: -1 not asked yet */
+static int s_deck_auto;          /* the automatic choice took the Deck's values (vk_overlay_lowend_auto then stands back) */
+static int s_deck_changed;
+static char s_deck_model[24];
+static bool deck_preset_on(void)
+{
+    const char* e = getenv("PS3RECOMP_DECK_PRESET");
+    return !(e && e[0] == '0' && !e[1]);
+}
+static bool deck_is_deck(void)
+{
+    if (s_deck >= 0) return s_deck == 1;
+    s_deck = 0;
+    const char* f = getenv("PS3RECOMP_DECK");
+    if (f && (f[0] == '0' || f[0] == '1') && !f[1]) { s_deck = f[0] == '1'; snprintf(s_deck_model, sizeof s_deck_model, "PS3RECOMP_DECK=%s", f); return s_deck == 1; }
+#if defined(__linux__)
+    char ven[32] = "", prod[32] = "";
+    if (FILE* v = fopen("/sys/class/dmi/id/board_vendor", "r")) { if (!fgets(ven, sizeof ven, v)) ven[0] = 0; fclose(v); }
+    if (FILE* p = fopen("/sys/class/dmi/id/product_name", "r")) { if (!fgets(prod, sizeof prod, p)) prod[0] = 0; fclose(p); }
+    ven[strcspn(ven, "\r\n")] = 0; prod[strcspn(prod, "\r\n")] = 0;
+    if (!strcmp(ven, "Valve") && (!strcmp(prod, "Jupiter") || !strcmp(prod, "Galileo"))) {
+        s_deck = 1;
+        snprintf(s_deck_model, sizeof s_deck_model, "%s", !strcmp(prod, "Galileo") ? "Galileo (OLED)" : "Jupiter (LCD)");
+    }
+#endif
+    return s_deck == 1;
+}
 enum { LE_NONE = 0, LE_ENV, LE_FILE, LE_DEFAULTS };
 static unsigned char s_le_src[LOWEND_N];   /* where the value at start came from */
 static char s_le_def[LOWEND_N][24];        /* PS3_OVERLAY_DEFAULTS' value ("" = it names none) */
@@ -438,6 +489,31 @@ static void preload(void)
             n++;
         }
         fprintf(stderr, "[overlay] PS3_OVERLAY_DEFAULTS: %d default(s) applied\n", n);
+    }
+    /* (bx1) the Steam Deck preset's automatic choice (kDeck): before anything reads these */
+    if (deck_preset_on() && deck_is_deck()) {
+        char list[900];
+        int k = 0, nch = 0;
+        list[0] = 0;
+        for (int d = 0; d < DECK_N; d++) {
+            const char* var = kDeck[d].deck ? kDeck[d].var : NULL;
+            if (!var) continue;
+            const int le = le_index(var), vi = var_index(var);
+            const bool players = (le >= 0 && (s_le_src[le] == LE_ENV || s_le_src[le] == LE_FILE)) ||
+                                 (vi >= 0 && (s_env_set[vi] || in_file[vi]));
+            const char* was = getenv(var);
+            if (players) {
+                if (k < (int)sizeof list - 90) k += snprintf(list + k, sizeof list - (size_t)k, " %s=%s (yours, kept)", var, was ? was : "");
+                continue;
+            }
+            if (was && !strcmp(was, kDeck[d].deck)) continue;
+            if (k < (int)sizeof list - 90) k += snprintf(list + k, sizeof list - (size_t)k, " %s=%s (was %s)", var, kDeck[d].deck, was && *was ? was : "unset");
+            ps3_setting_setenv(var, kDeck[d].deck);
+            nch++;
+        }
+        s_deck_auto = 1; s_deck_changed = nch;
+        fprintf(stderr, "[deck] Steam Deck %s: the Steam Deck preset for %d setting(s):%s (PS3RECOMP_DECK_PRESET=0: the low-end choice instead)\n",
+                s_deck_model, nch, list[0] ? list : " none");
     }
     for (int i = 0; i < V_N; i++) {
         const char* e = getenv(kVar[i]);
@@ -720,6 +796,7 @@ static int tab_from_name(const char* e)
 }
 
 static void lowend_preset(bool low);   /* (lowend) vk_overlay_lowend.inc */
+static void deck_preset(void);         /* (bx1) vk_overlay_lowend.inc */
 static void menu_script(const char* w);   /* [menu-e] the timed script's menu verbs (vk_overlay_menu.inc) */
 /* PS3RECOMP_OVERLAY_MENU_AT="40:display,50:audio,60:close" (tests). */
 enum { SCRIPT_N = 16 };
@@ -766,6 +843,7 @@ static void script_poll(double now)
                  !SDL_strncasecmp(w, "split=", 6)) menu_script(w);            /* [menu-e] sub=remap|zip|notes|none, focus=<row id>, nav=<key>, split=<0..1> */
         else if (!SDL_strcasecmp(w, "preset=low")) lowend_preset(true);       /* (lowend) the Graphics page's buttons */
         else if (!SDL_strcasecmp(w, "preset=standard")) lowend_preset(false);
+        else if (!SDL_strcasecmp(w, "preset=deck")) deck_preset();             /* (bx1) the Steam Deck pill */
         else { const int t = tab_from_name(w); if (t >= 0) s_tab_want = t; set_open(1); }
     }
 }
@@ -1982,6 +2060,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     if (env_on("PS3RECOMP_OVERLAY_MENU_OPEN") || env_on("PS3_OVERLAY_FORCE_OPEN")) set_open(1);
     notice_for("F2: settings    F1: performance HUD", 6.0);
     lowend_attach();                 /* (lowend) the automatic lighter settings, said once */
+    deck_attach();                   /* (bx1) the Steam Deck preset's automatic choice, said once */
     vk_overlay_cheats_attach();      /* remembered cheats on again, and a notice naming them */
     vk_overlay_saves_attach();       /* [saves] the save-data list dialog for cellSaveData */
     update_attach();                 /* [update] the launcher's answer about a newer version (F2 > Update) */
