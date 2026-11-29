@@ -288,6 +288,10 @@ def run(step, cmd, cwd=PORT, env_defaults=None):
             # conditional forms (biz / bihz ...) as guarded gotos too (spu_lifter.py SPU_LIFT_GETPC_BI; run time
             # PS3_SPU_GETPC_BI=0 = those sites take the indirect branch again). SPU_LIFT_GETPC_BI=0 = the old lift.
             env.setdefault("SPU_LIFT_GETPC_BI", "1")
+            # cp1 (2026-11-29): a chunk inside a merged group enters the group function at its own address instead of
+            # running the rest of the group as single-chunk functions (spu_lifter.py SPU_LIFT_GROUP_ENTRY; run time
+            # PS3_SPU_GROUP_ENTRY=0 = the single-chunk bodies again). SPU_LIFT_GROUP_ENTRY=0 = the old lift.
+            env.setdefault("SPU_LIFT_GROUP_ENTRY", "1")
             # Native rewrites of lifted SPU functions (game-derived C in work/rewrites/spu, gitignored):
             # the lift hooks the functions natives.txt names; step_compile builds the rewrites.
             # PORT_SPU_NATIVES=0 = no hooks (and no rewrites compiled).

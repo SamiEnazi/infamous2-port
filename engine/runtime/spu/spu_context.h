@@ -490,6 +490,10 @@ typedef struct spu_context {
      * and read by the waker after its event raise, both sequentially
      * consistent, so one of the two always sees the other. */
     volatile long coh_parked;
+    /* (cp1) SPU_LIFT_GROUP_ENTRY (spu_lifter.py): a chunk inside a merged group enters the group function at its
+     * own address: it stores the address here and tail-calls the group, whose first statement switches on a nonzero
+     * value to the chunk's label and clears it. 0 on every other entry (spu_context_init's memset). */
+    uint32_t grp_entry;
 } spu_context;
 
 /* The SPURS kernel's own service entry points, which it plants as
@@ -1186,6 +1190,9 @@ extern uint8_t g_spu_stack_reset_hint[1024];
  * request, an interrupt register save armed). Otherwise it takes the indirect
  * branch as before. PS3_SPU_CONST_BI=0 = always the indirect branch (spu_drain.c). */
 extern volatile int g_spu_const_bi;
+/* (cp1) PS3_SPU_GROUP_ENTRY (default 1; 0 = the single-chunk functions run their own bodies as before): the mid-group
+ * entries of SPU_LIFT_GROUP_ENTRY lifts (spu_drain.c) */
+extern volatile int g_spu_group_entry;
 #define SPU_CONST_BI_OK(ctx, PC)                                                  \
     (g_spu_const_bi > 0 && g_spu_direct > 0 &&                                    \
      !__atomic_load_n(&(ctx)->stop_request, __ATOMIC_RELAXED) &&                 \

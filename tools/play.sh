@@ -332,6 +332,11 @@ fi
 #   PS3RECOMP_DECK_PRESET=1        (engine) on a Steam Deck the "Steam Deck" preset for the settings the player has not
 #                                  set, and its pill on the Graphics page (0 = the low-end choice, as before)
 #   (always on: the late-audio counters, "[cellAudio] late audio ..." every 10 s when something happened)
+# (edge-gpu, cp1, 2026-11-29) step 7, the critical path under auto (docs/SPU_GROUP_ENTRY.md, docs/STEAM_DECK_PERF.md
+# section 6 "Step 7"), on by default and read once at start-up; =0 from outside = before it:
+#   PS3_SPU_GROUP_ENTRY=1          (lift SPU_LIFT_GROUP_ENTRY=1 + engine) a chunk inside a merged group enters the group
+#                                  function at its own address (0 = the single-chunk functions run their own bodies: the
+#                                  rest of the group as tail calls and indirect branches, as before)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

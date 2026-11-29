@@ -1,0 +1,65 @@
+# Entering a merged group in its middle (SPU_LIFT_GROUP_ENTRY)
+
+Step 7 of the Steam Deck plan (agent cp1, 2026-11-29; docs/STEAM_DECK_PERF.md section 6, NOTES.md "2026-11-29 Step 7").
+A lifter change with a run-time switch; it touches every lifted SPU image (the job modules and the raw SPU images).
+
+## 1. The problem: execution falls out of the merged groups
+
+The SPU lifter (engine/tools/spu_lifter.py) starts a function at every branch target, so a real SPU function arrives as
+basic-block-sized chunks. `--merge-chunks` (on since 2026-11-08) also lifts each run of contiguous chunks as one group
+function, in which branches between the chunks are gotos, and `--const-bi` / `SPU_LIFT_GETPC_BI` turn the interrupt
+windows' constant-target `bi` (`ila $rN, next; bid / bie $rN`, around every MFC command sequence and tag wait) into
+guarded gotos inside the group.
+
+Every chunk is still lifted on its own as well, and the lookup table registers the single-chunk function at the chunk's
+address; the group function exists only for the group's first chunk. So when execution enters a group anywhere but at
+its start -- an indirect branch the drain loop dispatches (a const-bi guard that failed, an interrupt return, a window
+whose target lies outside the group), a branch from another function, a fall-through -- it runs the single-chunk
+functions from there: every chunk boundary a tail call, and every interrupt window an indirect branch through the drain
+loop and spu_indirect_branch, until a branch reaches the next group start. A loop inside one group never reaches one.
+
+Job 213 (the 218 manager's token jobs main waits for, NOTES 0c) shows it most: 174 indirect branches a job
+(spu_indirect_branch counted by job and target, PS3_CP1_IBSTAT=1 in a CP1_DIAG build). Its hottest targets are the
+tag-wait loop `ila; bid; wrch MFC_WrTagMask / WrTagUpdate; rdch MFC_RdTagStat; ila; bie; ceq; brz` and the DMA windows
+after it (0x6408 / 0x6420 / 0x6820 / 0x6848: 13.8 a job each; eight more at 11.9): labels of a merged group whose windows
+are gotos there, run as single-chunk functions. Statically, 82 of the 84 unguarded `bi` sites of 213's lift are in such
+single-chunk copies. In all, ~84 k indirect branches a frame on the quick street (204 25 k, 213 23 k, raw SPU threads
+19 k, 218 4.7 k, 212 3.5 k, 220 2.9 k).
+
+## 2. The change
+
+`SPU_LIFT_GROUP_ENTRY=1` (lift time; tools/rebuild_win.py sets it for the job and SPU image lifts, `=0` = the old lift
+byte for byte, checked on job 213):
+
+- the group function of a group with entries gets, as its first statement,
+  `if (ctx->grp_entry) { e = grp_entry; grp_entry = 0; switch (e) { case <chunk>: goto loc_<chunk>; ... } }`;
+- the single-chunk function of a chunk inside a group first does
+  `if (g_spu_group_entry > 0) { ctx->grp_entry = <chunk>; tail call <group function>; }` and otherwise runs its own
+  body as before.
+
+`ctx->grp_entry` (a new last field of spu_context, 0 after spu_context_init) is nonzero only between the chunk function
+and the group function's first statement, which clears it. `g_spu_group_entry` (PS3_SPU_GROUP_ENTRY, default 1, read
+once at start-up, a module-shared variable like g_spu_const_bi): `=0` makes the chunk functions run their own bodies,
+the behaviour before, without a re-lift.
+
+Why it is exact: from the label on, the group function runs the same instructions the chunk functions would run, in
+the same order; what differs is only how control passes between chunks (a goto instead of a tail call or an indirect
+branch). The register file is in ctx->gpr at every label (the lifter's dead-store and speculative-float rewrites work
+on straight runs that end at labels), and a window's guarded goto is taken only when the drain loop would do nothing
+but dispatch to that same address (SPU_CONST_BI_OK). Two limits, both from measurements (section 4): only a chunk that is a label of the group function already (a
+branch or a const-bi window inside the group targets it) gets an entry, so the group's code gets no new label (a label
+ends the lifter's dead-store and speculative-float runs: a first build that labelled every chunk start made the group
+code itself slower); and a group that holds a native rewrite's entry gets no entries at all (entered before that chunk,
+the group would run its lifted code inline instead of the native: job 218's root loop 0x5814 and evaluator loop
+0x14E58 are such mid-group natives). Not with --trace or --relocatable lifts. Job 213: 600 entries into 68 groups,
+job 204: 623 into 50.
+
+## 3. How exactness is checked
+
+- FULLPUT job replays (tools/jobreplay.sh, PS3_JOBREPLAY_FULLPUT=1: every channel write, every PUT byte and the whole
+  local store at each job's end) of 213 (m13rec-213, 400), 218 (j218rec-st-jr / -pl-jr, 800), 220 (j220rec-st / -pl,
+  1,000), Edge 223 (edge1-strec-jr / -plrec-jr, 1,200) and 220-211-208 (300): with PS3_SPU_GROUP_ENTRY=1, with =0,
+  and with =1 plus PS3_SPU_CONST_BI=0 -- every const-bi window then takes the indirect branch, lands on a chunk inside
+  a group and enters the group there: the stress test of every entry the replays reach. All pass (the known 100
+  FAILED of nx_208 in 220-211-208 in all three modes, as before).
+- The valP2 set (work/bench/valP2.sh): the same table as hd10 / bx1z.

@@ -385,6 +385,25 @@ def _getpc_bi_default() -> bool:
 _COND_BI = ("biz", "binz", "bihz", "bihnz")
 
 
+# (cp1, 2026-11-29) SPU_LIFT_GROUP_ENTRY=1 (with --merge-chunks): a merged group can be entered in its middle.
+# Every chunk is still lifted on its own (the single-chunk function registered at its address), and the group
+# function exists only for the group's first chunk. So an indirect branch, a cross-function branch or a fall-through
+# into the middle of a group -- the drain loop's dispatch after a const-bi guard failed, an interrupt return, the
+# window after a call -- ran the rest of the group as single-chunk functions: every chunk boundary a tail call, every
+# interrupt window's `bie/bid` an indirect branch through spu_indirect_branch, until the next group start (job 213:
+# 82 of its 84 unguarded `bi` sites sit in such single-chunk copies). With the option, the single-chunk function of a
+# chunk inside a group first tests g_spu_group_entry (PS3_SPU_GROUP_ENTRY, default 1; 0 = the single-chunk body as
+# before) and then enters the group function at that chunk: it stores the chunk's address in ctx->grp_entry and
+# tail-calls the group, whose first statement is a switch on a nonzero grp_entry to the chunk's label (grp_entry is 0
+# on every other entry: the switch clears it). Only chunks that are labels of the group already (a branch or a
+# const-bi window inside the group targets them) get an entry, so no label is added (a label ends cg_rewrite's runs). The group's code from that label is the same instructions the chunk
+# functions would run (the register file is in ctx->gpr at every label: cg_rewrite's runs end at labels). Chunks that
+# are native rewrite entries keep their own function, and a group holding one gets no mid entries (entered in its
+# middle it would run that chunk's lifted code inline instead of the native). Not with --trace or --relocatable.
+def _group_entry_default() -> bool:
+    return os.environ.get("SPU_LIFT_GROUP_ENTRY", "0") == "1"
+
+
 def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return, getpc=False, extra=None) -> dict:
     """{bi addr: constant target} for unconditional `bi $rN` (bie/bid included) whose
     register was last written, inside the same chunk and with no call, branch or stop in
@@ -1142,6 +1161,10 @@ class SPULifter:
         self.const_bi: dict = {}
         # {function addr: continuation or None} (load_native_entries, SPU_NATIVE_FILE).
         self.native_entries: dict = {}
+        # (cp1) SPU_LIFT_GROUP_ENTRY: {chunk start inside a group: group start}, {group start: [chunk starts]}
+        self.group_mid: dict = {}
+        self.group_ents: dict = {}
+        self.group_end: dict = {}
         # SPU_PATCH_FILE (load_spu_patches): the switches, {addr: (slot, original, [alts])}
         # of this image, and the addresses lifted with their alternatives so far.
         self.patch_switches: list = []
@@ -1164,6 +1187,20 @@ class SPULifter:
             ct = self.const_bi.get(insn.addr)
             if ct is not None and start <= ct < end:
                 internal.add(ct)
+
+        # (cp1) SPU_LIFT_GROUP_ENTRY: the group function's mid-group entries (a label each, the switch first) ...
+        ents = self.group_ents.get(start) if end > start else None
+        if ents:
+            internal.update(ents)
+            cases = " ".join(f"case 0x{c:X}u: goto loc_{c:08X};" for c in ents)
+            func.body_lines.append(f"    if (__builtin_expect(ctx->grp_entry != 0, 0)) {{ const uint32_t _ge = ctx->grp_entry; "
+                                   f"ctx->grp_entry = 0; switch (_ge) {{ {cases} default: ctx->pc = _ge; "
+                                   f"g_spu_trampoline_fn = spu_indirect_branch; return; }} }}")
+        # ... and a chunk inside a group enters the group at its own address
+        gs = self.group_mid.get(start)
+        if gs is not None and end <= self.group_end.get(gs, end):
+            func.body_lines.append(f"    if (__builtin_expect(g_spu_group_entry > 0, 1)) {{ ctx->grp_entry = 0x{start:X}u; "
+                                   f"SPU_DIRECT_TAIL(ctx, {self.prefix}spu_func_{gs:08X}); }}")
 
         if start in self.native_entries:
             # A native rewrite may do this function's work (spu_native_entry); then the
@@ -2128,6 +2165,41 @@ def main() -> None:
                                     entry_points=seeds)
         print(f"  {len(groups)} merged function group(s) "
               f"(--merge-chunks, max {args.max_group_insns} insns)")
+        lifter.group_end = dict(groups)
+        if _group_entry_default() and not args.trace and not args.relocatable:
+            import bisect as _b
+            gl = sorted(groups.items())
+            gstarts = [g for g, _ in gl]
+            # a group holding a native rewrite's entry gets no mid entries: entered in its middle, the group would run
+            # that chunk's lifted code inline (exact, but without the native), where the chunk functions reach the
+            # native's own function and its hook
+            nat_groups = set()
+            for a in lifter.native_entries:
+                k = _b.bisect_right(gstarts, a) - 1
+                if k >= 0 and gl[k][0] <= a < gl[k][1]:
+                    nat_groups.add(gl[k][0])
+            # only chunks that are labels of the group function already (a branch or a const-bi window inside the
+            # group targets them): no new label, so the group's code is the one lifted before, plus the entry switch
+            # (a label splits the dead-store / speculative-float runs: new ones cost every entry into the group)
+            labels = set()
+            for ins in insns:
+                k = _b.bisect_right(gstarts, ins.addr) - 1
+                if k < 0 or not (gl[k][0] <= ins.addr < gl[k][1]):
+                    continue
+                for t in (SPULifter._branch_target(ins), lifter.const_bi.get(ins.addr)):
+                    if t is not None and gl[k][0] <= t < gl[k][1]:
+                        labels.add(t)
+            for s, e in bounds:
+                k = _b.bisect_right(gstarts, s) - 1
+                if k < 0:
+                    continue
+                g, ge = gl[k]
+                if g < s < ge and e <= ge and g not in nat_groups and s in labels:
+                    lifter.group_mid[s] = g
+                    lifter.group_ents.setdefault(g, []).append(s)
+            print(f"  SPU_LIFT_GROUP_ENTRY: {len(lifter.group_mid)} chunk(s) enter their group "
+                  f"({len(lifter.group_ents)} group(s) with mid entries; {len(nat_groups)} group(s) with a native "
+                  f"entry left as they were)")
     for s, e in bounds:
         lifter.lift_function(insns, s, groups.get(s, e))
 

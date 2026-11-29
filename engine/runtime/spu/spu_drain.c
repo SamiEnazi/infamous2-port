@@ -90,6 +90,15 @@ __attribute__((constructor)) static void spu_const_bi_init(void)
     if (e && e[0] == '0') g_spu_const_bi = 0;
     else if (g && g[0] == '0') g_spu_const_bi = 1;
 }
+/* (cp1, 2026-11-29) SPU_LIFT_GROUP_ENTRY lifts (spu_lifter.py): the single-chunk function of a chunk inside a merged
+ * group enters the group at that chunk while this is > 0. PS3_SPU_GROUP_ENTRY=0: the chunk functions run their own
+ * bodies, as before (no re-lift). */
+PS3_MV_DEF(volatile int, g_spu_group_entry, , = 1)   /* the game module's copy once bound: ps3_module_vars.h */
+__attribute__((constructor)) static void spu_group_entry_init(void)
+{
+    const char* e = getenv("PS3_SPU_GROUP_ENTRY");
+    if (e && e[0] == '0') g_spu_group_entry = 0;
+}
 static int spu_step_diag(void)
 {
     static int d = -1;
