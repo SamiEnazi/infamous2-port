@@ -347,6 +347,16 @@ fi
 #   PS3RECOMP_ENG_DELTA_SIMD=1     (engine) the draw engine's dirty-register scan in AVX2 compares (0 = memcmp + words)
 #   PS3RECOMP_ENG_PREDICT2=0       (engine) OFF by default (measured as a cost): =1 keeps two successors per index /
 #                                  vertex cache entry and prefetches both (0 = one, as before)
+# (edge-gpu, au2, 2026-11-30) the title's late audio blocks, the crackle in heavy fights (docs/AUDIO_TIMING.md section 6,
+# docs/STEAM_DECK_PERF.md section 6 "au2"), on by default and read once at start-up; =0 from outside = before it:
+#   PS3_AUDIO_CHAIN_PRIO=1         (engine) the title's own audio chain at nice PS3_AUDIO_CHAIN_NICE (default -10)
+#                                  through RealtimeKit: the SPU host thread whose DMA writes the title's mix into a
+#                                  port's ring (found by the SPU PUT hook from PortStart until that first PUT) and the
+#                                  guest threads named in PS3_AUDIO_CHAIN_NAMES (default AK::EventManager, Wwise's audio
+#                                  thread); 2 = SCHED_RR; 0 = both at the game's nice 0, as before
+#   PS3_AUDIO_PRIO_NICE=-15        (engine) PS3_AUDIO_PRIO's level for the mixer and SDL's device thread, one step above
+#                                  the chain (-10 = bx1's level, before: with the chain at -10 too, xruns came back)
+#   (diagnostic builds only, -DAU2_DIAG: PS3_AUDIO_DIAG=<file>, the ring's write watch and the writers' timeline)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

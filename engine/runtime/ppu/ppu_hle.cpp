@@ -497,9 +497,24 @@ static void ps3_hle_call_body(uint32_t nid, ppu_context* ctx)
  * pending (g_trampoline_fn); draining it here, on the way out, is the same call at the same point,
  * so a PPU_DRAIN_NONE lift leaves the drain out after every call. A lift that keeps its drains
  * finds nothing left to run. */
+#ifdef AU2_DIAG
+/* (au2) AU2_DIAG builds only (engine/libs/audio/cellAudio.c): time the audio ring writers' imports */
+extern "C" int au2_diag_watched(void);
+extern "C" int au2_diag_watched_g(uint32_t gtid);
+extern "C" uint64_t au2_diag_now(void);
+extern "C" void au2_diag_call(uint32_t kind, uint32_t id, uint64_t t0, uint32_t lr, uint32_t a3, uint32_t gtid);
+#endif
 extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
 {
+#ifdef AU2_DIAG
+    const int au2w = au2_diag_watched() || au2_diag_watched_g((uint32_t)ctx->thread_id);
+    const uint64_t au2t0 = au2w ? au2_diag_now() : 0;
+    const uint32_t au2lr = (uint32_t)ctx->lr, au2a3 = (uint32_t)ctx->gpr[3];
+#endif
     ps3_hle_call_body(nid, ctx);
+#ifdef AU2_DIAG
+    if (au2w) au2_diag_call(1, nid, au2t0, au2lr, au2a3, (uint32_t)ctx->thread_id);
+#endif
     while (g_trampoline_fn) {
         void (*tf)(void*) = g_trampoline_fn;
         g_trampoline_fn = 0;
