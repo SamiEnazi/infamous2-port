@@ -337,6 +337,13 @@ fi
 #   PS3_SPU_GROUP_ENTRY=1          (lift SPU_LIFT_GROUP_ENTRY=1 + engine) a chunk inside a merged group enters the group
 #                                  function at its own address (0 = the single-chunk functions run their own bodies: the
 #                                  rest of the group as tail calls and indirect branches, as before)
+# (edge-gpu, rx1, 2026-11-29) step 8, the RSX thread and a third frame in flight (docs/FRAMES_IN_FLIGHT.md,
+# docs/STEAM_DECK_PERF.md section 6 "Step 8"), each on by default and read once at start-up; =0 (or the value named)
+# from outside = before it:
+#   PS3RECOMP_VK_FRAMES=3          (engine) three frames in flight in the Vulkan backend: the RSX thread records frame
+#                                  N+1 while N-1 and N may both be on the GPU (2 = two, as before; PS3RECOMP_VK_FIF=1 =
+#                                  none). Costs one more set of per-frame arenas (~290 MB of system memory, ~57 MB GPU)
+#                                  and up to one frame of latency when the GPU is the limit (1080p: ~+12 ms)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

@@ -699,9 +699,24 @@ static struct {
  * every pass starts with a barrier whose first scope is everything submitted before.
  * An object freed while the other slot may still use it joins the ACTIVE slot's
  * dead list, freed only after that slot's next submission completes -- which, the
- * queue being in order, is after the other slot's. */
-#define VK_FIF_MAX 2u
-static int             s_fif = -1;             /* -1 unread, else 1 or 2 */
+ * queue being in order, is after the other slot's.
+ *
+ * (rx1) PS3RECOMP_VK_FRAMES=<2|3> (read once; default 3; 2 = the two slots above, exactly):
+ * 3 = a third slot (Deck preset 800p under auto: +3.4 % fps, input -> picture +0.7 ms on the mean; NOTES.md step 8). The slots are used in turn (vk_fif_next); the present parks
+ * the active one and makes the NEXT active, waiting for that slot's previous
+ * frame -- with three, frame N-2 instead of N-1, so the RSX thread records N+1
+ * while N-1 and N are still on the GPU. "The other slot" becomes "every other
+ * slot": vk_fif_busy / vk_fif_wait_other look at each (newest first), the
+ * async present waits for the present N-1 back to be submitted, the worker finds
+ * a command buffer's slot by looking (vk_fif_slot_of), and the per-slot objects
+ * (arenas, sets, Edge's arena, the passes' UBOs) exist for each slot in use.
+ * Nothing the guest reads depends on it (NOTES.md step 8 "0b": labels, the
+ * reference, reports and flips are the walker's, at walk time; a write-back
+ * waits for the whole queue at its own FIFO point). The cost: one more frame the
+ * CPU may run ahead of the GPU when the GPU is behind (latency), a third set of
+ * arenas. PS3RECOMP_VK_FIF=1 (no frames in flight) wins over it. */
+#define VK_FIF_MAX 3u
+static int             s_fif = -1;             /* -1 unread, else 1 (none), 2 or 3 slots */
 static u32             s_fif_cur;              /* the active slot */
 static VkCommandBuffer s_fif_cmd[VK_FIF_MAX];
 static VkFence         s_fif_fence[VK_FIF_MAX];
@@ -718,44 +733,184 @@ static struct {
     u32*             dead_vb;
     u32              n_dead_vb, cap_dead_vb;
 } s_fif_bs[VK_FIF_MAX];                         /* a parked slot's batch resources */
+static void vk_fs_init(void);
 static int vk_fif_on(void)
 {
     if (s_fif < 0) {
         const char* e = getenv("PS3RECOMP_VK_FIF");
-        s_fif = (e && e[0] == '1') ? 1 : 2;
-        fprintf(stderr, "[RSX vulkan] frames in flight: %d (PS3RECOMP_VK_FIF)\n", s_fif);
+        const char* f = getenv("PS3RECOMP_VK_FRAMES");   /* (rx1) */
+        s_fif = (e && e[0] == '1') ? 1 : (f && f[0] == '2' && !f[1]) ? 2 : 3;   /* (rx1) default 3 (measured: step 8) */
+        fprintf(stderr, "[RSX vulkan] frames in flight: %d (PS3RECOMP_VK_FRAMES=2|3; PS3RECOMP_VK_FIF=1 = none)\n", s_fif);
+        vk_fs_init();
     }
     return s_fif > 1;
 }
-/* the other slot's frame may still be on the GPU */
+/* (rx1) the slots that exist: 2 with frames in flight off too (as before), else the count */
+static u32 vk_fif_nslots(void) { (void)vk_fif_on(); return s_fif > 2 ? (u32)s_fif : 2u; }
+/* (rx1) the slot after / before s, in turn (two slots: s ^ 1 both ways) */
+static inline u32 vk_fif_next(u32 s) { return s + 1u < (u32)s_fif ? s + 1u : 0u; }
+static inline u32 vk_fif_prev(u32 s) { return s ? s - 1u : (u32)s_fif - 1u; }
+/* (rx1) which slot's frame command buffer cb is (0 when none: frames in flight off) */
+static u32 vk_fif_slot_of(VkCommandBuffer cb)
+{
+    if (!vk_fif_on()) return 0u;
+    for (u32 k = 1; k < (u32)s_fif; k++) if (cb == s_fif_cmd[k]) return k;
+    return 0u;
+}
+/* another slot's frame may still be on the GPU */
 static int vk_fif_busy(void)
 {
     if (s_fif <= 1) return 0;
-    const u32 o = s_fif_cur ^ 1u;
+    for (u32 o = vk_fif_prev(s_fif_cur); o != s_fif_cur; o = vk_fif_prev(o)) {   /* newest first */
+        if (!s_fif_pending[o]) continue;
 #ifndef VK_TQ_NO_ASYNC_PRESENT
-    /* PS3RECOMP_VK_PRESENT_ASYNC: its submit may still be in the ring */
-    if (s_fif_pending[o] && __atomic_load_n(&s_tq_pres_done, __ATOMIC_ACQUIRE) < s_tq_pres_sent) return 1;
+        /* PS3RECOMP_VK_PRESENT_ASYNC: its submit may still be in the ring */
+        if (__atomic_load_n(&s_tq_pres_done, __ATOMIC_ACQUIRE) < s_tq_pres_sent) return 1;
 #endif
-    return s_fif_pending[o] && pvkGetFenceStatus(s_vk.device, s_fif_fence[o]) != VK_SUCCESS;
+        if (pvkGetFenceStatus(s_vk.device, s_fif_fence[o]) != VK_SUCCESS) return 1;
+    }
+    return 0;
 }
 /* Hitch attribution (PS3RECOMP_PLAYLOG): the submit-and-waits in the middle of
  * a frame (a batch flush, a readback) and the waits for the other frame in
  * flight, since the last present; the source line of the longest flush. */
 static struct { unsigned long long flush_n, flush_ns, flush_max, fif_ns; int flush_line; } s_ha;
-/* wait for the other slot's frame (its cleanup stays for its turn) */
+/* wait for the other slots' frames (their cleanup stays for their turn) */
 static void vk_fif_wait_other(void)
 {
     if (s_fif <= 1) return;
-    const u32 o = s_fif_cur ^ 1u;
+    int any = 0;
+    for (u32 o = vk_fif_next(s_fif_cur); o != s_fif_cur; o = vk_fif_next(o)) any |= s_fif_pending[o];
 #ifndef VK_TQ_NO_ASYNC_PRESENT
-    if (s_fif_pending[o]) vk_tq_present_wait(s_tq_pres_sent);   /* submitted before it is waited for */
+    if (any) vk_tq_present_wait(s_tq_pres_sent);   /* submitted before it is waited for */
 #endif
-    if (s_fif_pending[o]) {
+    if (!any) return;
+    for (u32 o = vk_fif_prev(s_fif_cur); o != s_fif_cur; o = vk_fif_prev(o)) {   /* newest first: the rest are done then */
+        if (!s_fif_pending[o]) continue;
         const uint64_t t0 = ps3_ft_now();
         pvkWaitForFences(s_vk.device, 1, &s_fif_fence[o], VK_TRUE, UINT64_MAX);
         s_ha.fif_ns += ps3_ft_now() - t0;
     }
 }
+
+/* (rx1) PS3RECOMP_VK_FIF_STATS=1 (bench only; read once with the slot count, unset = one cached flag tested at
+ * the present and the slot swap): what the frames in flight do.
+ *  - At each frame's submission: how many earlier frames are still on the GPU (0 .. slots - 1: "queued ahead").
+ *  - A watcher thread waits for each submitted frame's fence in order: submit -> GPU done, as a PS3_FTRACE span of
+ *    kind 14 (PS3_FT_GPU_EXEC: who = slot, a = queued ahead, b = 1; t0 = the submission, t1 = the fence seen
+ *    signalled), so the timeline pairs it with the guest's flip request (kind 9) and the flip reached (kind 8).
+ *  - At each slot swap: was the newest other frame (N-1) still on the GPU -- a two-slot pipeline would have
+ *    waited for it here -- and did the swap wait (for N-1 with two slots, N-2 with three).
+ * Every 5 s one "[fif]" line on stderr. A slot's fence is reset only after the watcher has seen its last
+ * submission done (vk_fs_sync, at the slot's swap). Linux only (the bench). */
+#ifndef _WIN32
+#define VK_FS_Q 16u
+static struct {
+    int on;
+    pthread_mutex_t mu; pthread_cond_t cv; pthread_t th;
+    struct { VkFence f; u64 t; u64 seq; u32 slot, ahead; } q[VK_FS_Q];
+    u64 head, tail;                            /* under mu: entries [head, tail) */
+    volatile u64 done_seq;                     /* the watcher: entries up to this seq seen done */
+    u64 next_seq, slot_seq[VK_FIF_MAX];
+    /* the 5 s window (producer side: the submitting thread / the RSX thread; the watcher's under mu) */
+    u64 ahead[VK_FIF_MAX], subs, sw_n, sw_newest_busy, sw_wait_n, sw_wait_ns;
+    double lat_sum; u64 lat_n; u32 nl; float lat[2048];
+    u64 t_print;
+} s_fs;
+static void* vk_fs_main(void* arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&s_fs.mu);
+        while (s_fs.head == s_fs.tail) pthread_cond_wait(&s_fs.cv, &s_fs.mu);
+        const u32 i = (u32)(s_fs.head % VK_FS_Q);
+        const VkFence f = s_fs.q[i].f; const u64 t = s_fs.q[i].t, seq = s_fs.q[i].seq;
+        const u32 slot = s_fs.q[i].slot, ahead = s_fs.q[i].ahead;
+        pthread_mutex_unlock(&s_fs.mu);
+        pvkWaitForFences(s_vk.device, 1, &f, VK_TRUE, 2000000000ull);
+        const u64 t1 = ps3_ft_now();
+        if (PS3_FT_ON()) ps3_ft_span(PS3_FT_GPU_EXEC, slot, ahead, 1u, t, t1);
+        pthread_mutex_lock(&s_fs.mu);
+        s_fs.head++;
+        s_fs.lat_sum += (double)(t1 - t); s_fs.lat_n++;
+        if (s_fs.nl < 2048u) s_fs.lat[s_fs.nl++] = (float)((double)(t1 - t) / 1e6);
+        __atomic_store_n(&s_fs.done_seq, seq, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&s_fs.cv);
+        pthread_mutex_unlock(&s_fs.mu);
+    }
+    return NULL;
+}
+static void vk_fs_init(void)
+{
+    const char* e = getenv("PS3RECOMP_VK_FIF_STATS");
+    s_fs.on = e && *e && *e != '0' && s_fif > 1;
+    if (!s_fs.on) return;
+    pthread_mutex_init(&s_fs.mu, NULL); pthread_cond_init(&s_fs.cv, NULL);
+    if (pthread_create(&s_fs.th, NULL, vk_fs_main, NULL)) { s_fs.on = 0; return; }
+    fprintf(stderr, "[fif] PS3RECOMP_VK_FIF_STATS: queued frames, submit -> GPU done (ftrace kind 14), slot swaps\n");
+}
+/* a frame's command buffer was submitted with fence f (slot): queue it for the watcher */
+static void vk_fs_submitted(VkFence f, u32 slot)
+{
+    const u64 t = ps3_ft_now();
+    u32 ahead = 0;
+    for (u32 o = vk_fif_next(slot); o != slot; o = vk_fif_next(o))
+        if (s_fif_pending[o] && pvkGetFenceStatus(s_vk.device, s_fif_fence[o]) != VK_SUCCESS) ahead++;
+    pthread_mutex_lock(&s_fs.mu);
+    while (s_fs.tail - s_fs.head >= VK_FS_Q) pthread_cond_wait(&s_fs.cv, &s_fs.mu);
+    const u32 i = (u32)(s_fs.tail % VK_FS_Q);
+    s_fs.q[i].f = f; s_fs.q[i].t = t; s_fs.q[i].seq = ++s_fs.next_seq; s_fs.q[i].slot = slot; s_fs.q[i].ahead = ahead;
+    s_fs.slot_seq[slot] = s_fs.next_seq;
+    s_fs.tail++;
+    s_fs.ahead[ahead < VK_FIF_MAX ? ahead : VK_FIF_MAX - 1u]++; s_fs.subs++;
+    pthread_cond_broadcast(&s_fs.cv);
+    pthread_mutex_unlock(&s_fs.mu);
+}
+/* the slot swap, before its wait: was the newest other frame still on the GPU */
+static void vk_fs_swap(u32 in)
+{
+    const u32 nw = vk_fif_prev(in);              /* the frame just submitted is in nw; N-1 is the one before it */
+    const u32 n1 = vk_fif_prev(nw);
+    pthread_mutex_lock(&s_fs.mu);
+    s_fs.sw_n++;
+    if (n1 != nw && s_fif_pending[n1] && pvkGetFenceStatus(s_vk.device, s_fif_fence[n1]) != VK_SUCCESS) s_fs.sw_newest_busy++;
+    pthread_mutex_unlock(&s_fs.mu);
+}
+/* after the swap's wait (t = its length, 0 = none): the watcher has seen the slot's last frame done, so its fence
+ * may be reset; and the 5 s line */
+static void vk_fs_sync(u32 in, u64 wait_ns, int waited)
+{
+    pthread_mutex_lock(&s_fs.mu);
+    while (__atomic_load_n(&s_fs.done_seq, __ATOMIC_ACQUIRE) < s_fs.slot_seq[in] && s_fs.head != s_fs.tail)
+        pthread_cond_wait(&s_fs.cv, &s_fs.mu);
+    if (waited) s_fs.sw_wait_ns += wait_ns;
+    if (waited && wait_ns >= 50000u) s_fs.sw_wait_n++;   /* a real wait: >= 50 us (the call itself is a few us) */
+    const u64 now = ps3_ft_now();
+    if (!s_fs.t_print) s_fs.t_print = now;
+    if (now - s_fs.t_print >= 5000000000ull && s_fs.subs) {
+        float* L = s_fs.lat; const u32 n = s_fs.nl;
+        for (u32 a = 1; a < n; a++) { const float v = L[a]; u32 b = a; while (b && L[b - 1] > v) { L[b] = L[b - 1]; b--; } L[b] = v; }
+        const double S = (double)s_fs.subs;
+        fprintf(stderr, "[fif] %d slots, %llu frames: queued ahead at submit 0 %.1f %% / 1 %.1f %% / 2 %.1f %% (mean %.2f);"
+                        " submit -> GPU done %.2f ms (p50 %.2f p90 %.2f p99 %.2f); swaps %llu: N-1 still on the GPU %.1f %%,"
+                        " waited >= 50 us %.1f %% (%.3f ms a frame)\n", s_fif, (unsigned long long)s_fs.subs,
+                100.0 * s_fs.ahead[0] / S, 100.0 * s_fs.ahead[1] / S, 100.0 * s_fs.ahead[2] / S,
+                (s_fs.ahead[1] + 2.0 * s_fs.ahead[2]) / S, s_fs.lat_n ? s_fs.lat_sum / s_fs.lat_n / 1e6 : 0.0,
+                n ? L[n / 2] : 0.f, n ? L[n * 9 / 10] : 0.f, n ? L[n * 99 / 100] : 0.f, (unsigned long long)s_fs.sw_n,
+                s_fs.sw_n ? 100.0 * s_fs.sw_newest_busy / s_fs.sw_n : 0.0, s_fs.sw_n ? 100.0 * s_fs.sw_wait_n / s_fs.sw_n : 0.0,
+                s_fs.sw_n ? s_fs.sw_wait_ns / 1e6 / s_fs.sw_n : 0.0);
+        memset(s_fs.ahead, 0, sizeof s_fs.ahead); s_fs.subs = s_fs.sw_n = s_fs.sw_newest_busy = s_fs.sw_wait_n = s_fs.sw_wait_ns = 0;
+        s_fs.lat_sum = 0; s_fs.lat_n = 0; s_fs.nl = 0; s_fs.t_print = now;
+    }
+    pthread_mutex_unlock(&s_fs.mu);
+}
+#else
+static struct { int on; } s_fs;
+static void vk_fs_init(void) { s_fs.on = 0; }
+static void vk_fs_submitted(VkFence f, u32 slot) { (void)f; (void)slot; }
+static void vk_fs_swap(u32 in) { (void)in; }
+static void vk_fs_sync(u32 in, u64 wait_ns, int waited) { (void)in; (void)wait_ns; (void)waited; }
+#endif
 
 static int vk_batch_on(void)
 {
@@ -1258,7 +1413,7 @@ static void vk_gprof_init(void)
     s_gp.ns_per_tick = p.limits.timestampPeriod;
     VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
                                  .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = VK_GPROF_N };
-    for (u32 k = 0; k < VK_FIF_MAX; k++)
+    for (u32 k = 0; k < vk_fif_nslots(); k++)   /* (rx1) the slots that exist */
         if (pvkCreateQueryPool(s_vk.device, &qi, NULL, &s_gp.sl[k].pool) != VK_SUCCESS) { s_gp.on = 0; return; }
     fprintf(stderr, "[RSX vulkan] GPU timestamps on (%.2f ns/tick)\n", s_gp.ns_per_tick);
 }
@@ -4385,8 +4540,8 @@ static void vk_shot_init(void)
  * rise 2 = the first cutscene after the montage).
  * <dir>/frames.tsv: one line per present from the start (present number, guest draws, sequence
  * number or -1). With the frame-stepped clock a frame's guest time is fixed, so two runs' sequences
- * align to within the trigger's frame (tools: work/bench/st1/seqcmp.py searches the offset). Three
- * host-cached copies (two frames in flight); the RSX thread waits for none: a frame with no free copy
+ * align to within the trigger's frame (tools: work/bench/st1/seqcmp.py searches the offset). Four
+ * host-cached copies ((rx1) up to three frames in flight; three before); the RSX thread waits for none: a frame with no free copy
  * is counted and logged. Off (unset): one load and a return in each of the four hooks. */
 static struct {
     int on;                                  /* -1 unread, 0 off, 1 on */
@@ -4395,7 +4550,7 @@ static struct {
     volatile int active;                     /* the RSX thread starts it, the presenting thread reads it */
     u32 rec_n, missed;                       /* presenting thread: frames recorded so far, frames without a copy */
     u32 w, h; int bgra;
-    struct { vk_buffer buf; VkFence fence; u32 w, h, n; int bgra; volatile int state; } s[3];
+    struct { vk_buffer buf; VkFence fence; u32 w, h, n; int bgra; volatile int state; } s[4];   /* (rx1) 4: three frames in flight */
     FILE* tsv;
 } s_seq = { .on = -1 };
 static int vk_seq_host_cached(vk_buffer* b, VkDeviceSize size)
@@ -4452,7 +4607,7 @@ static __attribute__((noinline)) void vk_seq_frame(void)
                 s_seq.w = vk_disp_w(); s_seq.h = vk_disp_h();
                 s_seq.bgra = di->fmt == VK_FORMAT_B8G8R8A8_UNORM || di->fmt == VK_FORMAT_B8G8R8A8_SRGB;
                 int ok = 1;
-                for (int k = 0; k < 3 && ok; k++)
+                for (int k = 0; k < 4 && ok; k++)
                     ok = vk_seq_host_cached(&s_seq.s[k].buf, (VkDeviceSize)s_seq.w * s_seq.h * 4u) == 0;
                 if (!ok) { VK_LOG("[seq] no host buffers: off\n"); s_seq.on = 0; return; }
                 VK_LOG("[seq] started: display image %ux%u (%s)\n", s_seq.w, s_seq.h, s_seq.bgra ? "BGRA" : "RGBA");
@@ -4472,8 +4627,8 @@ static __attribute__((noinline)) void vk_seq_record(VkCommandBuffer cmd, VkImage
     if (s_seq.on <= 0 || !__atomic_load_n(&s_seq.active, __ATOMIC_ACQUIRE) || s_seq.rec_n >= s_seq.count) return;
     if (!img || w != s_seq.w || h != s_seq.h) { s_seq.missed++; return; }
     int k = 0;
-    while (k < 3 && __atomic_load_n(&s_seq.s[k].state, __ATOMIC_ACQUIRE) != 0) k++;
-    if (k == 3) { s_seq.missed++; VK_LOG("[seq] frame %u: no free copy (missed %u)\n", s_seq.rec_n, s_seq.missed); s_seq.rec_n++; return; }
+    while (k < 4 && __atomic_load_n(&s_seq.s[k].state, __ATOMIC_ACQUIRE) != 0) k++;
+    if (k == 4) { s_seq.missed++; VK_LOG("[seq] frame %u: no free copy (missed %u)\n", s_seq.rec_n, s_seq.missed); s_seq.rec_n++; return; }
     VkImageMemoryBarrier b = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
@@ -4501,7 +4656,7 @@ static __attribute__((noinline)) void vk_seq_record(VkCommandBuffer cmd, VkImage
 static __attribute__((noinline)) void vk_seq_fence_done(VkFence fence)
 {
     if (s_seq.on <= 0) return;
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 4; k++) {
         if (__atomic_load_n(&s_seq.s[k].state, __ATOMIC_ACQUIRE) != 1 || s_seq.s[k].fence != fence) continue;
         vk_buffer* bf = &s_seq.s[k].buf;
         if (!bf->coherent) {
@@ -5009,7 +5164,8 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     if (pvkEndCommandBuffer(cmd) != VK_SUCCESS) VK_LOG("vkEndCommandBuffer failed\n");
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkCommandBuffer cbs[2]; u32 ncb = 0;       /* (edge2) the slot's Edge dispatch first */
-    { const VkCommandBuffer ecb = vk_edge_presubmit((vk_fif_on() && cmd == s_fif_cmd[1]) ? 1u : 0u); if (ecb) cbs[ncb++] = ecb; }
+    const u32 fslot = vk_fif_slot_of(cmd);      /* (rx1) its slot (two slots: cmd == s_fif_cmd[1]) */
+    { const VkCommandBuffer ecb = vk_edge_presubmit(fslot); if (ecb) cbs[ncb++] = ecb; }
     cbs[ncb++] = cmd;
     VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = ncb, .pCommandBuffers = cbs };
     if (sc) {
@@ -5024,6 +5180,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
         pvkQueueSubmit(s_vk.queue, 1, &none, fence);
         return;
     }
+    if (__builtin_expect(s_fs.on, 0)) vk_fs_submitted(fence, fslot);   /* (rx1) PS3RECOMP_VK_FIF_STATS */
     if (!sc) return;
     VkPresentInfoKHR pi = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -5074,7 +5231,8 @@ static void vk_present_async(void)
     /* The slot about to be reused: its present (the one before) must have been
      * submitted before its fence means anything. Its frees need no drain: the
      * queued records name only this frame's objects. */
-    vk_tq_present_wait(s_tq_pres_sent - (p ? 1u : 0u));
+    { const u64 back = p ? (u64)(s_fif - 1) : 0u;   /* (rx1) the slot's present: N - 1 presents back (2 slots: 1) */
+      vk_tq_present_wait(s_tq_pres_sent > back ? s_tq_pres_sent - back : 0u); }
     s_tq_nodrain = 1;
     vk_fif_advance();
     s_tq_nodrain = 0;
@@ -5225,6 +5383,7 @@ static void vk_present_window_body(void)
     const int fif = vk_fif_on();
     if (fif) {
         s_fif_pending[s_fif_cur] = 1;          /* waited for when the slot comes round */
+        if (__builtin_expect(s_fs.on, 0)) vk_fs_submitted(s_vk.fence, s_fif_cur);   /* (rx1) PS3RECOMP_VK_FIF_STATS */
     } else {
         const uint64_t ft0 = PS3_FT_ON() ? ps3_ft_now() : 0;
         pvkWaitForFences(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX);
@@ -8448,7 +8607,7 @@ static void vk_r5_frame(void)               /* the frame's mode; a switch on giv
     s_r5c.arm = VK_NULL_HANDLE;
     const int was = s_r5_mode, now = vk_r5_switch();
     if (now && was != 1)
-        for (u32 k = 0; k < VK_FIF_MAX; k++) { s_r5s[k].gen = ++s_r5_genc; s_r5s[k].kill = s_vkill; }
+        for (u32 k = 0; k < vk_fif_nslots(); k++) { s_r5s[k].gen = ++s_r5_genc; s_r5s[k].kill = s_vkill; }   /* (rx1) the slots that exist */
     if (was < 0 || now != was)
         fprintf(stderr, "[RSX vulkan] (r8) descriptor sets kept across frames: %s (PS3RECOMP_ENG_R8 bit 1)\n", now ? "on" : "off");
     s_r5_mode = now;
@@ -10132,11 +10291,12 @@ static int vk_pass_init(void)
     VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                                         .setLayoutCount = 1, .pSetLayouts = &s_lp.set_layout };
     if (pvkCreatePipelineLayout(s_vk.device, &plci, NULL, &s_lp.pipe_layout) != VK_SUCCESS) return -1;
+    const u32 nsl = vk_fif_nslots();   /* (rx1) the slots that exist (was VK_FIF_MAX = 2) */
     VkDescriptorPoolSize ps[2] = {   /* a set group per frame-in-flight slot (+ the VK_PASS_RING groups) */
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, (VK_PASS_COUNT * VK_PASS_RING + VK_ZRGBA_SETS) * VK_FIF_MAX },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (VK_PASS_COUNT * VK_PASS_RING + VK_ZRGBA_SETS) * VK_PASS_TEXTURES * VK_FIF_MAX } };
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, (VK_PASS_COUNT * VK_PASS_RING + VK_ZRGBA_SETS) * nsl },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (VK_PASS_COUNT * VK_PASS_RING + VK_ZRGBA_SETS) * VK_PASS_TEXTURES * nsl } };
     VkDescriptorPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-                                       .maxSets = (VK_PASS_COUNT * VK_PASS_RING + VK_ZRGBA_SETS) * VK_FIF_MAX,
+                                       .maxSets = (VK_PASS_COUNT * VK_PASS_RING + VK_ZRGBA_SETS) * nsl,
                                        .poolSizeCount = 2, .pPoolSizes = ps };
     if (pvkCreateDescriptorPool(s_vk.device, &pci, NULL, &s_lp.pool) != VK_SUCCESS) return -1;
     VkDescriptorSetLayout layouts[VK_PASS_COUNT];
@@ -10158,8 +10318,9 @@ static int vk_pass_init(void)
                               VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) || !s_lp.ssao_ubo.coherent ||
         vk_create_host_buffer(&s_lp.tone_ubo, 64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) || !s_lp.tone_ubo.coherent)
         return -1;
-    /* the parked slot's own group (frames in flight) */
-    { const u32 o = s_fif_cur ^ 1u;
+    /* the parked slots' own groups (frames in flight; (rx1) every slot but the active one) */
+    for (u32 o = 0; o < vk_fif_nslots(); o++) {
+      if (o == s_fif_cur) continue;
       VkDescriptorSetAllocateInfo d2 = dai; d2.pSetLayouts = layouts;
       if (pvkAllocateDescriptorSets(s_vk.device, &d2, s_lp_park[o].set) != VK_SUCCESS) return -1;
       VkDescriptorSetLayout zl[VK_ZRGBA_SETS];
@@ -10175,15 +10336,16 @@ static int vk_pass_init(void)
           vk_create_host_buffer(&s_lp_park[o].tone_ubo, 64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
           !s_lp_park[o].tone_ubo.coherent)
           return -1;
-      /* (rsx5) VK_PASS_RING: the extra light / SSAO groups, both slots */
+      /* (rsx5) VK_PASS_RING: the extra light / SSAO groups, both slots ((rx1) the active one's with the first parked) */
+      const int first = o == (s_fif_cur ? 0u : 1u);
       for (u32 r = 0; r + 1u < VK_PASS_RING; r++) {
           VkDescriptorSetAllocateInfo x1 = dai; x1.pSetLayouts = layouts;
-          if (pvkAllocateDescriptorSets(s_vk.device, &x1, s_lp.xset[r]) != VK_SUCCESS ||
+          if ((first && pvkAllocateDescriptorSets(s_vk.device, &x1, s_lp.xset[r]) != VK_SUCCESS) ||
               pvkAllocateDescriptorSets(s_vk.device, &x1, s_lp_park[o].xset[r]) != VK_SUCCESS) return -1;
-          if (vk_create_host_buffer(&s_lp.xlight_ubo[r], sizeof(rsx_gpu_light_params), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
+          if ((first && (vk_create_host_buffer(&s_lp.xlight_ubo[r], sizeof(rsx_gpu_light_params), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
               !s_lp.xlight_ubo[r].coherent ||
               vk_create_host_buffer(&s_lp.xssao_ubo[r], VK_SSAO_UBO_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
-              !s_lp.xssao_ubo[r].coherent ||
+              !s_lp.xssao_ubo[r].coherent)) ||
               vk_create_host_buffer(&s_lp_park[o].xlight_ubo[r], sizeof(rsx_gpu_light_params), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
               !s_lp_park[o].xlight_ubo[r].coherent ||
               vk_create_host_buffer(&s_lp_park[o].xssao_ubo[r], VK_SSAO_UBO_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
@@ -10373,7 +10535,7 @@ static void vk_fif_advance(void)
 {
     vk_r5_frame();                             /* (r8) R5: the next frame's mode (before the slot's completion) */
     if (__builtin_expect(s_sz2_be != NULL, 0)) vk_sz2_frame();   /* (sz2) PS3_DBG_VK_SKIP: sizing only */
-    const u32 out = s_fif_cur, in = out ^ 1u;
+    const u32 out = s_fif_cur, in = vk_fif_next(out);   /* (rx1) two slots: out ^ 1 */
     s_aw_use[0] = s_aw_acc[0] + s_batch.vcur; s_aw_use[1] = s_aw_acc[1] + s_batch.icur;   /* (st1) the frame's use, */
     s_aw_use[2] = s_aw_acc[2] + s_batch.ucur; s_aw_acc[0] = s_aw_acc[1] = s_aw_acc[2] = 0;   /* its mid-frame flushes too */
 #define FIF_SW(f) s_fif_bs[out].f = s_batch.f; s_batch.f = s_fif_bs[in].f;
@@ -10392,12 +10554,14 @@ static void vk_fif_advance(void)
     s_vk.cmd = s_fif_cmd[in];
     s_vk.fence = s_fif_fence[in];
     if (s_fif_acq[in]) s_vk.sem_acquire = s_fif_acq[in];
+    if (__builtin_expect(s_fs.on, 0)) vk_fs_swap(in);   /* (rx1) PS3RECOMP_VK_FIF_STATS */
     if (s_fif_pending[in]) {
         const uint64_t ft0 = ps3_ft_now();
         pvkWaitForFences(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX);
         const uint64_t ft1 = ps3_ft_now();
         s_ha.fif_ns += ft1 - ft0;
         if (PS3_FT_ON()) ps3_ft_span(PS3_FT_GPU_WAIT, 0, 1u, 0, ft0, ft1);
+        if (__builtin_expect(s_fs.on, 0)) vk_fs_sync(in, ft1 - ft0, 1);
         s_fif_pending[in] = 0;
         const u64 tb = ps3_ft_now();           /* (rsx5) slow= on the HITCH line */
         vk_batch_completed();                  /* its arenas, sets, dead objects */
@@ -11723,10 +11887,10 @@ static int vk_init_all(u32 width, u32 height, const char* title)
                                         .commandPool = s_vk.pool,
                                         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
                                         .commandBufferCount = 1 };
-    cai.commandBufferCount = VK_FIF_MAX;
+    cai.commandBufferCount = vk_fif_nslots();   /* (rx1) the slots that exist (was VK_FIF_MAX = 2) */
     VK_CHECK(pvkAllocateCommandBuffers(s_vk.device, &cai, s_fif_cmd), "vkAllocateCommandBuffers");
     VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    for (u32 k = 0; k < VK_FIF_MAX; k++)
+    for (u32 k = 0; k < vk_fif_nslots(); k++)
         VK_CHECK(pvkCreateFence(s_vk.device, &fci, NULL, &s_fif_fence[k]), "vkCreateFence");
     s_fif_cur = 0;
     s_vk.cmd = s_fif_cmd[0];
@@ -11767,9 +11931,10 @@ static int vk_init_all(u32 width, u32 height, const char* title)
 
     if (s_vk.windowed) {
         VkSemaphoreCreateInfo semi = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-        if (pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_fif_acq[0]) != VK_SUCCESS ||
-            pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_fif_acq[1]) != VK_SUCCESS ||
-            (s_vk.sem_acquire = s_fif_acq[s_fif_cur], vk_create_swapchain()))
+        int sem_bad = 0;                        /* (rx1) one per slot that exists (vk_fif_nslots) */
+        for (u32 k = 0; k < vk_fif_nslots(); k++)
+            if (pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_fif_acq[k]) != VK_SUCCESS) sem_bad = 1;
+        if (sem_bad || (s_vk.sem_acquire = s_fif_acq[s_fif_cur], vk_create_swapchain()))
             vk_window_drop("the swapchain could not be created");
     }
     if (s_vk.windowed && s_vk.swapchain) {   /* [overlay] the live settings and the HUD / menu */

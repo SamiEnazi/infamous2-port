@@ -3,7 +3,7 @@
  * compute pass (rsx_edge_gpu.h). Included once by rsx_vulkan_backend.c, before
  * the engine's draw body.
  *
- * Per frame-in-flight slot: a job table (the records the slot's draws bound,
+ * Per frame-in-flight slot ((rx1) each of PS3RECOMP_VK_FRAMES' slots): a job table (the records the slot's draws bound,
  * each with its place in the slot's arena), a chunk table (64 vertices a
  * workgroup), the arena (device-local float4 attributes the draws read through
  * vertex binding 1), a word buffer (mode 2: the pass-1 words read back) and a
@@ -131,7 +131,8 @@ static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
         memcpy((u8*)s_eg.tabs.ptr + 3072u * 4u, k_vk_eg_dec, sizeof k_vk_eg_dec);
         memcpy((u8*)s_eg.tabs.ptr + 3136u * 4u, k_vk_eg_rsq, sizeof k_vk_eg_rsq);
     }
-    for (u32 k = 0; k < VK_FIF_MAX; k++) {
+    const u32 nsl = vk_fif_nslots();        /* (rx1) the slots that exist (was VK_FIF_MAX = 2) */
+    for (u32 k = 0; k < nsl; k++) {
         vk_eg_slot* S = &s_eg.sl[k];
         if (vk_create_host_buffer(&S->jobs, (VkDeviceSize)VK_EG_JOBS * sizeof(rsx_edge_seg), st) ||
             vk_create_host_buffer(&S->chunks, (VkDeviceSize)VK_EG_CHUNKS * 8u, st) ||
@@ -155,11 +156,11 @@ static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
     VkPipelineLayoutCreateInfo pli = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &s_eg.dsl,
                                        .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
     if (pvkCreatePipelineLayout(s_vk.device, &pli, NULL, &s_eg.pl) != VK_SUCCESS) return 0;
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6u * VK_FIF_MAX };
-    VkDescriptorPoolCreateInfo dpi = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = VK_FIF_MAX,
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6u * nsl };
+    VkDescriptorPoolCreateInfo dpi = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = nsl,
                                        .poolSizeCount = 1, .pPoolSizes = &ps };
     if (pvkCreateDescriptorPool(s_vk.device, &dpi, NULL, &s_eg.dp) != VK_SUCCESS) return 0;
-    for (u32 k = 0; k < VK_FIF_MAX; k++) {
+    for (u32 k = 0; k < nsl; k++) {
         vk_eg_slot* S = &s_eg.sl[k];
         VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = s_eg.dp,
                                             .descriptorSetCount = 1, .pSetLayouts = &s_eg.dsl };
@@ -201,13 +202,13 @@ static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
         s_eg.ResetQ = (PFN_vkCmdResetQueryPool)pvkGetDeviceProcAddr(s_vk.device, "vkCmdResetQueryPool");
         VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 };
         s_eg.qp_on = s_eg.Ts && s_eg.ResetQ;
-        for (u32 k = 0; k < VK_FIF_MAX && s_eg.qp_on; k++)
+        for (u32 k = 0; k < nsl && s_eg.qp_on; k++)
             if (pvkCreateQueryPool(s_vk.device, &qi, NULL, &s_eg.qp[k]) != VK_SUCCESS) s_eg.qp_on = 0;
     }
     s_eg.ok = 1;
     mem->upload = s_eg.up.ptr; mem->upload_size = VK_EG_UPLOAD; mem->cache_size = VK_EG_CACHE;
     VK_LOG("[edge-gpu] compute pass ready (fp32 RTZ + FTZ + SZINP); upload %u MB + stream cache %u MB, arena %u MB x %u slots\n",
-           VK_EG_UPLOAD >> 20, VK_EG_CACHE >> 20, VK_EG_ARENA >> 20, VK_FIF_MAX);
+           VK_EG_UPLOAD >> 20, VK_EG_CACHE >> 20, VK_EG_ARENA >> 20, nsl);
     return 1;
 }
 
@@ -316,7 +317,7 @@ static __attribute__((noinline)) VkCommandBuffer vk_edge_presubmit(u32 slot)
     return S->cb;
 }
 /* The frame command buffer `cb` is about to be submitted: which slot's it is. */
-static inline u32 vk_edge_slot_of(VkCommandBuffer cb) { return (vk_fif_on() && cb == s_fif_cmd[1]) ? 1u : 0u; }
+static inline u32 vk_edge_slot_of(VkCommandBuffer cb) { return vk_fif_slot_of(cb); }   /* (rx1) any slot count */
 
 /* The current slot's batch completed (vk_batch_completed). */
 static __attribute__((noinline)) void vk_edge_completed(void)

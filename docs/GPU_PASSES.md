@@ -68,3 +68,44 @@ GPU's time at every setting; post (buffers + AA / CAS / FSR) ~19 %; lighting ~8 
 5. **Shadow maps (0.86 ms)**, **small FX buffers (0.93 ms)**, **Edge (0.42 ms)**: small each.
 
 Rejected before (STEAM_DECK_PERF.md section 5): PS3_RSX_BARBATCH on RADV (no GPU time saved).
+
+## 5. A frame-exact picture test: the in-run dual render (design, rx1 2026-11-29; roadmap H; not built)
+
+Why: the GPU items of section 4 change shaders or passes, and the change must give the same pixels. Frame captures
+cannot show it: two runs of the bench are not the same frame for frame (bx1: the route's state, streaming and the
+frame-stepped clock's real-time fallbacks differ), so a run-A capture and a run-B capture differ for reasons that are
+not the change. The same holds for bx1's `PS3_RSX_FBF1X_RADV` (framebuffer fetch instead of the decals' target copies).
+
+Idea: render the SAME work both ways inside ONE run, from the same inputs, and compare the two outputs on the GPU.
+The game goes on with the old way's output, so the picture and the run are unchanged; only the check costs time.
+
+- Unit: a pass instance (an engine render pass, or a backend pass: light, ssao_*, zrgba_*, the present's postfx). A
+  pass reads its inputs (textures, the previous content of its attachments for loads / blending / framebuffer fetch)
+  and writes only its attachments, so it can be repeated as long as its attachments' prior content is restored.
+- Recording, for a pass P chosen by the check (`PS3RECOMP_VK_DUAL=<kind>[:<every n frames>]`, a check build only,
+  `-DRX1_DUAL`), in P's own command buffer, at P's place in the frame:
+  1. copy each attachment of P into a scratch image Si (vkCmdCopyImage; depth and stencil by aspect);
+  2. record P the NEW way into the real attachments; copy the result into Ri (the "new" result);
+  3. copy Si back into the attachments (the prior content again);
+  4. record P the OLD way (as today) into the attachments: the frame continues from here exactly as today.
+  The order keeps today's output the frame's output (step 4 last) and makes the two runs of P see identical inputs:
+  nothing else is recorded between 1 and 4, and P's inputs are not its outputs (a pass that samples its own target is
+  not a candidate; framebuffer fetch reads the attachment itself, which step 3 restores).
+- Comparing: a compute shader over Ri and the attachment after step 4 writes, per attachment, the number of pixels
+  that differ, the largest difference per channel and the first differing pixel into a 64-byte buffer slot; the slot is
+  read at the frame's slot completion (vk_batch_completed, as Edge's mode 2 reads its words: no extra wait). A summary
+  line every 5 s: pass instances checked, attachments, pixels compared, pixels different, max difference; a differing
+  instance can dump both images once (PPM, as PS3RECOMP_SHOT_SEQ does).
+- Choosing P: by the engine pass's identity cp1's CP1_GPU_DIAG labels already have (colour target 0's guest address,
+  target count, depth target) or by backend pass kind; every n-th frame to keep the cost down (a 1280x720 RGBA8 target
+  is ~3.5 MB: three copies + the compare ~0.2-0.3 ms of GPU per checked pass).
+- What "the new way" is depends on the item: another fragment program for the same draws (section 4 item 1: the draws
+  of P recorded twice with two pipelines; the engine's draw records are re-issued from a small per-pass log of
+  (pipeline, set, buffers, offsets, dynamic state, draw) as R8_CHECK's vk_r5c_replay repeats captured draws), a fused
+  post pass (item 2: P is the present's postfx), a skipped decode (item 3: the decode recorded anyway into Ri), or the
+  framebuffer-fetch decals vs the target copies (PS3_RSX_FBF1X_RADV: P = the decal pass, the old way with its copies).
+- Exactness rule: 0 differing pixels over many frames on the street, the plaza and the opening (and the player's
+  settings), as for the CPU pieces' live checks. A float-path change that cannot be bit-exact reports its max
+  difference instead, and the player decides (the 2026-11-19 rule for GPU work).
+- Cost when off: none (the check build only). Effort: the scratch copies and the compare shader ~1 day; the per-pass
+  draw log for re-issuing a scene pass ~1-2 days (vk_r5c_replay is the model).
