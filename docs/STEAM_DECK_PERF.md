@@ -2088,7 +2088,9 @@ pillarboxed (fitted by its shape, from the code; no screen grab: ImageMagick is 
 *The GPU clock for Deck players* (a Steam setting the game cannot set; README "The GPU clock on a Steam Deck", from
 gc1's results above): manual 1100 MHz with the light settings (the Steam Deck / Low-end presets: 1400 -5 %, 1600
 -8 %, auto -3.5 % with twice the slow frames); manual 1400, or auto, with GPU-heavy settings (1080p, SSAO 2, ...),
-where 1100 leaves the GPU as the wall (-7 to -10 %).
+where 1100 leaves the GPU as the wall (-7 to -10 %). (gc1 measured the older Deck preset, 16:9 with the game's AO and
+shadow filter; the Steam Deck preset is about as light on the GPU -- 11.7 ms standing, 13.6 ms on the plaza walk under
+auto -- so 1100 is expected to stay the best fixed clock for it: not measured at fixed clocks this round.)
 
 *5. The candidate* **work/port/bx1z** (edge-gpu afc338b + 2b2f03d + 87cf241 + 3bb5587; hd10's PGO profiles mg13r: the
 changed functions are cold -- the mixer's loop on its own thread, the menu, start-up -- so no retrain; sha256 engine
