@@ -122,6 +122,10 @@ static const uint8_t* g_read(wws_njob* nj, uint32_t ea, uint32_t size)
  * the PUT hook (the RSX side's watch) */
 static void g_put(wws_njob* nj, uint32_t ea, const uint8_t* src, uint32_t size, const uint8_t* dc)
 {
+#ifdef CP1_DIAG   /* (cp1) runtime/diag/cp1_census.c: a native job's PUT counts as its module's output */
+    { extern volatile int g_cp1_dma; extern void cp1_dma(spu_context*, uint32_t, uint64_t, uint32_t, uint32_t);
+      if (__builtin_expect(g_cp1_dma, 0)) cp1_dma(NULL, 0, ea, size, 0x20); }
+#endif
     (void)nj; (void)dc;
     if (!size || size > 0x4000 || (size >= 16 && (size & 15)) || (ea & 15) || ea < 0x10000u) return;   /* the jobs PUT from 16-aligned LS */
     if (!mfc_ea_range_committed(ea, size)) return;
