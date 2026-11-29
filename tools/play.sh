@@ -344,6 +344,9 @@ fi
 #                                  N+1 while N-1 and N may both be on the GPU (2 = two, as before; PS3RECOMP_VK_FIF=1 =
 #                                  none). Costs one more set of per-frame arenas (~290 MB of system memory, ~57 MB GPU)
 #                                  and up to one frame of latency when the GPU is the limit (1080p: ~+12 ms)
+#   PS3RECOMP_ENG_DELTA_SIMD=1     (engine) the draw engine's dirty-register scan in AVX2 compares (0 = memcmp + words)
+#   PS3RECOMP_ENG_PREDICT2=0       (engine) OFF by default (measured as a cost): =1 keeps two successors per index /
+#                                  vertex cache entry and prefetches both (0 = one, as before)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

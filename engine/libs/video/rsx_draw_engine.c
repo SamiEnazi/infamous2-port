@@ -5235,7 +5235,9 @@ static u32 s_vc_cursor;
  * of the RSX thread in the city. Only a hint: a wrong or stale successor (the
  * tables are rebuilt on a prune) costs one useless prefetch. */
 static int s_prefetch_on = -1;
-/* (rx1) R3, PS3RECOMP_ENG_PREDICT2 (read once with PS3RECOMP_ENG_PREFETCH; 0 = one successor, as before): each entry
+/* (rx1) R3, PS3RECOMP_ENG_PREDICT2 (read once with PS3RECOMP_ENG_PREFETCH; DEFAULT 0 = one successor, as before;
+ * 1 = on. On, the prefetched entry was right more often (index 44 -> 57-62 %, vertex 50 -> 61-67 %), but the second
+ * entry's prefetch (up to 6 lines a probe) cost the RSX thread more than it saved: +0.26 ms (SE 0.10), 4 rounds): each entry
  * keeps its last TWO distinct successors and both are prefetched. An entry drawn twice a frame by different passes
  * (a shadow cascade's position-only draw and the main pass's: X A ... X B) had its one link overwritten each time and
  * predicted the other pass's successor every time. Only a hint, as the one link: no lookup changes. */
@@ -5246,7 +5248,7 @@ static int eng_prefetch_on(void)
         const char* e = getenv("PS3RECOMP_ENG_PREFETCH");
         s_prefetch_on = !(e && e[0] == '0');
         const char* t = getenv("PS3RECOMP_ENG_PREDICT2");
-        s_pred2 = !(t && t[0] == '0');
+        s_pred2 = t && t[0] == '1';   /* (rx1) default 0: measured as a cost (RSX +0.26 ms, SE 0.10; NOTES.md step 8) */
         fprintf(stderr, "[rsx engine] cache prefetch: %s, successors kept: %d (PS3RECOMP_ENG_PREFETCH, PS3RECOMP_ENG_PREDICT2)\n",
                 s_prefetch_on ? "on" : "off", s_pred2 ? 2 : 1);
     }
