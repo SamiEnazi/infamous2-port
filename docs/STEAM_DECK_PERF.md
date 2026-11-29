@@ -2216,6 +2216,75 @@ labels; gains are estimates):*
    0x0F690 of a non-job image) and job 216's 320 a job (target 0x4030): small each (~0.2-0.4 ms of CPU).
 6. **Job 200** (0.1-0.2 ms of main a frame under auto): a native port of 0x5F00 only after 1-3.
 
+**Step 8: the RSX thread and a third frame in flight (agent rx1, 2026-11-29; branch `edge-gpu` ab6753f .. HEAD, not
+pushed; NOTES.md "2026-11-29 Step 8: the RSX thread and a third frame in flight (agent rx1)", docs/FRAMES_IN_FLIGHT.md,
+docs/GPU_PASSES.md section 5).** Every run: the GPU on auto, the Deck preset at the panel's 1280x800 (`window
+swapchain 1280x800`), PS3RECOMP_DECK_PRESET=0, HUD on, and -- new this round -- **without the GPU profiler** (the async
+present, as the player plays; section 3's note) unless labelled.
+
+*0. Baseline and the GPU-to-CPU table (cp1z).* The RSX thread drains the FIFO 13.4-13.5 ms a frame and then waits
+1.2-1.5 ms at the slot swap for the GPU (frame N-1 before N+1 is recorded): the only GPU wait of a normal frame (0
+mid-frame submit-and-waits in the street window). Main's frame-end poll (lr 0x13C280, the reference waiter) 0.8 ms.
+Every value the game reads from "the RSX" -- labels / semaphores, the reference, GET, reports / zcull (constants), flip
+status, guest-to-guest copies -- is written by our RSX thread at walk time; the one GPU-made path (a drawn target
+written back into guest memory) waits for the whole queue at its own FIFO point (docs/FRAMES_IN_FLIGHT.md section 2).
+The bench's GPU profiler forced the synchronous present in every sitting up to cp1: fps the same as the async present
+(-0.14 %, SE 1.08), the RSX thread's CPU and fence wait not (section 3).
+
+*Piece 1: `PS3RECOMP_VK_FRAMES=3` (default; 2 = the two slots before; commit ef2d6f7).* The backend's slots go in
+turn; the RSX thread records N+1 while N-1 and N may be on the GPU. One binary, 2 vs 3 alternating:
+Deck preset 800p **+3.40 % (SE 0.92, 8 rounds; 55.59 -> 57.46 fps)**, p99 -5.0 ms, frames > 33 ms -2.75 a run; the
+fence wait 1.93 -> 0.23 ms a frame, main's poll 1.04 -> 0.31. Player copy **+4.22 % (SE 0.37; 58.16 -> 60.62)**. The
+1080p copy +1.66 % (SE 1.14). With the GPU profiler (sync) +1.62 % (SE 0.99), the GPU's work a frame unchanged (15.18 /
+15.23 ms). Latency (input -> picture done, per frame): +0.7 ms on the mean (+2.8 ms p90) at the Deck preset, +0.6 ms at
+the player copy -- but **+12 ms at the 1080p copy**, where the GPU is the limit and 39 % of the frames wait behind two
+others. Memory: +~290 MB of system memory (the third slot's arenas), +~57 MB GPU. Edge's ring: 0 fallbacks.
+
+*Piece 2 (R4): `PS3RECOMP_ENG_DELTA_SIMD=1` (default; commit da61991).* The draw engine's dirty-register scan in two
+AVX2 compares. Exact: the old compare's mask beside the new one for every block, 0 differences in 34 M (street), 186 M
+(plaza), 30 M (opening) blocks. RSX -0.27 ms (SE 0.06), fps +0.41 % (SE 0.27), 4 rounds.
+
+*R3: `PS3RECOMP_ENG_PREDICT2` (default 0, commit e2a335b).* Two successors per index / vertex cache entry, both
+prefetched: the prefetched entry is right more often (index 44 -> 57-62 %, vertex 50 -> 61-67 %), but the RSX thread
+paid +0.26 ms (SE 0.10) for the second prefetch: a cost, so off by default (=1 on). Prefetch hints only (exact).
+
+*The candidate* **work/port/hd11z** (edge-gpu e2a335b: this round + the coordinator's Graphics row "Decal rendering"
+for PS3RECOMP_ENG_FBFETCH, 8729295; PGO **mg15r** retrained on it under auto in the new real directory
+work/pgo-edge10: six runs exit 0 by themselves, routes by draws as mg14's, the real-clock plaza in its high end state;
+every module function matched its profile, the engine's `main` did not, as always; sha256 engine a03e897a...d5e0b5,
+module b026744a...9c95).
+
+**One sitting** (rx1/fsser.sh, quick street, the Deck preset 800p, GPU auto, the async present, 3 arms rotated /
+reversed, 6 rounds):
+
+| Arm | fps | main | RSX | pool | GFX MHz | GPU active | p99 | >33 / >50 |
+|---|---|---|---|---|---|---|---|---|
+| hd10 (dm1z, installed) | 55.10 | 15.76 | 13.69 | 54.58 | 731 | 88 % | 37.9 | 7.0 / 1.2 |
+| hd11z | 56.66 | 16.10 | 13.90 | 55.87 | 739 | 91 % | 35.1 | 5.2 / 1.0 |
+| hd11z, this round's switches off | 55.26 | 15.47 | 13.84 | 53.97 | 734 | 87 % | 37.5 | 6.3 / 0.8 |
+
+Rounds as pairs: **hd11z vs hd10 +2.83 % (SE 0.87)**, p99 -2.8 ms (SE 1.0), frames > 33 ms -1.8 a run (SE 0.6); hd11z
+vs its off arm +2.53 % (SE 0.75); the off arm vs hd10 +0.29 % (SE 0.42), not slower.
+
+*The install's quick checks on hd11z (the player copy):* start-up "[deck] ... the Steam Deck preset for 0 setting(s)",
+"frames in flight: 3", framebuffer fetch on (PS3_RSX_FBF1X_RADV), every setting has a row; the new row "Decal rendering"
+through the menu's test hook saves `PS3RECOMP_ENG_FBFETCH=1` (Faster), `=0` (Safe) and the empty line (Auto), and its
+effect shows in the GPU busy (12.2-12.7 ms a frame with fetch, 14.3-15.0 with Safe's copies). Real clock at the 60 cap:
+standing 60.0 fps, p99 17.0 ms, 0 frames > 33 ms; the plaza 59.8 fps, p99 17.5 ms, 1 frame > 33 ms (37 ms), no stall;
+audio late 0; GPU memory 527-561 MB (driver 633-650 MB of 5.3 GB), system memory 1,055 MB. Job replays = hd10's table.
+
+*What is next, ranked by what can still move the frame under auto (estimates):* with the third slot the GPU is 91 %
+busy at ~740 MHz (15.2 ms of work a frame at the Deck preset), main 15.8-16.1 ms of CPU, the RSX thread 13.8-13.9 ms.
+70 fps (14.3 ms) needs all three below it:
+1. **The GPU's frame** (docs/GPU_PASSES.md section 4: the scene passes ~6.6 ms, the post chain ~2.9 ms): now the
+   nearest wall at the Deck preset, and the cause of the latency cost at 1080p; needs the in-run dual-render picture
+   check first (GPU_PASSES.md section 5, designed, not built).
+2. **Main's job waits** (~2.5 ms a frame: the 204 drain at the frame end ~0.75, 213 tokens ~0.7, a 204 token ~0.5):
+   204's throughput and 213's DMA path (step 7's items 2-3).
+3. **The RSX thread's CPU** (13.9 ms, docs/FRAMES_IN_FLIGHT.md section 6): spread; the next exact items are
+   ~0.1-0.3 ms each (the index probe's key array, the descriptor-set table lookups, the per-draw switch loads).
+4. **Main's own code** (~12.2 ms): the calling convention (weeks).
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
