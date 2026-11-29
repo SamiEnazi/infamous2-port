@@ -5157,6 +5157,31 @@ static void eng_ds_frame_end(u32 frame_draws)
  * than fetching a phantom vertex wherever the restart sentinel appears, then
  * collapse repeated references and fetch each unique vertex once.
  * rsx_live_draw.c's fetch_batches_hoisted (4165-4292). */
+/* (rx1) RX1_CHECK (a check build only: -DRX1_CHECK): the RSX pieces of step 8 run their old and new forms side by
+ * side in the same run and count the differences; one "[rx1-check]" line every 300 frames (eng_present). */
+#ifdef RX1_CHECK
+enum { RX1C_DL_BLOCKS, RX1C_DL_DIFF,             /* R4: dl_scan's blocks compared both ways, masks that differ */
+       RX1C_IC_PROBES, RX1C_IC_NEXT, RX1C_IC_NEXT2, /* R3: index-cache hits, the entry was the predicted next / next2 */
+       RX1C_VC_PROBES, RX1C_VC_NEXT, RX1C_VC_NEXT2, /* R3: vertex-cache hits, likewise */
+       RX1C_N = 16 };
+static unsigned long long g_rx1c[RX1C_N];
+static void rx1_check_frame(u32 frames)
+{
+    if (!frames || frames % 300u) return;
+    const unsigned long long* c = g_rx1c;
+    fprintf(stderr, "[rx1-check] frame %u: R4 dl_scan blocks %llu, mask differences %llu; R3 index probes %llu "
+                    "(next %.1f %%, next2 %.1f %%), vertex probes %llu (next %.1f %%, next2 %.1f %%)\n", frames,
+            c[RX1C_DL_BLOCKS], c[RX1C_DL_DIFF], c[RX1C_IC_PROBES],
+            c[RX1C_IC_PROBES] ? 100.0 * c[RX1C_IC_NEXT] / c[RX1C_IC_PROBES] : 0.0,
+            c[RX1C_IC_PROBES] ? 100.0 * c[RX1C_IC_NEXT2] / c[RX1C_IC_PROBES] : 0.0, c[RX1C_VC_PROBES],
+            c[RX1C_VC_PROBES] ? 100.0 * c[RX1C_VC_NEXT] / c[RX1C_VC_PROBES] : 0.0,
+            c[RX1C_VC_PROBES] ? 100.0 * c[RX1C_VC_NEXT2] / c[RX1C_VC_PROBES] : 0.0);
+}
+#define RX1C(k) (g_rx1c[(k)]++)
+#else
+#define RX1C(k) ((void)0)
+#endif
+
 /* ---- vertex cache ---------------------------------------------------------
  * Most of a New Marais frame's ~1 M fetched vertices are static geometry whose
  * source bytes do not change from one frame to the next, yet every draw
@@ -5178,6 +5203,7 @@ typedef struct {
     u8 wt_ok;                    /* rsx_wtrack: spans armed, wt_content is their hash */
     u8 unhashed;                 /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: seen once, bytes not hashed yet */
     u8 wbox_ok;                  /* (dofov) wbox holds the position attribute's box (PS3RECOMP_WIDE_FILL) */
+    u16 next2;                   /* (rx1) R3: the successor before `next` (in the padding: the size stays) */
     u64 wt_stamp, wt_content;
     float wbox[6];               /* (dofov) x0 x1 y0 y1 z0 z1 of attribute 0 when the vbuf was made */
 } eng_vc_entry;
@@ -5209,31 +5235,56 @@ static u32 s_vc_cursor;
  * of the RSX thread in the city. Only a hint: a wrong or stale successor (the
  * tables are rebuilt on a prune) costs one useless prefetch. */
 static int s_prefetch_on = -1;
+/* (rx1) R3, PS3RECOMP_ENG_PREDICT2 (read once with PS3RECOMP_ENG_PREFETCH; 0 = one successor, as before): each entry
+ * keeps its last TWO distinct successors and both are prefetched. An entry drawn twice a frame by different passes
+ * (a shadow cascade's position-only draw and the main pass's: X A ... X B) had its one link overwritten each time and
+ * predicted the other pass's successor every time. Only a hint, as the one link: no lookup changes. */
+static int s_pred2 = -1;
 static int eng_prefetch_on(void)
 {
     if (__builtin_expect(s_prefetch_on < 0, 0)) {
         const char* e = getenv("PS3RECOMP_ENG_PREFETCH");
         s_prefetch_on = !(e && e[0] == '0');
+        const char* t = getenv("PS3RECOMP_ENG_PREDICT2");
+        s_pred2 = !(t && t[0] == '0');
+        fprintf(stderr, "[rsx engine] cache prefetch: %s, successors kept: %d (PS3RECOMP_ENG_PREFETCH, PS3RECOMP_ENG_PREDICT2)\n",
+                s_prefetch_on ? "on" : "off", s_pred2 ? 2 : 1);
     }
     return s_prefetch_on;
 }
 /* The successor link lives in the entry itself (the first version kept it in a
  * parallel array, whose own misses cost what the prefetch saved): the previous
  * draw's entry is still in cache when this draw's is linked to it. */
-#define ENG_CACHE_PREDICT(TABLE, PREV, E) do { \
-    if (eng_prefetch_on()) { \
-        const u16 me_ = (u16)((u32)((E) - (TABLE)) + 1u); \
-        if ((PREV) && (PREV) != (E)) (PREV)->next = me_; \
-        (PREV) = (E); \
-        if ((E)->next) { \
+#define ENG_PF_ENTRY(TABLE, E, IDX1) do { \
             /* (deck) every line: the index entries grew to 320 B (the pair memo), whose \
              * middle lines (pair.sig / vkey / vidx) the probe reads too */ \
-            const char* p_ = (const char*)&(TABLE)[(u16)((E)->next - 1u)]; \
+            const char* p_ = (const char*)&(TABLE)[(u16)((IDX1) - 1u)]; \
             for (u32 o_ = 0; o_ < (u32)sizeof *(E); o_ += 64u) __builtin_prefetch(p_ + o_, 0, 3); \
-            __builtin_prefetch(p_ + sizeof *(E) - 1u, 0, 3); \
+            __builtin_prefetch(p_ + sizeof *(E) - 1u, 0, 3); } while (0)
+#ifdef RX1_CHECK
+#define ENG_PRED_CHECK(ME, P1, P2, KP, K1, K2) do { RX1C(KP); if ((ME) == (P1)) RX1C(K1); else if ((ME) && (ME) == (P2)) RX1C(K2); } while (0)
+#define ENG_PRED_KEEP(P1, P2, N1, N2) do { P1 = (N1); P2 = (N2); } while (0)
+#else
+#define ENG_PRED_CHECK(ME, P1, P2, KP, K1, K2) ((void)0)
+#define ENG_PRED_KEEP(P1, P2, N1, N2) ((void)0)
+#endif
+#define ENG_CACHE_PREDICT(TABLE, PREV, E, P1, P2, KP, K1, K2) do { \
+    if (eng_prefetch_on()) { \
+        const u16 me_ = (u16)((u32)((E) - (TABLE)) + 1u); \
+        ENG_PRED_CHECK(me_, P1, P2, KP, K1, K2); \
+        if ((PREV) && (PREV) != (E)) { \
+            if (s_pred2 && (PREV)->next != me_) (PREV)->next2 = (PREV)->next; \
+            (PREV)->next = me_; \
         } \
+        (PREV) = (E); \
+        ENG_PRED_KEEP(P1, P2, (E)->next, s_pred2 ? (E)->next2 : 0); \
+        if ((E)->next) ENG_PF_ENTRY(TABLE, E, (E)->next); \
+        if (s_pred2 && (E)->next2 && (E)->next2 != (E)->next) ENG_PF_ENTRY(TABLE, E, (E)->next2); \
     } } while (0)
 static eng_vc_entry* s_vc_prev;
+#ifdef RX1_CHECK
+static u16 s_vc_p1, s_vc_p2;   /* (rx1) the successors the last probe prefetched (the check build counts the hits) */
+#endif
 /* PS3_TOGGLE_FILE can switch it live: the watcher only records the wish, and
  * the RSX thread (the cache's only user) acts on it at its next draw. Off
  * drops every persistent buffer (the backend retires them once the GPU is past
@@ -5445,7 +5496,7 @@ static eng_vc_entry* eng_vc_probe(const rsx_vertex_layout_plan* layout, u64* con
         }
     }
     if (!e) return NULL;
-    ENG_CACHE_PREDICT(s_vc, s_vc_prev, e);
+    ENG_CACHE_PREDICT(s_vc, s_vc_prev, e, s_vc_p1, s_vc_p2, RX1C_VC_PROBES, RX1C_VC_NEXT, RX1C_VC_NEXT2);
     if (e->skip_until > g.frames) { ds_vc_skip++; return NULL; }
     s_vcp_nm = 0;
     if (!e->seen && eng_lazyhash_on()) { e->unhashed = 1; *content = 0; ds_vc_lazy++; return e; }
@@ -5551,6 +5602,7 @@ typedef struct {
     u8 wt_ok;                    /* rsx_wtrack: runs armed, wt_content is their hash */
     u8 unhashed;                 /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: seen once, bytes not hashed yet */
     u16 next;                    /* PS3RECOMP_ENG_PREFETCH: the entry the next draw used, index + 1 */
+    u16 next2;                   /* (rx1) R3: the successor before `next` (in the padding: the size stays) */
     u64 wt_stamp, wt_content;
     /* (rsx-vtx) PS3RECOMP_ENG_PAIR_MEMO: the vertex-cache entry an index-cache
      * hit drew from last time, and what it took to find it (eng_pair_try).
@@ -5575,6 +5627,9 @@ typedef struct {
 #define ENG_IC_BUDGET (128ull << 20)
 static eng_ic_entry s_ic[ENG_IC_SIZE];
 static eng_ic_entry* s_ic_prev;   /* PS3RECOMP_ENG_PREFETCH (ENG_CACHE_PREDICT) */
+#ifdef RX1_CHECK
+static u16 s_ic_p1, s_ic_p2;      /* (rx1) as s_vc_p1 / p2 */
+#endif
 static int s_ic_want = -1, s_ic_applied = -2;
 /* The current draw: the entry its key found (and the content it hashed to),
  * and whether the index work was skipped for it. */
@@ -5723,7 +5778,7 @@ static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int
         }
     }
     if (!e) return NULL;
-    ENG_CACHE_PREDICT(s_ic, s_ic_prev, e);
+    ENG_CACHE_PREDICT(s_ic, s_ic_prev, e, s_ic_p1, s_ic_p2, RX1C_IC_PROBES, RX1C_IC_NEXT, RX1C_IC_NEXT2);
     /* (edge3) an Edge list from the index cache: its words never change under its fill id */
     if (__builtin_expect(s_eg_ix != NULL, 0)) { *content = s_eg_ix_id * 0x9E3779B97F4A7C15ull | 1u; return e; }
     /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: not hashed at its first sighting */
@@ -5954,7 +6009,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
                 if (pv && s_pair_way && s_fd_verify) { pv_chk = pv; pv = NULL; s_fd2n.vchk++; }
                 if (pv) {
                     if (s_pair_way) s_fd2n.wayn++; else s_fd2n.way0++;   /* (fastdraw) */
-                    ENG_CACHE_PREDICT(s_vc, s_vc_prev, pv);
+                    ENG_CACHE_PREDICT(s_vc, s_vc_prev, pv, s_vc_p1, s_vc_p2, RX1C_VC_PROBES, RX1C_VC_NEXT, RX1C_VC_NEXT2);
                     dc.refs[0].vertex_id = e->lo; dc.refs[0].base_index = base_index;
                     dc.refs_lazy = e->span > 1u; dc.lazy_base = base_index;
                     dc.plan_stale = 1;
@@ -9199,6 +9254,9 @@ presented:;
               done = 1; FILE* f = fopen(mark, "w"); if (f) fclose(f);
               fprintf(stderr, "[rsx engine] world mark: frame %u, %u draws -> %s\n", g.frames, g.guest_draws, mark); } } }
     g.frames++;
+#ifdef RX1_CHECK
+    rx1_check_frame(g.frames);   /* (rx1) the check build's line */
+#endif
     rsx_edge_gpu_frame();   /* (edge2) PS3RECOMP_EDGE_GPU's report: a call (off: a load), eng_present keeps its PGO profile */
     eng_fd_hud_note();   /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD: a new frame (and the overlay verdict above) */
     rsx_tc_frame();   /* (track C) the digest's frame line, the counters */

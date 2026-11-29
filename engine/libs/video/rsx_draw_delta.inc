@@ -36,8 +36,12 @@
  * entries in place).
  */
 
+#if defined(__AVX2__)
+#include <immintrin.h>              /* (deck) dl_scan's compares */
+#endif
 static int s_dl_on = -1;        /* 1 on (default), 0 off, -1 not initialised */
 static int s_dl_verify;         /* PS3RECOMP_ENG_DELTA_VERIFY */
+static int s_dl_simd;           /* (deck) PS3RECOMP_ENG_DELTA_SIMD (dl_scan) */
 static int s_dl_stats;          /* the 5 s counters */
 
 /* Register groups (what a changed register invalidates). */
@@ -259,6 +263,11 @@ static void dl_init(void)
     for (u32 i = 0; s_dl_on && i < sizeof diag / sizeof diag[0]; i++) if (getenv(diag[i])) { s_dl_on = 0; why = diag[i]; }
     { const char* k = getenv("PS3RECOMP_ENG_FP_KPATCH"); if (s_dl_on && k && *k == '1') { s_dl_on = 0; why = "PS3RECOMP_ENG_FP_KPATCH=1"; } }
     { const char* v = getenv("PS3RECOMP_ENG_DELTA_VERIFY"); s_dl_verify = s_dl_on && v && *v && *v != '0'; }
+    { const char* v = getenv("PS3RECOMP_ENG_DELTA_SIMD"); s_dl_simd = !(v && v[0] == '0');
+#if defined(__AVX2__)
+      fprintf(stderr, "[rsx engine] dl_scan's compares: %s (PS3RECOMP_ENG_DELTA_SIMD)\n", s_dl_simd ? "AVX2" : "memcmp + words");
+#endif
+    }
     memset(&s_dl, 0, sizeof s_dl);
     memset(&s_dlc, 0, sizeof s_dlc);
     memset(s_dl_dirty, 0, sizeof s_dl_dirty);
@@ -273,7 +282,38 @@ static void dl_init(void)
             s_dl_on ? "on" : "off", why ? " -- " : "", why ? why : "", s_dl_verify ? ", VERIFY (every reused part also computed and compared)" : "");
 }
 
-/* The dirty blocks against the snapshot: the groups whose registers changed. */
+/* (deck) One changed register of block b (word i): the group bits, the list, the snapshot -- dl_scan's
+ * work per changed word, shared by its two compare forms. */
+static inline __attribute__((always_inline)) void dl_scan_reg(u32 b, u32 i, const u32* c, u32* sn, u32* grp_io)
+{
+    u32 grp = *grp_io;
+    const u8 rg = s_dl_rg[b * 16u + i];
+    /* bit 31: in no group (a register the map says no stage of a draw reads) */
+    if (s_dl.nregs < 24u && (rg || (s_dl_verify && !s_dl_out[b * 16u + i])))
+        s_dl.regs[s_dl.nregs++] = ((b * 16u + i) * 4u) | (rg ? 0u : 0x80000000u);
+    if (rg) {
+        grp |= rg;
+        if (__builtin_expect(s_dl_cost != 0, 0) && (rg & DLG_TEX)) {   /* (fastdraw) which unit, which field */
+            const u32 reg = (b * 16u + i) * 4u;
+            if (reg >= 0x1A00u && reg < 0x1C00u) {
+                const u32 u = (reg - 0x1A00u) >> 5, f = reg & 0x1Fu;
+                s_dl.tunits |= 1u << u;
+                if (f == 0x08u || f == 0x0Cu || f == 0x14u || f == 0x1Cu) s_dl.tsmp |= 1u << u;
+                else s_dl.timg |= 1u << u;
+            } else if (reg >= 0x1840u && reg < 0x1880u) {
+                s_dl.tunits |= 1u << ((reg - 0x1840u) >> 2); s_dl.timg |= 1u << ((reg - 0x1840u) >> 2);
+            }
+        }
+        if ((rg & DLG_ALL) && s_dlc.n_ca < 8u) s_dlc.ca_regs[s_dlc.n_ca++] = (b * 16u + i) * 4u;
+    }
+    sn[i] = c[i];
+    *grp_io = grp;
+}
+/* The dirty blocks against the snapshot: the groups whose registers changed.
+ * (deck) PS3RECOMP_ENG_DELTA_SIMD (default 1 in an AVX2 build; 0 = as before): a dirty block's 16
+ * registers against the snapshot in two AVX2 compares, whose masks name the changed words; they get
+ * the same work in the same order (dl_scan_reg). The 64-byte memcmp and the 16-step word loop behind
+ * it were ~2% of the RSX thread on the merged build. */
 static u32 dl_scan(void)
 {
     u64 sum = s_dl_dirty[RSX_DSP_DIRTY_WORDS];
@@ -293,29 +333,31 @@ static u32 dl_scan(void)
             if (!s_dl_bg[b] && !s_dl_verify) continue;   /* verify: every change, to name it */
             const u32* c = cur + (size_t)b * 16u;
             u32* sn = s_dl_snap + (size_t)b * 16u;
+#if defined(__AVX2__)
+            if (s_dl_simd) {
+                const __m256i c0 = _mm256_loadu_si256((const __m256i*)c), c1 = _mm256_loadu_si256((const __m256i*)(c + 8));
+                const __m256i s0 = _mm256_loadu_si256((const __m256i*)sn), s1 = _mm256_loadu_si256((const __m256i*)(sn + 8));
+                u32 dm = ~((u32)_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(c0, s0))) |
+                           ((u32)_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(c1, s1))) << 8)) & 0xFFFFu;
+#ifdef RX1_CHECK
+                {   /* (rx1) the old form's words, before any is written: memcmp + the 16-step loop */
+                    u32 om = 0;
+                    if (memcmp(c, sn, 64)) for (u32 i = 0; i < 16u; i++) if (c[i] != sn[i]) om |= 1u << i;
+                    RX1C(RX1C_DL_BLOCKS); if (om != dm) RX1C(RX1C_DL_DIFF);
+                }
+#endif
+                while (dm) {
+                    const u32 i = (u32)__builtin_ctz(dm);
+                    dm &= dm - 1u;
+                    dl_scan_reg(b, i, c, sn, &grp);
+                }
+                continue;
+            }
+#endif
             if (!memcmp(c, sn, 64)) continue;
             for (u32 i = 0; i < 16u; i++) {
                 if (c[i] == sn[i]) continue;
-                const u8 rg = s_dl_rg[b * 16u + i];
-                /* bit 31: in no group (a register the map says no stage of a draw reads) */
-                if (s_dl.nregs < 24u && (rg || (s_dl_verify && !s_dl_out[b * 16u + i])))
-                    s_dl.regs[s_dl.nregs++] = ((b * 16u + i) * 4u) | (rg ? 0u : 0x80000000u);
-                if (rg) {
-                    grp |= rg;
-                    if (__builtin_expect(s_dl_cost != 0, 0) && (rg & DLG_TEX)) {   /* (fastdraw) which unit, which field */
-                        const u32 reg = (b * 16u + i) * 4u;
-                        if (reg >= 0x1A00u && reg < 0x1C00u) {
-                            const u32 u = (reg - 0x1A00u) >> 5, f = reg & 0x1Fu;
-                            s_dl.tunits |= 1u << u;
-                            if (f == 0x08u || f == 0x0Cu || f == 0x14u || f == 0x1Cu) s_dl.tsmp |= 1u << u;
-                            else s_dl.timg |= 1u << u;
-                        } else if (reg >= 0x1840u && reg < 0x1880u) {
-                            s_dl.tunits |= 1u << ((reg - 0x1840u) >> 2); s_dl.timg |= 1u << ((reg - 0x1840u) >> 2);
-                        }
-                    }
-                    if ((rg & DLG_ALL) && s_dlc.n_ca < 8u) s_dlc.ca_regs[s_dlc.n_ca++] = (b * 16u + i) * 4u;
-                }
-                sn[i] = c[i];
+                dl_scan_reg(b, i, c, sn, &grp);
             }
         }
     }
@@ -584,12 +626,12 @@ static void dl_consts_take(void)
     eng_vc_entry* pv = d->pv;
     const u32 base_index = eng_idx_base();   /* (minimap2) the packets' (dl_consts_ok: one, the last draw's) */
     s_ic_cur = e; s_ic_hit = 1; s_ic_ranged = 0; s_ic_cur_content = e->wt_content;
-    ENG_CACHE_PREDICT(s_ic, s_ic_prev, e);
+    ENG_CACHE_PREDICT(s_ic, s_ic_prev, e, s_ic_p1, s_ic_p2, RX1C_IC_PROBES, RX1C_IC_NEXT, RX1C_IC_NEXT2);
     ds_ic_wt_clean++;
     dc.n_refs = e->span; dc.n_source_refs = e->n_src; dc.refs_remapped = 1; dc.n_cuts = 0;
     dc.layout = s_dl.layout;
     dc.consecutive = 1;
-    ENG_CACHE_PREDICT(s_vc, s_vc_prev, pv);
+    ENG_CACHE_PREDICT(s_vc, s_vc_prev, pv, s_vc_p1, s_vc_p2, RX1C_VC_PROBES, RX1C_VC_NEXT, RX1C_VC_NEXT2);
     dc.refs[0].vertex_id = e->lo; dc.refs[0].base_index = base_index;
     dc.refs_lazy = e->span > 1u; dc.lazy_base = base_index;
     dc.plan_stale = 1;
