@@ -503,6 +503,17 @@ above: main-thread-bound at ~46 fps / 8,300 draws).
 
 ## 3. How to measure
 
+* **The GPU profiler changes the present path (rx1, 2026-11-29).** Every bench script up to and including cp1's round
+  (detstreet.sh, prm/prm-det.sh and so edge1/edge2-run.sh -> the dm1 / cq1 / an1 / fe1 / st1 sittings, gc1/run.sh,
+  bx1/run.sh, cp1/run.sh) passes `PS3RECOMP_VK_GPU_PROF=1` for the GPU-busy numbers, and with the profiler on the
+  Vulkan present takes the **synchronous** path: the RSX thread records postfx + the blit + the HUD and calls
+  vkQueueSubmit / vkQueuePresentKHR itself (vk_present_async_ok). The player's game (no profiler) presents on the
+  recording worker. Measured on cp1z under auto, quick street, 4 rounds (NOTES.md step 8): fps the same (async vs sync
+  -0.14 %, SE 1.08), but the RSX thread's CPU -0.68 ms (SE 0.15) and its slot-swap fence wait 1.7-2.1 vs 1.2-1.4 ms a
+  frame with the async present. So fps comparisons up to cp1 hold; RSX-thread CPU and fence-wait numbers are the sync
+  path's. From rx1 on: headline runs without the profiler (rx1/run.sh `GPUPROF=0`), the profiler only in labelled
+  GPU-busy rows. Before rx1's fix the variable turned the profiler on by its presence (`=0` was on too); now `=0` is off.
+
 * `work/bench/detbench.sh <tag> [ENV=V ...]` -- the deterministic plaza run: `route-plazafs.pad` replayed on
   the frame-stepped guest clock (`PS3_TB_FRAMESTEP_US=33333`: the guest timebase moves exactly 1/30 s per
   flip once the route's anchor is reached; real time takes over after 100 ms without a flip so mftb

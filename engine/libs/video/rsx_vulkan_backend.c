@@ -1246,7 +1246,8 @@ extern int g_eng_gp_detail;
 static void vk_gprof_init(void)
 {
     if (s_gp.on >= 0) return;
-    s_gp.on = getenv("PS3RECOMP_VK_GPU_PROF") ? 1 : 0;
+    { const char* e = getenv("PS3RECOMP_VK_GPU_PROF");   /* (rx1) =0 is off (it was on: set = on) */
+      s_gp.on = (e && *e && strcmp(e, "0")) ? 1 : 0; }
     if (!s_gp.on) return;
 #ifdef CP1_GPU_DIAG
     s_gp.detail = atoi(getenv("PS3RECOMP_VK_GPU_PROF")) >= 2;

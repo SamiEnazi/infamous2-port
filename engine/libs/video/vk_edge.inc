@@ -196,7 +196,7 @@ static int vk_eng_edge_init(void* user, rsx_edge_mem* mem)
     EG_FN(BindPipe, CmdBindPipeline) EG_FN(BindSets, CmdBindDescriptorSets) EG_FN(Push, CmdPushConstants)
     EG_FN(Dispatch, CmdDispatch) EG_FN(Barrier, CmdPipelineBarrier)
 #undef EG_FN
-    if (getenv("PS3RECOMP_VK_GPU_PROF")) {   /* (st1) the dispatch's GPU time */
+    if (getenv("PS3RECOMP_VK_GPU_PROF") && strcmp(getenv("PS3RECOMP_VK_GPU_PROF"), "0")) {   /* (st1) the dispatch's GPU time; (rx1) =0 off */
         s_eg.Ts = (PFN_vkCmdWriteTimestamp)pvkGetDeviceProcAddr(s_vk.device, "vkCmdWriteTimestamp");
         s_eg.ResetQ = (PFN_vkCmdResetQueryPool)pvkGetDeviceProcAddr(s_vk.device, "vkCmdResetQueryPool");
         VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 };
