@@ -474,6 +474,15 @@ static void page_graphics(Rows& R)
     mrow_choice(R, "shlod", "Far shadow detail", vs({ "Full", "Reduced" }), s_ui.shadow_lod, [](int i) {
         s_ui.shadow_lod = i; apply_setting(V_SHADOW_LOD, i ? "20" : "1"); })
         .d("Reduced: small far objects cast no distant shadow (graphics thread ~12% lighter).").c(0).live(V_SHADOW_LOD);
+    /* PS3RECOMP_ENG_FBFETCH as a row (unset/empty = Auto: rsx_draw_engine.c eng_fbf_candidate / eng_fbf_1x; 1 = Faster;
+     * 0 = Safe). Live (eng_fbf_apply). Auto writes the empty line, which the start reads as unset, as before. */
+    { static const char* const kVal[] = { "", "1", "0" };
+      const char* e = getenv("PS3RECOMP_ENG_FBFETCH");
+      const int cur = (e && e[0] == '1' && !e[1]) ? 1 : (e && e[0] == '0' && !e[1]) ? 2 : 0;
+      mrow_choice(R, "fbfetch", "Decal rendering", vs({ "Auto", "Faster", "Safe" }), cur, [](int i) { fx_set("PS3RECOMP_ENG_FBFETCH", kVal[i]); })
+          .d("Faster: decals read the screen in place (framebuffer fetch). Safe: they copy it first, slower. "
+             "Auto: Faster, except on AMD's Windows driver or with MSAA on.").c(1).ex("PS3RECOMP_ENG_FBFETCH")
+          .st(cur == 1 && aa_choice_get() >= 3 ? "With MSAA on, Faster takes most of the scene out of MSAA." : "", cur == 1 && aa_choice_get() >= 3); }
     mrow_choice(R, "dof", "Depth of field", vs({ "On", "Cutscenes", "Off" }), s_ui.dof, [](int i) { s_ui.dof = i; apply_setting(V_DOF, kDof[i]); })
         .d("The game's background blur.").c(1).live(V_DOF)
         .st(s_ui.dof == 1 && !s_census && !ps3_title_view_provided() ? "No game camera yet: off everywhere until you play." : "");
@@ -1025,7 +1034,7 @@ static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
     "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
-    "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
+    "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES", "PS3RECOMP_ENG_FBFETCH" };
 
 /* Every page built once: a loud warning for any setting without a row; the startup line. */
 static void menu_census(void)
