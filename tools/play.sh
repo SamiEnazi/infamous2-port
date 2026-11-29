@@ -322,6 +322,16 @@ fi
 #                                  conditional const-target branches as guarded gotos (0 = those sites take the indirect branch)
 #   PS3_NATIVE_JOBS_ENTRY_ATOMIC=1 (engine, a fix) the job runner reads a job-array entry with one 8-byte load (0 = two
 #                                  4-byte reads, which the compiler may order so that a concurrent append reads torn)
+# (edge-gpu, bx1, 2026-11-29) the player's bugs (docs/AUDIO_TIMING.md, docs/STEAM_DECK_PERF.md section 6 "bx1"), each
+# on by default and read once at start-up; =0 from outside = before it:
+#   PS3_RSX_FBF1X_RADV=1           (engine) framebuffer fetch at render scale 1.0 on Mesa RADV too when PS3_RSX_FBF1X and
+#                                  PS3RECOMP_ENG_FBFETCH are unset (0 = the decals' target copies on every AMD, as before:
+#                                  a 16:9 720p picture with FBFETCH unset was GPU-bound on the Deck)
+#   PS3_AUDIO_PRIO=1               (engine) the audio mixer and SDL's device thread at nice -10 through RealtimeKit
+#                                  (2 = SCHED_RR; 0 = both at the game's nice 0, as before)
+#   PS3RECOMP_DECK_PRESET=1        (engine) on a Steam Deck the "Steam Deck" preset for the settings the player has not
+#                                  set, and its pill on the Graphics page (0 = the low-end choice, as before)
+#   (always on: the late-audio counters, "[cellAudio] late audio ..." every 10 s when something happened)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
