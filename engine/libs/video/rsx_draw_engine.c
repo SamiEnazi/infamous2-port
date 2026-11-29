@@ -7419,6 +7419,13 @@ static __attribute__((noinline)) void eng_hud_next_frame_log(void)
 #include "rsx_draw_delta.inc"   /* (rnd1) PS3RECOMP_ENG_DELTA */
 #include "rsx_draw_fast.inc"    /* (fastdraw) PS3RECOMP_ENG_FASTDRAW */
 
+#ifdef CP1_GPU_DIAG
+/* (cp1, from gpu2's measurement patch) PS3RECOMP_VK_GPU_PROF=2 (the Vulkan backend's timestamp labels; CP1_GPU_DIAG builds
+ * only): the guest address of each target handle, written at each bind while it is on */
+u32 g_eng_gp_guest[8192];
+int g_eng_gp_detail;
+#endif
+
 /* (deck) PS3RECOMP_ENG_PASSSTATS=<frames>: draws per frame by pass (depth buffer, colour targets, size, colour
  * write mask), the top ones printed every <frames> frames. Which passes the draw count comes from (shadow
  * cascades are depth-only: colour mask 0). */
@@ -8325,6 +8332,13 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
 
     u32 handles[RSX_BE_MAX_COLOR_TARGETS];
     for (u32 i = 0; i < n_targets; i++) handles[i] = g.surfaces[targets[i]].handle;
+#ifdef CP1_GPU_DIAG
+    if (__builtin_expect(g_eng_gp_detail, 0)) {   /* (cp1/gpu2) PS3RECOMP_VK_GPU_PROF=2: guest addresses of the handles */
+        for (u32 i = 0; i < n_targets; i++)
+            g_eng_gp_guest[handles[i] & 8191u] = g.surfaces[targets[i]].offset | g.surfaces[targets[i]].location << 31;
+        if (depth_handle) g_eng_gp_guest[depth_handle & 8191u] = g.zdepths[zslot].offset | g.zdepths[zslot].location << 31;
+    }
+#endif
     g.be->bind_targets(g.be->user, handles, n_targets, depth_handle);
     g.be->bind_pipeline(g.be->user, pipeline);
     if (vpc_range) {

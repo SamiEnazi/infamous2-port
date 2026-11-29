@@ -1756,6 +1756,10 @@ static inline __attribute__((always_inline)) void spu_get_copy_wide(void* dst, c
 static inline __attribute__((always_inline)) int mfc_do_transfer_lean_x(spu_context* spu, uint32_t lsa, uint64_t ea,
                                                                          uint32_t size, uint32_t cmd)
 {
+#ifdef CP1_DIAG   /* (cp1) runtime/diag/cp1_census.c: who reads a job module's output */
+    { extern volatile int g_cp1_dma; extern void cp1_dma(spu_context*, uint32_t, uint64_t, uint32_t, uint32_t);
+      if (__builtin_expect(g_cp1_dma, 0)) cp1_dma(spu, lsa, ea, size, cmd); }
+#endif
     /* mfc_do_transfer_raw with SPU_DMA_LAX unset: malformed transfers are rejected. */
     if (size == 0) return 0;
     if ((size > 0x4000) || (size >= 16 && (size & 15)) || (((lsa ^ (uint32_t)ea) & 15) != 0) ||
@@ -3165,6 +3169,10 @@ int spu_native_get_sync(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t si
         __atomic_load_n(&g_spu_fastch, __ATOMIC_ACQUIRE) <= 0 || ctx->event_mask || ctx->irq_saved ||
         __atomic_load_n(&ctx->stop_request, __ATOMIC_RELAXED) || (tagw & 0x3Fu) >= 32u)
         return 0;
+#ifdef CP1_DIAG   /* (cp1) runtime/diag/cp1_census.c */
+    { extern volatile int g_cp1_dma; extern void cp1_dma(spu_context*, uint32_t, uint64_t, uint32_t, uint32_t);
+      if (__builtin_expect(g_cp1_dma, 0)) cp1_dma(ctx, lsa, ea, size, MFC_GET_CMD); }
+#endif
     ctx->int_enable = 0;
     ctx->mfc_lsa = lsa;
     ctx->mfc_eal = ea;
@@ -5398,6 +5406,10 @@ void spu_indirect_branch(spu_context* ctx)
      * the job's entry. */
     if (__builtin_expect(g_spu_jobrec_mode != 0, 0) && spu_jobrec_job_call(ctx)) return;
     const uint32_t pc = ctx->pc & SPU_LS_MASK;
+#ifdef CP1_DIAG   /* (cp1) PS3_CP1_IBSTAT=1: runtime/diag/cp1_census.c */
+    { extern volatile int g_cp1_ib; extern void cp1_ib_note(uint32_t);
+      if (__builtin_expect(g_cp1_ib > 0, 0)) cp1_ib_note(pc); }
+#endif
     /* PS3_SPU_IRQ_FASTIB (default 1): while an interrupt's register save is
      * armed, every branch went to the slow resolver for the one thing it does
      * differently -- spu_irq_regs_maybe_restore, which acts only on an

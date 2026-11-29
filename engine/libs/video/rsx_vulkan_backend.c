@@ -1214,20 +1214,44 @@ static struct {
         VkQueryPool pool;
         u32         n;                   /* stamps written into the slot's command buffer */
         u32         label[VK_GPROF_N];
+#ifdef CP1_GPU_DIAG
+        u32         id[VK_GPROF_N];      /* (cp1/gpu2) =2: what the interval is */
+#endif
         u32         ops[VK_GPROF_N][8];  /* commands recorded in each interval */
     } sl[VK_FIF_MAX];                    /* one per frame-in-flight slot */
     double       ns_per_tick;
     u32          klab[512]; double kms[512]; unsigned long long kcnt[512]; u32 nk;
+#ifdef CP1_GPU_DIAG
+    u32          kid[512]; double kdrw[512];   /* (cp1/gpu2) =2: the key's id, its draws */
+    int          detail;                       /* (cp1/gpu2) PS3RECOMP_VK_GPU_PROF=2 */
+#endif
     double       total_ms; unsigned long long batches, frames, dropped;
     uint64_t     t_print;
 } s_gp = { .on = -1 };
+#ifndef CP1_GPU_DIAG
 static const char* const gp_kind[8] = { "start", "gap", "pass", "bgap", "bpass", "pgap", "blit", "end" };
+#else
+/* (cp1, gpu2's measurement patch ported; CP1_GPU_DIAG builds only) PS3RECOMP_VK_GPU_PROF=2: each interval also carries an
+ * id -- an engine pass's targets (colour 0's handle, their count, the depth's handle: nrt << 26 | z << 13 | rt0), a
+ * backend pass's kind (0x40000000 | VK_PASS_*), 0 for the rest -- and the summary is split by it, with each pass's
+ * draws per frame and its targets' formats and guest addresses (g_eng_gp_guest, written by the engine at each bind
+ * while this is on); "post" = the present's AA / CAS / FSR (vk_postfx_apply) apart from the window blit. */
+static const char* const gp_kind[9] = { "start", "gap", "pass", "bgap", "bpass", "pgap", "blit", "end", "post" };
+enum { GP_POST = 8 };
+static u32 s_gp_id, s_gp_rp_id;
+extern u32 g_eng_gp_guest[8192];
+extern int g_eng_gp_detail;
+#endif
 #define GPS (s_gp.sl[s_fif_cur])
 static void vk_gprof_init(void)
 {
     if (s_gp.on >= 0) return;
     s_gp.on = getenv("PS3RECOMP_VK_GPU_PROF") ? 1 : 0;
     if (!s_gp.on) return;
+#ifdef CP1_GPU_DIAG
+    s_gp.detail = atoi(getenv("PS3RECOMP_VK_GPU_PROF")) >= 2;
+    g_eng_gp_detail = s_gp.detail;
+#endif
     VkPhysicalDeviceProperties p;
     pvkGetPhysicalDeviceProperties(s_vk.phys, &p);
     s_gp.ns_per_tick = p.limits.timestampPeriod;
@@ -1243,6 +1267,9 @@ static void vk_gprof_stamp(u32 kind, u32 w, u32 h)
     if (GPS.n >= VK_GPROF_N) { s_gp.dropped++; return; }
     pvkCmdWriteTimestamp(s_vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, GPS.pool, GPS.n);
     memcpy(GPS.ops[GPS.n], s_gp_ops, sizeof s_gp_ops); memset(s_gp_ops, 0, sizeof s_gp_ops);
+#ifdef CP1_GPU_DIAG
+    GPS.id[GPS.n] = (s_gp.detail && kind >= GP_GAP && kind <= GP_BPASS) ? s_gp_id : 0u;
+#endif
     GPS.label[GPS.n++] = (kind << 28) | ((w >> 2) & 0x3FFFu) << 14 | ((h >> 2) & 0x3FFFu);
 }
 /* a new command buffer: reset the pool and stamp its start */
@@ -1255,6 +1282,9 @@ static void vk_gprof_begin(void)
     vk_gprof_stamp(GP_START, 0, 0);
 }
 static void vk_gprof_note_present(void) { if (s_gp.on > 0) s_gp.frames++; }
+#ifdef CP1_GPU_DIAG
+static void vk_gprof_print_detail(int k, double F);   /* (cp1/gpu2) after the object table */
+#endif
 /* the batch is complete: read its stamps and credit the intervals */
 static void vk_gprof_collect(void)
 {
@@ -1276,9 +1306,16 @@ static void vk_gprof_collect(void)
         const double ms = (double)(ts[i] - ts[i - 1]) * s_gp.ns_per_tick / 1e6;
         const u32 lab = GPS.label[i];
         u32 k = 0;
+#ifndef CP1_GPU_DIAG
         for (; k < s_gp.nk && s_gp.klab[k] != lab; k++) {}
         if (k == s_gp.nk) { if (s_gp.nk == 512) continue; s_gp.klab[s_gp.nk++] = lab; }
         s_gp.kms[k] += ms; s_gp.kcnt[k]++;
+#else
+        const u32 gid = GPS.id[i];
+        for (; k < s_gp.nk && (s_gp.klab[k] != lab || s_gp.kid[k] != gid); k++) {}
+        if (k == s_gp.nk) { if (s_gp.nk == 512) continue; s_gp.klab[s_gp.nk] = lab; s_gp.kid[s_gp.nk] = gid; s_gp.kdrw[s_gp.nk] = 0; s_gp.nk++; }
+        s_gp.kms[k] += ms; s_gp.kcnt[k]++; s_gp.kdrw[k] += GPS.ops[i][7];
+#endif
     }
     s_gp.total_ms += (double)(ts[n - 1] - ts[0]) * s_gp.ns_per_tick / 1e6;
     g_ps3_liveab_gpu_ns += (unsigned long long)((double)(ts[n - 1] - ts[0]) * s_gp.ns_per_tick);   /* (ft1) PS3_LIVEAB */
@@ -1289,11 +1326,18 @@ static void vk_gprof_collect(void)
     const double F = (double)s_gp.frames;
     fprintf(stderr, "[gpu-prof] %llu frames, %llu batches: GPU busy %.2f ms/frame (%llu stamps dropped)\n",
             s_gp.frames, s_gp.batches, s_gp.total_ms / F, s_gp.dropped);
+#ifndef CP1_GPU_DIAG
     for (int r = 0; r < 24; r++) {
+#else
+    for (int r = 0; r < (s_gp.detail ? 128 : 24); r++) {
+#endif
         int best = -1;
         for (u32 k = 0; k < s_gp.nk; k++) if (s_gp.kcnt[k] && (best < 0 || s_gp.kms[k] > s_gp.kms[best])) best = (int)k;
         if (best < 0) break;
         const u32 lab = s_gp.klab[best];
+#ifdef CP1_GPU_DIAG
+        if (s_gp.detail) vk_gprof_print_detail(best, F); else
+#endif
         fprintf(stderr, "[gpu-prof]   %6.3f ms/frame  %5.1f x  %-5s %4ux%-4u\n", s_gp.kms[best] / F,
                 (double)s_gp.kcnt[best] / F, gp_kind[lab >> 28], ((lab >> 14) & 0x3FFFu) << 2, (lab & 0x3FFFu) << 2);
         s_gp.kcnt[best] = 0;
@@ -1358,6 +1402,9 @@ static void vk_batch_end_pass(void)
     s_fdt.valid = 0;   /* (fastdraw) the pass the token repeats into ends (or none is open) */
     if (s_batch.rp_open) {
         pvkCmdEndRenderPass(s_vk.cmd); s_batch.rp_open = 0;
+#ifdef CP1_GPU_DIAG
+        s_gp_id = s_gp_rp_id;   /* (cp1/gpu2) */
+#endif
         vk_gprof_stamp(GP_PASS, s_batch.rp_w, s_batch.rp_h);
     }
 }
@@ -5115,6 +5162,9 @@ static void vk_present_window_body(void)
                          (uint32_t)(fit1.x - fit0.x), (uint32_t)(fit1.y - fit0.y), &pf_img, &pf_w, &pf_h)) {
         pf_img = di->img; pf_w = di_w; pf_h = di_h;
     }
+#ifdef CP1_GPU_DIAG
+    if (s_gp.detail) vk_gprof_stamp(GP_POST, pf_w, pf_h);   /* (cp1/gpu2) AA + CAS / FSR apart from the window blit */
+#endif
     VkImageMemoryBarrier b = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -9427,6 +9477,9 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
         VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                                       .renderPass = rp, .framebuffer = fb,
                                       .renderArea = { { 0, 0 }, { w, h } } };
+#ifdef CP1_GPU_DIAG
+        s_gp_rp_id = s_gp_id = (n & 7u) << 26 | (s_eng_bound.depth & 0x1FFFu) << 13 | (s_eng_bound.rt[0] & 0x1FFFu);   /* (cp1/gpu2) */
+#endif
         vk_gprof_stamp(GP_GAP, w, h);
         pvkCmdBeginRenderPass(s_vk.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
         if (batched) { s_batch.rp_open = 1; s_batch.rp_fb = fb; s_batch.rp_rp = rp; s_batch.rp_w = w; s_batch.rp_h = h; }
@@ -10265,6 +10318,12 @@ static void vk_pass_record(VkRenderPass rp, VkFramebuffer fb, VkPipeline pipe, V
     VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                                   .renderPass = rp, .framebuffer = fb,
                                   .renderArea = { { 0, 0 }, { w, h } } };
+#ifdef CP1_GPU_DIAG
+    if (s_gp.detail) {   /* (cp1/gpu2) which pass */
+        u32 k = 0; while (k < VK_PASS_COUNT && s_lp.pipe[k] != pipe) k++;
+        s_gp_id = 0x40000000u | k;
+    }
+#endif
     vk_gprof_stamp(GP_BGAP, w, h);
     pvkCmdBeginRenderPass(s_vk.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -10278,6 +10337,33 @@ static void vk_pass_record(VkRenderPass rp, VkFramebuffer fb, VkPipeline pipe, V
     pvkCmdEndRenderPass(s_vk.cmd);
     vk_gprof_stamp(GP_BPASS, w, h);
 }
+
+#ifdef CP1_GPU_DIAG
+/* (cp1/gpu2) PS3RECOMP_VK_GPU_PROF=2: one summary line per (interval kind, size, id) */
+static const char* const gp_pass_name[VK_PASS_COUNT] = {
+    "light", "ssao_hd", "ssao_ao", "ssao_blur_h", "ssao_blur_v", "ssao_up", "zrgba", "light_dither", "ssao_ups",
+    "lfx_hd", "lfx_ao1", "lfx_ao2", "lfx_blur_h", "lfx_blur_v", "tone", "ssao_upsc", "ssao_upscs", "zrgba_d",
+    "zrgba_dn", "zr32", "light_cull", "light_dither_cull", "light_tile", "light_box" };
+static void vk_gprof_print_detail(int k, double F)
+{
+    const u32 lab = s_gp.klab[k], id = s_gp.kid[k];
+    char what[200] = "";
+    if (id & 0x40000000u) {
+        const u32 p = id & 0xFFu;
+        snprintf(what, sizeof what, "be %s", p < VK_PASS_COUNT && gp_pass_name[p] ? gp_pass_name[p] : "?");
+    } else if (id) {
+        const u32 rt0 = id & 0x1FFFu, z = (id >> 13) & 0x1FFFu, nrt = (id >> 26) & 7u;
+        const vk_eng_obj* c = rt0 ? &s_eobj[rt0] : NULL;
+        const vk_eng_obj* d = z ? &s_eobj[z] : NULL;
+        snprintf(what, sizeof what, "rt h%u c%08X f%d %ux%u n%u | z h%u z%08X f%d %ux%u", rt0, g_eng_gp_guest[rt0],
+                 c ? (int)c->fmt : 0, c ? c->w : 0u, c ? c->h : 0u, nrt, z, g_eng_gp_guest[z], d ? (int)d->fmt : 0,
+                 d ? d->w : 0u, d ? d->h : 0u);
+    }
+    fprintf(stderr, "[gpu-prof]   %6.3f ms/frame  %5.1f x  %-5s %4ux%-4u %6.0f drw  %s\n", s_gp.kms[k] / F,
+            (double)s_gp.kcnt[k] / F, gp_kind[lab >> 28], ((lab >> 14) & 0x3FFFu) << 2, (lab & 0x3FFFu) << 2,
+            s_gp.kdrw[k] / F, what);
+}
+#endif
 
 /* Frames in flight: park the active slot (its frame is on the GPU), make the
  * other one active, and wait for ITS previous frame -- normally finished while

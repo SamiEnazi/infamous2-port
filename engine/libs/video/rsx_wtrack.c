@@ -88,6 +88,9 @@ static LONG CALLBACK wt_veh(EXCEPTION_POINTERS* ep)
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+#ifdef CP1_DIAG
+int rsx_wt_page_ro(uint32_t page) { return s_prot && (s_prot[page] & 1); }   /* (cp1, census builds only) */
+#endif
 static void* wt_zalloc(size_t bytes)
 {
     return VirtualAlloc(NULL, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);

@@ -856,8 +856,14 @@ static void run_one(wws_worker* w, uint32_t own_spu, mgr_state* m, const qjob* q
 #ifdef DM1_DIAG
     const int dm1_prev = t_dm1_mod; t_dm1_mod = (int)(q->module & 255);
 #endif
+#ifdef CP1_DIAG
+    { extern void cp1_job_begin(int); cp1_job_begin((int)(q->module & 255)); }
+#endif
     const int nat = wws_njob_try(w, &j, q->module, &r);
     if (!nat) wws_native_run(w, &j, &r);
+#ifdef CP1_DIAG
+    { extern void cp1_job_end(void); cp1_job_end(); }
+#endif
 #ifdef DM1_DIAG
     t_dm1_mod = dm1_prev;
 #endif

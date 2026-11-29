@@ -303,6 +303,10 @@ static inline int spu_poison_dma_on(void)
 static inline int mfc_do_transfer_raw(spu_context* spu, uint32_t lsa, uint64_t ea,
                                    uint32_t size, uint32_t cmd)
 {
+#ifdef CP1_DIAG   /* (cp1) runtime/diag/cp1_census.c: who reads a job module's output */
+    { extern volatile int g_cp1_dma; extern void cp1_dma(spu_context*, uint32_t, uint64_t, uint32_t, uint32_t);
+      if (__builtin_expect(g_cp1_dma, 0)) cp1_dma(spu, lsa, ea, size, cmd); }
+#endif
     /* SPU_DMA_WATCH=<hex>: report any transfer whose destination RANGE covers
      * this guest address. A DMA landing in the loaded ELF image is always a
      * bug, and it is invisible to the sampling traces -- YDKJ had an SPU job
@@ -1013,6 +1017,10 @@ static inline int spu_dma_fast(void)
 static inline int mfc_do_transfer_lean(spu_context* spu, uint32_t lsa, uint64_t ea,
                                        uint32_t size, uint32_t cmd)
 {
+#ifdef CP1_DIAG   /* (cp1) runtime/diag/cp1_census.c: who reads a job module's output */
+    { extern volatile int g_cp1_dma; extern void cp1_dma(spu_context*, uint32_t, uint64_t, uint32_t, uint32_t);
+      if (__builtin_expect(g_cp1_dma, 0)) cp1_dma(spu, lsa, ea, size, cmd); }
+#endif
     /* mfc_do_transfer_raw with SPU_DMA_LAX unset: malformed transfers are rejected. */
     if (size == 0) return 0;
     if ((size > 0x4000) || (size >= 16 && (size & 15)) || (((lsa ^ (uint32_t)ea) & 15) != 0) ||
