@@ -159,6 +159,83 @@ static mutex_t       s_audio_mutex;
 /* Output mix buffer (stereo, one block worth) */
 static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
 
+/* (bx1) Late-audio counters, always on (2026-11-29; the crackle in heavy scenes on the Steam Deck, which
+ * no log line showed). Cheap: a few clock reads and compares a mixed block. Every AT_SUMMARY_S seconds,
+ * only when one of them moved, one line on stderr ("[cellAudio] late audio ..."); the totals at the end.
+ *   host side (the POSIX mixer loop, SDL): the device's queue found empty at a pass (it plays silence
+ *   until the mixer refills it); the mixer woke > AT_LATE_MS after its previous pass (it sleeps 1 ms);
+ *   the device took nothing from a queue holding data for more than two device buffers (10.7 ms at 256
+ *   frames): its thread missed a cycle -- on PipeWire an xrun of the game's stream, a crackle (checked
+ *   against pw-top's ERR, docs/AUDIO_TIMING.md).
+ *   guest side (both loops): a "gap" = 1..AT_GAP_MAX consumed blocks of digital silence between blocks
+ *   of sound on a port (the title had not written them in time); the lead = the written blocks ahead of
+ *   the read slot when a block is consumed (its minimum over the window). */
+#define AT_SUMMARY_S 10.0
+#define AT_LATE_MS   8.0
+#define AT_GAP_MAX   8u
+typedef struct {
+    unsigned empty, wake_late, pull_late, gaps, gap_blocks;
+    double   wake_max, pull_max;
+    int      lead_min;
+} audio_timing;
+static audio_timing s_at_win, s_at_all;
+static unsigned     s_at_silent_run[CELL_AUDIO_PORT_MAX];   /* silent blocks since the port's last sound */
+static unsigned char s_at_had_sound[CELL_AUDIO_PORT_MAX];
+static void at_reset(audio_timing* a) { memset(a, 0, sizeof *a); a->lead_min = 1000; }
+static int at_moved(const audio_timing* a) { return a->empty || a->wake_late || a->pull_late || a->gaps; }
+/* a block of nch-channel BE float samples with every bit zero (memcpy: no float compare, no DAZ) */
+static int at_block_silent(const float* p, u32 n)
+{
+    for (u32 i = 0; i < n; i++) {
+        u32 w;
+        memcpy(&w, p + i, 4);
+        if (w) return 0;
+    }
+    return 1;
+}
+static void at_print(const char* what, const audio_timing* a, double secs)
+{
+    char lead[48];
+    if (a->lead_min < 1000) snprintf(lead, sizeof lead, ", lead min %d block(s)", a->lead_min);
+    else lead[0] = 0;
+    fprintf(stderr, "[cellAudio] late audio %s %.0f s: queue empty %u, mixer late %u (max %.1f ms), device late %u "
+            "(max %.1f ms), title gaps %u (%u block(s))%s\n", what, secs, a->empty, a->wake_late, a->wake_max,
+            a->pull_late, a->pull_max, a->gaps, a->gap_blocks, lead);
+}
+static void at_add(audio_timing* t, const audio_timing* w)
+{
+    t->empty += w->empty; t->wake_late += w->wake_late; t->pull_late += w->pull_late;
+    t->gaps += w->gaps; t->gap_blocks += w->gap_blocks;
+    if (w->wake_max > t->wake_max) t->wake_max = w->wake_max;
+    if (w->pull_max > t->pull_max) t->pull_max = w->pull_max;
+    if (w->lead_min < t->lead_min) t->lead_min = w->lead_min;
+}
+/* the totals at the process's exit too (a game closed by its window never stops the mixer) */
+static double s_at_t_start = -1.0, s_at_t_last;
+static void at_exit_print(void)
+{
+    audio_timing t = s_at_all;
+    at_add(&t, &s_at_win);
+    if (s_at_t_start >= 0.0) at_print("in all (at exit)", &t, s_at_t_last - s_at_t_start);
+}
+/* the window's line (when anything moved) and the totals; mixer thread only */
+static void at_tick(double now_s, int final)
+{
+    static double t_win = -1.0, t_start = -1.0;
+    if (t_win < 0) {
+        t_win = t_start = s_at_t_start = now_s; at_reset(&s_at_win); at_reset(&s_at_all);
+        atexit(at_exit_print);
+        return;
+    }
+    s_at_t_last = now_s;
+    if (!final && now_s - t_win < AT_SUMMARY_S) return;
+    if (at_moved(&s_at_win)) at_print("in the last", &s_at_win, now_s - t_win);
+    at_add(&s_at_all, &s_at_win);
+    at_reset(&s_at_win);
+    t_win = now_s;
+    if (final) at_print("in all", &s_at_all, now_s - t_start);
+}
+
 /* ---------------------------------------------------------------------------
  * Host audio output backend
  * -----------------------------------------------------------------------*/
@@ -275,6 +352,26 @@ static const char* audio_sdl_pick_device(void)
     return picked;
 }
 
+/* (bx1) PS3_AUDIO_FRAMES=<256..4096>: the device buffer SDL asks the system for (PipeWire: the game's node
+ * latency, so the graph's quantum while the game plays). Unset / 256 = one block, 5.3 ms, as before. A bigger one
+ * gives the device thread more time a quantum (fewer wakeups, more slack) for that much more latency; the mixer
+ * then keeps two device buffers queued (at least the 4 blocks it always kept). A test switch (docs/AUDIO_TIMING.md). */
+static u32 audio_device_frames(void)
+{
+    static u32 f;
+    if (!f) {
+        const char* e = getenv("PS3_AUDIO_FRAMES");
+        const long v = (e && *e) ? atol(e) : 256;
+        f = (v >= 256 && v <= 4096) ? (u32)(v & ~255L) : 256u;
+    }
+    return f;
+}
+static u32 audio_queue_target(void)   /* samples the mixer keeps queued */
+{
+    const u32 two = 2u * audio_device_frames();
+    return two > CELL_AUDIO_BLOCK_SAMPLES * 4 ? two : CELL_AUDIO_BLOCK_SAMPLES * 4;
+}
+
 static int audio_backend_init(void)
 {
     if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
@@ -289,7 +386,7 @@ static int audio_backend_init(void)
     want.freq     = CELL_AUDIO_SAMPLE_RATE;
     want.format   = AUDIO_F32SYS;
     want.channels = 2;
-    want.samples  = CELL_AUDIO_BLOCK_SAMPLES;
+    want.samples  = (Uint16)audio_device_frames();   /* (bx1) PS3_AUDIO_FRAMES; 256 = one block, as before */
     want.callback = NULL; /* We'll use SDL_QueueAudio */
 
     const char* dev = audio_sdl_pick_device();
@@ -304,6 +401,10 @@ static int audio_backend_init(void)
         return -1;
     }
     printf("[cellAudio] output: %s\n", dev ? dev : "system default");
+    { SDL_version lv; SDL_GetVersion(&lv);   /* (bx1) which SDL / driver plays it (for the late-audio lines) */
+      const char* drv = SDL_GetCurrentAudioDriver();
+      fprintf(stderr, "[cellAudio] SDL %d.%d.%d, audio driver %s, %d Hz, %u frames a device buffer (asked %u)\n",
+              lv.major, lv.minor, lv.patch, drv ? drv : "?", have.freq, (unsigned)have.samples, (unsigned)want.samples); }
 
     SDL_PauseAudioDevice(s_sdl_audio_dev, 0); /* Start playback */
     return 0;
@@ -710,6 +811,29 @@ static void audio_mix_one_block(void)
             s_mix_buffer[s * 2 + 1] += right;
         }
 
+        /* (bx1) late-audio counters, guest side: a short run of silent blocks between sound, and the
+         * written blocks ahead of this one (reads only; the mix above is untouched). */
+        {
+            const u32 n = CELL_AUDIO_BLOCK_SAMPLES * nch;
+            if (at_block_silent(src, n)) {
+                s_at_silent_run[p]++;
+            } else {
+                if (s_at_had_sound[p] && s_at_silent_run[p] && s_at_silent_run[p] <= AT_GAP_MAX) {
+                    s_at_win.gaps++;
+                    s_at_win.gap_blocks += s_at_silent_run[p];
+                }
+                s_at_had_sound[p] = 1;
+                s_at_silent_run[p] = 0;
+                int lead = 0;
+                for (u32 k = 1; k < nblock; k++) {
+                    const float* bp = port->buffer + ((block_idx + k) % nblock) * n;
+                    if (at_block_silent(bp, n)) break;
+                    lead++;
+                }
+                if (lead < s_at_win.lead_min) s_at_win.lead_min = lead;
+            }
+        }
+
         /* Firmware clears a ring-buffer block after consuming it. Besides
          * preventing stale PCM from replaying when a producer stalls, the
          * cleared block is an observable consumption signal for producers. */
@@ -778,6 +902,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
      * With no device, pace on the performance counter instead. */
     LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
     unsigned long long blocks = 0;
+    at_tick((double)GetTickCount64() / 1000.0, 0);   /* (bx1) start the late-audio windows */
     while (s_mix_thread_running) {
         const int room = audio_backend_room();
         if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
@@ -822,16 +947,117 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
 
         /* Notify event queues */
         audio_notify_event_queues();
+        at_tick((double)GetTickCount64() / 1000.0, 0);
     }
 
+    at_tick((double)GetTickCount64() / 1000.0, 1);   /* (bx1) the late-audio totals (title gaps; the host side is counted in the POSIX loop) */
     printf("[cellAudio] Mixing thread stopped\n");
     return 0;
 }
 #else
+#if defined(__linux__)
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <dirent.h>
+#include <errno.h>
+#include <sched.h>
+#endif
+/* (bx1) PS3_AUDIO_PRIO (2026-11-29, docs/AUDIO_TIMING.md): the audio path's two threads -- this mixer and
+ * the SDL device thread that hands its queue to the system (PipeWire: once a quantum, 5.3 ms at the 256
+ * frames asked for) -- ran at nice 0 in the same CPUs as the busy game threads (the main thread, the job
+ * pool, the SPU threads; PS3_CPU_PLACE leaves CPUs 0-5 to all of them), so in heavy scenes the device
+ * thread missed its quantum now and then: an xrun, a crackle. Now both get ahead of them:
+ *   1 (default) nice -10 (RealtimeKit through SDL_LinuxSetThreadPriority; the process's RLIMIT_NICE is
+ *     not touched, so no other thread can change its own nice because of this);
+ *   2 the real-time class (SCHED_RR via RealtimeKit, SDL_LinuxSetThreadPriorityAndPolicy);
+ *   0 neither (as before).
+ * Only when they run: what is mixed and queued is the same sample for sample. The SDL device thread is
+ * found by its name (SDLAudioP*), again every AT_SUMMARY_S (a new device opens a new thread). */
+#if defined(__linux__)
+static int audio_prio_mode(void)
+{
+    static int m = -1;
+    if (m < 0) {
+        const char* e = getenv("PS3_AUDIO_PRIO");
+        m = (e && *e) ? atoi(e) : 1;
+        if (m < 0 || m > 2) m = 1;
+    }
+    return m;
+}
+static void audio_prio_boost(long tid, const char* name)
+{
+    const int mode = audio_prio_mode();
+    if (!mode) return;
+    errno = 0;
+    const int was = getpriority(PRIO_PROCESS, (id_t)tid);
+    const int was_pol = sched_getscheduler((pid_t)tid) & ~SCHED_RESET_ON_FORK;
+    int ok = -1;
+#if AUDIO_BACKEND_SDL2 && defined(__LINUX__)
+    if (mode == 2) ok = SDL_LinuxSetThreadPriorityAndPolicy((Sint64)tid, SDL_THREAD_PRIORITY_TIME_CRITICAL, SCHED_RR);
+    else ok = SDL_LinuxSetThreadPriority((Sint64)tid, -10);
+#endif
+    errno = 0;
+    const int now = getpriority(PRIO_PROCESS, (id_t)tid);
+    const int pol = sched_getscheduler((pid_t)tid) & ~SCHED_RESET_ON_FORK;
+    struct sched_param sp; memset(&sp, 0, sizeof sp); sched_getparam((pid_t)tid, &sp);
+    fprintf(stderr, "[cellAudio] PS3_AUDIO_PRIO=%d: %s (thread %ld): %s nice %d -> %s %s %d%s\n", mode, name, tid,
+            was_pol == SCHED_OTHER ? "SCHED_OTHER" : "policy", was, ok == 0 ? "" : "NOT CHANGED,",
+            pol == SCHED_RR ? "SCHED_RR priority" : pol == SCHED_FIFO ? "SCHED_FIFO priority" : "nice",
+            pol == SCHED_RR || pol == SCHED_FIFO ? sp.sched_priority : now,
+            ok == 0 ? "" : " (neither RLIMIT_NICE nor RealtimeKit allowed it)");
+}
+/* the SDL device threads (SDLAudioP*) not seen yet */
+static void audio_prio_sdl_threads(void)
+{
+    static long seen[8];
+    static int n_seen;
+    if (!audio_prio_mode()) return;
+    DIR* d = opendir("/proc/self/task");
+    if (!d) return;
+    struct dirent* de;
+    while ((de = readdir(d)) != NULL) {
+        const long tid = atol(de->d_name);
+        if (tid <= 0) continue;
+        char p[64], comm[32] = { 0 };
+        snprintf(p, sizeof p, "/proc/self/task/%ld/comm", tid);
+        FILE* f = fopen(p, "r");
+        if (!f) continue;
+        if (!fgets(comm, sizeof comm, f)) comm[0] = 0;
+        fclose(f);
+        comm[strcspn(comm, "\n")] = 0;
+        if (strncmp(comm, "SDLAudioP", 9)) continue;
+        int k = 0;
+        while (k < n_seen && seen[k] != tid) k++;
+        if (k < n_seen) continue;
+        if (n_seen < 8) seen[n_seen++] = tid;
+        else { memmove(seen, seen + 1, sizeof seen - sizeof seen[0]); seen[7] = tid; }
+        char what[64];
+        snprintf(what, sizeof what, "the SDL device thread %s", comm);
+        audio_prio_boost(tid, what);
+    }
+    closedir(d);
+}
+
+#else
+static void audio_prio_sdl_threads(void) {}
+#endif
+
+static double at_now_ms(void)
+{
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
 static void* audio_mix_thread_func(void* arg)
 {
     (void)arg;
     printf("[cellAudio] Mixing thread started\n");
+#if defined(__linux__)
+    prctl(PR_SET_NAME, "ps3-audio", 0, 0, 0);   /* (bx1) for profilers and the bench's monitors */
+    audio_prio_boost((long)syscall(SYS_gettid), "the mixer ps3-audio");
+#endif
+    audio_prio_sdl_threads();
 
     /* Pace by what the device has actually consumed. The old loop mixed a
      * block and then slept a fixed 2-5 ms -- with a block being 256 samples
@@ -844,21 +1070,60 @@ static void* audio_mix_thread_func(void* arg)
      * forever and the device bound alone would spin. */
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     unsigned long long mixed = 0;
+    /* (bx1) late-audio counters, host side */
+    double at_prev = -1.0, at_pull = -1.0, at_next_scan = 0.0;
+    u32 at_expect = 0;
+    int at_empty = 0, at_empty_since_pull = 0;
+    at_tick(at_now_ms() / 1000.0, 0);
     while (s_mix_thread_running) {
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
         unsigned long long el_us = (unsigned long long)(now.tv_sec - t0.tv_sec) * 1000000ull
                                  + (unsigned long long)((now.tv_nsec - t0.tv_nsec) / 1000);
         unsigned long long ahead_us = mixed * CELL_AUDIO_BLOCK_SAMPLES * 1000000ull / 48000ull;
-        if (audio_backend_queued_samples() >= CELL_AUDIO_BLOCK_SAMPLES * 4 ||
-            ahead_us > el_us + 4ull * CELL_AUDIO_BLOCK_SAMPLES * 1000000ull / 48000ull) {
+        const u32 queued = audio_backend_queued_samples();
+        {
+            const double t = (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6;
+            const int warm = mixed > 64 && s_sdl_audio_dev;
+            if (warm && at_prev >= 0 && t - at_prev > AT_LATE_MS) {
+                s_at_win.wake_late++;
+                if (t - at_prev > s_at_win.wake_max) s_at_win.wake_max = t - at_prev;
+            }
+            at_prev = t;
+            if (queued < at_expect) {                     /* the device took some */
+                /* two device buffers (10.7 ms at 256 frames): PipeWire wakes the device's thread once a quantum and
+                 * needs its buffer before the next cycle starts, so a pull two quanta after the last one is an xrun.
+                 * Calibrated on the opening against pw-top's ERR (bx1, docs/AUDIO_TIMING.md): 1.75 buffers counted
+                 * late wakes inside a cycle too (40 vs 8 xruns), 2 buffers + 1 ms missed most (1 vs 5). */
+                const double late = audio_device_frames() * 2.0 / 48.0;
+                if (warm && at_pull >= 0 && !at_empty_since_pull && t - at_pull > late) {
+                    s_at_win.pull_late++;
+                    if (t - at_pull > s_at_win.pull_max) s_at_win.pull_max = t - at_pull;
+                }
+                at_pull = t; at_empty_since_pull = 0;
+            }
+            if (queued == 0) {
+                if (warm && !at_empty) s_at_win.empty++;
+                at_empty = 1; at_empty_since_pull = 1;
+            } else at_empty = 0;
+            at_expect = queued;
+            if (t >= at_next_scan) {                      /* the window's line; a new SDL device thread */
+                if (at_next_scan > 0) audio_prio_sdl_threads();
+                at_next_scan = t + AT_SUMMARY_S * 1000.0;
+            }
+            at_tick(t / 1000.0, 0);
+        }
+        if (queued >= audio_queue_target() ||
+            ahead_us > el_us + (unsigned long long)audio_queue_target() * 1000000ull / 48000ull) {
             usleep(1000);
             continue;
         }
         mixed++;
         audio_mix_one_block();
         audio_submit_mix();
+        at_expect += CELL_AUDIO_BLOCK_SAMPLES;
         audio_notify_event_queues();
     }
+    at_tick(at_now_ms() / 1000.0, 1);
 
     printf("[cellAudio] Mixing thread stopped\n");
     return NULL;
