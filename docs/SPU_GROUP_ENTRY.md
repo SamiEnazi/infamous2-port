@@ -63,3 +63,24 @@ job 204: 623 into 50.
   a group and enters the group there: the stress test of every entry the replays reach. All pass (the known 100
   FAILED of nx_208 in 220-211-208 in all three modes, as before).
 - The valP2 set (work/bench/valP2.sh): the same table as hd10 / bx1z.
+- New live recordings with the candidate (204 / 213 / 200 on the quick street, 204 / 213 on the plaza; 400-500 jobs
+  each), replayed in the three modes: all pass but one 204 job in each 204 set ("native atomic store to ea=0x00A6E200
+  differs from the recording"), which fails in every mode and on hd10 too with the same final-state hash: a live
+  atomic race the recording captured.
+
+## 4. Results (quick street, the Deck preset 800p; NOTES.md has the raw runs)
+
+| Build / sitting | GPU | Pairs | fps, entries on vs off | main | pool | 213 / 204 us a job (off -> on) |
+|---|---|---|---|---|---|---|
+| cp1c (hd10's profile mg13r) | auto | 8 | -0.35 % (SE 1.44) | -0.08 | -0.21 | 33.3 -> 28.0 / 21.8 -> 21.2 |
+| cp1z (retrained mg14r), the one sitting | auto | 10 | -0.02 % (SE 0.48) | 0.00 | -0.56 (SE 0.34) | 31.9 -> 27.0 / 21.8 -> 20.6 |
+| cp1z, labelled diagnostic | manual 1100 | 6 | +1.39 % (SE 0.87) | -0.29 (SE 0.14) | -1.22 (SE 0.68) | 32.6 -> 27.9 / 21.9 -> 21.0 |
+
+spu_indirect_branch a job (a CP1_DIAG census build): 213 174 -> 32, 204 49 -> 20, 200 78 -> 44, 223 24 -> 15.
+On the job timeline under auto the entries take main's waits on 213 from 0.85 to 0.67 ms a frame; the frame does not
+follow because under auto ~1 ms of it is the GPU seen through the 2-frame pipeline (main's frame-end poll on the RSX
+thread, which waits ~1.3 ms a frame for the GPU at the slot swap). At a fixed 1100 MHz the same saving shows (+1.4 %).
+
+Costs inside the piece: the new lift makes job 216 ~18 us a job slower in either setting (the entry test and switch in
+its code; 216 gains nothing from them; ~0.11 ms of pool a frame); 201 +0.4..+3.5 us a job with the entries on, 200 not
+resolved (its mean follows its rare 1.8 ms jobs). Next lift change: no entries for modules that gain none (216).

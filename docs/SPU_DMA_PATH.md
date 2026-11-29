@@ -194,5 +194,9 @@ One sitting (hd9 / cq1z / the candidate dm1z / dm1z with every switch of this ro
 cq1z 56.17 (+1.00 %, SE 0.75) and hd9 55.48 (+2.24 %, SE 0.47); main 16.21 / 16.38 / 16.68 ms; the all-off arm 55.59
 (slower than cq1z, -1.01 %, SE 0.47).
 
-Open (stopped by the player's session on hd10 = dm1z): the leave-one-out, the plaza, the 1080p copy and the candidate's
-profile; commands in NOTES.md, step 6, "To resume (open items, 2026-11-25 21:20)".
+Under auto (agent cp1, 2026-11-29, on hd10 = dm1z; NOTES.md step 7 "0b"): the leave-one-out (6 rounds) has every
+switch at 0 slower per job (213 +0.1..+1.6 us, 204 +0.1..+1.0, all jobs +0.1..+1.4 ms a frame) and in fps (COH_WALK_LEAN
+-2.83 %, CMD_LEAN -2.18 %, WWS_DMA_LEAN -1.88 %, GETPC_BI -0.39 %, SE 0.6-1.5; one round lost ~9 % to auto's clock
+floor, without it -0.3..-1.2 %): no switch is a cost. Plaza vs cq1z by end state -0.7 / +1.7 %; the 1080p copy +0.23 %
+(SE 0.67, GPU-bound). Profile, all on vs all off: the path main 1.11 -> 0.67 %, pool 7.23 -> 6.03 %, SPU threads 0.62 ->
+0.53 % of all samples.

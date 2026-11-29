@@ -1852,10 +1852,10 @@ Rounds as pairs: dm1z vs cq1z **+1.00 % fps (SE 0.75)**, main -0.17 ms (SE 0.13)
 every switch on, not proven to be the cause) and like hd9 (+0.22 %, SE 0.32), so the like-for-like gain of step 6 is
 the one against cq1z, +1.00 %, not +1.96 %. dm1z runs 17.63 ms a frame; 60 fps needs ~0.96 ms more.
 
-(Open, stopped by the player's checkpoint session on hd10 = dm1z: the leave-one-out, the plaza, the 1080p copy and the
-candidate's profile. The exact commands and dirs: NOTES.md, step 6, "To resume (open items, 2026-11-25 21:20)".
-2026-11-26: started at manual 1100 by gc1 and stopped after 8 runs by the coordinator when the bench standard became the
-GPU on auto; nothing of it is used; the four items are to be redone under auto.)
+(The leave-one-out, the plaza, the 1080p copy and the candidate's profile, redone under auto on hd10 = dm1z by cp1,
+2026-11-29 -- step 7's entry below, "0b": no switch is a cost (each at 0 makes 213 / 204 / 218 / 220 slower; fps
+-0.4..-2.8 % with one auto-disturbed round, -0.3..-1.2 % without it); plaza by state -0.7 / +1.7 % vs cq1z; 1080p copy
++0.23 % (SE 0.67), GPU-bound; the DMA path main 1.11 -> 0.67 %, pool 7.23 -> 6.03 % of all samples.)
 
 *What is next, ranked by what can still move the frame (sizes from this round's profiles and timelines; estimates
 marked). The frame waits on main, and main's own code is no longer the whole story: piece 1 took ~0.35 ms of main's own
@@ -2098,6 +2098,112 @@ c904faac...b890, module 7fcdfc46...bbec; not installed). One sitting, hd10 vs bx
 800p (the candidate with PS3RECOMP_DECK_PRESET=0, so both run the same settings), 8 rounds, GPU auto: **55.85 vs
 56.11 fps, +0.52 % (SE 0.75)**, main -0.07 ms, GPU -0.24 ms; one hd10 round took a lighter path (7,720 draws; without
 it +1.11 %). Nothing got slower.
+
+**Step 7: the critical path under auto (agent cp1, 2026-11-29; branch `edge-gpu` 8188c39 .. 10f2085 + docs, not pushed, not
+installed; NOTES.md "2026-11-29 Step 7: the critical path under auto (agent cp1)", docs/SPU_GROUP_ENTRY.md,
+docs/GPU_PASSES.md).** Every run: the Deck preset at the panel's 1280x800 fullscreen (`window swapchain 1280x800`; a
+1280x800 window comes out 1280x718 on the desktop, so the brief's window form was not used), quick street, frame-
+stepped, HUD on, **the GPU on auto** (the bench standard; the player's manual 1400 restored at rest),
+PS3RECOMP_DECK_PRESET=0 in every run, GPU clock and watts per run (gc1/power.py).
+
+*0b. dm1's open items on hd10, under auto.* Leave-one-out (6 rounds x 5 arms): each switch at 0 against all on
+(55.99 fps): PS3_COH_WALK_LEAN -2.83 % (SE 1.48), PS3_SPU_CMD_LEAN -2.18 % (1.35), PS3_WWS_DMA_LEAN -1.88 % (1.47),
+PS3_SPU_GETPC_BI -0.39 % (0.57). Three consecutive runs of round 6 lost ~9 % when auto dropped the GPU to 200 MHz
+inside the window (GPU 17-18.4 ms vs 15.3); they stay in (auto's own behaviour); without round 6: -1.2 / -0.9 / -0.8 /
+-0.3 %. Per job every switch at 0 is slower (213 +0.1..+1.6 us, 204 +0.1..+1.0, all jobs +0.1..+1.4 ms a frame): no
+switch is a cost. The plaza, the 1080p copy and the profile: below (end of this entry).
+
+*0c. What ends the frame under auto (job timeline, 3 runs).* Main 18.2-18.6 ms: own code ~12.3 ms, job waits 2.9 ms
+(jobs run inside them 1.5), usleep / syscalls 1.8-2.1 ms. The waits, ended by: the 204 drain at the frame end 0.81-0.86
+ms, 213 tokens 0.72-0.81, a 204 token mid-frame 0.44-0.50, job 200's long job 0.10-0.18 (0.1-0.2 a frame), 218 0.11.
+New under auto: main's frame-end poll (guest lr 0x13C280) 0.93-1.14 ms a frame (0.22 at manual 1100) waits for our RSX
+thread, which drains (CPU-busy) in 99 % of it; it drains late because it waits 1.24-1.46 ms a frame for the GPU at the
+frames-in-flight slot swap after the present (frame N-1 must finish before N+1 is recorded). So ~1 ms of main is GPU
+time seen through the 2-frame pipeline. A third frame in flight would end it with the same picture, at up to +1 frame
+(~17-18 ms) of latency when the GPU is behind; the backend's slot model is two-way throughout, so not this round
+(ranked first below). A lazy fence wait does not help: the next frame's first clear begins the slot's command buffer
+at once.
+
+*0d. The GPU's frame (docs/GPU_PASSES.md):* Deck preset 15.24 ms at ~750 MHz: G-buffer 3.15, forward / composite 2.81,
+full-screen post buffers 1.87, lighting 1.25, AA / CAS 1.00, depth decodes / snapshots 0.95, small FX buffers 0.93,
+SSAO 0.89, shadow maps 0.86, decals 0.65, Edge's dispatch 0.42 (own command buffer). The player's settings 14.89 ms
+(~845 MHz), the 1080p copy 20.35 ms (~1,250 MHz; SSAO 2 2.65 ms).
+
+*0e. Who reads jobs 200 / 201 / 210 / 212 (a census build, CP1_DIAG: every SPU GET against the producer's PUT bytes +
+page protection of its output pages):* 200 -> itself and the main PPU thread; 201 -> our RSX thread, the PPU, jobs
+203 / 207 / 217; 210 -> job 204 only; 212 -> job 216 only. Every one has a CPU reader in the frame: none can move to
+the GPU (200: native CPU at most; the others keep their natives).
+
+*Job 200 (the brief's piece 1): not done.* Its long job ends 0.1-0.2 ms of main's waits a frame under auto (one 1.8 ms
+job ~0.15 times a frame), and its hot function 0x5F00 is ~1,600 float instructions with loops and four callees: a
+round of its own for at most ~0.1-0.2 ms.
+
+*Piece 2: `PS3_SPU_GROUP_ENTRY` (lift `SPU_LIFT_GROUP_ENTRY`; docs/SPU_GROUP_ENTRY.md, commit 10f2085).* A chunk inside
+a merged group used to run the rest of the group as single-chunk functions whenever it was entered in its middle (an
+indirect branch, a branch from outside): job 213 made 174 indirect branches a job that way (its tag-wait loop and DMA
+windows). Now the chunk's function enters the group function at its own label. Indirect branches a job: 213 174 -> 32,
+204 49 -> 20, 200 78 -> 44. Exact: FULLPUT replays in three modes (on, off, on with PS3_SPU_CONST_BI=0 = every window
+enters a group) on dm1's sets and on new live recordings (204 / 213 / 200, street and plaza), valP2 as hd10. Same
+build (cp1c, mg13r), 8 rounds: 213 33.3 -> 28.0 us a job (-16 %), 204 21.8 -> 21.2; fps -0.35 % (SE 1.44). Builds of
+the new lift with hd10's profile run ~1 ms more pool than bx1z even with the switch at 0 (the changed group functions
+no longer fit mg13r); hence the retrain (mg14) before the verdict.
+
+*The candidate* **work/port/cp1z** (HEAD 10f2085's code; PGO **mg14r** retrained on it under auto in the new real
+directory work/pgo-edge9: the six runs exit 0 by themselves, on their routes by the draws -- the real-clock plaza in its
+middle end state; every module function matched its profile, the engine's `main` (start-up) did not, as always; sha256
+engine 07a364d2...2639, module ad87c7eb...56e5ea; not installed). Exact: dm1's FULLPUT sets in three modes, the new
+live recordings, valP2 = hd10's table.
+
+**One sitting** (cp1/fsser.sh, quick street, the Deck preset 800p, GPU auto, 4 arms rotated / reversed, 10 rounds):
+
+| Arm | fps | main | RSX | pool | GPU busy | GFX MHz | p99 | >33 / >50 | 213 / 204 / 216 us a job |
+|---|---|---|---|---|---|---|---|---|---|
+| hd9 (an1z) | 53.85 | 16.47 | 14.29 | 59.07 | 15.89 | 724 | 39.7 | 8.9 / 1.3 | 33.8 / 22.4 / 574 |
+| hd10 (dm1z, installed) | 54.87 | 15.93 | 14.27 | 55.16 | 15.48 | 744 | 38.8 | 7.8 / 1.2 | 31.4 / 21.9 / 549 |
+| cp1z | 55.25 | 15.82 | 14.19 | 54.79 | 15.56 | 743 | 38.9 | 7.6 / 1.2 | 27.0 / 20.6 / 568 |
+| cp1z, PS3_SPU_GROUP_ENTRY=0 | 55.27 | 15.82 | 14.15 | 55.35 | 15.48 | 737 | 38.7 | 7.9 / 0.9 | 31.9 / 21.8 / 567 |
+
+Rounds as pairs: **cp1z vs hd10 +0.80 % (SE 1.15)**, but that rests on hd10's round 1 (49.95 fps, flagged SUSPECT(stall)
+by zstat: one 733 ms frame in the window); without round 1, **-0.25 % (SE 0.51, 9 pairs)**: the candidate runs as
+hd10 within the noise. cp1z vs hd9 +2.59 % (SE 0.33, all ten rounds positive), main -0.65 ms. The piece's switch,
+cp1z vs its off arm: -0.02 % (SE 0.48), pool -0.56 ms (SE 0.34), 213 -4.9 us a job; not a cost, kept on. The lift's
+other effect costs 216 ~+18 us a job in both cp1z arms against hd10.
+
+*Why the piece does not reach fps under auto* (the coordinator's ask): on the timeline (3 + 3 runs) it takes main's 213
+waits 0.85 -> 0.67 ms a frame while the RSX poll (0.81 -> 0.77), the RSX fence wait (1.37 -> 1.30) and the GPU (15.5 ms
+at ~745 MHz) stay: ~0.15-0.2 ms of main, below the sitting's resolution. A labelled diagnostic at manual 1100 (6
+rounds, then back): +1.39 % fps (SE 0.87), main -0.29 ms (SE 0.14), pool -1.22 ms. **Under auto about 1 ms of every
+frame is GPU time seen through the 2-frame pipeline; CPU savings show at a fixed clock and are mostly absorbed under
+auto. The next round should be RSX / GPU (item 1 below).**
+
+*Extra rows (hd10 vs cp1z, 6 rounds each, auto):* the player's settings copy (bx1/settings-player-now.ini) **+2.15 %
+(SE 1.12)**, main -0.28 ms (SE 0.13), pool -1.47 ms, GPU 14.6 / 14.3 ms at ~845 MHz; the 1080p 16:10 copy -0.78 % (SE
+0.50), GPU-bound (20.2-20.3 ms at ~1,250 MHz, 96 % active); the plaza by end state (the route ends in states with
+different draws): the high state (8,040-8,240 draws) hd10 60.43 (5 runs) vs cp1z 61.64 (3 runs), +2.0 %, single runs;
+the all-runs pairs mix states (+5.05 %, SE 4.23) and are not used.
+
+*0b, the rest (dm1's items on hd10, under auto):* plaza cq1z vs dm1z by state -0.7 % (~6.4 k draws) / +1.7 % (~8.1 k);
+1080p copy +0.23 % (SE 0.67), GPU-bound; profile, step 6's switches on vs all off: the DMA / channel path main 1.11 ->
+0.67 %, pool 7.23 -> 6.03 % of all samples.
+
+*What is next, ranked by what can still move the frame under auto (sizes from this round's timelines and GPU
+labels; gains are estimates):*
+1. **A third frame in flight (RSX / Vulkan backend).** Main's frame-end poll waits ~1.0 ms a frame for our RSX thread,
+   which waited 1.3-1.5 ms for the GPU at the slot swap (frame N-1 before N+1). Upper bound ~1 ms of main (~5 %),
+   less if auto then raises the GPU clock; cost: up to +1 frame (~17-18 ms) of latency when the GPU is behind, a third
+   set of per-slot arenas. Needs the slot model generalised (`^ 1`, the parked slot, Edge's per-slot buffers, the
+   async present) and a way to show the picture unchanged (frame captures are not repeatable run to run).
+2. **Job 204's throughput at the frame end** (the drain 0.81-0.86 ms + a token 0.44-0.50 ms of main's waits; 514
+   jobs, ~11 ms of pool): the profile, then the cheapest exact piece; group entry took 204 to 20 indirect branches a
+   job, so what is left is its native and the runner.
+3. **Job 213 again** (0.72-0.81 ms of main's waits, ~28-31 us a job after group entry): its DMA path (82 GETs, 52 tag
+   waits a job) and the 32 indirect branches left.
+4. **GPU work** (docs/GPU_PASSES.md; Deck preset 15.2 ms at ~750 MHz): the scene passes (~6.6 ms) and the post chain
+   (~2.9 ms) first; a cheaper GPU frame shortens item 1's wait or lets auto clock lower and give the CPU watts --
+   which of the two, measured per change.
+5. **The raw SPU threads' indirect branches** (~20 k a frame, unchanged by group entry: targets 0x052C4 / 0x0F668 /
+   0x0F690 of a non-job image) and job 216's 320 a job (target 0x4030): small each (~0.2-0.4 ms of CPU).
+6. **Job 200** (0.1-0.2 ms of main a frame under auto): a native port of 0x5F00 only after 1-3.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
