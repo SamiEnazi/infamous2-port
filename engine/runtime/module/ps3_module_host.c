@@ -182,10 +182,10 @@ static int check_and_bind(const ps3_module_info* m, int is_static)
         fprintf(stderr, "[next] defaults on: lean lift (PS3_MODULE_ABI %u); native job runner (PS3_NATIVE_JOBS=%s, 0 = SPURS); "
                         "native cull 208/209/210 (PS3_NATIVE_CULL=%s); native anim 218 (PS3_NATIVE_ANIM=%s); "
                         "native world tick/poll/sort (PS3_D=%s, PS3_D_TICK=%s); RSX thread split (PS3_RSX_SPLIT=%s, not when cores are scarce); "
-                        "barrier batching (PS3_RSX_BARBATCH=%s, off on AMD); framebuffer fetch at 1.0 (PS3_RSX_FBF1X=%s, off on AMD or with MSAA); "
+                        "barrier batching (PS3_RSX_BARBATCH=%s, off on AMD); framebuffer fetch at 1.0 (PS3_RSX_FBF1X=%s, off on AMD but Mesa RADV (PS3_RSX_FBF1X_RADV=%s) or with MSAA); "
                         "sun shadow map 2x (PS3RECOMP_SHADOW_RES=%s, low-end preset 1x); off by default: MSAA (PS3RECOMP_MSAA=%s)\n",
                 (unsigned)PS3_MODULE_ABI, NV("PS3_NATIVE_JOBS"), NV("PS3_NATIVE_CULL"), NV("PS3_NATIVE_ANIM"), NV("PS3_D"),
-                NV("PS3_D_TICK"), NV("PS3_RSX_SPLIT"), NV("PS3_RSX_BARBATCH"), NV("PS3_RSX_FBF1X"),
+                NV("PS3_D_TICK"), NV("PS3_RSX_SPLIT"), NV("PS3_RSX_BARBATCH"), NV("PS3_RSX_FBF1X"), NV("PS3_RSX_FBF1X_RADV"),
                 NV("PS3RECOMP_SHADOW_RES"), NV("PS3RECOMP_MSAA"));
 #undef NV
     }

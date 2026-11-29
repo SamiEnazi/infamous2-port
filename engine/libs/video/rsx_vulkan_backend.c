@@ -932,6 +932,31 @@ static int vk_pick_device(void)
     VK_LOG("using device %d: %s\n", best, p.deviceName);
     {   /* GitHub #27: the character shadow masks read their own pixel on AMD by default */
         static int told;
+        /* (bx1) PS3_RSX_FBF1X_RADV (default 1): on Mesa's RADV driver (the Steam Deck) framebuffer fetch at render
+         * scale 1.0 is on when PS3_RSX_FBF1X is unset (the draw engine's default leaves it off on every AMD GPU: the
+         * #27 history of AMD's Windows driver; RADV already runs the path wherever the targets are scaled, 16:10 or
+         * 1.5x, and with the Deck preset's PS3RECOMP_ENG_FBFETCH=1). With PS3RECOMP_ENG_FBFETCH unset (the player's
+         * "Standard" settings) a 16:9 720p picture copied the decals' three targets before every decal draw: GPU-bound
+         * on the Deck (bx1, 2026-11-29: 48.6 fps at 16:9 vs 58.1 at 16:10). Given as PS3_RSX_FBF1X=1, read by the
+         * draw engine at its first decision (its own code unchanged: it keeps its PGO profile). Not with MSAA on (the
+         * engine's own rule). =0: off on every AMD, as before. */
+        if (p.vendorID == 0x1002u && strstr(p.deviceName, "RADV")) {
+            const char* f = getenv("PS3_RSX_FBF1X");
+            const char* r = getenv("PS3_RSX_FBF1X_RADV");
+            const char* ms = getenv("PS3RECOMP_MSAA");
+            const int ms_on = ms && *ms && strcmp(ms, "off") && strcmp(ms, "0") && atol(ms) >= 2;
+            if (!(f && *f) && !(r && r[0] == '0' && !r[1]) && !ms_on) {
+                ps3_setting_setenv("PS3_RSX_FBF1X", "1");
+                const char* fb = getenv("PS3RECOMP_ENG_FBFETCH");   /* an explicit value still decides (live) */
+                if (rsx_tc(TC_FBF1X) != 1)
+                    VK_LOG("Mesa RADV: PS3_RSX_FBF1X_RADV NOT taken: the switches were read before the device was known\n");
+                else if (fb && *fb)
+                    VK_LOG("Mesa RADV: framebuffer fetch at render scale 1.0 when PS3RECOMP_ENG_FBFETCH is unset "
+                           "(PS3_RSX_FBF1X_RADV); now PS3RECOMP_ENG_FBFETCH=%s decides: %s\n", fb, atoi(fb) ? "on" : "off");
+                else
+                    VK_LOG("Mesa RADV: framebuffer fetch at render scale 1.0 on (PS3_RSX_FBF1X_RADV; =0 turns it off)\n");
+            }
+        }
         const int how = rsx_fp_set_host_vendor(p.vendorID);
         if (!told) { told = 1;
             VK_LOG("RSX_FP_OWNPX: %s\n",
