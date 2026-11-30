@@ -371,10 +371,11 @@ fi
 #                                  ring's SPU writer, AK::EventManager) in SCHED_RR through RealtimeKit at SDL's HIGH
 #                                  priority, below the host path's SCHED_RR, with a SIGXCPU handler that puts every
 #                                  real-time audio thread back to its nice level (0 = nice -10, as before)
-#   PS3_AUDIO_HOLD=0               (engine) OFF by default (adds latency; waiting for the player's OK): =<n> keeps n more
-#                                  blocks (n x 5.33 ms) queued for the device, and the mixer waits for the title's next
-#                                  block (written marks from the SPU PUT hook) instead of playing it unwritten, until the
-#                                  queue is down to two device buffers; the samples are the same, only later
+#   PS3_AUDIO_HOLD=4               (engine) the sound buffer, the menu's Audio page "Sound buffer" (Off / Small / Large =
+#                                  0 / 4 / 8, live): keeps n more blocks (n x 5.33 ms: 4 = +21.3 ms, a fixed delay) queued
+#                                  for the device, and the mixer waits for the title's next block (written marks from the
+#                                  SPU PUT hook) instead of playing it unwritten, until the queue is down to two device
+#                                  buffers; the samples are the same, only later (0 = off, exactly as before)
 #   (bench only: PS3_AUDIO_DBG_WDELAY_US=<us>, the title's audio writer spins that long after each PUT into its ring:
 #   a slow-down of the writer alone, a stand-in for its work taking longer at a lower clock)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):

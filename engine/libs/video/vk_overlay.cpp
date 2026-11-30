@@ -76,6 +76,7 @@
 /* ---- what the menu changes: the toolkit's live setters ------------------- */
 extern "C" {
 int   cellAudio_host_volume(void);
+int   cellAudio_hold_blocks(void);   /* (au3) PS3_AUDIO_HOLD, the "Sound buffer" row (cellAudio.c) */
 void  cellAudio_host_set_volume(int pct);
 int   cellPad_host_rumble_strength(void);
 int   cellPad_host_controller_names(char (*out)[128], int max);

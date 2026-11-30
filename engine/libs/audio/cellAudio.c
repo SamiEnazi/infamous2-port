@@ -16,6 +16,7 @@
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
 #include "cellAudio.h"
 #include "../../include/ps3emu/ps3_toggles.h"   /* PS3_AUDIO_VOLUME live (PS3_TOGGLE_FILE) */
+#include "../../include/ps3emu/ps3_settings.h"  /* (au3) PS3_AUDIO_HOLD live (the menu's "Sound buffer") */
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_read64, vm_write32 */
 #include <stdio.h>
 #include <string.h>
@@ -1504,6 +1505,7 @@ static unsigned long s_pw_puts;                 /* PUTs through ours (racy: a co
 #define HOLD_BLK_MAX 32
 static _Atomic int s_hw_on[CELL_AUDIO_PORT_MAX];         /* the port's ring is watched (its SPU writer was found) */
 static _Atomic int s_hw_any;                             /* any port watched: the hook stays in */
+static _Atomic int s_hold_rearm;                         /* PS3_AUDIO_HOLD switched on live with no ring watched: re-arm */
 static _Atomic unsigned char s_hw_written[CELL_AUDIO_PORT_MAX][HOLD_BLK_MAX];
 static u32 s_hw_blk[CELL_AUDIO_PORT_MAX], s_hw_nblk[CELL_AUDIO_PORT_MAX];   /* a block's bytes; the ring's blocks */
 static int audio_hold_n(void);
@@ -1723,6 +1725,16 @@ static void audio_rt_fallback_poll(void)   /* the mixer, every pass */
 static void audio_chain_poll(void)
 {
     audio_rt_fallback_poll();
+    if (__builtin_expect(atomic_load_explicit(&s_hold_rearm, memory_order_relaxed), 0) && atomic_exchange(&s_hold_rearm, 0)) {
+        int n = 0;                               /* (au3) PS3_AUDIO_HOLD switched on live: find the writers again */
+        mutex_lock(&s_audio_mutex);
+        for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++)
+            if (s_ports[p].in_use && s_ports[p].running && s_ports[p].buffer) {
+                audio_chain_arm(p, (u32)s_ports[p].port_addr, s_ports[p].buf_size); n++;
+            }
+        mutex_unlock(&s_audio_mutex);
+        fprintf(stderr, "[cellAudio] PS3_AUDIO_HOLD: on, the writer search armed again on %d running port(s)\n", n);
+    }
 #if defined(AU2_DIAG)
     if (s_au2_on == 1 && audio_chain_mode())
         for (int k = 0; k < 4; k++) { const int t = atomic_load(&s_au2_watch[k]); if (t) audio_chain_add(t, "the title's audio writer (port 0, diag watch)"); }
@@ -1761,16 +1773,39 @@ static void audio_chain_poll(void)
  * movie's audio clock). The cost: the PUT hook stays in for the whole
  * run (each SPU PUT: one more call and a range test against the watched ring). Counted in the 10 s line: "held" = waits
  * that ended with the block written (their longest and their sum), "held to the floor" = waits that ran out. */
+/* The size, live (the menu's Audio page, "Sound buffer": ps3_setting_register below; fx_set -> audio_hold_apply).
+ * Unset = AUDIO_HOLD_DEFAULT; "0" = off. The ring is watched (the PUT hook kept in) from the port's start when the
+ * buffer is on then; switched on later, the mixer arms the writer search again and the watch begins at the writer's
+ * next PUT (its first blocks after that are taken as written: a writer that stopped). Switched off, the mixer stops
+ * waiting and keeps no extra blocks at once; the watch stays (one range test a PUT) so that on again is immediate. */
+#ifndef AUDIO_HOLD_DEFAULT
+#define AUDIO_HOLD_DEFAULT 4
+#endif
+static _Atomic int s_hold_live = -1;
+static int audio_hold_parse(const char* e)
+{
+    const int x = (e && *e) ? atoi(e) : AUDIO_HOLD_DEFAULT;
+    return x < 0 ? 0 : x > 16 ? 16 : x;
+}
 static int audio_hold_n(void)
 {
-    static int v = -1;
-    if (v < 0) {
-        const char* e = getenv("PS3_AUDIO_HOLD");
-        int x = (e && *e) ? atoi(e) : 0;
-        v = x < 0 ? 0 : x > 16 ? 16 : x;
+    int v = atomic_load_explicit(&s_hold_live, memory_order_relaxed);
+    if (__builtin_expect(v < 0, 0)) {
+        v = audio_hold_parse(getenv("PS3_AUDIO_HOLD"));
+        int none = -1;
+        if (!atomic_compare_exchange_strong(&s_hold_live, &none, v)) v = atomic_load(&s_hold_live);
     }
     return v;
 }
+static int audio_hold_apply(const char* value)   /* the menu's thread: live */
+{
+    const int was = audio_hold_n(), v = audio_hold_parse(value && *value ? value : NULL);
+    atomic_store(&s_hold_live, v);
+    if (v > 0 && !atomic_load(&s_hw_any)) atomic_store(&s_hold_rearm, 1);
+    fprintf(stderr, "[cellAudio] PS3_AUDIO_HOLD: %d -> %d block(s) (+%.1f ms), live\n", was, v, v * 256.0 / 48.0);
+    return 1;
+}
+int cellAudio_hold_blocks(void) { return audio_hold_n(); }   /* the menu's row */
 static int at_hold_on(void) { return audio_hold_n() > 0; }
 static void audio_hold_cleared(int p, u32 blk)
 {
@@ -1818,6 +1853,7 @@ void cellAudio_note_ppu_thread(const char* name) { (void)name; }
 #endif
 #if !defined(__linux__)
 static int at_hold_on(void) { return 0; }
+int cellAudio_hold_blocks(void) { return 0; }   /* (au3) PS3_AUDIO_HOLD is the Linux / SDL mixer's */
 #endif
 
 static double at_now_ms(void)
@@ -1897,7 +1933,8 @@ static void* audio_mix_thread_func(void* arg)
             usleep(1000);
             continue;
         }
-        if (audio_hold_n() && audio_hold_wait(queued, (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6)) {
+        if (!audio_hold_n()) s_hold_t0 = -1.0;          /* (au3) switched off during a wait */
+        else if (audio_hold_wait(queued, (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6)) {
             usleep(1000);                                 /* (au3) PS3_AUDIO_HOLD: the title's block is not there yet */
             continue;
         }
@@ -1980,6 +2017,11 @@ s32 cellAudioInit(void)
     memset(s_ports, 0, sizeof(s_ports));
     memset(s_notify_queues, 0, sizeof(s_notify_queues));
     mutex_init(&s_audio_mutex);
+#if defined(__linux__)
+    ps3_setting_register("PS3_AUDIO_HOLD", audio_hold_apply);   /* (au3) the menu's "Sound buffer", live */
+    fprintf(stderr, "[cellAudio] PS3_AUDIO_HOLD=%d: %s\n", audio_hold_n(), audio_hold_n() > 0 ?
+            "the sound buffer is on (the title's late blocks are waited for)" : "off");
+#endif
 
     if (audio_backend_init() < 0) {
         printf("[cellAudio] WARNING: Audio backend init failed, continuing silently\n");
