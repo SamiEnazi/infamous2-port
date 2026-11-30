@@ -2482,6 +2482,30 @@ table. No candidate this round (no PGO retrain: the test builds reuse mg18r). *N
 section 9 with a loop-level profile):* the two per-voice biquads, the dequantisation loop 008f7300:0x2568 (4.5 % of the
 writer alone), the inverse transform's data movement, the integer decode stages: ~4 ms of the heavy frame.
 
+**The sound engine faster, round S2 (agent se2, 2026-11-30; branch `edge-gpu`, not pushed, nothing installed; NOTES.md
+"2026-11-30 Sound engine speed-up S2 (agent se2)", docs/AUDIO_TIMING.md section 10, tools work/bench/se2; code edge-gpu
+c3d46d8).** S1's plan items 1 and 2, as region natives proven with S1's live check; each piece has its own switch
+(default on, =0 = the lifted loop) and is listed in tools/play.sh:
+
+- `PS3_NATIVE_BIQUAD=1`: the two per-voice biquads (relocmod_008f4300:0xC4, relocmod_00907980:0x118). Their unused lanes
+  carry a recurrence and saturate at the SPU's Smax, so the native computes all four lanes exactly (the sample lane in
+  single precision with an overflow-flag verdict, all lanes in exact doubles, the last iteration in the lift's own
+  statements); the lifted code's float slow path goes with it. The filters: 10.9 -> 4.7 % of the writer, -0.78 ms a
+  frame (-1.01 in the heavy third).
+- `PS3_NATIVE_DEQUANT=1`: the decoder's dequantisation loop 008f7300:0x2568: -0.53 ms a frame (-0.66 heavy).
+- `PS3_NATIVE_TWIDDLE=1`, `PS3_NATIVE_RADIX2=1`: the inverse transform's three twiddle loops and two radix-2 passes:
+  -0.49 and -0.24 ms a frame (-0.65 / -0.28 heavy).
+
+Exactness: offline against the lift's statements 0 differ (random and adversarial contexts); live, every call, in px2
+2.0x / 1.5x and the street fight: 349,105 + 46,767 biquad checks, 3,376,253 dequantisation, 390,371 per twiddle loop,
+3,531,794 per radix-2 pass, **0 differ**, 0 lost. Measured (px2 2.0x, GPU auto, 3 runs an arm): the writer 676 -> 594
+ms/s, **23.3 -> 19.2 M cycles a Wwise frame (-17.7 %)**, light / heavy 11.7 / 16.9 -> 9.5 / 15.5 ms, silent 489 -> 42 ms
+a minute, fps unchanged (the scene is GPU-bound). **The 10 W stand-in** (labelled: GPU manual 1600 MHz): silent ms a
+minute hd14t 8,325, se1a 6,543, se2b **464** (runs of 20 ms or more 110, 98, 3 a run): the writer now nearly keeps up at
+the stand-in's clocks. The sitting (quick street, Deck preset): +0.44 % (SE 0.71), no change. No candidate this round
+(no PGO retrain: the test build se2b reuses mg18r). *Next (S3, AUDIO_TIMING.md section 10):* the transform's post loops
+and bit-reversal, 0x4398's loops, then the integer decode stages; the biquad native's in-game cost (2.4x its bench).
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

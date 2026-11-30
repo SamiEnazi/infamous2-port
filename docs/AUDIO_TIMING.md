@@ -899,3 +899,172 @@ S1 (-1.2 ms) plus 1-3 (~4 ms) is the ~16.9 -> ~11.5 ms goal. Left after that: li
 - No PGO retrain: the test builds reuse mg18r, and se1a's engine compiled the DMA path's changed functions without
   their profile. The install candidate gets a retrain when asked.
 - The 10 W stand-in is the GPU on manual 1600 MHz, not a TDP change (not touched).
+
+## 10. The sound engine faster, round S2 (agent se2, 2026-11-30)
+
+Section 9's plan, items 1 and 2: the writer's two per-voice filters and its voice decoder's float loops natively, each
+exact bit for bit, each with its own switch (default 1; `=0` = the lifted code as before; tools/play.sh lists them).
+Raw data: work/bench/NOTES.md, "2026-11-30 Sound engine speed-up S2 (agent se2)". Tools: work/bench/se2. Code:
+natives/spu/audio_biquad_native.c, natives/spu/audio_decode_native.c, their generated `*_tr_*.inc` (the lift's own
+statements for a loop body, work/bench/se2/gen_tr2.py) and natives/spu/natives.txt (eight region hooks in three
+modules). Code commit edge-gpu c3d46d8.
+
+### The two per-voice biquads (PS3_NATIVE_BIQUAD, default 1; PS3_NATIVE_BIQUAD_4300=0 / _7980=0 one each)
+
+- **008f4300:0x30, its loop 0xC4..0x10C**: y = c11 * y1 + (c7 * y2 + (c13 * x1 + c18 * (x + x2))) (fa, fm, 3 fma), one
+  sample an iteration, in place: the quadword holding the sample is loaded, rotated so the sample is the preferred slot,
+  run through the five ops in all four lanes, and its preferred slot written back. ~546 samples a call, ~800 calls a
+  second in px2.
+- **00907980:0x30, its loop 0x108..0x154** (entered at 0x118): y = c16 * y1 + (c19 * y2 + (c18 * x1 + (c20 * x + c17 *
+  x2))) (fm, 4 fma), the same shape.
+
+The three lanes the SPU code does not use are not recomputed each iteration as in S1's loops: the history registers
+(y1, y2) carry them from one iteration to the next, each lane its own recurrence with the coefficient registers' other
+words and the quadword's other words as input. Some of them grow to the SPU's extended range and saturate at Smax
+(section 9: the lifted code's slow path). So the last iteration in the lift's statements (S1's way) is not enough alone:
+the history it starts from must be exact in every lane. The native therefore computes all four lanes, exactly:
+
+1. the sample lane alone (it depends on no other lane), in single precision under the SPU threads' MXCSR (round toward
+   zero, FTZ, DAZ: the SPU's own arithmetic for ordinary values). The verdict per chunk of 256 samples is MXCSR's
+   sticky overflow and invalid flags (cleared before the chunk, read after it, put back with the chunk's added; empty
+   asm statements keep every op between the two) plus a check that no input has exponent 255 (Inf / NaN to the host);
+   a chunk that fails is redone in exact doubles. In px2 no chunk failed (0 of ~40 M samples);
+2. all four lanes in exact doubles, as spu_helpers.h's slow path does (spu__xw_wide: an SPU single, exponent 255
+   included, is an ordinary double; a product of two 24-bit significands is exact; the round-toward-zero double add or
+   fma gives trunc53 of the exact result and masking the low 29 bits gives trunc24 of it; then the SPU's range: from
+   2^129 up saturates to +-Smax, below 2^-126 (zero included) becomes +0). The quadword is kept in a register with step
+   1's outputs inserted, so no iteration's output feeds the next one's input through this chain; the part that does not
+   depend on the recurrence and the recurrence itself run in one loop;
+3. the last iteration in the lift's own statements (audio_biquad_tr_*.inc) on the exact registers: the history
+   registers handed to it are the exact bit patterns (copies of loaded words, the computed values, or an initial
+   register's own bits where the SPU only copies it).
+
+Offline cost (best of 20,000, n = 1,024, realistic coefficients): step 1 7.0, steps 2+3 20.1 TSC ticks a sample, ~32
+core cycles, against ~110 TSC ticks for the lift's statements run per iteration (which also take the slow path). A first
+version that ran all four lanes in one double chain took ~55 cycles: on Zen 2 the long dependent chain (each op plus four
+for the rounding) filled the FP scheduler.
+
+### The voice decoder's float loops (relocmod_008f7300; PS3_NATIVE_DEQUANT / _TWIDDLE / _RADIX2, default 1)
+
+- **The dequantisation loop 0x2568** (in 0x2320's stage; PS3_NATIVE_DEQUANT): a Bresenham-like integer walk over a table
+  (r11 += r12; if r11 >= r15 then r11 -= r15, r16 += r13, else r16 += r18), the sample (an integer) converted (csflt,
+  scale 0) and multiplied by the table word, in place. ~87 samples a call, ~7,000 calls a second. The integer walk runs
+  in all four lanes (each lane independent); the float lanes other than the sample are recomputed by every iteration from
+  the loads, so the last iteration in the lift's statements leaves them as the lifted loop does.
+- **The inverse transform's twiddle loops 0x36C0 / 0x3738 / 0x37C8** (PS3_NATIVE_TWIDDLE): one complex multiply an
+  element (re' = re*c + im*s, im' = im*c - re*s, and the conjugate form; 0x37C8 a pair from both ends), ~92 iterations a
+  call, ~800 calls a second each.
+- **The transform's radix-2 passes 0x3948 / 0x39B8** (PS3_NATIVE_RADIX2): four data lanes an iteration (sum and
+  difference of word pairs picked by shuffle patterns, the difference times the twiddle pair, fm fm fma); the native
+  checks the eight pattern registers hold this game's patterns.
+
+All three: each op in single precision under the SPU MXCSR is the SPU's while its result stays below FLT_MAX (an
+exponent-255 operand gives Inf / NaN, which fails the same test); every result of an iteration is tested before any of
+its stores, an iteration that fails is not stored and it and the rest run in the lift's statements, as always does the
+last one; a stored zero is +0. The words are read and written in the SPU's order; where a later read could see an
+earlier store of the same iteration (0x37C8's second twiddle pair, the radix-2 passes' twiddle quadword) and the
+addresses meet, that iteration runs exactly. Each declines (the lifted loop runs) unless MXCSR is the SPU threads', the
+code words match this game's (the natives are registered for any image), the pointers are word-aligned and the count is
+in range.
+
+### Exactness
+
+**Offline** (work/bench/se2/test_*.c, built with the lifted TUs' flags; the native against the lift's own statements
+run for every iteration, on random contexts: realistic data and coefficients, and adversarial ones: -0, denormals,
+exponent-255 words, values near Smin, near FLT_MAX, silence, overlapping buffers, wrong patterns and misaligned
+pointers, which must decline). The final code, seeds 21-23 (se2/offline-final.txt): biquad 0xC4 5,805 and 0x118 5,805
+contexts, dequantisation 11,388, each twiddle loop 3,906, each radix-2 pass 5,886: **0 differ** (the declined ones are the
+misaligned / wrong-pattern contexts, by design). The sample lane's double fallback ran in ~5,900 chunks of each biquad.
+
+**Live** (`PS3_SPU_NATIVE_CHECK=1`: every call; at each run's last counter line, checked / differ; se2/ck.sh):
+
+| scene | biquad 0xC4 | biquad 0x118 | dequant 0x2568 | twiddles (each) | radix-2 (each) |
+|---|---|---|---|---|---|
+| px2 2.0x (se2a / se2b) | 83,784 / 64,872 | 6,304 / 3,190 | 641,604 / 429,584 | 77,583 / 51,803 | - / 1,164,073 |
+| px2 1.5x | 97,692 / 61,519 | 10,348 / 3,607 | 746,862 / 456,174 | 86,423 / 55,338 | - / 1,249,934 |
+| street fight | 25,242 / 15,996 | 15,162 / 8,156 | 683,206 / 418,823 | 73,703 / 45,521 | - / 1,117,787 |
+| total, differ | 349,105, **0** | 46,767, **0** | 3,376,253, **0** | 390,371, **0** | 3,531,794, **0** |
+
+0 lost, 0 MISMATCH lines; the loops issue no DMA (0 DMA operations compared). Declined (ran lifted): biquad 0xC4 9,
+dequantisation 4,152 (fewer than 2 iterations). se2a is the code before two changes (the radix-2 hooks; the sample
+lane's ops in four-lane form with zero upper lanes); se2b is the committed code. S1's reverb natives: 0 differ in all
+six runs. What the check cannot see: as section 9 (effects outside the context and the local store; none here).
+In game (the natives' stats, px2): the biquad 0xC4 ~546 samples a call, no chunk redone in double; the dequantisation
+~87 samples a call and the twiddle loops ~92 iterations a call, no range fallback (one exact iteration a call, the
+last); the radix-2 passes ~10 iterations a call (~12,000 calls a second each).
+
+### Measured
+
+**m2** (the scene px2, the player's save, 2.0x, GPU auto; perf on the writer 10..70 s after the world loads; 3 runs an
+arm, interleaved; mean (SE); se2/m2-table.txt). base = se1a (S1), se2b = all of S2; each piece's arm = se2b with that
+switch at 0. The pieces' own groups, ms a Wwise frame at the writer's own clock (all the window / the heavy third of the
+seconds), switch off -> on:
+
+| piece | its code | off | on | saving |
+|---|---|---|---|---|
+| biquads (PS3_NATIVE_BIQUAD) | 008f4300 + 00907980 + the float slow path | 1.59 / 1.97 | 0.81 / 0.96 | -0.78 / -1.01 |
+| dequantisation (PS3_NATIVE_DEQUANT) | 008f7300:0x2320 | 0.77 / 0.98 | 0.24 / 0.32 | -0.53 / -0.66 |
+| twiddles (PS3_NATIVE_TWIDDLE) | 008f7300:0x3650 | 2.56 / 3.31 | 2.07 / 2.66 | -0.49 / -0.65 |
+| radix-2 passes (PS3_NATIVE_RADIX2) | 008f7300:0x3650 | 2.31 / 2.94 | 2.07 / 2.66 | -0.24 / -0.28 |
+
+Together -2.0 ms (all) / -2.6 ms (heavy third) of the writer's frame. By symbol in one pair of runs, the two filters
+went from 10.9 % of the writer (008f4300:0x30 5.70, 00907980:0x30 1.44, their slow-path copies 2.55 + 1.22) to 4.7 %
+(the natives 3.83 + 0.87): in game the biquad native costs ~76 cycles a sample, not the bench's ~32 (the writer's SMT
+sibling is busy in game). The rest of 008f7300 is unchanged in every arm (3.7-4.0 ms a frame).
+
+| | se1a | se2b |
+|---|---|---|
+| the writer's CPU | 676 (24) ms/s | 594 (14) ms/s |
+| M cycles a Wwise frame (its clock while it runs) | 23.26 (1.18) (1.61 GHz) | 19.15 (0.49) (1.51 GHz) |
+| ms a frame, light / heavy third | 11.68 / 16.91 | 9.53 / 15.50 |
+| silent ms a minute inside sound; runs >= 20 ms a run | 489 (299); 4 (2) | 42 (40); 0 (0) |
+| fps; the cores' clock | 31.4 (2.1); 1810 MHz | 31.3 (1.1); 1750 MHz |
+
+The M cycles a frame are the like-for-like figure: -17.7 %. The ms figures understate it: with less CPU work the shared
+15 W budget moved to the GPU (the cores 1810 -> 1750 MHz, the writer's own clock 1.61 -> 1.51 GHz). As in S1 the heavy
+third moves least (the writer works back to back in the busiest seconds). Silence per run: se1a 219, 1086, 162; se2b 4,
+0, 122 ms a minute.
+
+**The 10 W stand-in (LABELLED: the GPU on manual 1600 MHz, px2 at 2.0x, 3 runs an arm interleaved; se2/w2-table.txt).**
+
+| | hd14t (au4a, installed) | se1a | se2b |
+|---|---|---|---|
+| silent ms a minute (per run) | 8,325 (1,719) (6,044 11,694 7,238) | 6,543 (2,533) (11,569 4,585 3,475) | **464 (219)** (292 203 899) |
+| runs >= 20 ms a run; longest | 110 (51); 26.7-85.3 ms | 98 (40); 37.3-74.7 | 3 (3); 10.7-37.3 |
+| the writer ms/s; M cycles a frame | 778; 21.36 | 748; 19.77 | 653; 17.99 |
+| ms a frame light / heavy (its clock ~1.27 GHz) | 14.74 / 18.17 | 14.17 / 17.65 | 10.91 / 16.76 |
+
+The stand-in reproduces the player's 10 W pattern (section 9: their session 9.4 s a minute; hd14t here 8.3, se1a 6.5,
+as se1's w1 6.9). se2b brings it to 0.46 s a minute, 93 % below se1a: at the stand-in's clocks the writer now keeps up
+in most seconds; the remaining silence is a few short runs in the heaviest seconds (one run had 9 of 20 ms or more).
+This is the stand-in, not a 10 W session: the player's own TDP was not touched.
+
+**The sitting** (the quick street run, the Deck preset 800p, GPU auto, a 1280x800 window, 6 rounds alternating;
+se2/sit-table.txt): se1a 57.01 (SE 0.30), se2b 57.25 (SE 0.21) fps; by round +0.44 % (SE 0.71), p99 -1.80 ms (SE 1.61),
+frames over 33 ms -0.67 a run (SE 0.88). No change: the street has few voices.
+
+### What is left in the writer (a plan for S3)
+
+From section 9's loop-level map (% of the writer before S2; S2 took the dequantisation loop 0x2568, the twiddle loops
+0x36C0 / 0x3738 / 0x37C8 and the 26-instruction loops 0x3948 / 0x39B8 out of it), what is left, in order of gain for the
+effort:
+- 008f7300's transform, the rest: the post loops 0x3E90 / 0x3F68 (3.6 %: full four-lane loops like the radix-2 passes,
+  13 shuffle patterns and 13 float ops an iteration: the same method, ~0.3 round), the bit-reversal 0x3D48 (2.9 %,
+  integer: two exits (a swap routine at 0x40AC returns to the loop or leaves by `br 0x3DF8`), so a region native needs a
+  probe on both ways out, or the swap's last execution replayed in the lift's statements), 0x4398's loops 0x45F8 /
+  0x4728 (3.2 %, table-driven).
+- 008f7300's integer decode: the codebook tree walks 0x1068 (5.7 %), the unpack / scatter-add 0x1888 (3.2 %), 0x1B78,
+  0x48F8, 0x2720 (4.4 %): integer, exact by construction, large control flow.
+- 00905b00:0x30 (a 1,838-instruction bus stage, ~5.9 %), libsre (~5.7 %), the DMA command path (~1.3 ms a frame).
+- A function-native probe before each return (section 9, "Not covered") would let whole functions be checked live.
+
+### Not covered
+
+- No PGO retrain: the test builds reuse mg18r (the module's changed TUs compiled without their profile for the changed
+  functions; 16 engine functions as in se1g). An install candidate gets a retrain when asked.
+- Step 3 of the plan (the integer decode stages) was not started this round (the S3 plan above).
+- The biquad native's in-game cost (~76 cycles a sample) is 2.4x its bench cost; a software-pipelined form could take
+  some of that back.
+- The check's limits are section 9's; the natives here touch nothing outside the context and the local store and
+  issue no DMA.
+- The 10 W stand-in is the GPU on manual 1600 MHz, not a TDP change (not touched).
