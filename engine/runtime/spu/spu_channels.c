@@ -1727,16 +1727,6 @@ static inline __attribute__((always_inline)) int spu_coh_reserved_inl(uint32_t a
     const uint32_t line = a >> 7;
     return (__atomic_load_n(&g_spu_coh_bitmap[line >> 3], __ATOMIC_RELAXED) >> (line & 7)) & 1u;
 }
-/* (se1, 2026-11-30) PS3_SPU_GET_PREFETCH (default 1; 0 = none, as before): a GET of 512 bytes or more asks for the
- * guest lines 512 bytes ahead of the copy (prefetcht0), each line once; the copy itself is unchanged. */
-static int s_get_pf = -1;
-static __attribute__((noinline, cold)) int spu_get_pf_init(void)
-{
-    const char* e = getenv("PS3_SPU_GET_PREFETCH");
-    const int on = !(e && e[0] == '0');
-    __atomic_store_n(&s_get_pf, on, __ATOMIC_RELAXED);
-    return on;
-}
 /* spu_get_copy (spu_dma.h) with PS3_SPU_GET_WIDE on: its wide branch */
 static inline __attribute__((always_inline)) void spu_get_copy_wide(void* dst, const uint8_t* g, size_t n)
 {
@@ -1745,24 +1735,7 @@ static inline __attribute__((always_inline)) void spu_get_copy_wide(void* dst, c
         uint8_t* d = (uint8_t*)dst;
         size_t i = 0;
         for (; ((uintptr_t)(g + i)) & 7u; i++) d[i] = gm_load8(g + i);
-        if (n >= 512) {
-            int pf = __atomic_load_n(&s_get_pf, __ATOMIC_RELAXED);
-            if (__builtin_expect(pf < 0, 0)) pf = spu_get_pf_init();
-            if (pf) {
-                for (size_t a = 0; a < 512; a += 64) _mm_prefetch((const char*)(g + a), _MM_HINT_T0);
-                for (; i + 64 <= n; i += 64) {
-                    if (i + 512 < n) _mm_prefetch((const char*)(g + i + 512), _MM_HINT_T0);
-                    const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
-                    const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));
-                    const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 32));
-                    const __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 48));
-                    _mm_storeu_si128((__m128i*)(void*)(d + i), v0);
-                    _mm_storeu_si128((__m128i*)(void*)(d + i + 16), v1);
-                    _mm_storeu_si128((__m128i*)(void*)(d + i + 32), v2);
-                    _mm_storeu_si128((__m128i*)(void*)(d + i + 48), v3);
-                }
-            }
-        }
+        if (n >= 512 && spu_get_pf()) i = spu_get_copy_pf64(d, g, i, n);   /* (se1) PS3_SPU_GET_PREFETCH */
         for (; i + 64 <= n; i += 64) {
             const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
             const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));

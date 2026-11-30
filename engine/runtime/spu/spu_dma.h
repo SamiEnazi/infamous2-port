@@ -1010,6 +1010,42 @@ static __attribute__((noinline, cold)) int spu_get_wide_init(void)
     __atomic_store_n(&g_spu_get_wide, on, __ATOMIC_RELAXED);
     return on;
 }
+/* (se1, 2026-11-30) PS3_SPU_GET_PREFETCH (default 1; 0 = none, as before): a wide GET of 512 bytes or more asks for the
+ * guest lines 512 bytes ahead of its copy (prefetcht0; the first 512 bytes at the start); the copy is unchanged. Read
+ * once per translation unit. (se1a had it in the lean command path only, which the audio SPU's SPURS context does not
+ * take: no effect there.) */
+static int s_spu_get_pf = -1;
+static __attribute__((noinline, cold)) int spu_get_pf_init(void)
+{
+    const char* e = getenv("PS3_SPU_GET_PREFETCH");
+    const int on = !(e && e[0] == '0');
+    __atomic_store_n(&s_spu_get_pf, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline int spu_get_pf(void)
+{
+    const int v = __atomic_load_n(&s_spu_get_pf, __ATOMIC_RELAXED);
+    return __builtin_expect(v >= 0, 1) ? v : spu_get_pf_init();
+}
+#if defined(__x86_64__) || defined(_M_X64)
+/* the 64-byte steps of a wide GET with the prefetch: i (8-byte aligned guest) .. returns the next i */
+static inline size_t spu_get_copy_pf64(uint8_t* d, const uint8_t* g, size_t i, size_t n)
+{
+    for (size_t a = i; a < i + 512 && a < n; a += 64) _mm_prefetch((const char*)(g + a), _MM_HINT_T0);
+    for (; i + 64 <= n; i += 64) {
+        if (i + 512 < n) _mm_prefetch((const char*)(g + i + 512), _MM_HINT_T0);
+        const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
+        const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));
+        const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 32));
+        const __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 48));
+        _mm_storeu_si128((__m128i*)(void*)(d + i), v0);
+        _mm_storeu_si128((__m128i*)(void*)(d + i + 16), v1);
+        _mm_storeu_si128((__m128i*)(void*)(d + i + 32), v2);
+        _mm_storeu_si128((__m128i*)(void*)(d + i + 48), v3);
+    }
+    return i;
+}
+#endif
 static inline void spu_get_copy(void* dst, const uint8_t* g, size_t n)
 {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -1019,6 +1055,7 @@ static inline void spu_get_copy(void* dst, const uint8_t* g, size_t n)
         uint8_t* d = (uint8_t*)dst;
         size_t i = 0;
         for (; ((uintptr_t)(g + i)) & 7u; i++) d[i] = gm_load8(g + i);
+        if (n >= 512 && spu_get_pf()) i = spu_get_copy_pf64(d, g, i, n);
         for (; i + 64 <= n; i += 64) {
             const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
             const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));
