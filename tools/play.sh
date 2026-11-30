@@ -391,6 +391,22 @@ fi
 #                                  load, a pause) never holds the title's audio clock longer; after it the port's
 #                                  unwritten blocks go at the device's pace, never in a burst
 #   (diagnostic builds only, -DAU4_DIAG: PS3_AUDIO_AU4DIAG=<file>, the ring's PUTs, the consumed blocks, the waits)
+# (edge-gpu, se1, 2026-11-30) the sound engine speed-up S1 (docs/AUDIO_TIMING.md section 9, docs/STEAM_DECK_PERF.md
+# section 6 "se1"), read once at start-up; =0 from outside = before it:
+#   PS3_NATIVE_REVERB=1            (module) the audio writer's reverb-like bus effect (the Wwise module relocmod_0090ce80,
+#                                  0x16D8): its 4-line FDN loop 0x2AF8 and its block-delay allpass loop 0x22C0 natively,
+#                                  exact (natives/spu/audio_reverb_native.c: the last iteration always in the lift's own
+#                                  statements; a loop it does not know runs lifted); PS3_NATIVE_REVERB_FDN=0 / _AP=0 one
+#                                  of them; PS3_NATIVE_REVERB_STATS=<n> a line every n calls
+#   PS3_SPU_PUT_WIDE=1             (engine, every SPU) a DMA PUT's copy into guest memory in 16-byte aligned stores (0 =
+#                                  one doubleword a store); every aligned doubleword still written whole, in order
+#   PS3_SPU_GET_PREFETCH=1         (engine, every SPU) a plain GET of 512 bytes or more prefetches the guest lines 512
+#                                  bytes ahead of its copy
+#   PS3_SPU_NATIVE_CHECK=0         (engine, bench / diag only) n > 0: every n-th call of a region native (natives.txt
+#                                  T@H:C) runs on a copy of the SPU context and is compared with the lifted code's
+#                                  result (all registers, the local store, the MFC fields, the DMA commands) at the
+#                                  region's exit; the game keeps the lifted result. PS3_SPU_NATIVE_CHECK_DUMP=<n> mismatches
+#                                  printed in full (default 4)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

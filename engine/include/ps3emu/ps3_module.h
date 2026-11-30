@@ -116,6 +116,7 @@ typedef int  (*ps3_mv_put_rsx_hook_fn)(uint32_t ea, uint32_t size);  /* g_spu_pu
     F(spu_native_atomic_add32) F(spu_native_dead_ls) F(spu_native_ea_ok) F(spu_native_entry) F(spu_native_get) \
     F(spu_native_get_sync) /* (cq1) job 220 */ \
     F(spu_native_register) F(spu_native_replay_begin) F(spu_native_replay_end) \
+    F(spu_native_register_ex) F(spu_native_probe) /* (se1) region natives, PS3_SPU_NATIVE_CHECK */ \
     F(spu_overlay_register_region) F(spu_overlay_register_region_at) F(spu_overlay_register_region_reloc) \
     F(spu_overlay_register_sig) F(spu_patch_find) F(spu_patch_register) F(spu_rchcnt) F(spu_rdch) \
     F(spu_rdch_raw) F(spu_register_function) F(spu_register_stack_reset_entry) \

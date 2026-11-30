@@ -2,6 +2,8 @@
 # directory (natives/spu, built by default: tools/rebuild_win.py; PORT_SPU_NATIVES=0 = none) may take over (toolkit tools/spu_lifter.py SPU_NATIVE_FILE; the rewrite registers
 # with spu_native_register, runtime/spu/spu_channels.c, and declines -> the lifted body runs).
 # <image name> <addr>[:<continuation>] ...
+# (se1) or a region native: <T>@<H>:<C> = the stretch of a lifted function from T, entered from the instruction at H
+# (a branch to T, or H + 4 = T), going on at C (spu_lifter.py load_native_edges; PS3_SPU_NATIVE_CHECK checks it live).
 #
 # image 218 (jobmod_ab654d30fd90_efe70): skeletal animation -- the layer blend 0x16320
 # (native_218.c, Track B2: AVX2, eight bones per op, byte-exact by the job replay)
@@ -88,3 +90,8 @@ jobmod_d0d15ec83992_ea2a0 0x6020:0x61D8
 jobmod_cbb4b5c85d75_e59f8 0x7470 0x47F0 0x4030 0x6BA0 0x41B8 0x65E8 0x8B48 0x9B40
 # (cq1) the candidate filter 0x9670, a small opcode interpreter (job220_filter_native.c; J220_FILTER=0 off)
 jobmod_cbb4b5c85d75_e59f8 0x9670
+#
+# (se1) the title's audio writer: the reverb-like bus effect 0x16D8 of relocmod_0090ce80 (a relocatable Wwise module on the
+# audio SPU), its 4-line FDN loop 0x2AF8 and its block-delay allpass loop 0x22C0 as region natives
+# (audio_reverb_native.c; PS3_NATIVE_REVERB=0 = the lifted loops)
+relocmod_0090ce80 0x2AF8@0x2ADC:0x2D98 0x22C0@0x22BC:0x2338

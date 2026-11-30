@@ -1727,6 +1727,16 @@ static inline __attribute__((always_inline)) int spu_coh_reserved_inl(uint32_t a
     const uint32_t line = a >> 7;
     return (__atomic_load_n(&g_spu_coh_bitmap[line >> 3], __ATOMIC_RELAXED) >> (line & 7)) & 1u;
 }
+/* (se1, 2026-11-30) PS3_SPU_GET_PREFETCH (default 1; 0 = none, as before): a GET of 512 bytes or more asks for the
+ * guest lines 512 bytes ahead of the copy (prefetcht0), each line once; the copy itself is unchanged. */
+static int s_get_pf = -1;
+static __attribute__((noinline, cold)) int spu_get_pf_init(void)
+{
+    const char* e = getenv("PS3_SPU_GET_PREFETCH");
+    const int on = !(e && e[0] == '0');
+    __atomic_store_n(&s_get_pf, on, __ATOMIC_RELAXED);
+    return on;
+}
 /* spu_get_copy (spu_dma.h) with PS3_SPU_GET_WIDE on: its wide branch */
 static inline __attribute__((always_inline)) void spu_get_copy_wide(void* dst, const uint8_t* g, size_t n)
 {
@@ -1735,6 +1745,24 @@ static inline __attribute__((always_inline)) void spu_get_copy_wide(void* dst, c
         uint8_t* d = (uint8_t*)dst;
         size_t i = 0;
         for (; ((uintptr_t)(g + i)) & 7u; i++) d[i] = gm_load8(g + i);
+        if (n >= 512) {
+            int pf = __atomic_load_n(&s_get_pf, __ATOMIC_RELAXED);
+            if (__builtin_expect(pf < 0, 0)) pf = spu_get_pf_init();
+            if (pf) {
+                for (size_t a = 0; a < 512; a += 64) _mm_prefetch((const char*)(g + a), _MM_HINT_T0);
+                for (; i + 64 <= n; i += 64) {
+                    if (i + 512 < n) _mm_prefetch((const char*)(g + i + 512), _MM_HINT_T0);
+                    const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
+                    const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));
+                    const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 32));
+                    const __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 48));
+                    _mm_storeu_si128((__m128i*)(void*)(d + i), v0);
+                    _mm_storeu_si128((__m128i*)(void*)(d + i + 16), v1);
+                    _mm_storeu_si128((__m128i*)(void*)(d + i + 32), v2);
+                    _mm_storeu_si128((__m128i*)(void*)(d + i + 48), v3);
+                }
+            }
+        }
         for (; i + 64 <= n; i += 64) {
             const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
             const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));
@@ -1975,9 +2003,15 @@ static __attribute__((noinline, cold)) void spu_dmastat_print(unsigned long long
     memset(s_ds_n, 0, sizeof s_ds_n); memset(s_ds_b, 0, sizeof s_ds_b); memset(s_ds_c, 0, sizeof s_ds_c);
     __atomic_store_n(&lk, 0, __ATOMIC_RELEASE);
 }
+/* (se1) PS3_SPU_NATIVE_CHECK (spu_native_entry, below): while a check is open on this thread, its DMA commands and
+ * tag updates go through spu_nck_dma first (1 = it handled the operation). s_nck_dma is 0 unless the check mode is
+ * on: one load and a branch not taken. */
+static int s_nck_dma;
+static int spu_nck_dma(spu_context* ctx, int kind, uint32_t v);
 /* Called from the lifted code's inline wrch (spu_helpers.h), recorder off. */
 void spu_wrch_cmd_fast(spu_context* ctx, uint32_t cmd)
 {
+    if (__builtin_expect(s_nck_dma, 0) && spu_nck_dma(ctx, 1, cmd)) return;
     /* (dm1) PS3_SPU_CMD_LEAN */
     {   const int ok = __atomic_load_n(&s_cmd_ok, __ATOMIC_ACQUIRE);
         if (__builtin_expect(ok > 0, 1) && s_cmd_lean == 1) {
@@ -2025,6 +2059,7 @@ plain:
 }
 void spu_wrch_tagupd_fast(spu_context* ctx, uint32_t v)
 {
+    if (__builtin_expect(s_nck_dma, 0) && spu_nck_dma(ctx, 2, v)) return;
     DM1_RA(DMF_TAGF); DM1_COUNT(DK_TAGUPD_FAST, 1);
     if (__builtin_expect(__atomic_load_n(&g_spu_fastch, __ATOMIC_ACQUIRE) <= 0, 0) &&
         !(g_spu_fastch < 0 && spu_fastch_init() > 0)) { spu_wrch(ctx, MFC_WrTagUpdate, spu_make_preferred_u32(v)); return; }
@@ -2036,6 +2071,9 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
     /* The job recorder (spu_jobrec.h) logs a recorded job's channel writes and
      * checks a replayed one's against its recording. Off: a load and a branch. */
     if (__builtin_expect(g_spu_jobrec_mode != 0, 0) && spu_jobrec_wrch(ctx, channel, value._u32[0]))
+        return;
+    if (__builtin_expect(s_nck_dma, 0) && (channel == MFC_Cmd || channel == MFC_WrTagUpdate) &&
+        spu_nck_dma(ctx, channel == MFC_Cmd ? 4 : 3, value._u32[0]))
         return;
     DM1_RA(DMF_WRCH);
     if (__builtin_expect(g_spu_wrch_inline < 0, 0)) spu_wrch_inline_init();
@@ -3051,7 +3089,12 @@ static int spu_image_is_reloc(int image_id)
  * reads it: a rewrite leaves the volatile registers r2, r4..r79 as the SPU ABI
  * allows, which no caller reads, so the replay compares the ABI-visible ones). */
 #define SPU_NATIVE_MAX 64   /* (edge2) 31 were in use; PS3RECOMP_EDGE_GPU registers four more */
-static struct { int image_id; uint32_t addr; int (*fn)(spu_context*); } s_native[SPU_NATIVE_MAX];
+/* (se1) ck_*: PS3_SPU_NATIVE_CHECK (below); image_id SPU_NATIVE_ANY_IMAGE (-1) = whatever image calls the address (a
+ * relocatable image's id depends on the lift's order: such a native checks its own code words instead) */
+#define SPU_NATIVE_ANY_IMAGE (-1)
+static struct { int image_id; uint32_t addr; int (*fn)(spu_context*); uint32_t ck_flags; const char* name;
+                unsigned long long ck_seen, ck_n, ck_bad, ck_decl, ck_lost, ck_ops; } s_native[SPU_NATIVE_MAX];
+static int s_nck_on, s_nck_every = 1, s_nck_dump = 4;
 static int s_native_n, s_native_on = -1;
 /* (an1, 2026-11-25) PS3_SPU_NATIVE_HASH (default 1): the lookup by address through a small open-addressing table
  * (index + 1 of an entry, linear probing, filled at registration in registration order, so along an address's probe
@@ -3069,11 +3112,224 @@ int spu_native_register(int image_id, uint32_t addr, int (*fn)(spu_context*))
     s_native[s_native_n].image_id = image_id;
     s_native[s_native_n].addr = addr;
     s_native[s_native_n].fn = fn;
+    s_native[s_native_n].name = "";
     s_native_n++;
     unsigned h = spu_native_hk(addr);
     while (s_native_h[h]) h = (h + 1u) & ((1u << SPU_NATIVE_HBITS) - 1u);   /* 64 entries in 256 slots: never full */
     s_native_h[h] = (uint8_t)s_native_n;
     return 0;
+}
+/* ---- (se1, 2026-11-30) PS3_SPU_NATIVE_CHECK: the live check of a native against the lifted code ----
+ * Some SPU programs have no replay harness (the title's audio SPU runs Wwise in SPURS tasks, not as WWS jobs), so a
+ * native of their code is checked while the game runs. A REGION native (spu_native_register_ex, SPU_NCK_REGION) is
+ * entered from a hook the lift puts on one edge into a stretch of a lifted function (natives.txt `T@H:C`,
+ * spu_lifter.py) and, when it returns nonzero, the lifted function goes on at the region's exit C; the lift also puts
+ * spu_native_probe(ctx, T) on the lifted code's own way out of the region (falling through into C).
+ * With PS3_SPU_NATIVE_CHECK=<n>, every n-th entry of each region native is checked instead of taken:
+ *   1. the context is copied whole (registers, the 256 KB local store, the MFC fields) and the native runs on the copy:
+ *      its DMA GETs read guest memory into the copy's local store, its PUTs are hashed and not written, its tag
+ *      updates see the real MFC's completed tags (spu_nck_dma);
+ *   2. the entry returns 0: the lifted region runs on the real context as always, its commands and tag updates logged
+ *      on the way (a GET's source bytes and a PUT's local-store bytes hashed, a tag update's status);
+ *   3. at the probe the two are compared bit for bit: all 128 registers (SPU_NCK_ABIREGS: r0, r1, r3, r80..r127 only),
+ *      the whole local store, the MFC parameter fields, the tag mask and status, int_enable, the event status and
+ *      mask, and the two command logs (kind, command, LSA, EA, size, tag, data hash; mask, mode, status).
+ * The game goes on with the lifted code's results, so a wrong native changes nothing but the counters. Counted per
+ * native (checked, differ, declined, lost = the lifted code left the region another way); the first
+ * PS3_SPU_NATIVE_CHECK_DUMP (default 4) mismatches are printed in full; a line per native every 10 s.
+ * What it cannot see: a native's effects outside the context and the local store other than DMA (none of the audio
+ * natives has any), list DMA (counted as a mismatch: "list"), and a PUT whose data the native would have read back
+ * through guest memory later in the same region (the copy's PUTs are not written: that shows as a mismatch too).
+ * Bench / diag only; off (0) by default. */
+#define SPU_NCK_REGION  1u
+#define SPU_NCK_ABIREGS 2u
+#define SPU_NCK_OPS 512
+typedef struct { uint32_t kind, cmd, lsa, eah, eal, size, tag, mask, status; uint64_t hash; } spu_nck_op;
+typedef struct {
+    spu_context* scratch;
+    spu_context* real;
+    int pending, idx, mode, in_hook;       /* mode: 1 = the native on the copy, 2 = the lifted code on the real context */
+    unsigned nn, nl;
+    spu_nck_op on[SPU_NCK_OPS], ol[SPU_NCK_OPS];
+    uint64_t t_print;
+} spu_nck_state;
+static SPU_THREAD_LOCAL spu_nck_state* t_nck;
+static int s_nck_dumped;
+static int spu_nck_enter(spu_context* ctx, int i);
+int spu_native_register_ex(int image_id, uint32_t addr, int (*fn)(spu_context*), uint32_t ck_flags, const char* name)
+{
+    const int k = s_native_n;
+    if (spu_native_register(image_id, addr, fn) < 0) return -1;
+    s_native[k].ck_flags = ck_flags;
+    s_native[k].name = name ? name : "";
+    return 0;
+}
+static uint64_t spu_nck_hash(const uint8_t* p, uint32_t n)
+{
+    uint64_t h = 0xcbf29ce484222325ull ^ n;
+    for (uint32_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+/* kind: 1 = a command from spu_wrch_cmd_fast, 4 = from spu_wrch; 2 = a tag update from spu_wrch_tagupd_fast, 3 = from
+ * spu_wrch (logged as 1 and 2). The lifted side runs the operation here (in_hook: the inner call passes) and logs it. */
+static int spu_nck_dma(spu_context* ctx, int kind, uint32_t v)
+{
+    spu_nck_state* st = t_nck;
+    if (!st || st->in_hook || !st->mode) return 0;
+    const int from = kind;
+    kind = (kind == 1 || kind == 4) ? 1 : 2;
+    if (st->mode == 1) {
+        if (ctx != st->scratch) return 0;
+        spu_nck_op op = { (uint32_t)kind, v, ctx->mfc_lsa, ctx->mfc_eah, ctx->mfc_eal, ctx->mfc_size, ctx->mfc_tag & 0x1F, 0, 0, 0 };
+        if (kind == 1) {
+            const uint32_t lsa = ctx->mfc_lsa & SPU_LS_MASK, ea = ctx->mfc_eal, size = ctx->mfc_size;
+            if (!spu_cmd_plain_xfer(v) || size == 0 || size > 0x4000 || (size >= 16 && (size & 15)) || ((lsa ^ ea) & 15) ||
+                lsa + size > SPU_LS_SIZE || !mfc_ea_range_committed(ea, size)) op.kind = 9;   /* not a plain transfer: not done */
+            else if (mfc_is_get(v)) { memcpy(&ctx->ls_store[lsa], vm_base + ea, size); op.hash = spu_nck_hash(&ctx->ls_store[lsa], size); }
+            else op.hash = spu_nck_hash(&ctx->ls_store[lsa], size);
+        } else {
+            op.mask = ctx->mfc_tag_mask;
+            op.status = mfc_for(st->real)->tag_completed & ctx->mfc_tag_mask;
+            ctx->mfc_tag_status = op.status;
+        }
+        if (st->nn < SPU_NCK_OPS) st->on[st->nn] = op;
+        st->nn++;
+        return 1;
+    }
+    if (ctx != st->real) return 0;
+    spu_nck_op op = { (uint32_t)kind, v, ctx->mfc_lsa, ctx->mfc_eah, ctx->mfc_eal, ctx->mfc_size, ctx->mfc_tag & 0x1F, 0, 0, 0 };
+    if (kind == 1) {
+        const uint32_t lsa = ctx->mfc_lsa & SPU_LS_MASK, ea = ctx->mfc_eal, size = ctx->mfc_size;
+        if (!spu_cmd_plain_xfer(v) || size == 0 || size > 0x4000 || (size >= 16 && (size & 15)) || ((lsa ^ ea) & 15) ||
+            lsa + size > SPU_LS_SIZE || !mfc_ea_range_committed(ea, size)) op.kind = 9;
+        else op.hash = spu_nck_hash(mfc_is_get(v) ? vm_base + ea : &ctx->ls_store[lsa], size);   /* the bytes it moves */
+    } else op.mask = ctx->mfc_tag_mask;
+    st->in_hook = 1;
+    if (from == 1) spu_wrch_cmd_fast(ctx, v);
+    else if (from == 2) spu_wrch_tagupd_fast(ctx, v);
+    else spu_wrch(ctx, from == 4 ? MFC_Cmd : MFC_WrTagUpdate, spu_make_preferred_u32(v));
+    st->in_hook = 0;
+    if (kind == 2) op.status = ctx->mfc_tag_status;
+    if (st->nl < SPU_NCK_OPS) st->ol[st->nl] = op;
+    st->nl++;
+    return 1;
+}
+static int spu_nck_enter(spu_context* ctx, int i)
+{
+    spu_nck_state* st = t_nck;
+    if (!st) {
+        st = (spu_nck_state*)calloc(1, sizeof *st);
+        void* raw = st ? malloc(sizeof(spu_context) + 64) : NULL;   /* per thread, kept for the run */
+        if (!raw) { free(st); return 0; }
+        st->scratch = (spu_context*)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
+        t_nck = st;
+    }
+    if (st->pending) { __atomic_fetch_add(&s_native[st->idx].ck_lost, 1, __ATOMIC_RELAXED); st->pending = 0; st->mode = 0; }
+    if (s_nck_every > 1 && (__atomic_add_fetch(&s_native[i].ck_seen, 1, __ATOMIC_RELAXED) % (unsigned)s_nck_every) != 0) {
+        const int r = s_native[i].fn(ctx);   /* not this one: the native as without the check */
+        if (r) g_spu_native_ran++;
+        return r;
+    }
+    memcpy(st->scratch, ctx, sizeof *ctx);
+    st->scratch->ls = st->scratch->ls_store;
+    st->real = ctx; st->idx = i; st->nn = st->nl = 0;
+    __atomic_store_n(&s_nck_dma, 1, __ATOMIC_RELAXED);
+    st->mode = 1;
+    const int r = s_native[i].fn(st->scratch);
+    st->mode = 0;
+    if (!r) { __atomic_fetch_add(&s_native[i].ck_decl, 1, __ATOMIC_RELAXED); return 0; }
+    st->mode = 2; st->pending = 1;
+    return 0;   /* the lifted region runs on the real context; spu_native_probe compares */
+}
+static void spu_nck_print(int i)
+{
+    fprintf(stderr, "[spu-ncheck] %s (image %d, 0x%X): %llu checked, %llu differ, %llu declined, %llu lost, %llu DMA ops compared\n",
+            s_native[i].name, s_native[i].image_id, s_native[i].addr, s_native[i].ck_n, s_native[i].ck_bad,
+            s_native[i].ck_decl, s_native[i].ck_lost, s_native[i].ck_ops);
+}
+void spu_native_probe(spu_context* ctx, uint32_t addr)
+{
+    if (__builtin_expect(!s_nck_on, 1)) return;
+    spu_nck_state* st = t_nck;
+    if (!st || !st->pending || st->real != ctx || s_native[st->idx].addr != addr) return;
+    st->pending = 0; st->mode = 0;
+    const int i = st->idx;
+    const spu_context* a = ctx;            /* the lifted code's result */
+    const spu_context* b = st->scratch;    /* the native's */
+    char why[160]; int nw = 0; why[0] = 0;
+    int nreg = 0, nls = 0, nfld = 0, nops = 0;
+    for (int r = 0; r < 128; r++) {
+        if ((s_native[i].ck_flags & SPU_NCK_ABIREGS) && !(r == 0 || r == 1 || r == 3 || r >= 80)) continue;
+        if (memcmp(&a->gpr[r], &b->gpr[r], 16)) nreg++;
+    }
+    for (uint32_t o = 0; o < SPU_LS_SIZE; o += 4096)
+        if (memcmp(&a->ls_store[o], &b->ls_store[o], 4096)) {
+            for (uint32_t k = o; k < o + 4096; k += 16) if (memcmp(&a->ls_store[k], &b->ls_store[k], 16)) nls++;
+        }
+#define NCKF(f) if (a->f != b->f) nfld++;
+    NCKF(mfc_lsa) NCKF(mfc_eah) NCKF(mfc_eal) NCKF(mfc_size) NCKF(mfc_tag) NCKF(mfc_tag_mask) NCKF(mfc_tag_status)
+    NCKF(int_enable) NCKF(event_status) NCKF(event_mask) NCKF(atomic_stat)
+#undef NCKF
+    const unsigned nn = st->nn, nl = st->nl;
+    if (nn != nl || nn > SPU_NCK_OPS) nops++;
+    for (unsigned k = 0; k < nn && k < nl && k < SPU_NCK_OPS; k++) {
+        const spu_nck_op *x = &st->ol[k], *y = &st->on[k];
+        if (x->kind == 9 || y->kind == 9 || memcmp(x, y, sizeof *x)) nops++;
+    }
+    __atomic_fetch_add(&s_native[i].ck_n, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_native[i].ck_ops, nl, __ATOMIC_RELAXED);
+    if (nreg || nls || nfld || nops) {
+        __atomic_fetch_add(&s_native[i].ck_bad, 1, __ATOMIC_RELAXED);
+        if (nreg) nw += snprintf(why + nw, sizeof why - (size_t)nw, " %d register(s)", nreg);
+        if (nls) nw += snprintf(why + nw, sizeof why - (size_t)nw, " %d LS quadword(s)", nls);
+        if (nfld) nw += snprintf(why + nw, sizeof why - (size_t)nw, " %d MFC/event field(s)", nfld);
+        if (nops) nw += snprintf(why + nw, sizeof why - (size_t)nw, " DMA log (%u lifted, %u native ops)", nl, nn);
+        if (s_nck_dumped < s_nck_dump) {
+            s_nck_dumped++;
+            fprintf(stderr, "[spu-ncheck] MISMATCH %s (image %d, 0x%X), check %llu:%s\n", s_native[i].name, ctx->image_id,
+                    addr, s_native[i].ck_n, why);
+            int shown = 0;
+            for (int r = 0; r < 128 && shown < 16; r++) {
+                if ((s_native[i].ck_flags & SPU_NCK_ABIREGS) && !(r == 0 || r == 1 || r == 3 || r >= 80)) continue;
+                if (!memcmp(&a->gpr[r], &b->gpr[r], 16)) continue;
+                shown++;
+                fprintf(stderr, "[spu-ncheck]   r%-3d lifted %08X %08X %08X %08X  native %08X %08X %08X %08X\n", r,
+                        a->gpr[r]._u32[0], a->gpr[r]._u32[1], a->gpr[r]._u32[2], a->gpr[r]._u32[3],
+                        b->gpr[r]._u32[0], b->gpr[r]._u32[1], b->gpr[r]._u32[2], b->gpr[r]._u32[3]);
+            }
+            shown = 0;
+            for (uint32_t k = 0; k < SPU_LS_SIZE && shown < 12; k += 16) {
+                if (!memcmp(&a->ls_store[k], &b->ls_store[k], 16)) continue;
+                shown++;
+                fprintf(stderr, "[spu-ncheck]   LS %05X lifted", k);
+                for (int j = 0; j < 16; j += 4) fprintf(stderr, " %02X%02X%02X%02X", a->ls_store[k + j], a->ls_store[k + j + 1], a->ls_store[k + j + 2], a->ls_store[k + j + 3]);
+                fprintf(stderr, "  native");
+                for (int j = 0; j < 16; j += 4) fprintf(stderr, " %02X%02X%02X%02X", b->ls_store[k + j], b->ls_store[k + j + 1], b->ls_store[k + j + 2], b->ls_store[k + j + 3]);
+                fputc('\n', stderr);
+            }
+            if (nfld)
+                fprintf(stderr, "[spu-ncheck]   fields lifted / native: lsa %X/%X eah %X/%X eal %X/%X size %X/%X tag %X/%X mask %X/%X "
+                        "status %X/%X int %u/%u ev %X/%X evmask %X/%X atomic %X/%X\n", a->mfc_lsa, b->mfc_lsa, a->mfc_eah, b->mfc_eah,
+                        a->mfc_eal, b->mfc_eal, a->mfc_size, b->mfc_size, a->mfc_tag, b->mfc_tag, a->mfc_tag_mask, b->mfc_tag_mask,
+                        a->mfc_tag_status, b->mfc_tag_status, a->int_enable, b->int_enable, a->event_status, b->event_status,
+                        a->event_mask, b->event_mask, a->atomic_stat, b->atomic_stat);
+            for (unsigned k = 0; k < nn && k < nl && k < SPU_NCK_OPS; k++) {
+                const spu_nck_op *x = &st->ol[k], *y = &st->on[k];
+                if (x->kind != 9 && y->kind != 9 && !memcmp(x, y, sizeof *x)) continue;
+                fprintf(stderr, "[spu-ncheck]   op %u lifted kind %u cmd %X lsa %X ea %X:%X size %X tag %u mask %X status %X hash %016llX"
+                        " | native kind %u cmd %X lsa %X ea %X:%X size %X tag %u mask %X status %X hash %016llX\n", k,
+                        x->kind, x->cmd, x->lsa, x->eah, x->eal, x->size, x->tag, x->mask, x->status, (unsigned long long)x->hash,
+                        y->kind, y->cmd, y->lsa, y->eah, y->eal, y->size, y->tag, y->mask, y->status, (unsigned long long)y->hash);
+                break;
+            }
+        }
+    }
+    const uint64_t now = (uint64_t)time(NULL);
+    if (!st->t_print) st->t_print = now;
+    if (now - st->t_print >= 10) {
+        st->t_print = now;
+        for (int k = 0; k < s_native_n; k++) if ((s_native[k].ck_flags & SPU_NCK_REGION) && s_native[k].ck_seen + s_native[k].ck_n) spu_nck_print(k);
+    }
 }
 static __attribute__((noinline, cold)) void spu_native_init(void)
 {
@@ -3083,6 +3339,24 @@ static __attribute__((noinline, cold)) void spu_native_init(void)
     s_native_hash = !(h && h[0] == '0');
     fprintf(stderr, "[spu-native] %d native rewrite(s) registered, %s%s\n", s_native_n,
             on ? "on" : "off (PS3_SPU_NATIVE=0)", s_native_hash ? "" : ", looked up by a scan (PS3_SPU_NATIVE_HASH=0)");
+    /* (se1) PS3_SPU_NATIVE_CHECK=<n> (bench / diag only, default 0): the live check, every n-th call of each region
+     * native (1 = every call); PS3_SPU_NATIVE_CHECK_DUMP=<n> mismatches printed in full (default 4) */
+    const char* c = getenv("PS3_SPU_NATIVE_CHECK");
+    const char* cd = getenv("PS3_SPU_NATIVE_CHECK_DUMP");
+    if (cd && *cd) s_nck_dump = atoi(cd);
+    if (on && c && atoi(c) > 0) {
+        int nr = 0;
+        for (int i = 0; i < s_native_n; i++) nr += (s_native[i].ck_flags & SPU_NCK_REGION) != 0;
+        s_nck_every = atoi(c);
+        __atomic_store_n(&s_nck_on, 1, __ATOMIC_RELEASE);
+        fprintf(stderr, "[spu-ncheck] PS3_SPU_NATIVE_CHECK=%d: the live check of %d region native(s), every %d%s call: "
+                "the native runs on a copy of the context, the lifted code on the real one, compared at the region's exit "
+                "(all 128 registers, the 256 KB local store, the MFC fields, the DMA commands and tag updates)\n",
+                s_nck_every, nr, s_nck_every, s_nck_every == 1 ? "" : "-th");
+        for (int i = 0; i < s_native_n; i++)
+            if (s_native[i].ck_flags & SPU_NCK_REGION)
+                fprintf(stderr, "[spu-ncheck]   %s: image %d, 0x%X\n", s_native[i].name, s_native[i].image_id, s_native[i].addr);
+    }
     __atomic_store_n(&s_native_on, on, __ATOMIC_RELEASE);
 }
 int spu_native_entry(spu_context* ctx, uint32_t addr)
@@ -3095,7 +3369,9 @@ int spu_native_entry(spu_context* ctx, uint32_t addr)
             if (!k) return 0;
             const int i = (int)k - 1;
             if (s_native[i].addr == addr &&
-                (s_native[i].image_id == ctx->resident_ovl || s_native[i].image_id == ctx->image_id)) {
+                (s_native[i].image_id == ctx->resident_ovl || s_native[i].image_id == ctx->image_id ||
+                 s_native[i].image_id == SPU_NATIVE_ANY_IMAGE)) {
+                if (__builtin_expect(s_nck_on, 0) && (s_native[i].ck_flags & SPU_NCK_REGION)) return spu_nck_enter(ctx, i);
                 const int r = s_native[i].fn(ctx);
                 if (r) g_spu_native_ran++;
                 return r;
@@ -3104,7 +3380,9 @@ int spu_native_entry(spu_context* ctx, uint32_t addr)
     }
     for (int i = 0; i < s_native_n; i++)
         if (s_native[i].addr == addr &&
-            (s_native[i].image_id == ctx->resident_ovl || s_native[i].image_id == ctx->image_id)) {
+            (s_native[i].image_id == ctx->resident_ovl || s_native[i].image_id == ctx->image_id ||
+             s_native[i].image_id == SPU_NATIVE_ANY_IMAGE)) {
+            if (__builtin_expect(s_nck_on, 0) && (s_native[i].ck_flags & SPU_NCK_REGION)) return spu_nck_enter(ctx, i);
             const int r = s_native[i].fn(ctx);
             if (r) g_spu_native_ran++;
             return r;

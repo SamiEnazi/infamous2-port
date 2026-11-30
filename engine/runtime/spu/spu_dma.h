@@ -144,10 +144,54 @@ static inline int spu_put_is_rsx(uint32_t ea, uint32_t n)
     int (*h)(uint32_t, uint32_t) = g_spu_put_rsx_hook;
     return h && h(ea, n);
 }
+/* (se1, 2026-11-30) PS3_SPU_PUT_WIDE (default 1; 0 = gm_copy_to, one doubleword a store, as before): a PUT's copy from
+ * the local store into guest memory in 16-byte stores at 16-byte aligned guest addresses (the head brought to the
+ * 16-byte boundary in bytes and one doubleword, the tail as before). The guarantee is gm_copy_to's: every aligned
+ * doubleword of the guest is written by one store that covers it whole -- an aligned 16-byte store lies in one cache
+ * line, and processors with AVX make aligned 16-byte stores single-copy atomic -- so a concurrent 8-byte guest load
+ * sees it whole or not at all; and the stores go in ascending order as before (x86 keeps the order of stores). The
+ * RSX copy (gm_copy_to_desc) is unchanged. ~8 % of the audio writer was this copy and the GETs' (au3's profile). x86-64
+ * only; read once per translation unit. */
+static int s_spu_put_wide = -1;
+static __attribute__((noinline, cold)) int spu_put_wide_init(void)
+{
+    const char* e = getenv("PS3_SPU_PUT_WIDE");
+    const int on = !(e && e[0] == '0');
+    __atomic_store_n(&s_spu_put_wide, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline void spu_put_copy_to(uint8_t* g, const void* src, uint32_t n)
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    int w = __atomic_load_n(&s_spu_put_wide, __ATOMIC_RELAXED);
+    if (__builtin_expect(w < 0, 0)) w = spu_put_wide_init();
+    if (w && n >= 32) {
+        const uint8_t* s = (const uint8_t*)src;
+        size_t i = 0;
+        for (; ((uintptr_t)(g + i)) & 7u; i++) gm_store8(g + i, s[i]);
+        if (((uintptr_t)(g + i)) & 8u) { uint64_t v; memcpy(&v, s + i, 8); gm_store64(g + i, v); i += 8; }
+        for (; i + 64 <= n; i += 64) {
+            const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(s + i));
+            const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(s + i + 16));
+            const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(s + i + 32));
+            const __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(s + i + 48));
+            _mm_store_si128((__m128i*)(void*)(g + i), v0);
+            _mm_store_si128((__m128i*)(void*)(g + i + 16), v1);
+            _mm_store_si128((__m128i*)(void*)(g + i + 32), v2);
+            _mm_store_si128((__m128i*)(void*)(g + i + 48), v3);
+        }
+        for (; i + 16 <= n; i += 16)
+            _mm_store_si128((__m128i*)(void*)(g + i), _mm_loadu_si128((const __m128i*)(const void*)(s + i)));
+        if (i < n) gm_copy_to(g + i, s + i, n - i);
+        return;
+    }
+#endif
+    gm_copy_to(g, src, n);
+}
 static inline void spu_put_copy(uint32_t ea, uint8_t* g, const void* s, uint32_t n)
 {
     if (n > 4u && spu_put_is_rsx(ea, n)) gm_copy_to_desc(g, s, n);
-    else gm_copy_to(g, s, n);
+    else spu_put_copy_to(g, s, n);
 }
 
 /* Guard against a guest DMA whose effective address lands in reserved-but-

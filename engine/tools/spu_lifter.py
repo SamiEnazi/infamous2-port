@@ -477,8 +477,37 @@ def load_native_entries(prefix: str) -> dict:
         if len(parts) < 2 or parts[0] != want:
             continue
         for tok in parts[1:]:
+            if "@" in tok:      # a region native (load_native_edges)
+                continue
             a, _, c = tok.partition(":")
             out[int(a, 0)] = int(c, 0) if c else None
+    return out
+
+
+def load_native_edges(prefix: str) -> dict:
+    """(se1, 2026-11-30) SPU_NATIVE_FILE region natives: `<image> 0x<T>@0x<H>:0x<C>` = a native may run the stretch of
+    a lifted function that starts at T, entered from the instruction at H (H branches to T: the taken edge; or H + 4 = T:
+    the fall-through edge), and then the function goes on at C (inside the same lifted function). The lift puts
+    `if (spu_native_entry(ctx, T)) goto loc_C;` on that edge, and spu_native_probe(ctx, T) on the lifted code's own way
+    into C (falling through from C - 4: PS3_SPU_NATIVE_CHECK compares there). Returns {H: (T, C)} for this image."""
+    path = os.environ.get("SPU_NATIVE_FILE", "")
+    want = prefix[:-1] if prefix.endswith("_") else prefix
+    out = {}
+    if not path or not want or not os.path.isfile(path):
+        return out
+    for ln in open(path, encoding="utf-8"):
+        ln = ln.split("#", 1)[0].strip()
+        parts = ln.split()
+        if len(parts) < 2 or parts[0] != want:
+            continue
+        for tok in parts[1:]:
+            if "@" not in tok:
+                continue
+            t, _, rest = tok.partition("@")
+            h, _, c = rest.partition(":")
+            if not c:
+                sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: {tok}: a region native needs T@H:C")
+            out[int(h, 0)] = (int(t, 0), int(c, 0))
     return out
 
 
@@ -1161,6 +1190,9 @@ class SPULifter:
         self.const_bi: dict = {}
         # {function addr: continuation or None} (load_native_entries, SPU_NATIVE_FILE).
         self.native_entries: dict = {}
+        # (se1) region natives: {hook insn addr: (region start, continuation)} (load_native_edges)
+        self.native_edges: dict = {}
+        self.native_edges_done: set = set()
         # (cp1) SPU_LIFT_GROUP_ENTRY: {chunk start inside a group: group start}, {group start: [chunk starts]}
         self.group_mid: dict = {}
         self.group_ents: dict = {}
@@ -1187,6 +1219,14 @@ class SPULifter:
             ct = self.const_bi.get(insn.addr)
             if ct is not None and start <= ct < end:
                 internal.add(ct)
+        # (se1) region natives whose hook is in this function: the region and its continuation must be in it too
+        # (a chunk of a merged group is also lifted alone: there the region may not fit, and that copy gets no hook)
+        probes, edges = {}, {}
+        for h, (t, c) in self.native_edges.items():
+            if start <= h < end and start <= t < end and start <= c < end:
+                internal.add(c)
+                probes[c] = t
+                edges[h] = (t, c)
 
         # (cp1) SPU_LIFT_GROUP_ENTRY: the group function's mid-group entries (a label each, the switch first) ...
         ents = self.group_ents.get(start) if end > start else None
@@ -1217,11 +1257,29 @@ class SPULifter:
         for insn in insns:
             if insn.addr < start or insn.addr >= end:
                 continue
+            if insn.addr in probes:   # (se1) the lifted code's own way into a region native's continuation
+                func.body_lines.append(f"    {{ extern void spu_native_probe(spu_context*, uint32_t); "
+                                       f"spu_native_probe(ctx, 0x{probes[insn.addr]:X}u); }}")
             if insn.addr in internal:
                 func.body_lines.append(f"loc_{insn.addr:08X}:")
             c = self._translate(insn, func)
             if insn.addr in self.patches:   # SPU_PATCH_FILE: run-time alternatives
                 c = self._patch_line(insn, func, c)
+            if insn.addr in edges:   # (se1) a region native's entry edge
+                t, cn = edges[insn.addr]
+                hook = f"if (spu_native_entry(ctx, 0x{t:X}u)) goto loc_{cn:08X};"
+                g = f"goto loc_{t:08X};"
+                if self._branch_target(insn) == t:
+                    if not c or c.count(g) != 1:
+                        sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: the branch at 0x{insn.addr:X} to 0x{t:X} is not lifted "
+                                 f"as one goto: {c!r}")
+                    c = c.replace(g, f"{{ {hook} {g} }}")
+                elif insn.addr + 4 == t and insn.mnemonic not in ("br", "bra", "bi", "iret", "stop", "stopd"):
+                    c = (c + "\n    " if c else "") + hook
+                else:
+                    sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: 0x{insn.addr:X} ({insn.mnemonic}) neither branches nor "
+                             f"falls through to 0x{t:X}")
+                self.native_edges_done.add(insn.addr)
             if c:
                 if self.trace:
                     func.body_lines.append(f"    spu_trace_pc(ctx, 0x{insn.addr:X});")
@@ -2143,6 +2201,11 @@ def main() -> None:
             print(f"  of them {len(lifter.const_bi_new)} SPU_LIFT_GETPC_BI site(s): "
                   f"{', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))}")
     lifter.native_entries = load_native_entries(args.symbol_prefix or "")
+    lifter.native_edges = load_native_edges(args.symbol_prefix or "")
+    lifter.native_edges_done = set()
+    if lifter.native_edges:
+        print(f"  {len(lifter.native_edges)} region native(s) (SPU_NATIVE_FILE): "
+              f"{', '.join(f'0x{t:X}@0x{h:X}:0x{c:X}' for h, (t, c) in sorted(lifter.native_edges.items()))}")
     if lifter.native_entries:
         starts = {s for s, e in bounds}
         missing = [a for a in lifter.native_entries if a not in starts]
@@ -2203,6 +2266,10 @@ def main() -> None:
     for s, e in bounds:
         lifter.lift_function(insns, s, groups.get(s, e))
 
+    nmiss = sorted(set(lifter.native_edges) - lifter.native_edges_done)
+    if nmiss:
+        sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: no lifted function of {args.symbol_prefix} holds the region native(s) "
+                 f"hooked at {', '.join(f'0x{a:X}' for a in nmiss)} whole")
     missing = sorted(set(lifter.patches) - lifter.patch_done)
     if missing:
         sys.exit(f"[spu_lifter] SPU_PATCH_FILE: {args.symbol_prefix} has no lifted instruction at "
