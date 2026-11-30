@@ -95,3 +95,12 @@ jobmod_cbb4b5c85d75_e59f8 0x9670
 # audio SPU), its 4-line FDN loop 0x2AF8 and its block-delay allpass loop 0x22C0 as region natives
 # (audio_reverb_native.c; PS3_NATIVE_REVERB=0 = the lifted loops)
 relocmod_0090ce80 0x2AF8@0x2ADC:0x2D98 0x22C0@0x22BC:0x2338
+#
+# (se2) the title's audio writer: the two per-voice biquad filters' loops as region natives (audio_biquad_native.c;
+# PS3_NATIVE_BIQUAD=0 = the lifted loops): relocmod_008f4300:0x30's loop 0xC4 and relocmod_00907980:0x30's loop 0x118
+relocmod_008f4300 0xC4@0xC0:0x110
+relocmod_00907980 0x118@0x100:0x158
+# (se2) its voice decoder relocmod_008f7300 (audio_decode_native.c): the dequantisation loop 0x2568 (PS3_NATIVE_DEQUANT=0 =
+# lifted), the inverse transform's three twiddle loops 0x36C0 / 0x3738 / 0x37C8 (PS3_NATIVE_TWIDDLE=0 = lifted) and its two
+# radix-2 passes 0x3948 / 0x39B8 (PS3_NATIVE_RADIX2=0 = lifted)
+relocmod_008f7300 0x2568@0x2564:0x25D0 0x36C0@0x36BC:0x3730 0x3738@0x3734:0x37A8 0x37C8@0x37C4:0x3898 0x3948@0x3944:0x39B0 0x39B8@0x39B4:0x3A20

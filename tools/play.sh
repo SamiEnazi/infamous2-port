@@ -407,6 +407,18 @@ fi
 #                                  result (all registers, the local store, the MFC fields, the DMA commands) at the
 #                                  region's exit; the game keeps the lifted result. PS3_SPU_NATIVE_CHECK_DUMP=<n> mismatches
 #                                  printed in full (default 4)
+# (edge-gpu, se2, 2026-11-30) the sound engine speed-up S2 (docs/AUDIO_TIMING.md section 10, docs/STEAM_DECK_PERF.md
+# section 6 "se2"), all in the module, read once at start-up; =0 from outside = the lifted loop as before:
+#   PS3_NATIVE_BIQUAD=1            the writer's two per-voice biquads (relocmod_008f4300:0x30's loop 0xC4, relocmod_00907980:
+#                                  0x30's loop 0x118) natively, exact in all four lanes (the three the SPU code does not use
+#                                  can saturate at the SPU's Smax: done in exact doubles, so the lifted code's float slow path
+#                                  goes too; natives/spu/audio_biquad_native.c); PS3_NATIVE_BIQUAD_4300=0 / _7980=0 one of
+#                                  them; PS3_NATIVE_BIQUAD_STATS=<n> a line every n calls
+#   PS3_NATIVE_DEQUANT=1           the voice decoder's (relocmod_008f7300) dequantisation loop 0x2568 natively, exact
+#   PS3_NATIVE_TWIDDLE=1           its inverse transform's three twiddle loops 0x36C0 / 0x3738 / 0x37C8 natively, exact
+#   PS3_NATIVE_RADIX2=1            its two radix-2 passes 0x3948 / 0x39B8 natively, exact (the three:
+#                                  natives/spu/audio_decode_native.c; the last iteration and any that leaves the ordinary
+#                                  range in the lift's own statements; _STATS=<n> a line every n calls)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
