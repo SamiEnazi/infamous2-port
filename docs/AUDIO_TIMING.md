@@ -356,6 +356,9 @@ stretches 86 % CPU, 2 % run-queue, 12 % round trips; the longest 360 ms (318 ms 
 
 ### PS3_AUDIO_HOLD (default 4: +21.3 ms) and the menu's "Sound buffer"
 
+**Corrected in section 8:** the "0 title gaps, 0 dropouts" in this section is wrong. Both checks were blind to runs
+longer than 8 blocks, and every wait that ran to the floor was an 85.3 ms hole (16 blocks).
+
 The player said yes to the buffer as a menu option (relayed: a fixed delay that never grows, all sounds delayed
 together). The size: n = 4 gave 0 title gaps, 0 dropouts in the capture and 0 xruns in 3 of 3 runs of the scene at 2.0x
 on GPU auto (heavy runs, the writer at 623-645 ms/s; at most 254 waits a run, the longest 27.6 ms), as n = 8 did, so the
@@ -498,3 +501,198 @@ would help every SPU program but is harder to size; measure the voice module's l
   port's read index and its timestamps) for up to ~47 ms, and the mixer then refills the device queue from the blocks the
   title has written ahead. Movies are left alone (no wait while an unwatched port plays sound). The hold is on the
   Linux / SDL mixer only; Windows' WASAPI loop and game mode were not run.
+
+## 8. Round 3: the buffer's 85 ms holes (agent au4, 2026-11-30)
+
+The player played hd13 (section 7's buffer) and said: "Even with the sound buffer, there still A LOT of sound cuts, I
+would say the same or worst." A recording of their session (1440p = render scale 2.0, GPU auto, 15 W, the Deck's
+speakers, Sound buffer Large = 8; work/bench/live/20261130-142343/) showed why. Details: work/bench/NOTES.md
+"2026-11-30 Audio round 3: the buffer's 85 ms holes (agent au4)".
+
+### A correction to section 7
+
+Section 7 said the buffer gave "0 title gaps, 0 dropouts in the capture" in the player's scene. That was wrong. Both
+checks were blind to the buffer's own failure:
+
+- the engine's "title gaps" counted only runs of 1..8 silent blocks (AT_GAP_MAX);
+- the capture check (au2's rule, as au3/samp.py used it) stopped at 2100 frames, about 8 blocks.
+
+Every time the buffer ran out (a wait "held to the floor"), the listener got a hole of exactly 16 blocks (4096 frames,
+85.3 ms) of digital silence, a whole port ring, and neither check could see it. au3's final runs had 1-29 waits to the
+floor, so as many 85 ms holes. In the player's session: 103 of 108 dropouts were exactly 16 blocks, one per floor
+event (107 floor events, 105 dropouts in the 10 s windows with a counter line).
+
+### The measuring, fixed
+
+- work/bench/au4/silscan.py counts every run of exact digital silence inside sound from 1 ms to 2 s, by length in
+  blocks. It reports the silent ms a minute, the longest run, and the count >= 20 ms. au2's wavgaps.py is unchanged.
+- The engine's 10 s line also counts "long gaps N (M blocks)", runs of 9 to 375 silent blocks (2 s). This is a counter
+  only.
+- In the au4 builds the line also has "padded N (M ms of silence, longest X ms), resynced K" and "delay mean (max)".
+  The delay is from the PUT that wrote a block to the moment it is mixed, plus the device queue in front of it.
+
+### The true baseline (the scene px2, 2.0x, GPU auto, 3 runs an arm)
+
+| arm | silent ms a minute inside sound, mean (SE) | silent runs a run | of them 16 blocks | >= 20 ms a run |
+|---|---|---|---|---|
+| hd12 | 3025 (772) | 346 (90), mostly 1-3 blocks | 1 in all 3 runs together | 26.0 (6.7) |
+| hd13, buffer Small (4) | 686 (477) | 10.7 (7.4) | 31 of 32 | 10.7 (7.4) |
+| hd13, buffer Large (8) | 735 (300) | 11.3 (4.6) | 34 of 34 | 11.3 (4.6) |
+| hd13, buffer Off (0) | 535 (238) | 64.0 (24.3) | 0 | 4.0 (2.6) |
+
+So hd13 did cut the silence about 4x against hd12 in this scene, but it changed its shape. hd12 had many 5-16 ms gaps.
+hd13 had fewer, much longer cuts, each 85 ms, which are easier to hear. Off at 535 is below hd12 (the same reader)
+by chance in the scene's load: those three runs' writer worked 506-576 ms/s against hd12's 595-646 at the same clocks.
+An earlier run with hd13 Off at 631 ms/s had 352 gaps, in hd12's range. xruns: 0 in every run.
+
+### The mechanism (a diag build, -DAU4_DIAG; work/bench/au4/mech.py)
+
+The title writes its port ring (16 blocks) in 4-block frames. With the buffer, the mixer waits for a block the title
+has not written yet while the device plays from the queue. When the queue is down to the floor (two device buffers),
+hd13 gave up. Measured, block by block:
+
+1. The give-up consumes the late block unwritten and marks the port "stalled", so there are no more waits.
+2. The queue is far below its target (the base + n blocks), so the mix loop refills it at once. In 0.05 ms it consumes
+   the late block and the next 5-9 blocks (6 at Small, 10 at Large), all unwritten, and sends their block events.
+3. The title's late PUT lands 0.06-16.8 ms after the give-up (median about 2 ms). By then the reader is already 6-10
+   slots past it.
+4. The title's frame now sits in slots the reader has just left. The reader meets it again one ring later: exactly 16
+   blocks, 85.3 ms. The slots in between are consumed unwritten at the device's pace.
+
+5 of 5 give-ups at Large and 12 of 12 at Small were such ring slips. Nothing is lost: all the title's samples play,
+85 ms later. The title was late by the wait plus a few milliseconds, but the burst moved the reader past its frame, so
+each give-up cost a whole ring. hd12's reader never waits. A late block there costs just its own gap (1-3 blocks mostly),
+but there are many more of them.
+
+### The fix: PS3_AUDIO_HOLD_PAD (default 1 with the buffer; 0 = hd13's give-up)
+
+At the floor the mixer does not give up. It keeps the port's read index where it is and sends no block event. It feeds
+the device one device buffer (256 frames, 5.33 ms) of silence each time the queue is down to the floor. When the block
+lands, play goes on from it. A late title then costs only the part of its lateness the buffer could not cover.
+
+The wait has a limit, PS3_AUDIO_HOLD_PAD_MS (default 200 ms, from the wait's start), so that a writer that stopped (a
+load, a pause, the start-up) never holds the title's audio clock longer. After the limit the port counts as stalled, as
+before, and its unwritten blocks are consumed at the device's pace only, one each time the queue is down to the floor,
+never in a burst.
+
+What it keeps:
+- a movie's Bink port (another port's sound ends the wait, as before);
+- the menu row's live switch (switching the buffer off ends a pad at once);
+- Off = hd12's reader exactly.
+
+PS3_AUDIO_HOLD_PAD=2 is a test arm: hd13's give-up without the burst.
+
+The limit comes from the diag run (Large, limit 1000 ms for that run):
+- 86 waits reached the floor and 85 ended when the block came, after 1-4 device buffers of silence (43 / 26 / 11 / 5).
+  The longest such wait was 45 ms.
+- The only wait that reached the limit was the start-up, before the title's first block.
+
+200 ms is 4.4x the longest real wait.
+
+### Measured (the scene px2, GPU auto, 3 runs an arm, interleaved; xruns 0 in all 33 runs)
+
+hd12 = work/port/au2z, hd13 = work/port/au3z (Small), the fix = work/port/au4a (Small, the pad on). The capture is
+scanned over the fight window (anchor + 5..84 s). The numbers are mean (SE).
+
+| arm | silent ms a minute inside sound | silent runs a run | the longest | >= 20 ms a run | waits to the floor a run |
+|---|---|---|---|---|---|
+| 2.0x hd12 | 1445 (943) | 174 (96) | 85.3 ms | 10.0 (8.5) | - |
+| 2.0x hd13 | 972 (357) | 15.0 (5.5), all 16 blocks | 85.3 ms | 15.0 (5.5) | 7-26 |
+| 2.0x **the fix** | **741 (318)** | 123 (47), all 1-5 blocks | **26.7 ms** | **2.7 (1.2)** | 60-216 |
+| 2.0x the fix's binary, PAD=0 (hd13's give-up) | 971 (488) | 15.0 (7.5) | 85.3 ms | 15.0 (7.5) | 3-29 |
+| 2.0x the fix's binary, PAD=2 (no burst) | 1466 (712) | 139 (70) | 85.3 ms | 16.7 (8.2) | 65-281 |
+| 1.5x hd12 | 54 (41) | 9.0 (6.7) | 16.0 ms | 0 | - |
+| 1.5x hd13 | 130 (99) | 2.0 (1.5), all 16 blocks | 85.3 ms | 2.0 (1.5) | 1-6 |
+| 1.5x **the fix** | **45 (39)** | 7.7 (6.2) | **16.0 ms** | 0 | 1-21 |
+| 1.5x + 4 busy threads, all three | 0-11 | 0-1.3 | 0-16 ms | 0 | 1 (the start-up) |
+
+What this shows:
+
+- The fix removes the 85 ms holes. At 2.0x the longest silent run is 26.7 ms (5 blocks) instead of 85.3, and runs of
+  20 ms or more fall from 15 to 2.7 a run.
+- The total silence falls 972 -> 741 ms a minute (-24 %), but that is inside the run-to-run noise.
+- The fix reaches the floor about 8 times as often (124 against 16 times a run), each time with a short pad of about 8
+  ms on average. hd13's give-up paid 85 ms at once, and that refilled the queue, which gave slack for the next late
+  frames. The pad pays only the lateness, so in a heavy stretch the queue stays near the floor.
+- The silence that is left is the writer's own deficit: it is CPU-bound, and only a faster writer removes it.
+- The test arm PAD=2 (the give-up without the burst) gives hd12's short gaps and hd12's total. The burst is what made
+  the ring slip, but stopping the burst alone is no better than hd12.
+
+**The stress arm does not stand in for 10 W.** The 4 busy threads slow the whole game (28-31 fps against 47-55 at 1.5x),
+so the writer has less sound to make each second (about 417 against 523-563 ms of CPU a second), and no arm had a gap.
+A real 10 W run was not made, since the TDP may not be changed. What the player hears at 10 W is still unmeasured.
+
+**The added delay.** The engine's counter measures a written block from the PUT to the mix, plus the device queue in
+front of it. Fix against PAD=0 on the same binary at 2.0x, over the whole run:
+- mean: 84.8 / 77.3 / 83.6 ms against 83.7 / 90.4 / 84.2 ms;
+- per 10 s window outside the start-up: 52-105 ms (max 106-114) against 77-105 ms (max 108-118).
+
+The fix's delay is lowest in the heaviest windows, when the queue is near the floor, and goes back to about 86 ms after
+the fight. It does not grow over a run. The one ~300 ms maximum in each fix run is in the first 10 s: the start-up wait
+ran to the limit (192-197 ms of silence before the title's first block, then one resync).
+
+**HOLD=0 against hd12.** In the baseline, HOLD=0 (hd12's reader on hd13's binary) had less silence than hd12 itself
+(535 against 3025 ms a minute). That was chance in the scene's load, not the binary. At the same clocks, the writer did
+less work in those three runs (506-576 against 595-646 ms/s), and an earlier HOLD=0 run at 631 ms/s had 352 gaps,
+in hd12's range. The gaps follow the writer's load on one curve for both binaries.
+
+**The sitting (no fps cost).** hd13 against the fix: the quick street run, the Deck preset 800p, GPU auto, a 1280x800
+window, 6 rounds alternating (work/bench/au4/sit.sh, sit-table.txt; 16:33-16:47).
+- fps: hd13 57.65 (SE 0.38), runs 56.00 57.38 57.87 58.85 58.04 57.75; the fix 57.45 (SE 0.45), runs 56.67 57.81 58.73
+  57.11 55.87 58.51.
+- Fix against hd13 by round: fps -0.32 % (SE 0.97); main +0.13 ms (SE 0.13); RSX +0.09 ms (SE 0.05).
+- p99: 34.0 ms against 31.1 ms, -2.92 ms by round (SE 2.15). Frames over 33 ms: 5.17 against 3.67 a run (-1.50, SE
+  0.76).
+
+All of it is within the noise, so there is no fps cost. The two binaries share the PGO profile (mg18r); only
+cellAudio.c differs.
+
+### The candidate: not built yet
+
+The PGO retrain (into a new real work/pgo-edge13, never work/pgo) waits for the round's final code, since a time
+stretch may join it. The chain is written and has not been run: work/bench/au4/chain-cand.sh (build-pgogen19, training
+mg19 by au4/pgotrain-mg19.sh, merges mg19 / mg19r by au4/pgomerge-mg19.sh, the candidate work/port/au4z).
+
+### Next (a sketch, not built): a time stretch when the lead runs low
+
+The pad pays a late frame with silence. A stretch would pay it with slightly slower sound: when the title's lead runs
+low, the mixer would play its blocks a few percent longer, so the reader takes blocks more slowly and the writer gets
+time to catch up before the floor.
+
+- **Where.** In the mixer thread, between `audio_mix_one_block()` (one 256-frame block of the mix) and
+  `audio_backend_submit()`. A stretcher with a small output FIFO turns 256 frames into 256 x r frames (a fractional
+  carry), and the backend takes a variable frame count (SDL_QueueAudio takes bytes). The read index, block events and
+  marks are unchanged: each consumed block still moves the reader by one, so the port is read at the device's rate / r.
+- **What it keys on.** The slack before a pad would be needed: (queue - floor) + the title's lead. The lead is the
+  number of written slots ahead of the reader (the PUT hook's marks, s_hw_written, counted from the reader's slot).
+  - Under about 4 blocks of slack, r ramps from 1.00 towards the maximum, more as the slack nears 0.
+  - Above about 8 blocks, r ramps back to 1.00 over a few blocks.
+  - No stretch while another port has sound (a Bink movie keeps its sync), and none with the buffer Off (Off stays
+    hd12).
+- **The ratio.** 1.00-1.04, maybe 1.05. In m1 the fix padded 100-300 ms in a heavy 10 s window at 2.0x (1-3 % of the
+  time), and at most 448 ms (4.5 %). A 4 % ceiling covers nearly every window measured. The rest falls to the pad.
+- **The fall-back.** If the slack still reaches 0 (the block is not written and the queue is at the floor), the pad
+  takes over exactly as now: 5.33 ms of silence at a time, the 200 ms limit, the resync. The stretcher bypasses
+  (r = 1, flushed) during a pad, and PS3_AUDIO_HOLD_STRETCH=0 would be the pad alone.
+- **How.** WSOLA, which keeps the pitch: overlap-add of about 10 ms windows with a short search for the best overlap,
+  and a plain bypass at r = 1. A resampler is cheaper but lowers the pitch (4 % = 68 cents, more than half a semitone,
+  audible on voices and music), so it would only serve as an A/B arm.
+- **The cost.**
+  - CPU: on the mixer thread, not on the writer (the writer is the bottleneck). WSOLA with a decimated search is about
+    10-30 µs a block while active (an estimate, not measured), well under 1 % of a core; nothing at r = 1.
+  - Latency: up to one window (about 10 ms) while active. The queue never goes above its target, so the delay stays
+    bounded as now.
+  - Sound: up to 4 % slower in the heaviest stretches. Dialogue in an in-engine scene would drift up to about 40 ms a
+    second against the picture while it lasts, the same direction as the pad but smoother. WSOLA's own artefacts at
+    <= 5 % are small (some phasiness on steady tones).
+  - Code: about 150-250 lines in cellAudio.c, counters ("stretched N blocks, mean / max r"), one diag build, and an
+    m1-like series (2.0x and 1.5x, plus the player's Large, 3 runs an arm). silscan cannot see a stretch, so the counter
+    must show it.
+
+### Not covered
+
+- The player's own buffer size (Large = 8) with the pad was run once (the diag run), not as a 3-run arm. m1 used the
+  default Small.
+- 10 W itself: the TDP was not changed, and the busy-thread arm is no stand-in (see above).
+- The pad's effect on lip-sync: each pad stops the title's audio clock for its length, as the waits always did.
+- Windows' WASAPI loop: the hold and the pad are on the Linux / SDL mixer only.

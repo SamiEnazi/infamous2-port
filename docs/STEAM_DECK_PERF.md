@@ -2418,6 +2418,44 @@ shows the threads still in SCHED_RR when its RealtimeKit calls began, so the han
 not take; the RealtimeKit calls (milliseconds later, inside the 100 ms between the soft and the hard limit) did. Worth
 a look if the switch is ever used; it is off by default.
 
+**Audio round 3: the buffer's 85 ms holes (agent au4, 2026-11-30; branch `edge-gpu`, not pushed; NOTES.md "2026-11-30
+Audio round 3: the buffer's 85 ms holes (agent au4)", docs/AUDIO_TIMING.md section 8, tools work/bench/au4).** On hd13
+the player heard "the same or worse" cuts. A recording of their session (2.0x, Sound buffer Large) showed 103 of 108
+dropouts were exactly 16 blocks (85.3 ms) of digital silence, one for each time the buffer ran out (a wait "held to
+the floor"). au3's "0 gaps" was wrong: the engine counted gaps only up to 8 blocks, and the capture check stopped at
+about 8 blocks. AUDIO_TIMING.md section 7 is corrected in section 8.
+
+*The cause* (a diag build, block by block): at the floor, hd13 gave up on the late block. The port then counted as
+stalled, so the mixer refilled the device queue at once, consuming 6-10 unwritten blocks in 0.05 ms. The title's late
+frame landed about 2 ms later, behind the reader, and played one ring (16 blocks) later. 17 of 17 give-ups were such
+ring slips.
+
+*The fix* `PS3_AUDIO_HOLD_PAD=1` (edge-gpu 9a64e3d; default on with the buffer; 0 = hd13's give-up): at the floor,
+the mixer keeps the read index and feeds the device 5.33 ms of silence at a time until the block lands. The wait is
+limited by `PS3_AUDIO_HOLD_PAD_MS=200`; after the limit, the unwritten blocks go at the device's pace, never in a burst.
+Off is still hd12's reader. The 10 s line also counts "long gaps", "padded / resynced" and the delay.
+
+Measured in the player's explosion scene (GPU auto, 3 runs an arm, work/bench/au4/m1-table.txt; silent ms a minute
+inside sound, mean (SE); xruns 0 in every run):
+
+| arm | hd12 | hd13 | the fix |
+|---|---|---|---|
+| 2.0x: silent ms a minute | 1445 (943) | 972 (357) | 741 (318) |
+| 2.0x: the longest; runs >= 20 ms a run | 85.3 ms; 10.0 | 85.3 ms; 15.0 | **26.7 ms; 2.7** |
+| 1.5x: silent ms a minute; the longest | 54 (41); 16.0 ms | 130 (99); 85.3 ms | 45 (39); 16.0 ms |
+| 1.5x + 4 busy threads | 11; 16.0 ms | 0 | 0 |
+
+The fix removes the 85 ms holes. The total silence at 2.0x is 24 % lower, but that is inside the noise: the fix reaches
+the floor about 8x as often, each time with a short pad of about 8 ms, and the silence left is the CPU-bound writer's
+own deficit. The 4-busy-thread arm does not stand in for 10 W: it slows the whole game, so the writer has less to do.
+The fix adds no delay (mean 81.9 against 86.1 ms for hd13's mode on the same binary; no growth over a run).
+
+*The sitting* (hd13 against the fix, the quick street run, Deck preset 800p, GPU auto, 6 rounds; au4/sit-table.txt):
+57.65 (SE 0.38) against 57.45 (SE 0.45) fps, **-0.32 % by round (SE 0.97)**; p99 34.0 against 31.1 ms (-2.92, SE 2.15).
+There is no fps cost. *No candidate yet:* the PGO retrain (into a new work/pgo-edge13; au4/chain-cand.sh, written, not
+run) waits for the round's final code, since a time stretch when the lead runs low may join it (a sketch is in
+AUDIO_TIMING.md section 8).
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
