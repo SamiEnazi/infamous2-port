@@ -2336,6 +2336,87 @@ own fight scene (the street fight plus 4 busy threads gives the same counter pat
 the player's next heavy fights the "[cellAudio] late audio" lines (printed only when a counter moved) should show no
 title gaps.
 
+**Audio round 2: the title's writer under the player's load (agent au3, 2026-11-30; branch `edge-gpu`, not pushed;
+NOTES.md "2026-11-30 Audio round 2: the writer under the player's load (agent au3)", docs/AUDIO_TIMING.md section 7, tools
+work/bench/au3).** On hd12 the player still heard crackles in heavy fights, worse at 10 W and at higher render scales,
+also above 30 fps. Their logs showed the fix's lines present, the host side at 0 and title gaps 5-77 per 10 s. They play
+with the GPU on auto.
+
+*Reproduced* on hd12 with a copy of the player's save (slot 0, the recruitment-office plaza). Cole walks to the road and
+holds the bolt stream, with a grenade every 2 s and a blast every 6 s at the traffic for 75 s (work/bench/au3/px2.steps,
+a pad replay only). Cars pile up wrecked and burning. On GPU auto with the player's settings, 3 runs each: render scale
+2.0 gave 484 / 399 / 285 title gaps a run (61 / 50 / 36 per 10 s), every one a dropout in pw-record's capture of the
+game's stream; render scale 1.5 gave 0 / 38 / 41. The old air-shooting fight, an explosion scene on a bench save, manual
+1400, scale 2.0, a SCHED_IDLE power load and 6-8 busy threads all gave 0 on hd12.
+
+*Cause:* the title's audio writer is CPU-bound in that scene. It is Wwise's mixer on its one-SPU SPURS instance, the
+lifted relocatable modules. At 2.0x on auto the GPU takes the power (~1500 MHz) and the cores run at ~1.8 GHz. The
+explosions add voices: 23.4 M cycles a Wwise frame against 18.8 M in the old fight, at 1.6 GHz effective. That is
+14.6 ms of the 21.3 ms frame on average and 16.9 ms in the heaviest seconds, with catch-up stretches of up to 360 ms of
+continuous work. Run-queue waits are 2 % of the writer's busy time and the round trips with AK::EventManager 12 %. A slow-down of the writer alone (`PS3_AUDIO_DBG_WDELAY_US`, bench only) shows a cliff: no gaps
+at an 11 ms writer frame, 2-22 per 10 s at ~15 ms, ~130 at ~18 ms. What grows with the explosions is the per-voice module
+relocmod_008f7300 (×1.8 between the light and the heavy seconds; ~40 % of the writer). A fixed bus effect
+(relocmod_0090ce80:0x16D8, ~15-19 %) does not grow.
+
+*Built and measured* (engine/libs/audio/cellAudio.c, vk_overlay_menu.inc; commits fdd2240 and 5a245cd):
+- **`PS3_AUDIO_HOLD=4` (default; the menu's Audio page "Sound buffer": Off / Small (21 ms, default) / Large (43 ms),
+  live)**: the mixer keeps n more blocks queued for the device (n x 5.33 ms: **+21.3 ms**, a fixed delay that never grows)
+  and waits for the title's next block instead of playing it unwritten. Written marks come from the SPU PUT hook, which
+  stays in. The wait ends at the latest when the queue is down to two device buffers. The samples are the same, only
+  later. In the player's scene at 2.0x on auto: **0 / 0 / 0 title gaps and 0 / 0 / 0 dropouts** with n = 4 (heavy runs,
+  at most 254 waits a run, the longest 27.6 ms), 0 / 0 / 0 with n = 8 too, against 285-484 on hd12. `=0` (the row's
+  Off) is exactly hd12. The player agreed to it (relayed) as a menu option.
+- `PS3_AUDIO_CHAIN_RT` (the chain in SCHED_RR below the host path, with a SIGXCPU fallback and a 40 ms block guard):
+  off by default, the switch kept. With the buffer on, in the scene and in the scene with the writer slowed (the 10 W
+  stand-in), 3 + 3 runs against `=0`: the writer's run-queue wait went to ~0 and fewer waits ran to the floor, but the
+  gaps were not lower (slowed: 17 / 42 / 48 against 16 / 20 / 16). A real-time audio thread still ran past RLIMIT_RTTIME
+  in 4 of the 6 runs; the fallback caught it each time. fps and p99 showed no difference beyond the spread. That fails
+  the player's condition ("do not ruin game performance or stability"). Section 6's untested `PS3_AUDIO_CHAIN_PRIO=2`
+  (SCHED_RR without a handler) killed a game with SIGXCPU once: not to be used.
+- `PS3_AUDIO_DBG_WDELAY_US` (bench only): the writer slowed alone, the stand-in for 10 W in these tests.
+- Not done: a faster writer, the next round (see AUDIO_TIMING.md section 7's plan): an exact native of the per-voice
+  module (~41 %, x1.8 with the explosions) and the reverb-like bus effect (~16 %) could take the heaviest frame from
+  16.9 ms to ~11.5 ms at 1.8 GHz, so 10 W has margin and the buffer could shrink.
+
+*The candidate* **work/port/au3z** = edge-gpu 5a245cd (PS3_AUDIO_HOLD default 4, the "Sound buffer" row, PS3_AUDIO_CHAIN_RT default 0),
+PGO **mg18r** retrained on that code by au2's recipe. The work: the instrumented build build-pgogen18; the six training
+runs of au3/pgotrain-mg18.sh (spin, spot1, videoA, videoB, plaza, street; GPU auto; every one exit_code 0); the merges
+mg18 and mg18r (REAL=5 REALW=2: the player's deck.profdata read only). All of it went into the new real directory
+**work/pgo-edge12**, made first; work/pgo was never touched. The build reports "PGO: 1 function(s) changed since the
+profile and compiled without it; hottest: main" (the engine) and "every compiled function matched its profile" (the
+module). sha256: engine 8fc0d2a06e492deda565be476eca45e86ed654b032e9e078988f98507e33cfaf, module
+aae62aa6af22a79a5f538f09abca3e554b70526f1db8ab0c6f335688b839ed39. Not installed.
+
+One sitting (rx1/fsser.sh: quick street, the Deck preset 800p, GPU auto, the async present, a 1280x800 window, 6 rounds
+alternating; au3/final.out, final-table.txt):
+
+| | fps (SE) | rounds | main / RSX ms | p99 | frames > 33 / > 50 ms a run |
+|---|---|---|---|---|---|
+| hd12 (au2z) | 56.49 (0.37) | 56.41 55.99 56.15 57.35 57.75 55.30 | 15.94 / 14.13 | 32.9 ms | 3.83 / 0.83 |
+| au3z | 56.69 (0.24) | 56.38 56.44 56.67 56.91 56.00 57.74 | 15.89 / 13.78 | 33.5 ms | 4.83 / 1.33 |
+
+au3z vs hd12 by round: fps **+0.38 % (SE 1.00)**, main -0.04 ms (SE 0.16), RSX -0.35 ms (SE 0.08), p99 +0.55 ms (SE 0.88),
+frames > 33 ms +1.0 a run (SE 0.45). That is within the noise, except one more frame over 33 ms a run (2.2 SE; worth
+watching). The buffer's PUT hook, in for the whole run, costs nothing visible.
+
+The audio check (au3/s11.arms, s11-table.txt; GPU auto, the real mix into the null sink, pw-record; the player's scene
+window 5-84 s):
+
+| arm | title gaps | dropouts in the capture | xruns | waits (to the floor), the longest | fps | p99 |
+|---|---|---|---|---|---|---|
+| the scene, 2.0x, the defaults (Small) | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 39 (4), 574 (39), 17 (1); 27.6 ms | 35.6, 31.0, 35.3 | 31.2, 35.4, 32.0 ms |
+| the scene, 2.0x, the row's Off (PS3_AUDIO_HOLD=0) | 352 (44 per 10 s) | 351 | 0 | - | 31.7 | 35.0 ms |
+| the scene, 1.5x, the defaults | 0 | 0 | 0 | 56 (3) | 51.7 | 23.6 ms |
+| the scene, 1.0x (the player copy at scale 1), the defaults | 0 | 0 | 0 | 0 (1) | 59.2 | 19.0 ms |
+| au2's arm: the old fight, the 1080p copy, 4 busy threads | 1 (outside the window) | 1 in the whole capture | 0 | 0 (1) | 29.3 | 53.0 ms |
+| the SIGXCPU fallback: PS3_AUDIO_CHAIN_RT=1, the writer spinning 150 ms a PUT | - | - | 0 | 1 (890) | 18.1 | - |
+
+The row's Off gives hd12's numbers (hd12 itself: 285-484 gaps). In the last arm one SIGXCPU came, the fallback took all
+four real-time audio threads back to their nice levels and the run ended normally (exit code 0). The fallback's log
+shows the threads still in SCHED_RR when its RealtimeKit calls began, so the handler's own sched_setscheduler call did
+not take; the RealtimeKit calls (milliseconds later, inside the 100 ms between the soft and the hard limit) did. Worth
+a look if the switch is ever used; it is off by default.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
