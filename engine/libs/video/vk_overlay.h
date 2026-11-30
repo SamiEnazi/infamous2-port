@@ -93,7 +93,24 @@ void vk_overlay_attach(const vk_overlay_attach_info* info);
 /* vk_create_swapchain: a new swapchain was made and the old one is about to
  * be destroyed (the device is idle). `color_ok`: its images can be colour
  * attachments (the overlay draws nothing otherwise). */
-void vk_overlay_swapchain_changed(VkFormat format, int color_ok);
+int vk_hdr_active(void);
+int vk_hdr_requested(void);
+int vk_hdr_signal(void);
+int vk_hdr_output_format(void);
+int vk_hdr_dither(void);
+int vk_hdr_screenshot(void);
+int vk_hdr_white(void);
+int vk_hdr_peak(void);
+int vk_hdr_strength(void);
+int vk_hdr_ui(void);
+int vk_hdr_white_nits(void);
+int vk_hdr_peak_nits(void);
+int vk_hdr_ui_nits(void);
+#ifdef _WIN32
+int vk_hdr_monitor_peak(void* monitor);
+#endif
+
+void vk_overlay_swapchain_changed(VkFormat format, int color_ok, int linear_target);
 
 /* Record the overlay into `cmd` on swapchain image `image` (index `index`,
  * size `extent`), which is in `layout` after work in `stage` / `access`.

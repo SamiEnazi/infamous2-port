@@ -170,6 +170,22 @@ static void eng_cube_guest_set(int id, int v) { (void)id; __atomic_store_n(&s_cu
  * of that frame, the draws are recorded after it). A title that says nothing
  * (-1): off, as "Off" (the player asked for no blur in gameplay). */
 #define ENG_DOF_BLEND_FP 0x59313a119f622eb5ull
+#define ENG_SCENE_COMPOSITE_FP 0x136d0d1989147bd8ull
+static int s_fx_strength[3] = { 100, 100, 100 };   /* bloom, depth of field, edge blur */
+static int eng_fx_strength_set(const char* v, int id)
+{
+    if (!v || !*v) return 0;
+    char* end;
+    const long n = strtol(v, &end, 10);
+    if (*end || n < 0 || n > (id == 0 ? 400 : 200)) return 0;
+    __atomic_store_n(&s_fx_strength[id], (int)n, __ATOMIC_RELAXED);
+    return 1;
+}
+int rsx_fx_strength(int id) { return __atomic_load_n(&s_fx_strength[id], __ATOMIC_RELAXED); }
+static int eng_bloom_strength(const char* v) { return eng_fx_strength_set(v, 0); }
+static int eng_dof_strength(const char* v) { return eng_fx_strength_set(v, 1); }
+static int eng_edge_strength(const char* v) { return eng_fx_strength_set(v, 2); }
+
 static int s_fx_dof = -1, s_fx_edge = -1;   /* 1 on (the game's), 0 off, -1 not read yet */
 static int s_fx_dof_mode = 1;                /* (dofov) the setting: 0 off, 1 on, 2 off in gameplay */
 static int eng_fx_on(const char* v) { return !(v && v[0] == '0' && v[1] == 0); }
@@ -4715,6 +4731,15 @@ key_done:;
                     (fx_off & 1u) ? "OFF" : "on", (fx_off & 2u) ? "OFF" : "on", (unsigned long long)in_fp,
                     ok_dof && ok_edge ? "" : ": NOT applied (unexpected text)");
     }
+    /* Composite unit 6 is the accumulated bloom. Scale its contribution
+     * before the game's grade and before the matching FP16 replay. */
+    if (fi > 0 && !fixed && in_fp == ENG_SCENE_COMPOSITE_FP)
+        eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl,
+                         "rsx_tex[6].Sample(rsx_samp[6], ((r[1]).xyzw).xy)",
+                         "(rsx_tex[6].Sample(rsx_samp[6], ((r[1]).xyzw).xy) * fp_alpha.w)");
+    if (fi > 0 && !fixed && in_fp == ENG_DOF_BLEND_FP && !(fx_off & 2u))
+        eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "((input.tc0).zzzz)",
+                         "(((input.tc0).zzzz) * fp_alpha.w)");
     /* PS3RECOMP_ENG_FBFETCH: the units that read their own target. */
     u32 fbf_applied = 0;
     static char fbf_orig[sizeof s_ps_hlsl];
@@ -6755,6 +6780,11 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
     eng_cube_draw_begin();   /* PS3RECOMP_ENG_CUBE_GUEST / _CUBELOG */
     const u32 fp_reads = eng_bind_unread() ? 0xFFFFu : eng_fp_tex_mask();
     const rsx_dsp_texture* units = eng_draw_textures();
+    /* The Bink pixel shader uses zero-bordered Y, U and V planes. Filtering
+     * against zero chroma produces a green fringe inside the movie quad. */
+    const eng_fp_memo* movie_fp = NULL;
+    const int movie = (fp_reads & 7u) == 7u && eng_guest_programs(NULL, &movie_fp) &&
+                      movie_fp && movie_fp->structural == 0x5645f413bc50e132ull;
     for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
         /* (rsx5) the skip test before the copy of the decoded unit (same
          * test, same code after it): copying all sixteen units' state per
@@ -6773,6 +6803,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
         mask |= 1u << u;
         eng_decode_sampler(t.filter, t.wrap, t.control0, &samplers[u]);
         samplers[u].border = eng_border_class(t.format, t.border_color);
+        if (movie && u < 3) samplers[u].wrap_s = samplers[u].wrap_t = 3;  /* clamp to edge */
         /* Wrap modes that read SET_TEXTURE_BORDER_COLOR (4 BORDER, 5 CLAMP,
          * 7 MIRROR_ONCE_BORDER, 8 MIRROR_ONCE_CLAMP) with a colour the
          * backends cannot express (they sample one of transparent black,
@@ -7696,6 +7727,17 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
       alpha[1] = bottom ? -1.0f : 1.0f;
       alpha[2] = bottom ? (float)(win & 0xFFFu) : 0.0f;
       alpha[3] = 0.0f;
+      if (!pipeline_is_fixed && n_targets == 1 && !rs.depth_test) {
+          const u64 fx_fp = eng_current_fp_structural();
+          if (fx_fp == ENG_SCENE_COMPOSITE_FP) alpha[3] = (float)rsx_fx_strength(0) / 100.0f;
+          if (fx_fp == ENG_DOF_BLEND_FP && nslots >= 6u) {
+              const float dof = (float)rsx_fx_strength(1) / 100.0f;
+              float* constants = (float*)g.fp_cb;
+              constants[4u * 4u] *= dof;
+              constants[5u * 4u] *= dof;
+              alpha[3] = (float)rsx_fx_strength(2) / 100.0f;
+          }
+      }
       if (s_dbz.unit) { alpha[4] = s_dbz.mn; alpha[5] = s_dbz.mx; alpha[6] = alpha[7] = 0.0f; } }
 
     /* PS3RECOMP_ENG_OCCDUMP=<sec>:<dir>[:<hex>,<hex>..]: DIAGNOSTIC for the
@@ -8209,6 +8251,28 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
 
     const u32 uploaded = indexed ? dc.n_verts : n_draw;
     DS_MARK(ns_bind);
+    int hdr_draw = 0;
+    if (g.be->hdr_capture && g.be->hdr_capture_enabled() && !pipeline_is_fixed &&
+        n_targets == 1) {
+        const eng_surface* surface = &g.surfaces[target];
+        if (surface->w == g.width && surface->h == g.height) {
+            if (!rs.blend_enable && !rs.depth_test && eng_current_fp_structural() == ENG_SCENE_COMPOSITE_FP)
+                hdr_draw = RSX_HDR_COMPOSITE;
+            else if (rs.blend_enable && (rs.sf_rgb == 1u || rs.sf_rgb == 0x0302u) &&
+                     (rs.df_rgb == 0x0301u || rs.df_rgb == 0x0303u) && rs.eq_rgb == 0x8006u &&
+                     eng_current_fp_structural() == 0x2921adcb9c915692ull)
+                hdr_draw = RSX_HDR_HUD;
+        } else if (!rs.depth_test && !rs.stencil_enable && surface->w <= 320 && surface->h <= 180) {
+            switch (eng_current_fp_structural()) {
+            case 0xe6ffee402389db0aull: if (!rs.blend_enable) hdr_draw = RSX_HDR_BLOOM_DOWNSAMPLE; break;
+            case 0x53b52e72a54d8e27ull: if (!rs.blend_enable) hdr_draw = RSX_HDR_BLOOM_FILTER; break;
+            case 0x67de822cd6878355ull: hdr_draw = rs.blend_enable ? RSX_HDR_BLOOM_BLEND : RSX_HDR_BLOOM_FILTER; break;
+            case 0x76c22dbce2a0342eull:
+            case 0xe365d8be3295ae95ull: if (rs.blend_enable) hdr_draw = RSX_HDR_BLOOM_BLEND; break;
+            }
+        }
+        if (hdr_draw) g.be->hdr_capture(surface->handle, (u32)hdr_draw);
+    }
     DL_MARK_DRAW0();
     if (ic_buf)
         g.be->draw_vbuf_ib(g.be->user, topology, dc.vbuf, uploaded, layout.stride,
@@ -8220,6 +8284,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         g.be->draw(g.be->user, topology, dc.verts, uploaded, layout.stride,
                    indexed ? g.indices : NULL, indexed ? n_draw : 0);
     DL_MARK_DRAW1();
+    if (hdr_draw) g.be->hdr_capture(0, 0);
     DS_MARK(ns_draw);
 #undef DS_MARK
     /* Counted only when the draw ran the guest's OWN programs, which is what
@@ -8545,6 +8610,7 @@ static void eng_present(u32 buffer_id)
         g.be->set_hud(g.be->user, bars ? 3 : 4, 0);
     }
     { const u64 t = eng_ds_now();
+      if (g.be->hdr_repeat) g.be->hdr_repeat(!g.guest_draws);
       g.be->present(g.be->user, g.surfaces[target].handle);
       const int src = s_present_src;
       s_pres_n[src]++; s_pres_drew[src] += g.guest_draws != 0;
@@ -8765,6 +8831,12 @@ int rsx_draw_engine_init(u32 width, u32 height)
     s_vpgen_memo = NULL;   /* PS3RECOMP_ENG_VP_GEN: vp_gen starts over */
     /* The game's post effects the PC menu turns off (ENG_DOF_BLEND_FP). */
     ps3_setting_register("PS3RECOMP_DOF", eng_fx_dof_apply);
+    eng_bloom_strength(getenv("PS3RECOMP_BLOOM_STRENGTH"));
+    eng_dof_strength(getenv("PS3RECOMP_DOF_STRENGTH"));
+    eng_edge_strength(getenv("PS3RECOMP_EDGE_STRENGTH"));
+    ps3_setting_register("PS3RECOMP_BLOOM_STRENGTH", eng_bloom_strength);
+    ps3_setting_register("PS3RECOMP_DOF_STRENGTH", eng_dof_strength);
+    ps3_setting_register("PS3RECOMP_EDGE_STRENGTH", eng_edge_strength);
     ps3_setting_register("PS3RECOMP_EDGE_BLUR", eng_fx_edge_apply);
     ps3_setting_register("PS3RECOMP_SOFT_SHADOWS", eng_soft_shadows_apply);   /* Lighting page */
     /* The PC menu's Effects page: effects resolution and texture packs. */

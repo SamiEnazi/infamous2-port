@@ -151,6 +151,20 @@ Press **F2** (or hold L3+R3) while you play:
 - **About:** the version, the project page, and the people who support the port.
 - Two themes: Hero (blue) and Infamous (red).
 
+### HDR output
+
+Enable HDR for the display in Windows, then enable **F2 → Display → HDR output** and restart. **HDR signal** offers scRGB and HDR10. Auto prefers HDR10 when the driver offers it. The game tries the other HDR signal if the requested one is unavailable, and uses SDR when the display cannot present HDR. HDR10 encodes the scene and overlay together in BT.2020 PQ after linear-light composition.
+
+- **HDR paper white** sets scene and movie reference white. Auto follows Windows' SDR content brightness.
+- **HDR peak brightness** sets the highlight ceiling. Auto uses the display's reported peak.
+- **HDR UI brightness** sets the port overlay and detected in-game HUD brightness. It follows paper white by default.
+- **HDR highlight strength** controls the peak extension. Its split view shows the SDR grade at paper white on the left.
+- **HDR10 output dithering** applies a fixed triangular pattern before the 10-bit encode.
+
+HDR starts from the game's SDR grade and extends the peak using its unclipped FP16 composite. Supported bloom passes keep 16-bit colour precision for the HDR composite. Supported guest HUD draws supply their blend and coverage, with image comparison for other overlays. Colour intermediates in anti-aliasing, scaling and sharpening stay in FP16. **F2 → Lighting** offers optional HDR grading, highlight hue and saturation, colour expansion, signed wide-colour recovery, a power-curve override and vignette strength. Neutral settings preserve the game's grade. **F2 → Effects** exposes strengths for the game's bloom, depth of field and screen-edge blur.
+
+Press **F12** during HDR play to capture the composited frame. The screenshots folder gets a linear scRGB PFM, an SDR preview, a false-colour brightness map and a text report. PFM values preserve HDR headroom with 1.0 equal to 80 nits.
+
 ## Performance
 
 Everything here was measured on one test PC on 17 Nov 2026: i5-13600K, RTX 2070 Super, 32 GB, Windows 11. The game

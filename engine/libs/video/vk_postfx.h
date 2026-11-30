@@ -103,6 +103,14 @@ float vk_postfx_compare_frame(int x0, int x1, int win_w);
 float vk_postfx_compare_frac(void);
 
 /* ---- backend hooks (rsx_vulkan_backend.c) ------------------------------- */
+enum {
+    VK_HDR_CONTRAST, VK_HDR_SHADOWS, VK_HDR_HIGHLIGHTS, VK_HDR_SATURATION,
+    VK_HDR_GAMMA, VK_HDR_HIGHLIGHT_SAT, VK_HDR_HUE, VK_HDR_GAMUT, VK_HDR_WIDE, VK_HDR_VIGNETTE,
+    VK_HDR_OPTION_COUNT
+};
+int vk_postfx_hdr_option(int option);
+const char* vk_postfx_hdr_key(int option);
+
 #ifdef VK_VERSION_1_0
 /* Before vkCreateDevice: the features to enable (samplerAnisotropy). */
 void  vk_postfx_device_features(const VkPhysicalDeviceFeatures* have, VkPhysicalDeviceFeatures* want);
@@ -113,6 +121,16 @@ int   vk_postfx_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
                      VkPipelineCache cache);
 /* Before the device is destroyed (the device idle). */
 void  vk_postfx_shutdown(void);
+/* HDR output resources and the final presentation pass. */
+void vk_postfx_hdr_release_swapchain(void);
+void vk_postfx_hdr_precision(int enable);
+int vk_postfx_hdr_prepare(const VkImage* images, uint32_t count, VkExtent2D ext, VkFormat format, int pq);
+VkImage vk_postfx_hdr_linear_image(uint32_t index);
+void vk_postfx_hdr_encode(VkCommandBuffer cmd, uint32_t slot, uint32_t index, VkImage target, int dither, float white, float peak);
+void vk_postfx_hdr_apply(VkCommandBuffer cmd, uint32_t slot, uint32_t index, VkImage target,
+                         VkOffset3D fit0, VkOffset3D fit1, VkImage processed, VkImageView raw,
+                         VkImageView final_scene, VkImageView pre_hud, VkImageView highlight, VkImageView hud, int hud_mode,
+                         float white, float peak, float strength, float ui);
 /* The anisotropy for a guest sampler (0 = off): the level set, but only for
  * a linear minification through mipmaps -- point, LUT and unmipped samplers
  * keep the guest's own filtering. */
