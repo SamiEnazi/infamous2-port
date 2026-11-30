@@ -364,6 +364,19 @@ fi
 #                                  above the chain (-10 = bx1's level, before: with the chain at -10 too, xruns came back);
 #                                  this launcher's default PS3_AUDIO_PRIO=2 (SCHED_RR) puts them above any nice level
 #   (diagnostic builds only, -DAU2_DIAG: PS3_AUDIO_DIAG=<file>, the ring's write watch and the writers' timeline)
+# (edge-gpu, au3, 2026-11-30) audio round 2, the title's writer under a heavy load or a lower clock (docs/AUDIO_TIMING.md
+# section 7, docs/STEAM_DECK_PERF.md section 6 "au3"), read once at start-up:
+#   PS3_AUDIO_CHAIN_RT=0           (engine) OFF by default (measured as no fix; a real-time audio thread ran past
+#                                  RLIMIT_RTTIME in the player's explosion scene): =1 puts the title's audio chain (the
+#                                  ring's SPU writer, AK::EventManager) in SCHED_RR through RealtimeKit at SDL's HIGH
+#                                  priority, below the host path's SCHED_RR, with a SIGXCPU handler that puts every
+#                                  real-time audio thread back to its nice level (0 = nice -10, as before)
+#   PS3_AUDIO_HOLD=0               (engine) OFF by default (adds latency; waiting for the player's OK): =<n> keeps n more
+#                                  blocks (n x 5.33 ms) queued for the device, and the mixer waits for the title's next
+#                                  block (written marks from the SPU PUT hook) instead of playing it unwritten, until the
+#                                  queue is down to two device buffers; the samples are the same, only later
+#   (bench only: PS3_AUDIO_DBG_WDELAY_US=<us>, the title's audio writer spins that long after each PUT into its ring:
+#   a slow-down of the writer alone, a stand-in for its work taking longer at a lower clock)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

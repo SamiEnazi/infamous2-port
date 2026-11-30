@@ -114,9 +114,11 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
 #include <stdatomic.h>
 static void audio_chain_arm(int p, u32 guest_buf, u32 bytes);
 static void audio_chain_disarm(int p);
+static void audio_hold_cleared(int p, u32 blk);   /* (au3) PS3_AUDIO_HOLD: the mixer consumed and cleared the block */
 #else
 #define audio_chain_arm(p, b, n) ((void)0)
 #define audio_chain_disarm(p) ((void)0)
+#define audio_hold_cleared(p, b) ((void)0)
 #endif
 
 /* ---------------------------------------------------------------------------
@@ -180,6 +182,7 @@ static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
  *   guest side (both loops): a "gap" = 1..AT_GAP_MAX consumed blocks of digital silence between blocks
  *   of sound on a port (the title had not written them in time); the lead = the written blocks ahead of
  *   the read slot when a block is consumed (its minimum over the window). */
+static int at_hold_on(void);   /* (au3) PS3_AUDIO_HOLD is on (Linux mixer; 0 elsewhere) */
 #define AT_SUMMARY_S 10.0
 #define AT_LATE_MS   8.0
 #define AT_GAP_MAX   8u
@@ -187,12 +190,14 @@ typedef struct {
     unsigned empty, wake_late, pull_late, gaps, gap_blocks;
     double   wake_max, pull_max;
     int      lead_min;
+    unsigned holds, hold_floor;          /* (au3) PS3_AUDIO_HOLD: holds that ended with the block written / at the floor */
+    double   hold_ms, hold_max;
 } audio_timing;
 static audio_timing s_at_win, s_at_all;
 static unsigned     s_at_silent_run[CELL_AUDIO_PORT_MAX];   /* silent blocks since the port's last sound */
 static unsigned char s_at_had_sound[CELL_AUDIO_PORT_MAX];
 static void at_reset(audio_timing* a) { memset(a, 0, sizeof *a); a->lead_min = 1000; }
-static int at_moved(const audio_timing* a) { return a->empty || a->wake_late || a->pull_late || a->gaps; }
+static int at_moved(const audio_timing* a) { return a->empty || a->wake_late || a->pull_late || a->gaps || a->holds || a->hold_floor; }
 /* a block of nch-channel BE float samples with every bit zero (memcpy: no float compare, no DAZ) */
 static int at_block_silent(const float* p, u32 n)
 {
@@ -208,9 +213,14 @@ static void at_print(const char* what, const audio_timing* a, double secs)
     char lead[48];
     if (a->lead_min < 1000) snprintf(lead, sizeof lead, ", lead min %d block(s)", a->lead_min);
     else lead[0] = 0;
+    char hold[128];
+    hold[0] = 0;
+    if (at_hold_on())
+        snprintf(hold, sizeof hold, ", held %u (max %.1f ms, %.0f ms in all), held to the floor %u",
+                 a->holds, a->hold_max, a->hold_ms, a->hold_floor);
     fprintf(stderr, "[cellAudio] late audio %s %.0f s: queue empty %u, mixer late %u (max %.1f ms), device late %u "
-            "(max %.1f ms), title gaps %u (%u block(s))%s\n", what, secs, a->empty, a->wake_late, a->wake_max,
-            a->pull_late, a->pull_max, a->gaps, a->gap_blocks, lead);
+            "(max %.1f ms), title gaps %u (%u block(s))%s%s\n", what, secs, a->empty, a->wake_late, a->wake_max,
+            a->pull_late, a->pull_max, a->gaps, a->gap_blocks, lead, hold);
 }
 /* (au2) AU2_DIAG: a diagnostic build only (-DAU2_DIAG; never in a candidate), PS3_AUDIO_DIAG=<file> at run time.
  * Who writes the title's port ring, when, and what that writer waits for:
@@ -527,6 +537,8 @@ static void at_add(audio_timing* t, const audio_timing* w)
     if (w->wake_max > t->wake_max) t->wake_max = w->wake_max;
     if (w->pull_max > t->pull_max) t->pull_max = w->pull_max;
     if (w->lead_min < t->lead_min) t->lead_min = w->lead_min;
+    t->holds += w->holds; t->hold_floor += w->hold_floor; t->hold_ms += w->hold_ms;
+    if (w->hold_max > t->hold_max) t->hold_max = w->hold_max;
 }
 /* the totals at the process's exit too (a game closed by its window never stops the mixer) */
 static double s_at_t_start = -1.0, s_at_t_last;
@@ -1161,6 +1173,7 @@ static void audio_mix_one_block(void)
          * preventing stale PCM from replaying when a producer stalls, the
          * cleared block is an observable consumption signal for producers. */
         memset(src, 0, CELL_AUDIO_BLOCK_SAMPLES * nch * sizeof(float));
+        audio_hold_cleared(p, block_idx);   /* (au3) PS3_AUDIO_HOLD: after the clear (a PUT racing it re-marks nothing lost) */
 #if defined(AU2_DIAG) && defined(__linux__)
         au2_cleared(p, block_idx, au2_reopen);
 #endif
@@ -1288,6 +1301,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
 #include <dirent.h>
 #include <errno.h>
 #include <sched.h>
+#include <signal.h>
 #endif
 /* (bx1) PS3_AUDIO_PRIO (2026-11-29, docs/AUDIO_TIMING.md): the audio path's two threads -- this mixer and
  * the SDL device thread that hands its queue to the system (PipeWire: once a quantum, 5.3 ms at the 256
@@ -1312,6 +1326,20 @@ static int audio_prio_mode(void)
     }
     return m;
 }
+/* (au3) the threads this file put in the real-time class, for the SIGXCPU fallback (PS3_AUDIO_CHAIN_RT below):
+ * kind 0 = the host path (back to PS3_AUDIO_PRIO_NICE), 1 = the title's chain (back to PS3_AUDIO_CHAIN_NICE) */
+#define RT_MAX 16
+static _Atomic long s_rt_tid[RT_MAX];
+static unsigned char s_rt_kind[RT_MAX];
+static _Atomic int s_rt_n;
+static void audio_rt_note(long tid, int kind)
+{
+    const int k = atomic_fetch_add(&s_rt_n, 1);
+    if (k >= RT_MAX) return;
+    s_rt_kind[k] = (unsigned char)kind;
+    atomic_store(&s_rt_tid[k], tid);
+}
+/* mode 1 nice, 2 SCHED_RR at SDL's TIME_CRITICAL (RealtimeKit's top, 20), 3 (au3) SCHED_RR at SDL's HIGH (below 2) */
 static void audio_prio_boost_as(long tid, const char* name, int mode, const char* sw, int nice_level)
 {
     if (!mode) return;
@@ -1321,14 +1349,16 @@ static void audio_prio_boost_as(long tid, const char* name, int mode, const char
     int ok = -1;
 #if AUDIO_BACKEND_SDL2 && defined(__LINUX__)
     if (mode == 2) ok = SDL_LinuxSetThreadPriorityAndPolicy((Sint64)tid, SDL_THREAD_PRIORITY_TIME_CRITICAL, SCHED_RR);
+    else if (mode == 3) ok = SDL_LinuxSetThreadPriorityAndPolicy((Sint64)tid, SDL_THREAD_PRIORITY_HIGH, SCHED_RR);
     else ok = SDL_LinuxSetThreadPriority((Sint64)tid, nice_level);
 #endif
     errno = 0;
     const int now = getpriority(PRIO_PROCESS, (id_t)tid);
     const int pol = sched_getscheduler((pid_t)tid) & ~SCHED_RESET_ON_FORK;
     struct sched_param sp; memset(&sp, 0, sizeof sp); sched_getparam((pid_t)tid, &sp);
-    fprintf(stderr, "[cellAudio] %s=%d: %s (thread %ld): %s nice %d -> %s %s %d%s\n", sw, mode, name, tid,
-            was_pol == SCHED_OTHER ? "SCHED_OTHER" : "policy", was, ok == 0 ? "" : "NOT CHANGED,",
+    if (pol == SCHED_RR || pol == SCHED_FIFO) audio_rt_note(tid, strstr(sw, "CHAIN") ? 1 : 0);
+    fprintf(stderr, "[cellAudio] %s=%d: %s (thread %ld): %s nice %d -> %s %s %d%s\n", sw, mode == 3 ? 1 : mode, name, tid,
+            was_pol == SCHED_OTHER ? "SCHED_OTHER" : was_pol == SCHED_RR ? "SCHED_RR" : "policy", was, ok == 0 ? "" : "NOT CHANGED,",
             pol == SCHED_RR ? "SCHED_RR priority" : pol == SCHED_FIFO ? "SCHED_FIFO priority" : "nice",
             pol == SCHED_RR || pol == SCHED_FIFO ? sp.sched_priority : now,
             ok == 0 ? "" : " (neither RLIMIT_NICE nor RealtimeKit allowed it)");
@@ -1468,16 +1498,72 @@ static audio_put_hook_fn s_pw_prev;             /* the hook before ours */
 static _Atomic int s_pw_installed;
 static double s_pw_t_inst;                      /* when ours went in */
 static unsigned long s_pw_puts;                 /* PUTs through ours (racy: a count for the log line only) */
+/* (au3) PS3_AUDIO_HOLD's view of the ring: the port whose writer the search found keeps the hook, and a PUT that ends
+ * inside one of its blocks marks that block written (the DMA has landed: the hook runs after the copy); the mixer clears
+ * the mark when it consumes the block. Declared here, explained with audio_hold_wait below. */
+#define HOLD_BLK_MAX 32
+static _Atomic int s_hw_on[CELL_AUDIO_PORT_MAX];         /* the port's ring is watched (its SPU writer was found) */
+static _Atomic int s_hw_any;                             /* any port watched: the hook stays in */
+static _Atomic unsigned char s_hw_written[CELL_AUDIO_PORT_MAX][HOLD_BLK_MAX];
+static u32 s_hw_blk[CELL_AUDIO_PORT_MAX], s_hw_nblk[CELL_AUDIO_PORT_MAX];   /* a block's bytes; the ring's blocks */
+static int audio_hold_n(void);
+/* (au3, bench only) PS3_AUDIO_DBG_WDELAY_US=<us> (default 0 = off): a causal slow-down of the title's audio writer alone,
+ * a stand-in for its work taking longer (a lower clock): every SPU PUT into a watched ring spins <us> on the writer's
+ * own thread before it goes on (so its frame ends later and its CPU time grows, as with more work). Keeps the ring
+ * watched (the hook in) like PS3_AUDIO_HOLD. Never in a candidate's defaults. */
+static int audio_dbg_wdelay_us(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("PS3_AUDIO_DBG_WDELAY_US");
+        int x = (e && *e) ? atoi(e) : 0;
+        v = x < 0 ? 0 : x > 300000 ? 300000 : x;
+        if (v) fprintf(stderr, "[cellAudio] PS3_AUDIO_DBG_WDELAY_US=%d: the audio writer spins %d us after each PUT into its ring (bench only)\n", v, v);
+    }
+    return v;
+}
+static void audio_dbg_spin_us(int us)
+{
+    struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
+    const long long end = (long long)a.tv_sec * 1000000000ll + a.tv_nsec + (long long)us * 1000ll;
+    do { clock_gettime(CLOCK_MONOTONIC, &b); } while ((long long)b.tv_sec * 1000000000ll + b.tv_nsec < end);
+}
+static int audio_rt_guard_on(void);
+static void audio_rt_guard(void);
+static void audio_hold_note_put(u32 ea, u32 size)
+{
+    for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) {
+        if (!atomic_load_explicit(&s_hw_on[p], memory_order_relaxed) || ea >= s_pw_hi[p] || ea + size <= s_pw_lo[p]) continue;
+        { const int d = audio_dbg_wdelay_us(); if (__builtin_expect(d > 0, 0)) audio_dbg_spin_us(d); }
+        audio_rt_guard();                        /* (au3) PS3_AUDIO_CHAIN_RT: the writer blocks at least every 40 ms */
+        const u32 lo = s_pw_lo[p], B = s_hw_blk[p];
+        const u32 o0 = (ea > lo ? ea : lo) - lo, o1 = (ea + size < s_pw_hi[p] ? ea + size : s_pw_hi[p]) - lo;
+        /* the blocks whose last byte this PUT wrote: (k + 1) * B in (o0, o1] */
+        for (u32 k = o0 / B; (k + 1) * B <= o1 && k < s_hw_nblk[p]; k++)
+            atomic_store_explicit(&s_hw_written[p][k], 1, memory_order_release);
+    }
+}
+static _Atomic int s_pw_search;                 /* (au3) a port is armed: the search's count and loop run (else only the hold's test) */
 static void audio_put_hook(u32 ea, u32 size)
 {
+    if (atomic_load_explicit(&s_hw_any, memory_order_relaxed)) audio_hold_note_put(ea, size);
+    if (atomic_load_explicit(&s_pw_search, memory_order_relaxed)) {
     s_pw_puts++;
     for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) {
         if (atomic_load_explicit(&s_pw_armed[p], memory_order_relaxed) && ea < s_pw_hi[p] && ea + size > s_pw_lo[p] &&
             atomic_exchange(&s_pw_armed[p], 0)) {
-            char what[64];
-            snprintf(what, sizeof what, "the title's audio writer (port %d, SPU DMA)", p);
-            audio_chain_add((long)syscall(SYS_gettid), what);
+            if (audio_chain_mode()) {
+                char what[64];
+                snprintf(what, sizeof what, "the title's audio writer (port %d, SPU DMA)", p);
+                audio_chain_add((long)syscall(SYS_gettid), what);
+            }
+            if ((audio_hold_n() || audio_dbg_wdelay_us() || audio_rt_guard_on()) && s_hw_blk[p] && s_hw_nblk[p] <= HOLD_BLK_MAX) {   /* (au3) watch this ring from now on */
+                atomic_store(&s_hw_on[p], 1);
+                atomic_fetch_add(&s_hw_any, 1);
+                audio_hold_note_put(ea, size);
+            }
         }
+    }
     }
     const audio_put_hook_fn prev = s_pw_prev;
     if (prev) prev(ea, size);
@@ -1488,12 +1574,21 @@ static double audio_chain_now_ms(void)
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
 /* PortStart (under the audio mutex) */
+static void audio_hold_unwatch(int p)
+{
+    if (p >= 0 && p < CELL_AUDIO_PORT_MAX && atomic_exchange(&s_hw_on[p], 0)) atomic_fetch_sub(&s_hw_any, 1);
+}
 static void audio_chain_arm(int p, u32 guest_buf, u32 bytes)
 {
-    if (!audio_chain_mode() || !guest_buf || p < 0 || p >= CELL_AUDIO_PORT_MAX) return;
+    if ((!audio_chain_mode() && !audio_hold_n() && !audio_dbg_wdelay_us()) || !guest_buf || p < 0 || p >= CELL_AUDIO_PORT_MAX) return;   /* (the RT guard needs the chain on) */
     extern void (*g_spu_put_hook)(u32 ea, u32 size);
+    audio_hold_unwatch(p);                       /* (au3) a new start: found again by its first PUT */
+    s_hw_blk[p] = CELL_AUDIO_BLOCK_SAMPLES * (u32)s_ports[p].param.nChannel * (u32)sizeof(float);
+    s_hw_nblk[p] = (u32)s_ports[p].param.nBlock;
+    for (int k = 0; k < HOLD_BLK_MAX; k++) atomic_store(&s_hw_written[p][k], 0);
     s_pw_lo[p] = guest_buf; s_pw_hi[p] = guest_buf + bytes; s_pw_t[p] = audio_chain_now_ms();
     atomic_store(&s_pw_armed[p], 1);
+    atomic_store(&s_pw_search, 1);
     if (!atomic_exchange(&s_pw_installed, 1)) {
         s_pw_t_inst = s_pw_t[p]; s_pw_puts = 0;
         s_pw_prev = g_spu_put_hook;              /* (GCM's, installed at cellGcmInit) */
@@ -1503,6 +1598,7 @@ static void audio_chain_arm(int p, u32 guest_buf, u32 bytes)
 static void audio_chain_disarm(int p)
 {
     if (p >= 0 && p < CELL_AUDIO_PORT_MAX) atomic_store(&s_pw_armed[p], 0);
+    audio_hold_unwatch(p);                       /* (au3) PortClose */
 }
 /* the mixer: no port armed (found or timed out) -> the hook before ours back, if ours is still the one in place */
 static void audio_chain_unhook_if_done(void)
@@ -1520,19 +1616,113 @@ static void audio_chain_unhook_if_done(void)
         }
         any = 1;
     }
+    if (!any && atomic_load(&s_hw_any)) {        /* (au3) PS3_AUDIO_HOLD watches a ring: the hook stays, the search ends */
+        if (atomic_exchange(&s_pw_search, 0))
+            fprintf(stderr, "[cellAudio] PS3_AUDIO_CHAIN_RT / PS3_AUDIO_HOLD: the SPU PUT hook stays in (the watched ring: the writer's guard, the written marks); the writer search "
+                    "ended after %.0f ms, %lu PUTs through ours\n", now - s_pw_t_inst, s_pw_puts);
+        any = 1;
+    }
     if (!any) {
         extern void (*g_spu_put_hook)(u32 ea, u32 size);
         audio_put_hook_fn ours = audio_put_hook;
         __atomic_compare_exchange_n(&g_spu_put_hook, &ours, s_pw_prev, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         atomic_store(&s_pw_installed, 0);
+        atomic_store(&s_pw_search, 0);
         fprintf(stderr, "[cellAudio] PS3_AUDIO_CHAIN_PRIO: the SPU PUT hook back after %.0f ms, %lu PUTs through ours\n",
                 now - s_pw_t_inst, s_pw_puts);
     }
     mutex_unlock(&s_audio_mutex);
 }
+/* (au3) PS3_AUDIO_CHAIN_RT (2026-11-30, docs/AUDIO_TIMING.md section 7; default 0 = nice PS3_AUDIO_CHAIN_NICE, as
+ * before; OFF by default: measured as no fix in the player's explosion scene (render scale 2.0, GPU auto: 445 / 19 / 192
+ * title gaps a run against 11 / 62 / 290 with it off), and a real-time audio thread still ran past RLIMIT_RTTIME in 4 of
+ * its 5 runs there (the fallback below took them all back to their nice levels each time). =1:
+ * with PS3_AUDIO_CHAIN_PRIO=1 the chain's threads (the ring's SPU writer, AK::EventManager) go to the real-time class,
+ * SCHED_RR through RealtimeKit at SDL's HIGH priority: below the host path's SCHED_RR (PS3_AUDIO_PRIO=2, SDL's
+ * TIME_CRITICAL), above every game thread. At nice -10 the writer still waited ~1 ms of every 21.3 ms frame for a CPU,
+ * mostly in the wake-ups of its ~8 round trips a frame with AK::EventManager; when its own work fills most of the frame
+ * (a lower clock, the heaviest fights) that tips it over. In the real-time class a wake-up runs at once.
+ * The real-time class has a limit: RealtimeKit's RLIMIT_RTTIME (here 100 ms soft, 200 ms hard) of CPU time without
+ * blocking; the soft limit sends SIGXCPU (by default it ends the process), the hard one SIGKILL. The writer blocks ~400
+ * times a second in play, but a lifted SPU program could spin. So with this switch a SIGXCPU handler is installed: it
+ * puts every thread this file made real-time back to SCHED_OTHER at once (before the hard limit), and the mixer then
+ * gives them their nice levels back (the chain -10, the host path -15) and logs it; no real-time class again in that
+ * run. With 0 no handler is installed. */
+static int audio_chain_rt(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("PS3_AUDIO_CHAIN_RT"); v = (e && *e) ? (atoi(e) != 0) : 0; }
+    return v;
+}
+static volatile sig_atomic_t s_rt_xcpu, s_rt_off;
+static void audio_rt_sigxcpu(int sig)
+{
+    (void)sig;
+    s_rt_off = 1;
+    struct sched_param sp; memset(&sp, 0, sizeof sp);
+    const int n = atomic_load(&s_rt_n);
+    for (int k = 0; k < n && k < RT_MAX; k++) {
+        const long t = atomic_load(&s_rt_tid[k]);
+        if (t) syscall(SYS_sched_setscheduler, (pid_t)t, SCHED_OTHER, &sp);
+    }
+    s_rt_xcpu++;
+}
+static void audio_rt_handler_once(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_handler = audio_rt_sigxcpu; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART;
+    sigaction(SIGXCPU, &sa, NULL);
+}
+/* The writer in the real-time class must block now and then: RLIMIT_RTTIME counts its CPU time since it last slept, and
+ * when it works back to back (behind, its round trips answered before it asks) it may not sleep for 100 ms. On each of
+ * its PUTs into the watched ring (~one a Wwise frame) it sleeps 1 us if it has not done so for 40 ms (a wake-up resets the
+ * count). The ring stays watched (the PUT hook in, one range test a PUT) for this. A writer that stops producing and
+ * spins elsewhere is left to the SIGXCPU fallback. */
+static int audio_rt_guard_on(void) { return audio_chain_mode() == 1 && audio_chain_rt(); }
+static void audio_rt_guard(void)
+{
+    static __thread long long t_last;
+    if (!audio_rt_guard_on() || s_rt_off) return;
+    struct timespec n; clock_gettime(CLOCK_MONOTONIC, &n);
+    const long long ns = (long long)n.tv_sec * 1000000000ll + n.tv_nsec;
+    if (ns - t_last < 40000000ll) return;
+    t_last = ns;
+    const struct timespec d = { 0, 1000 };
+    nanosleep(&d, NULL);
+}
+/* after a SIGXCPU, the nice levels back: a RealtimeKit call each (D-Bus, up to tens of ms), on a thread of its own so the
+ * mixer does not stop for them */
+static void* audio_rt_fallback_thread(void* arg)
+{
+    (void)arg;
+    const int n = atomic_load(&s_rt_n);
+    for (int k = 0; k < n && k < RT_MAX; k++) {
+        const long t = atomic_load(&s_rt_tid[k]);
+        if (!t) continue;
+        char what[64]; snprintf(what, sizeof what, "%s thread (after SIGXCPU)", s_rt_kind[k] ? "a chain" : "a host audio");
+        audio_prio_boost_as(t, what, 1, s_rt_kind[k] ? "PS3_AUDIO_CHAIN_PRIO" : "PS3_AUDIO_PRIO",
+                            s_rt_kind[k] ? audio_chain_nice() : audio_prio_nice());
+    }
+    return NULL;
+}
+static void audio_rt_fallback_poll(void)   /* the mixer, every pass */
+{
+    static int done;
+    if (!s_rt_xcpu || done) return;
+    done = 1;
+    fprintf(stderr, "[cellAudio] PS3_AUDIO_CHAIN_RT: SIGXCPU (a real-time audio thread ran past RLIMIT_RTTIME without "
+            "blocking): every real-time audio thread back to SCHED_OTHER, then its nice level\n");
+    pthread_t th;
+    if (pthread_create(&th, NULL, audio_rt_fallback_thread, NULL) == 0) pthread_detach(th);
+    else audio_rt_fallback_thread(NULL);
+}
 /* the mixer, every pass: boost the chain's threads found since the last pass (a RealtimeKit call each, once) */
 static void audio_chain_poll(void)
 {
+    audio_rt_fallback_poll();
 #if defined(AU2_DIAG)
     if (s_au2_on == 1 && audio_chain_mode())
         for (int k = 0; k < 4; k++) { const int t = atomic_load(&s_au2_watch[k]); if (t) audio_chain_add(t, "the title's audio writer (port 0, diag watch)"); }
@@ -1547,15 +1737,87 @@ static void audio_chain_poll(void)
         FILE* f = fopen(p, "r");
         if (f) { if (!fgets(comm, sizeof comm, f)) comm[0] = 0; fclose(f); comm[strcspn(comm, "\n")] = 0; }
         snprintf(what, sizeof what, "%s [%s]", s_chain_what[s_chain_done], comm[0] ? comm : "gone");
-        if (comm[0]) audio_prio_boost_as(tid, what, audio_chain_mode(), "PS3_AUDIO_CHAIN_PRIO", audio_chain_nice());
+        if (comm[0]) {
+            const int rt = audio_chain_mode() == 1 && audio_chain_rt() && !s_rt_off;   /* (au3) PS3_AUDIO_CHAIN_RT */
+            if (rt) audio_rt_handler_once();
+            audio_prio_boost_as(tid, what, rt ? 3 : audio_chain_mode(), rt ? "PS3_AUDIO_CHAIN_RT" : "PS3_AUDIO_CHAIN_PRIO",
+                                audio_chain_nice());
+        }
         s_chain_done++;
     }
 }
 
+/* (au3) PS3_AUDIO_HOLD=<n> (2026-11-30, docs/AUDIO_TIMING.md section 7; default 0 = off: exactly as before). The safety
+ * net for the title's late blocks when its audio chain can't keep up (a lower TDP, the heaviest fights): the mixer keeps
+ * n more blocks queued for the device (n x 5.33 ms more latency), and when the block it would consume next on a watched
+ * port (one whose SPU writer the PUT hook found: Wwise's port 0) has not been written since it was last consumed, it
+ * waits for it instead of playing the cleared block: the device plays from the queue meanwhile, the port's read index
+ * (the title's audio clock) stops, and nothing is lost. When the block lands the mixer goes on and refills the queue
+ * from what the title has written ahead. The wait ends at the latest when the queue is down to two device buffers
+ * (the floor, 10.7 ms): then the block is consumed as before (a "title gap" as today), and the mixer does not wait for
+ * that port again until it has written a block (a writer that stopped, a load, is waited for once). So a title late by
+ * up to (n + 2) blocks is not heard; the samples are the same, only later. A PPU-written port (a movie's Bink sound) is
+ * never waited for, and while one plays sound the mixer waits for nobody (it would stop with the watched one: a
+ * movie's audio clock). The cost: the PUT hook stays in for the whole
+ * run (each SPU PUT: one more call and a range test against the watched ring). Counted in the 10 s line: "held" = waits
+ * that ended with the block written (their longest and their sum), "held to the floor" = waits that ran out. */
+static int audio_hold_n(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("PS3_AUDIO_HOLD");
+        int x = (e && *e) ? atoi(e) : 0;
+        v = x < 0 ? 0 : x > 16 ? 16 : x;
+    }
+    return v;
+}
+static int at_hold_on(void) { return audio_hold_n() > 0; }
+static void audio_hold_cleared(int p, u32 blk)
+{
+    if (blk < HOLD_BLK_MAX && atomic_load_explicit(&s_hw_on[p], memory_order_relaxed))
+        atomic_store_explicit(&s_hw_written[p][blk], 0, memory_order_relaxed);
+}
+/* the mixer, before it mixes a block: 1 = wait (a watched port's next block is not written yet and the queue is above
+ * the floor) */
+static double s_hold_t0 = -1.0;                 /* the current wait's start (ms), -1 = none */
+static int s_hold_stalled;                      /* a wait ran out: the writer stopped (a load); not waited for again until it writes */
+static int audio_hold_wait(u32 queued, double t)
+{
+    int late = 0, other = 0;
+    if (atomic_load_explicit(&s_hw_any, memory_order_relaxed)) {
+        for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) {
+            const AudioPortSlot* port = &s_ports[p];
+            if (!port->running || !port->buffer || !port->param.nBlock) continue;
+            const u32 b = (u32)(port->read_index % port->param.nBlock);
+            if (atomic_load_explicit(&s_hw_on[p], memory_order_relaxed)) {
+                if (b < HOLD_BLK_MAX && !atomic_load_explicit(&s_hw_written[p][b], memory_order_acquire)) late = 1;
+            } else if (!other) {                 /* an unwatched port (a movie's Bink sound) playing sound now: never stop it */
+                const u32 n = CELL_AUDIO_BLOCK_SAMPLES * (u32)port->param.nChannel;
+                other = !at_block_silent(port->buffer + b * n, n);
+            }
+        }
+    }
+    if (!late) s_hold_stalled = 0;
+    if (late && !other && !s_hold_stalled && queued > 2u * audio_device_frames()) {
+        if (s_hold_t0 < 0) s_hold_t0 = t;
+        return 1;
+    }
+    if (s_hold_t0 >= 0) {                        /* a wait ends: the block came, the floor, or another port's sound */
+        const double d = t - s_hold_t0;
+        if (late) { s_at_win.hold_floor++; s_hold_stalled = 1; } else s_at_win.holds++;
+        s_at_win.hold_ms += d;
+        if (d > s_at_win.hold_max) s_at_win.hold_max = d;
+        s_hold_t0 = -1.0;
+    }
+    return 0;
+}
 #else
 static void audio_prio_sdl_threads(void) {}
 void cellAudio_note_ppu_thread(const char* name) { (void)name; }
 #define audio_chain_poll() ((void)0)
+#endif
+#if !defined(__linux__)
+static int at_hold_on(void) { return 0; }
 #endif
 
 static double at_now_ms(void)
@@ -1629,9 +1891,14 @@ static void* audio_mix_thread_func(void* arg)
             }
             at_tick(t / 1000.0, 0);
         }
-        if (queued >= audio_queue_target() ||
-            ahead_us > el_us + (unsigned long long)audio_queue_target() * 1000000ull / 48000ull) {
+        const u32 target = audio_queue_target() + (u32)audio_hold_n() * CELL_AUDIO_BLOCK_SAMPLES;   /* (au3) + the hold's */
+        if (queued >= target ||
+            ahead_us > el_us + (unsigned long long)target * 1000000ull / 48000ull) {
             usleep(1000);
+            continue;
+        }
+        if (audio_hold_n() && audio_hold_wait(queued, (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6)) {
+            usleep(1000);                                 /* (au3) PS3_AUDIO_HOLD: the title's block is not there yet */
             continue;
         }
         mixed++;
