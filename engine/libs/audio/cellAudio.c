@@ -173,6 +173,7 @@ static mutex_t       s_audio_mutex;
 
 /* Output mix buffer (stereo, one block worth) */
 static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
+static unsigned s_mix_sound_mask;   /* (st1) the ports whose block in the last mix held sound (bit p); a read of the counters' test */
 
 /* (bx1) Late-audio counters, always on (2026-11-29; the crackle in heavy scenes on the Steam Deck, which
  * no log line showed). Cheap: a few clock reads and compares a mixed block. Every AT_SUMMARY_S seconds,
@@ -187,6 +188,7 @@ static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
  *   the read slot when a block is consumed (its minimum over the window). */
 static int at_hold_on(void);   /* (au3) PS3_AUDIO_HOLD is on (Linux mixer; 0 elsewhere) */
 static int at_hold_pad_on(void);   /* (au4) PS3_AUDIO_HOLD_PAD is on (Linux mixer; 0 elsewhere) */
+static int at_stretch_on(void);    /* (st1) PS3_AUDIO_HOLD_STRETCH is on (Linux mixer; 0 elsewhere) */
 #define AT_SUMMARY_S 10.0
 #define AT_LATE_MS   8.0
 #define AT_GAP_MAX   8u
@@ -205,12 +207,18 @@ typedef struct {
     double   pad_ms, pad_max;            /* (au4) the silence they fed (ms), the longest one's */
     unsigned dly_n;                      /* (au4) the delay of the watched port's written blocks: a block's landing (its PUT) */
     double   dly_sum, dly_max;           /*       to its consumption + the device queue then (ms) */
+    unsigned st_blocks, st_splices;      /* (st1) PS3_AUDIO_HOLD_STRETCH: blocks mixed at r > 1, the splices among them */
+    double   st_rsum, st_rmax, st_add_ms;/*       r's sum and max over those blocks; the time the splices added (ms) */
+    double   st_us_sum, st_us_max;       /*       the stretcher's CPU time on those blocks (us, the mixer thread) */
+    unsigned st_other;                   /*       blocks mixed while another port had sound (never stretched) */
 } audio_timing;
 static audio_timing s_at_win, s_at_all;
+static unsigned s_at_win_idx;   /* (st1) the 10 s windows closed so far (PS3_AUDIO_HOLD_STRETCH_AB's alternation) */
+static int audio_stretch_ab(void);   /* (st1) the bench's A/B alternation: 0 = off, 1 / 2 = the stretch on in odd / even windows */
 static unsigned     s_at_silent_run[CELL_AUDIO_PORT_MAX];   /* silent blocks since the port's last sound */
 static unsigned char s_at_had_sound[CELL_AUDIO_PORT_MAX];
 static void at_reset(audio_timing* a) { memset(a, 0, sizeof *a); a->lead_min = 1000; }
-static int at_moved(const audio_timing* a) { return a->empty || a->wake_late || a->pull_late || a->gaps || a->long_gaps || a->holds || a->hold_floor || a->pads || a->resyncs; }
+static int at_moved(const audio_timing* a) { return a->empty || a->wake_late || a->pull_late || a->gaps || a->long_gaps || a->holds || a->hold_floor || a->pads || a->resyncs || a->st_blocks; }
 /* a block of nch-channel BE float samples with every bit zero (memcpy: no float compare, no DAZ) */
 static int at_block_silent(const float* p, u32 n)
 {
@@ -226,7 +234,7 @@ static void at_print(const char* what, const audio_timing* a, double secs)
     char lead[48];
     if (a->lead_min < 1000) snprintf(lead, sizeof lead, ", lead min %d block(s)", a->lead_min);
     else lead[0] = 0;
-    char hold[320];
+    char hold[512];
     hold[0] = 0;
     if (at_hold_on()) {
         int k = snprintf(hold, sizeof hold, ", held %u (max %.1f ms, %.0f ms in all), held to the floor %u",
@@ -234,6 +242,15 @@ static void at_print(const char* what, const audio_timing* a, double secs)
         if (at_hold_pad_on() && k > 0 && k < (int)sizeof hold)   /* (au4) */
             k += snprintf(hold + k, sizeof hold - k, ", padded %u (%.0f ms of silence, longest %.1f ms), resynced %u",
                           a->pads, a->pad_ms, a->pad_max, a->resyncs);
+        if (at_stretch_on() && k > 0 && k < (int)sizeof hold) {  /* (st1) */
+            k += snprintf(hold + k, sizeof hold - k, ", stretched %u blocks (r mean %.3f / max %.3f), %u splices (+%.0f ms), "
+                          "%.1f us a block (max %.1f), another port's sound %u", a->st_blocks, a->st_blocks ? a->st_rsum / a->st_blocks : 1.0,
+                          a->st_blocks ? a->st_rmax : 1.0, a->st_splices, a->st_add_ms,
+                          a->st_blocks ? a->st_us_sum / a->st_blocks : 0.0, a->st_us_max, a->st_other);
+            if (audio_stretch_ab() && a == &s_at_win && k > 0 && k < (int)sizeof hold)
+                k += snprintf(hold + k, sizeof hold - k, ", A/B window %u %s", s_at_win_idx,
+                              (int)(s_at_win_idx & 1u) == (audio_stretch_ab() == 1) ? "on" : "off");
+        }
         if (a->dly_n && k > 0 && k < (int)sizeof hold)
             snprintf(hold + k, sizeof hold - k, ", delay mean %.1f ms (max %.1f)", a->dly_sum / a->dly_n, a->dly_max);
     }
@@ -563,6 +580,10 @@ static void at_add(audio_timing* t, const audio_timing* w)
     if (w->pad_max > t->pad_max) t->pad_max = w->pad_max;
     t->dly_n += w->dly_n; t->dly_sum += w->dly_sum;
     if (w->dly_max > t->dly_max) t->dly_max = w->dly_max;
+    t->st_blocks += w->st_blocks; t->st_splices += w->st_splices; t->st_rsum += w->st_rsum;   /* (st1) */
+    t->st_add_ms += w->st_add_ms; t->st_us_sum += w->st_us_sum; t->st_other += w->st_other;
+    if (w->st_rmax > t->st_rmax) t->st_rmax = w->st_rmax;
+    if (w->st_us_max > t->st_us_max) t->st_us_max = w->st_us_max;
 }
 /* the totals at the process's exit too (a game closed by its window never stops the mixer) */
 static double s_at_t_start = -1.0, s_at_t_last;
@@ -584,6 +605,7 @@ static void at_tick(double now_s, int final)
     s_at_t_last = now_s;
     if (!final && now_s - t_win < AT_SUMMARY_S) return;
     if (at_moved(&s_at_win)) at_print("in the last", &s_at_win, now_s - t_win);
+    s_at_win_idx++;                                  /* (st1) */
     at_add(&s_at_all, &s_at_win);
     at_reset(&s_at_win);
     t_win = now_s;
@@ -1068,22 +1090,32 @@ static inline float ld_be_f32(const float* p)
  *                     PS3_TOGGLE_FILE. Every sound the title makes, its
  *                     movies' soundtracks included, leaves through this one
  *                     mix, so it covers them all. */
-static void audio_submit_mix(void)
+static void audio_submit_frames(float* buf, u32 frames)   /* (st1) any frame count: a stretched block is longer */
 {
     { static FILE* _wf = (FILE*)-1;
       if (_wf == (FILE*)-1) { const char* e = getenv("AUDIO_WAV"); _wf = e ? fopen(e, "wb") : NULL; }
-      if (_wf) { fwrite(s_mix_buffer, sizeof(float), CELL_AUDIO_BLOCK_SAMPLES * 2, _wf); fflush(_wf); } }
+      if (_wf) { fwrite(buf, sizeof(float), frames * 2, _wf); fflush(_wf); } }
     { static int mute = -1; if (mute < 0) mute = getenv("PS3_AUDIO_MUTE") ? 1 : 0;
-      if (mute) memset(s_mix_buffer, 0, sizeof(s_mix_buffer)); }
+      if (mute) memset(buf, 0, frames * 2 * sizeof(float)); }
     { float gain = cellAudio_host_gain();
       if (gain != 1.0f)
-          for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) s_mix_buffer[i] *= gain; }
-    audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
+          for (u32 i = 0; i < frames * 2; i++) buf[i] *= gain; }
+    audio_backend_submit(buf, frames);
+}
+static void audio_submit_mix(void) { audio_submit_frames(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES); }
+/* (st1) PS3_AUDIO_WAV_PRESTRETCH=<file>: what the POSIX mixer would hand the device without PS3_AUDIO_HOLD_STRETCH (each
+ * mixed block before the stretcher, and the pads' silence), in AUDIO_WAV's format; with no splice it equals AUDIO_WAV */
+static void audio_tap_prestretch(const float* buf, u32 frames)
+{
+    static FILE* f = (FILE*)-1;
+    if (f == (FILE*)-1) { const char* e = getenv("PS3_AUDIO_WAV_PRESTRETCH"); f = (e && *e) ? fopen(e, "wb") : NULL; }
+    if (f) { fwrite(buf, sizeof(float), frames * 2, f); fflush(f); }
 }
 
 static void audio_mix_one_block(void)
 {
     memset(s_mix_buffer, 0, sizeof(s_mix_buffer));
+    s_mix_sound_mask = 0;
 
     mutex_lock(&s_audio_mutex);
 
@@ -1177,6 +1209,7 @@ static void audio_mix_one_block(void)
             if (at_block_silent(src, n)) {
                 s_at_silent_run[p]++;
             } else {
+                s_mix_sound_mask |= 1u << p;     /* (st1) */
                 if (s_at_had_sound[p] && s_at_silent_run[p] && s_at_silent_run[p] <= AT_GAP_MAX) {
                     s_at_win.gaps++;
                     s_at_win.gap_blocks += s_at_silent_run[p];
@@ -2044,6 +2077,146 @@ static void audio_hold_reset(void)
     if (s_hold_padding) { s_at_win.pads++; if (s_hold_padded > s_at_win.pad_max) s_at_win.pad_max = s_hold_padded; }
     s_hold_t0 = -1.0; s_hold_padding = 0; s_hold_padded = 0.0;
 }
+/* (st1) PS3_AUDIO_HOLD_STRETCH (2026-11-30, docs/AUDIO_TIMING.md section 11; default AUDIO_STRETCH_DEFAULT = 0 = the pad
+ * alone, exactly as before; 1 = on with the sound buffer). Measured at the 10 W stand-in it did not clearly beat the pad
+ * alone (the heavy windows' deficit is 10-15 %, the stretch adds ~1 % of the time), so it is off by default. The pad
+ * pays a late title with silence; the stretch pays it first with slightly slower sound. Before the mixer mixes a block it takes the slack: the time before a pad would be needed if the title wrote
+ * nothing more = (the device queue - the floor) / 256 + the title's lead (its written blocks from the reader's slot on,
+ * the PUT hook's marks), in blocks. Below PS3_AUDIO_HOLD_STRETCH_LO blocks (default AUDIO_STRETCH_LO_DEFAULT) the ratio r
+ * rises from 1 towards PS3_AUDIO_HOLD_STRETCH_MAX (default AUDIO_STRETCH_MAX_DEFAULT), reaching it at half that slack; it
+ * stays up until the slack is above PS3_AUDIO_HOLD_STRETCH_HI (default AUDIO_STRETCH_HI_DEFAULT), then falls back to 1
+ * over 4 blocks. At r > 1 the mixed block goes through the stretcher (audio_stretch.h: WSOLA in its sparse form, the
+ * pitch kept), which now and then plays a block 2.7-13.3 ms longer: each consumed block still moves the read index by
+ * one, so the port is read at the device's rate / r and the title's writer gets that much more time. A splice never
+ * takes the device queue above where a plain block could (target + one block), and no samples are held back, so the
+ * delay stays bounded as before. No stretch while another port has sound (a movie's Bink sound keeps its sync), on an
+ * unwritten block, for a writer that stopped, or with the buffer Off (Off = hd12's reader exactly); the pad stays the
+ * fall-back, and a pad breaks the stretcher's history (no splice reaches back across the silence). At r = 1 the block
+ * goes to the device exactly as before (the stretcher only copies it into its history). The 10 s line: "stretched N
+ * blocks (r mean / max), S splices (+M ms), X us a block (max Y)". PS3_AUDIO_WAV_PRESTRETCH=<file>: what the device would
+ * have got without the stretch (AUDIO_WAV's format, pads included): with no splice the two files are the same. */
+#include "audio_stretch.h"
+#ifndef AUDIO_STRETCH_DEFAULT
+#define AUDIO_STRETCH_DEFAULT 0
+#endif
+#ifndef AUDIO_STRETCH_MAX_DEFAULT
+#define AUDIO_STRETCH_MAX_DEFAULT 1.04
+#endif
+#ifndef AUDIO_STRETCH_LO_DEFAULT
+#define AUDIO_STRETCH_LO_DEFAULT 8.0
+#endif
+#ifndef AUDIO_STRETCH_HI_DEFAULT
+#define AUDIO_STRETCH_HI_DEFAULT 12.0
+#endif
+static ast_state s_ast;
+static float s_ast_out[AST_OUT_MAX * 2];
+static double s_st_r = 1.0;                     /* the ratio now */
+static int s_st_live;                           /* the stretcher holds a history (on, with a watched port) */
+static unsigned long long s_st_extra;           /* frames the splices added in all (the mixer's wall-clock bound) */
+static double audio_env_num(const char* name, double def, double lo, double hi)
+{
+    const char* e = getenv(name);
+    const double x = (e && *e) ? atof(e) : def;
+    return x < lo ? lo : x > hi ? hi : x;
+}
+static int audio_stretch_mode(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("PS3_AUDIO_HOLD_STRETCH"); v = (e && *e) ? (atoi(e) > 0) : (AUDIO_STRETCH_DEFAULT > 0); }
+    return v;
+}
+static double audio_stretch_max(void)
+{
+    static double v = -1.0;
+    if (v < 0) v = audio_env_num("PS3_AUDIO_HOLD_STRETCH_MAX", AUDIO_STRETCH_MAX_DEFAULT, 1.0, 1.10);
+    return v;
+}
+static double audio_stretch_lo(void)
+{
+    static double v = -1.0;
+    if (v < 0) v = audio_env_num("PS3_AUDIO_HOLD_STRETCH_LO", AUDIO_STRETCH_LO_DEFAULT, 0.0, 32.0);
+    return v;
+}
+static double audio_stretch_hi(void)
+{
+    static double v = -1.0;
+    if (v < 0) v = audio_env_num("PS3_AUDIO_HOLD_STRETCH_HI", AUDIO_STRETCH_HI_DEFAULT, audio_stretch_lo(), 48.0);
+    return v;
+}
+static int at_stretch_on(void) { return audio_stretch_mode() && audio_hold_n() > 0; }
+/* (st1) PS3_AUDIO_HOLD_STRETCH_AB=1 / 2 (bench only, default 0): the stretch only in every other 10 s window of the late-audio
+ * lines (1: the odd windows, 2: the even ones), each line saying "A/B window N on|off": a within-run comparison (the run's own
+ * load on both sides), the two phases across runs balancing the scene's timeline */
+static int audio_stretch_ab(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("PS3_AUDIO_HOLD_STRETCH_AB"); const int x = (e && *e) ? atoi(e) : 0; v = x == 1 || x == 2 ? x : 0; }
+    return v;
+}
+static int audio_stretch_ab_on(void) { const int ab = audio_stretch_ab(); return !ab || (int)(s_at_win_idx & 1u) == (ab == 1); }
+/* the mixer, before the mix: the watched ports' written blocks from the reader's slot on (the fewest); -1 = none watched */
+static int audio_stretch_lead(void)
+{
+    int lead = -1;
+    if (!atomic_load_explicit(&s_hw_any, memory_order_relaxed)) return -1;
+    for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) {
+        if (!atomic_load_explicit(&s_hw_on[p], memory_order_relaxed)) continue;
+        const AudioPortSlot* port = &s_ports[p];
+        const u32 nb = (u32)port->param.nBlock;
+        if (!port->running || !port->buffer || !nb || nb > HOLD_BLK_MAX) continue;
+        const u32 b = (u32)(port->read_index % nb);
+        int n = 0;
+        while (n < (int)nb && atomic_load_explicit(&s_hw_written[p][(b + (u32)n) % nb], memory_order_acquire)) n++;
+        if (lead < 0 || n < lead) lead = n;
+    }
+    return lead;
+}
+/* a pad (silence fed at the floor): the output broke */
+static void audio_stretch_break(void) { ast_break(&s_ast); }
+/* the mixer, after the mix: r from the slack, then the block out (stretched or as it is); returns the frames queued */
+static u32 audio_stretch_submit(int lead, u32 queued, u32 target)
+{
+    if (lead < 0 || !at_stretch_on() || !audio_stretch_ab_on()) {   /* off (or nothing watched, or the bench's A/B off window) */
+        if (s_st_live) { ast_init(&s_ast); s_st_r = 1.0; s_st_live = 0; }
+        audio_submit_mix();
+        return CELL_AUDIO_BLOCK_SAMPLES;
+    }
+    if (!s_st_live) { ast_init(&s_ast); s_st_r = 1.0; s_st_live = 1; }
+    const double rmax = audio_stretch_max(), lo = audio_stretch_lo(), hi = audio_stretch_hi();
+    const double slack = ((double)queued - 2.0 * audio_device_frames()) / CELL_AUDIO_BLOCK_SAMPLES + lead;
+    int other = 0;
+    for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++)
+        if (((s_mix_sound_mask >> p) & 1u) && !atomic_load_explicit(&s_hw_on[p], memory_order_relaxed)) { other = 1; break; }
+    if (other) s_at_win.st_other++;
+    if (other || lead == 0 || s_hold_stalled || rmax <= 1.0) s_st_r = 1.0;   /* a movie's sound, an unwritten block, a stopped writer */
+    else {
+        const double full = lo * 0.5;            /* r = the maximum at half the threshold's slack and below */
+        double rt = 1.0;
+        if (slack < lo) rt = slack <= full ? rmax : 1.0 + (rmax - 1.0) * (lo - slack) / (lo - full);
+        if (rt > s_st_r) s_st_r = rt;
+        else if (slack > hi) { s_st_r -= (rmax - 1.0) / 4.0; if (s_st_r < 1.0 + 1e-9) s_st_r = 1.0; }
+    }
+    if (s_st_r <= 1.0) {                         /* a bypass: the history only */
+        ast_block(&s_ast, s_mix_buffer, s_ast_out, 1.0, 0, rmax);
+        audio_submit_mix();
+        return CELL_AUDIO_BLOCK_SAMPLES;
+    }
+    const uint64_t t0 = audio_hold_ns();
+    const u32 room = target > queued + 1u ? target - queued - 1u : 0u;
+    const unsigned L = ast_block(&s_ast, s_mix_buffer, s_ast_out, s_st_r, room, rmax);
+    const double us = (double)(audio_hold_ns() - t0) / 1000.0;
+    s_at_win.st_blocks++; s_at_win.st_rsum += s_st_r;
+    if (s_st_r > s_at_win.st_rmax) s_at_win.st_rmax = s_st_r;
+    s_at_win.st_us_sum += us;
+    if (us > s_at_win.st_us_max) s_at_win.st_us_max = us;
+    if (L) {
+        s_at_win.st_splices++; s_at_win.st_add_ms += L / 48.0; s_st_extra += L;
+        audio_submit_frames(s_ast_out, CELL_AUDIO_BLOCK_SAMPLES + L);
+        return CELL_AUDIO_BLOCK_SAMPLES + L;
+    }
+    audio_submit_mix();
+    return CELL_AUDIO_BLOCK_SAMPLES;
+}
 #else
 static void audio_prio_sdl_threads(void) {}
 void cellAudio_note_ppu_thread(const char* name) { (void)name; }
@@ -2052,6 +2225,12 @@ void cellAudio_note_ppu_thread(const char* name) { (void)name; }
 #if !defined(__linux__)
 static int at_hold_on(void) { return 0; }
 static int at_hold_pad_on(void) { return 0; }
+static int at_stretch_on(void) { return 0; }   /* (st1) PS3_AUDIO_HOLD_STRETCH is the Linux / SDL mixer's */
+static int audio_stretch_ab(void) { return 0; }
+static int audio_stretch_lead(void) { return -1; }
+static void audio_stretch_break(void) {}
+static u32 audio_stretch_submit(int lead, u32 queued, u32 target) { (void)lead; (void)queued; (void)target; audio_submit_mix(); return CELL_AUDIO_BLOCK_SAMPLES; }
+static unsigned long long s_st_extra;
 int cellAudio_hold_blocks(void) { return 0; }   /* (au3) PS3_AUDIO_HOLD is the Linux / SDL mixer's */
 #endif
 
@@ -2093,7 +2272,7 @@ static void* audio_mix_thread_func(void* arg)
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
         unsigned long long el_us = (unsigned long long)(now.tv_sec - t0.tv_sec) * 1000000ull
                                  + (unsigned long long)((now.tv_nsec - t0.tv_nsec) / 1000);
-        unsigned long long ahead_us = mixed * CELL_AUDIO_BLOCK_SAMPLES * 1000000ull / 48000ull;
+        unsigned long long ahead_us = (mixed * CELL_AUDIO_BLOCK_SAMPLES + s_st_extra) * 1000000ull / 48000ull;   /* (st1) + the splices */
         const u32 queued = audio_backend_queued_samples();
         {
             const double t = (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6;
@@ -2139,10 +2318,12 @@ static void* audio_mix_thread_func(void* arg)
             if (hw == 2) {                                /* (au4) PS3_AUDIO_HOLD_PAD: the floor; one device buffer of silence */
                 for (u32 k = 0; k < audio_device_frames(); k += CELL_AUDIO_BLOCK_SAMPLES) {
                     memset(s_mix_buffer, 0, sizeof(s_mix_buffer));
+                    audio_tap_prestretch(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);   /* (st1) */
                     audio_submit_mix();                   /* (no port consumed, no read index moved, no block event) */
                     at_expect += CELL_AUDIO_BLOCK_SAMPLES;
                     mixed++;
                 }
+                audio_stretch_break();                    /* (st1) no splice reaches back across the silence */
                 s_hold_padded += audio_device_frames() / 48.0;
                 s_at_win.pad_ms += audio_device_frames() / 48.0;
                 au4_push('D', 0, au4_r0(), queued, 0, 0);
@@ -2153,10 +2334,11 @@ static void* audio_mix_thread_func(void* arg)
             }
         }
         s_mix_queued = queued;                            /* (au4) the delay's queue part */
+        const int st_lead = at_stretch_on() ? audio_stretch_lead() : -1;   /* (st1) before the mix consumes the block */
         mixed++;
         audio_mix_one_block();
-        audio_submit_mix();
-        at_expect += CELL_AUDIO_BLOCK_SAMPLES;
+        audio_tap_prestretch(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);       /* (st1) */
+        at_expect += audio_stretch_submit(st_lead, queued, target);        /* (st1) the block, or the stretched block */
         audio_notify_event_queues();
     }
     at_tick(at_now_ms() / 1000.0, 1);
@@ -2240,6 +2422,9 @@ s32 cellAudioInit(void)
             "at the buffer's floor the read index is kept and the device fed silence (a late title costs its lateness)" :
             audio_hold_pad_on() == 2 ? "test arm: at the buffer's floor the late block is given up, the unwritten blocks after it at the device's pace" :
             "at the buffer's floor the late block is given up (hd13)", audio_hold_pad_limit_ms());
+    fprintf(stderr, "[cellAudio] PS3_AUDIO_HOLD_STRETCH=%d: %s (max r %.3f, from %.1f blocks of slack down, back to 1 above %.1f)\n",
+            audio_stretch_mode(), audio_stretch_mode() ? "with the buffer on, a late title's blocks are played up to that much longer"
+            " (the pitch kept) before the pad's silence" : "off (the pad alone)", audio_stretch_max(), audio_stretch_lo(), audio_stretch_hi());
 #endif
 
     if (audio_backend_init() < 0) {

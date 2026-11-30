@@ -419,6 +419,23 @@ fi
 #   PS3_NATIVE_RADIX2=1            its two radix-2 passes 0x3948 / 0x39B8 natively, exact (the three:
 #                                  natives/spu/audio_decode_native.c; the last iteration and any that leaves the ordinary
 #                                  range in the lift's own statements; _STATS=<n> a line every n calls)
+# (edge-gpu, st1, 2026-11-30) audio round 4, the time stretch (docs/AUDIO_TIMING.md section 11, docs/STEAM_DECK_PERF.md
+# section 6 "st1"), the Linux / SDL mixer, read once at start-up:
+#   PS3_AUDIO_HOLD_STRETCH=0       (engine) OFF by default (measured: at the 10 W stand-in it did not clearly beat the pad
+#                                  alone; the heavy moments' shortfall is 10-15 %, the stretch adds ~1 % of the time);
+#                                  =1 with the sound buffer on: when the title's audio writer runs late (the slack = the
+#                                  device queue above its floor + the title's written blocks ahead, in blocks), its blocks
+#                                  are played up to a few percent longer, the pitch kept (engine/libs/audio/audio_stretch.h:
+#                                  WSOLA in its sparse form, a block now and then 2.7-13.3 ms longer, spliced where the
+#                                  sound repeats best), so the writer gets time before the pad's silence; the pad stays the
+#                                  fall-back. No stretch while another port has sound (a movie's Bink sound keeps its
+#                                  sync). At r = 1 the device gets the mix exactly as before (proven byte for byte)
+#   PS3_AUDIO_HOLD_STRETCH_MAX=1.04  (engine) with the stretch on: the largest ratio (1.00..1.10)
+#   PS3_AUDIO_HOLD_STRETCH_LO=8    (engine) the ratio rises from 1 below this slack (blocks; the maximum at half of it)
+#   PS3_AUDIO_HOLD_STRETCH_HI=12   (engine) and falls back to 1 (over 4 blocks) only above this one
+#   (bench only: PS3_AUDIO_WAV_PRESTRETCH=<file>, the mix before the stretcher in AUDIO_WAV's format: with no splice the
+#   two files are equal byte for byte; PS3_AUDIO_HOLD_STRETCH_AB=1 / 2, the stretch only in the odd / even 10 s windows of
+#   the late-audio lines, a within-run A/B)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
