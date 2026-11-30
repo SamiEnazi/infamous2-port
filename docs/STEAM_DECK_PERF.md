@@ -2286,6 +2286,55 @@ busy at ~740 MHz (15.2 ms of work a frame at the Deck preset), main 15.8-16.1 ms
    ~0.1-0.3 ms each (the index probe's key array, the descriptor-set table lookups, the per-draw switch loads).
 4. **Main's own code** (~12.2 ms): the calling convention (weeks).
 
+**The title's late audio blocks: PS3_AUDIO_CHAIN_PRIO (agent au2, 2026-11-30; branch `edge-gpu`, not pushed; NOTES.md
+"2026-11-29 Audio: the title's late blocks (agent au2)", docs/AUDIO_TIMING.md section 6, tools work/bench/au2).** On hd11
+the player still heard crackles in heavy fights (cars, soldiers, everything exploding at once), worse at 10 W or 1080p;
+their logs: device late ~0 (PS3_AUDIO_PRIO holds), title gaps up to 77 per 10 s. *Cause:* the title (Wwise) mixes on an
+SPU of its own one-SPU SPURS instance, driven by the PPU thread AK::EventManager (~7 round trips per 1024-sample frame,
+21.3 ms); both ran at nice 0 on CPUs 0-5 with every busy game thread, and under load the SPU thread waited for a CPU
+(5.2 ms per frame on average, 100 ms in a bad stretch, against 7-8 ms of its own CPU per frame): the frames came late,
+the title's lead in the 85 ms ring melted and the port played cleared blocks (silence): a dropout per gap, each one in
+pw-record's capture of the game's stream. *Fix:* the SPU host thread that writes the ring (found through the SPU PUT
+hook until its first PUT into the ring, then the hook goes back) and the guest thread AK::EventManager at nice -10
+through RealtimeKit (`PS3_AUDIO_CHAIN_PRIO`, default 1), behind the host's own mixer and device thread, now at -15
+(`PS3_AUDIO_PRIO_NICE`, default -15; -10 = before), ahead of the game (0).
+
+*How it was found* (NOTES.md for the raw numbers): the title registers no notify queue, so it paces itself. A
+diagnostic build (`-DAU2_DIAG`, `PS3_AUDIO_DIAG`) watched the ring's pages: every page is written by that one SPU's DMA.
+PS3_FTRACE plus the SPU thread's schedstat split each frame. A street fight with 4 busy threads at nice 0 on CPUs 0-5
+(the stress arm; a lower TDP as a test arm was not allowed in this session) reproduces it on hd11z: 199-418 title gaps a
+run. pw-record of the game's stream (its real mix into a null sink) holds the same dropouts (838 in the recordings for 837
+counted). Per frame (means), the chain at nice 0: wall 13.95 ms = SPU CPU 7.20 + run-queue wait 5.17 + waiting for the PPU's replies
+1.22; at nice -10: 11.98 = 7.84 + 1.40 + 1.04. The tail is what matters: catch-up stretches of up to 200 ms became at
+most 71 ms. The mixing itself (7-8 ms of 21.3) needs no native.
+
+*Levels* (4 busy threads, the 1080p copy; gaps / xruns per run): hd11z 220/0, 418/0, 199/0; host -10 + chain -10:
+1/2, 1/1, 0/8, 0/2, 0/2; host -10 + chain -5: 0/0, 0/2, 0/0; host -15 + chain -5: 1/0, 1/2; **host -15 + chain -10:
+0/0, 0/0, 0/0** (the defaults: PS3_AUDIO_PRIO_NICE=-15, PS3_AUDIO_CHAIN_NICE=-10); the fix at =0: 333/0.
+
+*The candidate* **work/port/au2z** (edge-gpu 0b830d2; PGO **mg16r** retrained on it in the new real directory
+work/pgo-edge11, the mg15 recipe; engine 191ea58f..., module f1752706...; not installed). Audio check (the street fight,
+the real mix into the null sink, 130 s; gaps / xruns / recording's dropouts per run): the 1080p copy with 4 busy threads
+0/2/1, 0/4/1, 0/0/0, 0/0/0, 0/0/0; the same with PS3_AUDIO_CHAIN_PRIO=0 PS3_AUDIO_PRIO_NICE=-10 (before) 329/0/328,
+56/0/55; the player copy without stress 0/0/0, 0/0/0 at 60.0 fps. Each xrun count sits in one second of its run.
+
+**One sitting** (rx1/fsser.sh, quick street, the Deck preset, GPU auto, the async present, a 1280x800 window, 6 rounds
+alternating): hd11z 57.70 fps (SE 0.30), au2z 57.37 (SE 0.38); **au2z vs hd11z -0.56 % (SE 0.92)**, p99 -0.83 ms (SE
+1.04), frames > 33 ms -1.0 a run (SE 0.37): within the noise. The fix alone on the same binary (au2z defaults vs au2z
+with PS3_AUDIO_CHAIN_PRIO=0 PS3_AUDIO_PRIO_NICE=-10, 6 rounds): **+1.15 % (SE 0.98)**, main -0.30 ms (SE 0.15): no cost.
+Added latency: none.
+
+*The host path in SCHED_RR* (`PS3_AUDIO_PRIO=2`, built by bx1, measured here for the first time; the coordinator's extra
+arm). On au2z with 4 busy threads: title gaps 0 / 1 / 0, xruns 0 / 0 / 0, and the host threads' run-queue wait ~0.
+RealtimeKit granted it every time, and no run hit SIGXCPU or an RLIMIT_RTTIME problem. A 4-round A/B against the
+defaults: -0.34 % (SE 1.13). So **tools/play.sh now defaults PS3_AUDIO_PRIO to 2** in its PS3_OVERLAY_DEFAULTS. The
+environment and settings.ini still win, and the binary and its PGO profile stay as built.
+
+*Not covered:* a lower TDP as a test arm (not allowed in this session), game mode / gamescope, Windows, and the player's
+own fight scene (the street fight plus 4 busy threads gives the same counter pattern). To check after an install: in
+the player's next heavy fights the "[cellAudio] late audio" lines (printed only when a counter moved) should show no
+title gaps.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

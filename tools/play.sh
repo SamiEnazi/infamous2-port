@@ -196,6 +196,10 @@ flash="$game/dev_flash"
 [ -d "$flash/sys" ] || flash="${PORT_DEV_FLASH:-${XDG_CONFIG_HOME:-$HOME/.config}/rpcs3/dev_flash}"
 defaults="PS3RECOMP_FPS_CAP=60;PS3_AUDIO_VOLUME=100;PS3RECOMP_RENDER_SCALE=1.5;PS3RECOMP_SOFT_SHADOWS=2;PS3RECOMP_SSAO=2;"
 defaults+="PS3RECOMP_SSAO_STRENGTH=125;PS3RECOMP_LIGHT_DITHER=1;PS3RECOMP_FX_RES=full;PS3RECOMP_SHARPEN=0.1"
+# (au2, 2026-11-30) the host's audio path (the mixer and SDL's device thread) in SCHED_RR through RealtimeKit: 0 xruns in
+# 3 of 3 stressed fights (vs 2 of 6 runs with xruns at nice -15), no fps cost (-0.34 %, SE 1.13, 4 rounds); a launcher
+# default, so the environment and settings.ini still win (PS3_AUDIO_PRIO=1 = nice PS3_AUDIO_PRIO_NICE, 0 = neither)
+defaults+=";PS3_AUDIO_PRIO=2"
 # Steam Deck (confirmed by a player, #24): its 1280x800 screen and small GPU -- the PS3's 720p, fullscreen (the menu's
 # settings.ini still wins over these defaults)
 if [ "$(cat /sys/devices/virtual/dmi/id/board_vendor 2>/dev/null)" = Valve ]; then
@@ -328,7 +332,9 @@ fi
 #                                  PS3RECOMP_ENG_FBFETCH are unset (0 = the decals' target copies on every AMD, as before:
 #                                  a 16:9 720p picture with FBFETCH unset was GPU-bound on the Deck)
 #   PS3_AUDIO_PRIO=1               (engine) the audio mixer and SDL's device thread at nice -10 through RealtimeKit
-#                                  (2 = SCHED_RR; 0 = both at the game's nice 0, as before)
+#                                  (2 = SCHED_RR; 0 = both at the game's nice 0, as before). (au2) This launcher
+#                                  defaults it to 2 (PS3_OVERLAY_DEFAULTS below: the environment and settings.ini win);
+#                                  mode 1's level is PS3_AUDIO_PRIO_NICE (engine default -15)
 #   PS3RECOMP_DECK_PRESET=1        (engine) on a Steam Deck the "Steam Deck" preset for the settings the player has not
 #                                  set, and its pill on the Graphics page (0 = the low-end choice, as before)
 #   (always on: the late-audio counters, "[cellAudio] late audio ..." every 10 s when something happened)
@@ -354,8 +360,9 @@ fi
 #                                  port's ring (found by the SPU PUT hook from PortStart until that first PUT) and the
 #                                  guest threads named in PS3_AUDIO_CHAIN_NAMES (default AK::EventManager, Wwise's audio
 #                                  thread); 2 = SCHED_RR; 0 = both at the game's nice 0, as before
-#   PS3_AUDIO_PRIO_NICE=-15        (engine) PS3_AUDIO_PRIO's level for the mixer and SDL's device thread, one step above
-#                                  the chain (-10 = bx1's level, before: with the chain at -10 too, xruns came back)
+#   PS3_AUDIO_PRIO_NICE=-15        (engine) PS3_AUDIO_PRIO=1's level for the mixer and SDL's device thread, one step
+#                                  above the chain (-10 = bx1's level, before: with the chain at -10 too, xruns came back);
+#                                  this launcher's default PS3_AUDIO_PRIO=2 (SCHED_RR) puts them above any nice level
 #   (diagnostic builds only, -DAU2_DIAG: PS3_AUDIO_DIAG=<file>, the ring's write watch and the writers' timeline)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
