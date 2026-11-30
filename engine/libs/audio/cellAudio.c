@@ -116,10 +116,12 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
 static void audio_chain_arm(int p, u32 guest_buf, u32 bytes);
 static void audio_chain_disarm(int p);
 static void audio_hold_cleared(int p, u32 blk);   /* (au3) PS3_AUDIO_HOLD: the mixer consumed and cleared the block */
+static void audio_hold_consumed(int p, u32 blk, u64 ridx, const float* src, u32 n);   /* (au4) before the clear: the delay, the diag */
 #else
 #define audio_chain_arm(p, b, n) ((void)0)
 #define audio_chain_disarm(p) ((void)0)
 #define audio_hold_cleared(p, b) ((void)0)
+#define audio_hold_consumed(p, b, r, s, n) ((void)0)
 #endif
 
 /* ---------------------------------------------------------------------------
@@ -184,21 +186,31 @@ static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
  *   of sound on a port (the title had not written them in time); the lead = the written blocks ahead of
  *   the read slot when a block is consumed (its minimum over the window). */
 static int at_hold_on(void);   /* (au3) PS3_AUDIO_HOLD is on (Linux mixer; 0 elsewhere) */
+static int at_hold_pad_on(void);   /* (au4) PS3_AUDIO_HOLD_PAD is on (Linux mixer; 0 elsewhere) */
 #define AT_SUMMARY_S 10.0
 #define AT_LATE_MS   8.0
 #define AT_GAP_MAX   8u
+/* (au4) a longer run of consumed silent blocks between sound, up to 2 s (a longer one is a load, a pause or silence the
+ * title meant): "long gaps N (M blocks)". The counters saw only 1..AT_GAP_MAX, so a whole-ring hole (16 blocks, 85 ms,
+ * PS3_AUDIO_HOLD's give-up at the floor in hd13) went uncounted. */
+#define AT_LONG_MAX  375u
 typedef struct {
     unsigned empty, wake_late, pull_late, gaps, gap_blocks;
+    unsigned long_gaps, long_blocks;     /* (au4) AT_GAP_MAX < run <= AT_LONG_MAX */
     double   wake_max, pull_max;
     int      lead_min;
     unsigned holds, hold_floor;          /* (au3) PS3_AUDIO_HOLD: holds that ended with the block written / at the floor */
     double   hold_ms, hold_max;
+    unsigned pads, resyncs;              /* (au4) PS3_AUDIO_HOLD_PAD: waits that padded the device at the floor / hit the limit */
+    double   pad_ms, pad_max;            /* (au4) the silence they fed (ms), the longest one's */
+    unsigned dly_n;                      /* (au4) the delay of the watched port's written blocks: a block's landing (its PUT) */
+    double   dly_sum, dly_max;           /*       to its consumption + the device queue then (ms) */
 } audio_timing;
 static audio_timing s_at_win, s_at_all;
 static unsigned     s_at_silent_run[CELL_AUDIO_PORT_MAX];   /* silent blocks since the port's last sound */
 static unsigned char s_at_had_sound[CELL_AUDIO_PORT_MAX];
 static void at_reset(audio_timing* a) { memset(a, 0, sizeof *a); a->lead_min = 1000; }
-static int at_moved(const audio_timing* a) { return a->empty || a->wake_late || a->pull_late || a->gaps || a->holds || a->hold_floor; }
+static int at_moved(const audio_timing* a) { return a->empty || a->wake_late || a->pull_late || a->gaps || a->long_gaps || a->holds || a->hold_floor || a->pads || a->resyncs; }
 /* a block of nch-channel BE float samples with every bit zero (memcpy: no float compare, no DAZ) */
 static int at_block_silent(const float* p, u32 n)
 {
@@ -214,14 +226,20 @@ static void at_print(const char* what, const audio_timing* a, double secs)
     char lead[48];
     if (a->lead_min < 1000) snprintf(lead, sizeof lead, ", lead min %d block(s)", a->lead_min);
     else lead[0] = 0;
-    char hold[128];
+    char hold[320];
     hold[0] = 0;
-    if (at_hold_on())
-        snprintf(hold, sizeof hold, ", held %u (max %.1f ms, %.0f ms in all), held to the floor %u",
-                 a->holds, a->hold_max, a->hold_ms, a->hold_floor);
+    if (at_hold_on()) {
+        int k = snprintf(hold, sizeof hold, ", held %u (max %.1f ms, %.0f ms in all), held to the floor %u",
+                         a->holds, a->hold_max, a->hold_ms, a->hold_floor);
+        if (at_hold_pad_on() && k > 0 && k < (int)sizeof hold)   /* (au4) */
+            k += snprintf(hold + k, sizeof hold - k, ", padded %u (%.0f ms of silence, longest %.1f ms), resynced %u",
+                          a->pads, a->pad_ms, a->pad_max, a->resyncs);
+        if (a->dly_n && k > 0 && k < (int)sizeof hold)
+            snprintf(hold + k, sizeof hold - k, ", delay mean %.1f ms (max %.1f)", a->dly_sum / a->dly_n, a->dly_max);
+    }
     fprintf(stderr, "[cellAudio] late audio %s %.0f s: queue empty %u, mixer late %u (max %.1f ms), device late %u "
-            "(max %.1f ms), title gaps %u (%u block(s))%s%s\n", what, secs, a->empty, a->wake_late, a->wake_max,
-            a->pull_late, a->pull_max, a->gaps, a->gap_blocks, lead, hold);
+            "(max %.1f ms), title gaps %u (%u block(s)), long gaps %u (%u block(s))%s%s\n", what, secs, a->empty, a->wake_late,
+            a->wake_max, a->pull_late, a->pull_max, a->gaps, a->gap_blocks, a->long_gaps, a->long_blocks, lead, hold);
 }
 /* (au2) AU2_DIAG: a diagnostic build only (-DAU2_DIAG; never in a candidate), PS3_AUDIO_DIAG=<file> at run time.
  * Who writes the title's port ring, when, and what that writer waits for:
@@ -535,11 +553,16 @@ static void at_add(audio_timing* t, const audio_timing* w)
 {
     t->empty += w->empty; t->wake_late += w->wake_late; t->pull_late += w->pull_late;
     t->gaps += w->gaps; t->gap_blocks += w->gap_blocks;
+    t->long_gaps += w->long_gaps; t->long_blocks += w->long_blocks;
     if (w->wake_max > t->wake_max) t->wake_max = w->wake_max;
     if (w->pull_max > t->pull_max) t->pull_max = w->pull_max;
     if (w->lead_min < t->lead_min) t->lead_min = w->lead_min;
     t->holds += w->holds; t->hold_floor += w->hold_floor; t->hold_ms += w->hold_ms;
     if (w->hold_max > t->hold_max) t->hold_max = w->hold_max;
+    t->pads += w->pads; t->resyncs += w->resyncs; t->pad_ms += w->pad_ms;   /* (au4) */
+    if (w->pad_max > t->pad_max) t->pad_max = w->pad_max;
+    t->dly_n += w->dly_n; t->dly_sum += w->dly_sum;
+    if (w->dly_max > t->dly_max) t->dly_max = w->dly_max;
 }
 /* the totals at the process's exit too (a game closed by its window never stops the mixer) */
 static double s_at_t_start = -1.0, s_at_t_last;
@@ -1157,6 +1180,9 @@ static void audio_mix_one_block(void)
                 if (s_at_had_sound[p] && s_at_silent_run[p] && s_at_silent_run[p] <= AT_GAP_MAX) {
                     s_at_win.gaps++;
                     s_at_win.gap_blocks += s_at_silent_run[p];
+                } else if (s_at_had_sound[p] && s_at_silent_run[p] > AT_GAP_MAX && s_at_silent_run[p] <= AT_LONG_MAX) {
+                    s_at_win.long_gaps++;            /* (au4) */
+                    s_at_win.long_blocks += s_at_silent_run[p];
                 }
                 s_at_had_sound[p] = 1;
                 s_at_silent_run[p] = 0;
@@ -1173,6 +1199,7 @@ static void audio_mix_one_block(void)
         /* Firmware clears a ring-buffer block after consuming it. Besides
          * preventing stale PCM from replaying when a producer stalls, the
          * cleared block is an observable consumption signal for producers. */
+        audio_hold_consumed(p, block_idx, port->read_index, src, CELL_AUDIO_BLOCK_SAMPLES * nch);   /* (au4) the delay; AU4_DIAG */
         memset(src, 0, CELL_AUDIO_BLOCK_SAMPLES * nch * sizeof(float));
         audio_hold_cleared(p, block_idx);   /* (au3) PS3_AUDIO_HOLD: after the clear (a PUT racing it re-marks nothing lost) */
 #if defined(AU2_DIAG) && defined(__linux__)
@@ -1508,7 +1535,78 @@ static _Atomic int s_hw_any;                             /* any port watched: th
 static _Atomic int s_hold_rearm;                         /* PS3_AUDIO_HOLD switched on live with no ring watched: re-arm */
 static _Atomic unsigned char s_hw_written[CELL_AUDIO_PORT_MAX][HOLD_BLK_MAX];
 static u32 s_hw_blk[CELL_AUDIO_PORT_MAX], s_hw_nblk[CELL_AUDIO_PORT_MAX];   /* a block's bytes; the ring's blocks */
+static _Atomic uint64_t s_hw_tput[CELL_AUDIO_PORT_MAX][HOLD_BLK_MAX];   /* (au4) when the block's mark was set (ns, CLOCK_MONOTONIC) */
+static u32 s_mix_queued;                                 /* (au4) the device queue (samples) at the pass that mixes the block */
 static int audio_hold_n(void);
+static uint64_t audio_hold_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
+/* (au4) AU4_DIAG: a diagnostic build only (-DAU4_DIAG; never in a candidate), PS3_AUDIO_AU4DIAG=<file> at run time. One
+ * text line per event, CLOCK_MONOTONIC ns, the port's absolute read index R (the slot the reader is on = R % nBlock):
+ *   P t port R o0 o1 k0 nk   a PUT into a watched ring: bytes [o0, o1) of the ring, blocks k0.. (nk of them) marked
+ *   C t port R blk flags q   a consumed block of a watched port: flags 1 = written, 2 = silent, 4 = the port was stalled;
+ *                            q = the device queue (samples) at that pass
+ *   W t 0 R queued           a wait begins;   F t 0 R queued  the wait reached the floor
+ *   D t 0 R queued           PS3_AUDIO_HOLD_PAD: one device buffer of silence fed (the read index kept)
+ *   E t why R ms             the wait ends: why 1 = the block came, 2 = the floor's give-up (hd13) / the limit (au4),
+ *                            3 = another port's sound
+ * The lines go out from a thread of the diag's own every 100 ms. Where the title writes against the reader, block by
+ * block, around every wait (docs/AUDIO_TIMING.md section 8). */
+#if defined(AU4_DIAG)
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#define AU4_EV_N (1u << 18)
+typedef struct { _Atomic uint32_t seq; char kind; unsigned char port; uint64_t t, a, b, c, d; } au4_ev;
+static au4_ev* s_au4_ev;
+static _Atomic uint32_t s_au4_head;
+static _Atomic int s_au4_on;
+static unsigned long long s_au4_lost;
+static void* au4_flusher(void* arg)
+{
+    FILE* f = (FILE*)arg;
+    uint32_t tail = 0;
+    prctl(PR_SET_NAME, "au4-diag", 0, 0, 0);
+    setpriority(PRIO_PROCESS, 0, 5);
+    for (;;) {
+        usleep(100000);
+        const uint32_t head = atomic_load_explicit(&s_au4_head, memory_order_acquire);
+        while (tail != head) {
+            au4_ev* e = &s_au4_ev[tail & (AU4_EV_N - 1)];
+            const uint32_t sq = atomic_load_explicit(&e->seq, memory_order_acquire);
+            if (sq != tail + 1) {
+                if ((int32_t)(sq - (tail + 1)) > 0) { s_au4_lost++; tail++; continue; }   /* lapped */
+                break;                                                                   /* not filled yet */
+            }
+            fprintf(f, "%c %llu %u %llu %llu %llu %llu\n", e->kind, (unsigned long long)e->t, (unsigned)e->port,
+                    (unsigned long long)e->a, (unsigned long long)e->b, (unsigned long long)e->c, (unsigned long long)e->d);
+            tail++;
+        }
+        fflush(f);
+    }
+    return NULL;
+}
+static void au4_init(void)   /* the mixer thread, at its start */
+{
+    const char* e = getenv("PS3_AUDIO_AU4DIAG");
+    if (!e || !*e || atomic_load(&s_au4_on)) return;
+    FILE* f = fopen(e, "w");
+    s_au4_ev = (au4_ev*)calloc(AU4_EV_N, sizeof(au4_ev));
+    pthread_t th;
+    if (f && s_au4_ev && pthread_create(&th, NULL, au4_flusher, f) == 0) { pthread_detach(th); atomic_store(&s_au4_on, 1); }
+    fprintf(stderr, "[au4] PS3_AUDIO_AU4DIAG=%s: %s\n", e, atomic_load(&s_au4_on) ? "on (the watched ring's PUTs, the consumed blocks, the waits)" : "COULD NOT OPEN");
+}
+static void au4_push(char kind, int port, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
+{
+    if (!atomic_load_explicit(&s_au4_on, memory_order_relaxed)) return;
+    const uint32_t i = atomic_fetch_add_explicit(&s_au4_head, 1, memory_order_relaxed);
+    au4_ev* e = &s_au4_ev[i & (AU4_EV_N - 1)];
+    e->kind = kind; e->port = (unsigned char)port; e->t = audio_hold_ns(); e->a = a; e->b = b; e->c = c; e->d = d;
+    atomic_store_explicit(&e->seq, i + 1, memory_order_release);
+}
+static int au4_watch(void) { return atomic_load_explicit(&s_au4_on, memory_order_relaxed); }   /* the diag watches the ring even with the buffer off (hd12's reader) */
+#else
+#define au4_init() ((void)0)
+#define au4_push(k, p, a, b, c, d) ((void)0)
+#define au4_watch() 0
+#endif
 /* (au3, bench only) PS3_AUDIO_DBG_WDELAY_US=<us> (default 0 = off): a causal slow-down of the title's audio writer alone,
  * a stand-in for its work taking longer (a lower clock): every SPU PUT into a watched ring spins <us> on the writer's
  * own thread before it goes on (so its frame ends later and its CPU time grows, as with more work). Keeps the ring
@@ -1541,8 +1639,15 @@ static void audio_hold_note_put(u32 ea, u32 size)
         const u32 lo = s_pw_lo[p], B = s_hw_blk[p];
         const u32 o0 = (ea > lo ? ea : lo) - lo, o1 = (ea + size < s_pw_hi[p] ? ea + size : s_pw_hi[p]) - lo;
         /* the blocks whose last byte this PUT wrote: (k + 1) * B in (o0, o1] */
-        for (u32 k = o0 / B; (k + 1) * B <= o1 && k < s_hw_nblk[p]; k++)
+        uint64_t tn = 0;
+        u32 k = o0 / B, k0 = k;
+        for (; (k + 1) * B <= o1 && k < s_hw_nblk[p]; k++) {
+            if (!tn) tn = audio_hold_ns();       /* (au4) for the delay (a vDSO clock read, ~2 a Wwise frame) */
+            atomic_store_explicit(&s_hw_tput[p][k], tn, memory_order_relaxed);
             atomic_store_explicit(&s_hw_written[p][k], 1, memory_order_release);
+        }
+        au4_push('P', p, s_ports[p].read_index, o0, o1, ((uint64_t)k0 << 32) | (k - k0));
+        (void)k0;
     }
 }
 static _Atomic int s_pw_search;                 /* (au3) a port is armed: the search's count and loop run (else only the hold's test) */
@@ -1559,7 +1664,7 @@ static void audio_put_hook(u32 ea, u32 size)
                 snprintf(what, sizeof what, "the title's audio writer (port %d, SPU DMA)", p);
                 audio_chain_add((long)syscall(SYS_gettid), what);
             }
-            if ((audio_hold_n() || audio_dbg_wdelay_us() || audio_rt_guard_on()) && s_hw_blk[p] && s_hw_nblk[p] <= HOLD_BLK_MAX) {   /* (au3) watch this ring from now on */
+            if ((audio_hold_n() || audio_dbg_wdelay_us() || audio_rt_guard_on() || au4_watch()) && s_hw_blk[p] && s_hw_nblk[p] <= HOLD_BLK_MAX) {   /* (au3) watch this ring from now on */
                 atomic_store(&s_hw_on[p], 1);
                 atomic_fetch_add(&s_hw_any, 1);
                 audio_hold_note_put(ea, size);
@@ -1812,10 +1917,67 @@ static void audio_hold_cleared(int p, u32 blk)
     if (blk < HOLD_BLK_MAX && atomic_load_explicit(&s_hw_on[p], memory_order_relaxed))
         atomic_store_explicit(&s_hw_written[p][blk], 0, memory_order_relaxed);
 }
+/* (au4) PS3_AUDIO_HOLD_PAD (2026-11-30, docs/AUDIO_TIMING.md section 8; default 1 = on with the buffer; 0 = hd13's
+ * give-up, exactly). hd13's wait gave up at the floor: it consumed the late block unwritten, and since the port then
+ * counted as stalled, the mixer refilled the queue at once (from 2 device buffers to 4 + n blocks) by consuming n + 2
+ * more unwritten blocks in ~1 ms. That moved the read index past the frame the title was still rendering, so the title's
+ * frame landed in slots the reader had just left: they came round again only one ring later. Every give-up cost exactly
+ * one ring, 16 blocks of silence (85.3 ms), not the 1-2 late blocks (measured: section 8). With the pad, at the floor
+ * the mixer keeps the port's read index where it is, sends no block event, and feeds the device one device buffer of
+ * silence whenever the queue is down to the floor; when the block lands, play goes on from it. A late title then costs
+ * only its lateness beyond the buffer. The wait has a limit (PS3_AUDIO_HOLD_PAD_MS, default AUDIO_HOLD_PAD_MS_DEFAULT,
+ * from the wait's start) so that a writer that stopped (a load, a pause) never holds the title's audio clock longer:
+ * after it the port counts as stalled (as before) and its unwritten blocks are consumed at the device's pace only, one
+ * whenever the queue is down to the floor, never in a burst (what the PS3's own reader does). Counted in the 10 s line:
+ * "padded N (M ms of silence, longest X ms), resynced K" (K = waits that hit the limit). */
+#ifndef AUDIO_HOLD_PAD_MS_DEFAULT
+#define AUDIO_HOLD_PAD_MS_DEFAULT 200
+#endif
+static int audio_hold_pad_on(void)   /* 0 = hd13's give-up, 1 = the pad (default), 2 = a test arm: hd13's give-up at the
+                                        * floor without the burst (the unwritten blocks after it at the device's pace) */
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("PS3_AUDIO_HOLD_PAD"); const int x = (e && *e) ? atoi(e) : 1; v = x < 0 ? 0 : x > 2 ? 2 : x; }
+    return v;
+}
+static double audio_hold_pad_limit_ms(void)
+{
+    static double v = -1.0;
+    if (v < 0) {
+        const char* e = getenv("PS3_AUDIO_HOLD_PAD_MS");
+        const double x = (e && *e) ? atof(e) : (double)AUDIO_HOLD_PAD_MS_DEFAULT;
+        v = x < 20.0 ? 20.0 : x > 5000.0 ? 5000.0 : x;
+    }
+    return v;
+}
+static int at_hold_pad_on(void) { return audio_hold_pad_on() && audio_hold_n() > 0; }
 /* the mixer, before it mixes a block: 1 = wait (a watched port's next block is not written yet and the queue is above
- * the floor) */
+ * the floor), 2 = (au4) feed the device one device buffer of silence and wait (the queue is at the floor) */
 static double s_hold_t0 = -1.0;                 /* the current wait's start (ms), -1 = none */
 static int s_hold_stalled;                      /* a wait ran out: the writer stopped (a load); not waited for again until it writes */
+static int s_hold_padding;                      /* (au4) the current wait reached the floor and pads */
+static double s_hold_padded;                    /* (au4) the silence the current wait fed (ms) */
+/* (au4) the mixer, for each consumed block (before the clear): the delay of a watched port's written block = its
+ * landing (the PUT that set its mark) to now + the device queue in front of it; AU4_DIAG's line */
+static void audio_hold_consumed(int p, u32 blk, u64 ridx, const float* src, u32 n)
+{
+    if (blk >= HOLD_BLK_MAX || !atomic_load_explicit(&s_hw_on[p], memory_order_relaxed)) return;
+    const int w = atomic_load_explicit(&s_hw_written[p][blk], memory_order_acquire);
+    if (w) {
+        const uint64_t tp = atomic_load_explicit(&s_hw_tput[p][blk], memory_order_relaxed);
+        if (tp) {
+            const double d = (double)(audio_hold_ns() - tp) / 1e6 + (double)s_mix_queued / 48.0;
+            s_at_win.dly_n++; s_at_win.dly_sum += d;
+            if (d > s_at_win.dly_max) s_at_win.dly_max = d;
+        }
+    }
+#if defined(AU4_DIAG)
+    au4_push('C', p, ridx, blk, (uint64_t)(w ? 1 : 0) | (at_block_silent(src, n) ? 2u : 0u) | (s_hold_stalled ? 4u : 0u), s_mix_queued);
+#else
+    (void)ridx; (void)src; (void)n;
+#endif
+}
+static inline u64 au4_r0(void) { return s_ports[0].read_index; }   /* (au4) the diag's lines: port 0's read index */
 static int audio_hold_wait(u32 queued, double t)
 {
     int late = 0, other = 0;
@@ -1832,19 +1994,55 @@ static int audio_hold_wait(u32 queued, double t)
             }
         }
     }
-    if (!late) s_hold_stalled = 0;
-    if (late && !other && !s_hold_stalled && queued > 2u * audio_device_frames()) {
-        if (s_hold_t0 < 0) s_hold_t0 = t;
-        return 1;
+    const u32 floor = 2u * audio_device_frames();
+    if (!audio_hold_pad_on()) {                  /* PS3_AUDIO_HOLD_PAD=0: hd13's wait, exactly */
+        if (!late) s_hold_stalled = 0;
+        if (late && !other && !s_hold_stalled && queued > floor) {
+            if (s_hold_t0 < 0) { s_hold_t0 = t; au4_push('W', 0, au4_r0(), queued, 0, 0); }
+            return 1;
+        }
+        if (s_hold_t0 >= 0) {                    /* a wait ends: the block came, the floor, or another port's sound */
+            const double d = t - s_hold_t0;
+            if (late) { s_at_win.hold_floor++; s_hold_stalled = 1; } else s_at_win.holds++;
+            s_at_win.hold_ms += d;
+            if (d > s_at_win.hold_max) s_at_win.hold_max = d;
+            au4_push('E', late ? (other ? 3 : 2) : 1, au4_r0(), (uint64_t)(d * 1000.0), 0, 0);
+            s_hold_t0 = -1.0;
+        }
+        return 0;
     }
-    if (s_hold_t0 >= 0) {                        /* a wait ends: the block came, the floor, or another port's sound */
+    /* (au4) PS3_AUDIO_HOLD_PAD=1 (=2: the test arm, the give-up without the burst) */
+    const int mode = audio_hold_pad_on();
+    if (!late) s_hold_stalled = 0;
+    if (late && !other && !s_hold_stalled) {
+        if (s_hold_t0 < 0) { s_hold_t0 = t; au4_push('W', 0, au4_r0(), queued, 0, 0); }
+        if (t - s_hold_t0 < audio_hold_pad_limit_ms()) {
+            if (queued > floor) return 1;        /* the device plays from the queue */
+            if (mode == 1) {
+                if (!s_hold_padding) { s_hold_padding = 1; s_at_win.hold_floor++; au4_push('F', 0, au4_r0(), queued, 0, 0); }
+                return 2;                        /* the floor: one device buffer of silence, the read index kept */
+            }
+            s_at_win.hold_floor++;               /* mode 2: give up at the floor (no resync count) */
+        } else if (!other) s_at_win.resyncs++;   /* the limit */
+    }
+    if (s_hold_t0 >= 0) {                        /* a wait ends: the block came, the floor (mode 2), the limit, another port's sound */
         const double d = t - s_hold_t0;
-        if (late) { s_at_win.hold_floor++; s_hold_stalled = 1; } else s_at_win.holds++;
+        if (late) s_hold_stalled = 1; else s_at_win.holds++;
         s_at_win.hold_ms += d;
         if (d > s_at_win.hold_max) s_at_win.hold_max = d;
-        s_hold_t0 = -1.0;
+        if (s_hold_padding) { s_at_win.pads++; if (s_hold_padded > s_at_win.pad_max) s_at_win.pad_max = s_hold_padded; }
+        au4_push('E', late ? (other ? 3 : 2) : 1, au4_r0(), (uint64_t)(d * 1000.0), 0, 0);
+        s_hold_t0 = -1.0; s_hold_padding = 0; s_hold_padded = 0.0;
     }
+    /* after the limit (a writer that stopped): its unwritten blocks at the device's pace, never a burst through them */
+    if (late && s_hold_stalled && !other && queued > floor) return 1;
     return 0;
+}
+/* (au4) the mixer: the wait is over without a block (the buffer switched off): no wait, no padding left over */
+static void audio_hold_reset(void)
+{
+    if (s_hold_padding) { s_at_win.pads++; if (s_hold_padded > s_at_win.pad_max) s_at_win.pad_max = s_hold_padded; }
+    s_hold_t0 = -1.0; s_hold_padding = 0; s_hold_padded = 0.0;
 }
 #else
 static void audio_prio_sdl_threads(void) {}
@@ -1853,6 +2051,7 @@ void cellAudio_note_ppu_thread(const char* name) { (void)name; }
 #endif
 #if !defined(__linux__)
 static int at_hold_on(void) { return 0; }
+static int at_hold_pad_on(void) { return 0; }
 int cellAudio_hold_blocks(void) { return 0; }   /* (au3) PS3_AUDIO_HOLD is the Linux / SDL mixer's */
 #endif
 
@@ -1868,6 +2067,7 @@ static void* audio_mix_thread_func(void* arg)
     printf("[cellAudio] Mixing thread started\n");
 #if defined(__linux__)
     prctl(PR_SET_NAME, "ps3-audio", 0, 0, 0);   /* (bx1) for profilers and the bench's monitors */
+    au4_init();                                  /* (au4) AU4_DIAG builds only */
     audio_prio_boost((long)syscall(SYS_gettid), "the mixer ps3-audio");
 #endif
     audio_prio_sdl_threads();
@@ -1933,11 +2133,26 @@ static void* audio_mix_thread_func(void* arg)
             usleep(1000);
             continue;
         }
-        if (!audio_hold_n()) s_hold_t0 = -1.0;          /* (au3) switched off during a wait */
-        else if (audio_hold_wait(queued, (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6)) {
-            usleep(1000);                                 /* (au3) PS3_AUDIO_HOLD: the title's block is not there yet */
-            continue;
+        if (!audio_hold_n()) audio_hold_reset();          /* (au3) switched off during a wait */
+        else {
+            const int hw = audio_hold_wait(queued, (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6);
+            if (hw == 2) {                                /* (au4) PS3_AUDIO_HOLD_PAD: the floor; one device buffer of silence */
+                for (u32 k = 0; k < audio_device_frames(); k += CELL_AUDIO_BLOCK_SAMPLES) {
+                    memset(s_mix_buffer, 0, sizeof(s_mix_buffer));
+                    audio_submit_mix();                   /* (no port consumed, no read index moved, no block event) */
+                    at_expect += CELL_AUDIO_BLOCK_SAMPLES;
+                    mixed++;
+                }
+                s_hold_padded += audio_device_frames() / 48.0;
+                s_at_win.pad_ms += audio_device_frames() / 48.0;
+                au4_push('D', 0, au4_r0(), queued, 0, 0);
+            }
+            if (hw) {
+                usleep(1000);                             /* (au3) PS3_AUDIO_HOLD: the title's block is not there yet */
+                continue;
+            }
         }
+        s_mix_queued = queued;                            /* (au4) the delay's queue part */
         mixed++;
         audio_mix_one_block();
         audio_submit_mix();
@@ -2021,6 +2236,10 @@ s32 cellAudioInit(void)
     ps3_setting_register("PS3_AUDIO_HOLD", audio_hold_apply);   /* (au3) the menu's "Sound buffer", live */
     fprintf(stderr, "[cellAudio] PS3_AUDIO_HOLD=%d: %s\n", audio_hold_n(), audio_hold_n() > 0 ?
             "the sound buffer is on (the title's late blocks are waited for)" : "off");
+    fprintf(stderr, "[cellAudio] PS3_AUDIO_HOLD_PAD=%d: %s (limit %.0f ms)\n", audio_hold_pad_on(), audio_hold_pad_on() == 1 ?
+            "at the buffer's floor the read index is kept and the device fed silence (a late title costs its lateness)" :
+            audio_hold_pad_on() == 2 ? "test arm: at the buffer's floor the late block is given up, the unwritten blocks after it at the device's pace" :
+            "at the buffer's floor the late block is given up (hd13)", audio_hold_pad_limit_ms());
 #endif
 
     if (audio_backend_init() < 0) {

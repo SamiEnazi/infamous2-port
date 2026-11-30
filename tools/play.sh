@@ -378,6 +378,19 @@ fi
 #                                  buffers; the samples are the same, only later (0 = off, exactly as before)
 #   (bench only: PS3_AUDIO_DBG_WDELAY_US=<us>, the title's audio writer spins that long after each PUT into its ring:
 #   a slow-down of the writer alone, a stand-in for its work taking longer at a lower clock)
+# (edge-gpu, au4, 2026-11-30) audio round 3, the sound buffer's 85 ms holes (docs/AUDIO_TIMING.md section 8,
+# docs/STEAM_DECK_PERF.md section 6 "au4"), read once at start-up:
+#   PS3_AUDIO_HOLD_PAD=1           (engine) on by default with the sound buffer (no effect when it is Off): when the
+#                                  buffer is down to two device buffers and the title's block is still late, the mixer
+#                                  keeps the port's read index, sends no block event and feeds the device one device
+#                                  buffer (5.33 ms) of silence at a time until the block lands, so a late title costs
+#                                  only its lateness (0 = hd13's give-up: the late block played unwritten and the read
+#                                  index pushed past the title's frame, a whole ring = 85.3 ms of silence each time;
+#                                  2 = a test arm: the give-up without the refill burst)
+#   PS3_AUDIO_HOLD_PAD_MS=200      (engine) the wait's limit, from its start (20..5000 ms): a writer that stopped (a
+#                                  load, a pause) never holds the title's audio clock longer; after it the port's
+#                                  unwritten blocks go at the device's pace, never in a burst
+#   (diagnostic builds only, -DAU4_DIAG: PS3_AUDIO_AU4DIAG=<file>, the ring's PUTs, the consumed blocks, the waits)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
