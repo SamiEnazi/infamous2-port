@@ -2457,6 +2457,31 @@ There is no fps cost. *No candidate yet:* the PGO retrain (into a new work/pgo-e
 run) waits for the round's final code, since a time stretch when the lead runs low may join it (a sketch is in
 AUDIO_TIMING.md section 8).
 
+**The sound engine faster, round S1 (agent se1, 2026-11-30; branch `edge-gpu`, not pushed, nothing installed; NOTES.md
+"2026-11-30 Sound engine speed-up S1 (agent se1)", docs/AUDIO_TIMING.md section 9, tools work/bench/se1; code edge-gpu
+8cf8bf0 + eecd008).** The writer
+(Wwise on the audio SPU) is CPU-bound; the player's 10 W session was ~16 % short of real time. Each piece has its own
+switch (default on, =0 = before) and is listed in tools/play.sh:
+
+- *A live check* `PS3_SPU_NATIVE_CHECK=<n>` (default 0, bench only) and *region natives* in the lifter (natives.txt
+  `T@H:C`): a native takes over a stretch of a lifted function; checked, it runs on a copy of the SPU context and is
+  compared with the lifted region at its exit (all registers, the local store, the MFC fields, the DMA log).
+- `PS3_NATIVE_REVERB=1`: the reverb's FDN loop and allpass loop (relocmod_0090ce80, 75 % of its 0x16D8) natively,
+  exact (the last iteration in the lift's own statements). Live check, every call, three scenes: 1,691,610 + 105,972
+  checks, **0 differ**. The reverb 2.2x faster: **-1.1 ms of the writer's 21.3 ms frame** (at 1.6 GHz).
+- `PS3_SPU_PUT_WIDE=1`: a DMA PUT's copy in 16-byte stores (unit test 0 differ): the copy 2.12 -> 0.95 % of the writer
+  (-0.12 ms a frame). `PS3_SPU_GET_PREFETCH=1`: the GET copy 1.24 -> 1.14 % of the writer (small, no cost).
+- The float slow path: analysed, nothing kept (it is the unused lanes of two per-voice IIR filters saturating; an
+  exact faster slow body was 5 % slower). The cure is part of the next round (S2: the per-voice decoder and filters).
+
+Measured (the explosion scene px2 at 2.0x, GPU auto, 3 runs an arm): the writer 703 -> 663 ms/s, 24.6 -> 22.7 M cycles
+a Wwise frame, silent 1,321 -> 377 ms a minute (wide spread). The 10 W stand-in (labelled: GPU manual 1600 MHz, cores at
+1.45 GHz) reproduces the player's 10 W silence (hd14t 9.7 s a minute; their session 9.4) and se1a cuts it 30 % to 6.9
+s: still short, S2 is needed. The sitting (quick street, Deck preset): fps +0.25 % (SE 0.83), no change. Replays: dm1's
+table. No candidate this round (no PGO retrain: the test builds reuse mg18r). *Next (S2, planned in AUDIO_TIMING.md
+section 9 with a loop-level profile):* the two per-voice biquads, the dequantisation loop 008f7300:0x2568 (4.5 % of the
+writer alone), the inverse transform's data movement, the integer decode stages: ~4 ms of the heavy frame.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

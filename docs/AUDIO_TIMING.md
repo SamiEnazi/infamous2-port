@@ -696,3 +696,206 @@ time to catch up before the floor.
 - 10 W itself: the TDP was not changed, and the busy-thread arm is no stand-in (see above).
 - The pad's effect on lip-sync: each pad stops the title's audio clock for its length, as the waits always did.
 - Windows' WASAPI loop: the hold and the pad are on the Linux / SDL mixer only.
+
+## 9. The sound engine faster, round S1 (agent se1, 2026-11-30)
+
+Section 7's profile put the writer (Wwise on the audio SPU, host thread ps3-spu2) at 16.9 ms of a 21.3 ms Wwise frame
+in the heaviest seconds at 1.8 GHz; the player's last 10 W session showed it ~16 % short of real time. Only a faster
+writer fixes that, and the samples must stay the same bit for bit. Raw data: work/bench/NOTES.md, "2026-11-30 Sound
+engine speed-up S1 (agent se1)". Tools: work/bench/se1. Code: edge-gpu 8cf8bf0 and the GET prefetch's move (below).
+
+### A live check for audio-SPU natives (PS3_SPU_NATIVE_CHECK, default 0)
+
+The audio SPU runs SPURS tasks, not WWS jobs, so the job replay cannot check a native of its code. The check runs live:
+
+- A **region native** (natives/spu/natives.txt `T@H:C`) takes over a stretch of a lifted function: the lift puts
+  `if (spu_native_entry(ctx, T)) goto loc_C;` on the edge from the instruction H into T, and `spu_native_probe(ctx, T)`
+  on the lifted code's own fall-through into C (engine/tools/spu_lifter.py, load_native_edges). A relift of all 30
+  relocatable modules: 29 byte-identical, relocmod_0090ce80 differs by exactly those four lines.
+- With `PS3_SPU_NATIVE_CHECK=<n>`, every n-th entry copies the whole SPU context (the 128 registers, the 256 KB local
+  store, the MFC fields) and runs the native on the copy: its GETs read guest memory into the copy, its PUTs are hashed
+  and not written, its tag updates see the real MFC's completed tags. Then the lifted region runs on the real context
+  as always, its DMA commands and tag updates logged (a GET's source bytes and a PUT's local-store bytes hashed). At
+  the probe the two are compared bit for bit: all 128 registers, the whole local store, the MFC parameter fields, the
+  tag mask and status, int_enable, the event status and mask, and both DMA logs. The game keeps the lifted result.
+- Counted per native: checked, differ, declined (the native refused; the lifted code ran), lost (the lifted code left
+  the region another way); a line every 10 s; the first `PS3_SPU_NATIVE_CHECK_DUMP` (4) mismatches in full.
+- What it cannot see: effects of a native outside the context and the local store other than DMA, list DMA (counted
+  as a mismatch), and a PUT the native would read back through guest memory inside the same region.
+
+### The reverb's two hot loops natively (PS3_NATIVE_REVERB, default 1)
+
+relocmod_0090ce80:0x16D8 is ~3,000 SPU instructions (a state machine around the delay lines, ~14 DMA commands, 7
+sub-calls). By the writer's profile (host samples mapped to SPU code by each host region's float operations), 59 % of
+it is one loop and 16 % another:
+
+- **0x2AF8..0x2D94, a 4-line FDN.** Four delay lines read and written in place (unaligned 16-byte windows), a 4x4
+  transpose, a one-pole filter per line run over the four samples (y = r87 * x - r88 * y_prev), the transpose back, a
+  Householder-like mix (the sum times r98 added to each line, each result written one line on), the input buffer Y
+  added into the lines and the output tap (C + A - B - D) added into the buffer X; four position words advance by 4.
+  Four samples x four lines an iteration, ~38 iterations a call, ~145 calls a Wwise frame.
+- **0x22C0..0x2334, a block-delay allpass.** For each sample n: the state pair (s0, s1) becomes (x, y), the sample
+  becomes y = (x - s1) * c + s0. No recurrence inside a block, so it vectorizes 8 samples at a time.
+
+Both are region natives (natives/spu/audio_reverb_native.c). The data lanes run natively in the SPU threads' float
+mode (round toward zero, flush to zero, denormals are zero), each operation the lean helpers' fast path with the range
+verdict collected; an iteration whose results leave the ordinary range is not stored, and it and the rest run in the
+exact form. The **last iteration always runs in the lift's own statements** (audio_reverb_tr_*.inc, generated from
+spu_lifter.py's own translation by work/bench/se1/gen_tr.py), so every register the loop writes, the lanes the SPU
+code does not use included, ends as the lifted loop leaves it. The -0 flush is applied only to the values stored:
+under FTZ it only turns -0 into +0, and a zero operand's sign changes no nonzero result of fa / fs / fm / fma. The
+native declines (nothing written) unless the code words match, the shuffle patterns and the all-ones mask are the
+expected ones, the count is 2..65536, and every buffer lies in the local store with no two overlapping.
+
+**Exactness.** Offline, against the lift's statements run for every iteration: 4,000 + 4,000 random contexts (-0,
+denormals, huge values, exponent-255 patterns, misaligned windows), 0 differ. Live, `PS3_SPU_NATIVE_CHECK=1` (every
+call checked), at each run's last counter line:
+
+| scene | FDN 0x2AF8: checked / differ / declined | allpass 0x22C0: checked / differ |
+|---|---|---|
+| px2 (the player's explosion scene), 2.0x | 530,417 / 0 / 8,477 | 33,084 / 0 |
+| px2 at 1.5x | 455,126 / 0 / 7,421 | 28,845 / 0 |
+| au2's street fight (zone 2 save) | 706,067 / 0 / 11,286 | 44,043 / 0 |
+
+0 lost in every run. The loops issue no DMA (0 DMA operations compared). The declined 1.6 % ran lifted.
+
+**Cost** (m1: px2 at 2.0x, GPU auto, perf on the writer for 60 s, 3 rounds interleaved; se1/m1-table.txt). The
+reverb's load is bimodal by run: in 3 of the 15 runs it did half the work for the whole run. Normalised by its helper
+0xB50 (called a fixed number of times per reverb pass, unchanged by the native), the function and its natives cost
+8.75-9.20 x B50 lifted (6 runs) and 3.81-4.50 x B50 native (9 runs): **2.2x faster**. In the runs with the full reverb
+load: 0x16D8 2.1 ms a frame lifted, 0.58 + 0.44 (the natives) = 1.02 ms native: **-1.1 ms a frame** at the writer's
+1.6 GHz.
+
+### The float slow path: analysed, no change kept
+
+The lifted code's float contract (spu_helpers.h, spu__xrz_*) already has the SPU's rules in its fast path: MXCSR at
+round toward zero with FTZ and DAZ while SPU code runs, so denormals in and out and the truncation cost nothing. The
+slow path (spu__xv_fa / fm / fma_slow) runs only when a lane's raw result is at or past FLT_MAX: an exponent-255
+operand (the SPU's extended range is Inf / NaN to the host) or a result of 2^128 or more. In the writer these are the
+unused lanes of two per-voice IIR filters: 008f4300:0x30's biquad (the sample in the preferred slot; the other three
+lanes recurse with the neighbouring coefficients, saturate at Smax and stay there, so two of its fma a sample go
+slow: 2.5 % of the writer) and 00907980:0x30 (the same shape, 1.0 %). An exact faster slow body was written and tested
+(cvtps_pd with an exponent-255 lane halved and doubled back; cvtpd_ps with results from 2^128 halved and the exponent
+raised, which also gives Smax at 2^129: 20 M lanes x 3 ops against spu__*_lane, 0 differ), but it was 5 % slower in a
+dependent chain (31.2 against 29.6 TSC ticks an fma). Inlining the slow path would change every lifted function (their
+PGO profiles would no longer apply) and add ~250 bytes to each of ~32,000 float sites. Nothing is kept; the cure is a
+native of those two filters that computes the sample lane only (S2, below).
+
+### The DMA copies (engine, every SPU)
+
+- `PS3_SPU_PUT_WIDE` (default 1): a PUT's copy into guest memory in 16-byte aligned stores after a byte / doubleword
+  head (0 = one doubleword a store). Every aligned doubleword of the guest is still written by one store that covers
+  it whole, in ascending order; the RSX copy is unchanged. Unit test: 200,000 copies (sizes 0..16,384, every guest
+  alignment 0..63) against gm_copy_to, 0 differ. In the writer: the PUT copy 2.12 % -> 0.95 % of its CPU; the DMA path
+  1.48 -> 1.36 ms a frame (the full-reverb runs of m1: nput against all, the same binary).
+- `PS3_SPU_GET_PREFETCH` (default 1): a wide GET of 512 bytes or more prefetches the guest lines 512 bytes ahead. In
+  se1a it sat in the lean command path only, which the audio SPU's SPURS context does not take (no effect measured:
+  the DMA path 1.30 against 1.36 ms a frame, noise); moved into spu_get_copy, which every path uses (build se1g = se1a
+  + this move). Unit test: 200,000 GETs against gm_copy_from, 0 differ. In the writer (g1: px2 2.0x, 3 runs on / off,
+  se1/g1-table.txt): the GET copy 1.24 / 1.15 / 1.32 % -> 1.12 / 1.11 / 1.18 % of the writer's CPU, the DMA path 1.32
+  -> 1.30 ms a frame: a small gain inside ~2 SE, no cost; kept on (exact).
+
+### Combined (se1a = edge-gpu 8cf8bf0, the previous PGO profiles mg18r, no retrain)
+
+The scene px2 (the player's save, 2.0x, GPU auto; perf on the writer 10..70 s after the world loads; 3 runs an arm,
+interleaved; mean (SE)). hd14t = work/port/au4a, the installed test build. se1a's engine compiled 15 changed functions
+without their profile (spu_wrch_cmd_fast, spu_wrch, mfc_do_transfer: the GET copy and the overlay note left out of line);
+the module matched its profile throughout.
+
+| | hd14t | se1a |
+|---|---|---|
+| the writer's CPU | 703 (30) ms/s | 663 (20) ms/s |
+| M cycles a Wwise frame (its clock while it runs) | 24.57 (1.98) (1.63 GHz) | 22.70 (0.75) (1.61 GHz) |
+| ms a frame, light / heavy third of the seconds | 12.08 / 17.57 | 10.65 / 17.25 |
+| the reverb 0x16D8 + 0xB50 + natives, ms a frame | 2.26 (0.08) | 1.09 (0.19) |
+| the DMA path, ms a frame | 1.32 (0.06) | 1.30 (0.06) |
+| silent ms a minute inside sound; runs >= 20 ms a run | 1321 (526); 10 (5) | 377 (169); 2 (2) |
+| fps; the cores' clock | 31.1 (1.7); 1817 MHz | 31.3 (0.8); 1805 MHz |
+
+The writer's load in this scene varies run to run (the voices; the reverb's load is bimodal), so the totals are noisy;
+the pieces' own numbers above are the like-for-like ones. The heavy third moves little: in the busiest seconds the
+writer works back to back to catch up, so its CPU a second is near its ceiling either way. The silence falls by ~70 %
+but inside a wide spread (hd14t's runs 1940, 1746, 275; se1a's 421, 65, 644 ms a minute).
+
+**The 10 W stand-in (LABELLED: the GPU on manual 1600 MHz, px2 at 2.0x; se1/w1-table.txt).** The fixed GPU clock took
+the cores to 1.45 GHz (1.80 on auto) and the writer to 1.29 GHz while it runs, and hd14t then gave **9,732 (SE 1,405)
+silent ms a minute** -- the player's 10 W session had 1,573 ms in 10 s (9.4 s a minute): the pattern reproduces.
+se1a: 6,850 (1,791) ms a minute (-30 %), runs >= 20 ms 103 (33) -> 77 (31) a run, the writer 792 -> 747 ms/s, 21.74 ->
+20.44 M cycles a frame, the reverb 2.37 -> 1.01 ms a frame. At 1.3 GHz the writer is still well short of real time:
+S1 alone does not fix 10 W.
+
+**The sitting** (the quick street run, the Deck preset 800p, GPU auto, a 1280x800 window, 6 rounds alternating;
+se1/sit-table.txt): hd14t 57.10 (SE 0.48), se1a 57.22 (SE 0.11) fps; by round +0.25 % (SE 0.83), p99 -0.28 ms (SE 1.28),
+frames over 33 ms -0.33 a run (SE 0.71). No change: the street has little reverb and few voices.
+
+**Engine-wide.** dm1's replay sets on se1a (FULLPUT): m13rec-213 400/400, rp-rec-220-211-208 200 + the known 100
+FAILED of nx_208, j218rec-st-jr 400/400, j220rec-st 500/500, edge1-strec-jr 600/600 -- dm1's table. (The replay serves
+DMA from its recording, so it does not run the PUT copy itself; the copy's proof is its unit test.)
+
+### The next round (S2): the voice decoder and the per-voice filters (a plan, not built)
+
+Profile: hd14t in px2 at 2.0x (se1p0-base-1: 25.97 M cycles a Wwise frame at 1.69 GHz; ms a frame in the light / heavy
+third of the seconds, au3/grow.py). Sizes are the lifted function's SPU span; loops by their back-edges; what each is
+by its code (the modules carry no names). Together the pieces below are ~55 % of the writer and grow x1.4-1.8 with the
+voices.
+
+| piece | what it is | SPU size | light / heavy ms | grows |
+|---|---|---|---|---|
+| 008f7300:0x3650 | an inverse transform: complex-multiply twiddle loops (0x36C0, 0x3738, 0x37C8: fm fm fma fms), a 12-bit bit-reversal by nibble tables (0x3D48, integer), radix butterflies on 128-byte blocks in place (0x3AF8: 12 fa, 12 fs, 7 fm, 13 fma, 69 shuffles an iteration), post loops (0x3E90, 0x3F68, 0x4148) | ~816 instrs, 144 float ops | 1.86 / 2.96 | x1.6 |
+| 008f7300:0x1068 | a codebook decode: a bit-serial Huffman tree walk (`a r9,r8,r3; a r44,r9,r9; lqx; rotqby; and` a bit), no float | ~516, 0 float | 0.77 / 1.23 | x1.6 |
+| 008f7300:0x1888, 0x1B78 | unpack / copy loops (lqd, stqd, selb) | ~162, ~146 | 0.66 / 0.92, 0.32 / 0.59 | x1.4, x1.8 |
+| 008f7300:0x2320 | a stage with 4 float ops (windowing / overlap) | ~234 | 0.56 / 0.91 | x1.6 |
+| 008f7300:0x4398 | table-driven (19 lqr, xshw, chx; 11 float ops): a floor / dequantisation stage | ~304 | 0.39 / 0.67 | x1.7 |
+| 008f7300:0x48F8, 0x2720 | integer decode loops (many nested) | ~924, ~382 | 0.22 / 0.36, ~0.15 | x1.7 |
+| 008f4300:0x30 + its slow path | a per-voice biquad, one sample an iteration (fa, fm, 3 fma); two of its fma a sample take the float slow path through the saturated unused lanes | 56 instrs | 0.56 / 0.88 + ~0.45 / 0.63 | x1.6 |
+| 00907980:0x30 + its slow path | the same shape (fm + 4 fma) | ~60 | ~0.15 + 0.15 | |
+
+An integer tree-walk decoder feeding a float inverse transform, per voice: a Vorbis-like codec decoder.
+
+The plan, in order of gain for the effort (each a region or function native with S1's machinery: the data lanes
+natively, the last iteration in the lift's own statements, `PS3_SPU_NATIVE_CHECK=1` live in several scenes with 0
+mismatches before its switch goes on by default):
+1. **The two biquads** (008f4300:0x30, 00907980:0x30): the sample lane only, a scalar chain of ~5 float ops (~20
+   cycles a sample against the lifted ~150 plus two slow calls). Small (~0.2 round). ~1.0-1.3 ms off a heavy frame,
+   and most of the float slow path with it.
+2. **The inverse transform 008f7300:0x3650**, loop by loop: the bit-reversal (integer: exact by construction), the
+   twiddle loops and the butterflies (AVX: the same op on the same lanes; the shuffles become fixed permutes). ~1 round.
+   Halving it: ~1.5 ms off a heavy frame.
+3. **The integer decode stages** (0x1068, 0x1888, 0x1B78, 0x48F8, 0x2720, ~2,100 instructions): integer, so exact by
+   construction, but large control flow; the tree walk can become a table decode with the same results. ~1 round.
+   Halving them: ~1.5 ms off a heavy frame.
+
+**The loop-level profile** (se1h = se1g with the module's line tables: PORT_SPU_ARCH="-march=x86-64-v3;
+-fno-stack-protector;-DSPU_LS_FASTPATH=1;-DSPU_FLOAT_RZ_ONLY=1;-gline-tables-only", work/bench/se1/gbuild.sh; PORT_C_EXTRA
+does not reach the module; px2 2.0x, one run; work/bench/se1/s2map.py: each sample's outermost inline frame -> the
+lifted line -> the SPU basic block; se1/s2map-7300.txt). 008f7300 was 48.7 % of the writer's samples (the reverb
+native on); 20.9 % of its samples had no lifted line (an inlined helper's outer frame lost). Share of the writer:
+
+| SPU range | what | % of the writer |
+|---|---|---|
+| 0x1068-0x1880 | the codebook tree walks | 5.7 |
+| 0x2320-0x26DC | of it the loop 0x2568 alone 4.5 %: an integer sample -> float (csflt, scale 155) times a table value stepped by an integer walk (a, cgt, selb), one sample an iteration, in place: a dequantisation | 4.9 |
+| 0x3DF8-0x4310 | the transform's post loops | 3.6 |
+| 0x3650-0x3894 | the twiddle loops 0x36C0 / 0x3738 / 0x37C8 | 3.4 |
+| 0x1888-0x1B10 | unpack / accumulate (0x1B10: an integer scatter-add loop) | 3.2 |
+| 0x4398-0x4858 | its loops 0x45F8 and 0x4728 (1.5 % each) | 3.2 |
+| 0x38F0-0x3AF4 | the 26-instruction loops 0x3948 / 0x39B8 (fa, fs, 2 fm, fma) | 3.2 |
+| 0x3D48-0x3DF4 | the bit-reversal | 2.9 |
+| 0x1B78-0x1E00, 0x48F8-0x5774, 0x2720-0x2D18 | integer decode | 1.8, 1.6, 1.0 |
+| 0x3AF8-0x3D2C | the butterflies | 0.6 |
+
+So the transform's butterflies are cheap; its data movement (bit-reversal, twiddles, post loops: ~10 %) and the
+dequantisation loop 0x2568 (4.5 %, a simple per-sample loop: the best first target in 008f7300) matter more. Item 2
+should start with 0x2568 (~0.2 round, ~0.6 ms off a heavy frame).
+
+S1 (-1.2 ms) plus 1-3 (~4 ms) is the ~16.9 -> ~11.5 ms goal. Left after that: libsre (~1 ms), 00905b00:0x30 (a
+1,838-instruction bus stage, ~1 ms), the DMA path (~1.3 ms).
+
+### Not covered
+
+- A function native (one that replaces a whole lifted function) cannot be checked live yet: the lift puts the probe
+  only on a region's fall-through; a probe before each return of a hooked function would add it.
+- The remaining 25 % of 0x16D8 (a third loop ~6 %, the rest scattered) and its helper 0xB50 (1.7 %) stay lifted.
+- No PGO retrain: the test builds reuse mg18r, and se1a's engine compiled the DMA path's changed functions without
+  their profile. The install candidate gets a retrain when asked.
+- The 10 W stand-in is the GPU on manual 1600 MHz, not a TDP change (not touched).
