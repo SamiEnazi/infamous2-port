@@ -42,6 +42,12 @@ extern "C" {
 #define RSX_SPIRV_TEXTURE_BINDING  16u
 #define RSX_SPIRV_SAMPLER_BINDING  48u
 
+/* (gp2) PS3RECOMP_VK_PS_WAVE32: the HLSL line the draw engine puts first in a fragment program that should run
+ * as 32-wide waves, and the OpSourceExtension string rsx_hlsl_to_spirv then adds to its SPIR-V (the backend reads
+ * it from the words, vk_wave32.inc). The line is a comment: the program's code is the same. */
+#define RSX_SPIRV_WAVE32_HLSL "// ps3recomp-wave32\n"
+#define RSX_SPIRV_WAVE32_MARK "ps3recomp-wave32"
+
 /* 1 when built with glslang, 0 when the stub is in. */
 int rsx_hlsl_to_spirv_available(void);
 

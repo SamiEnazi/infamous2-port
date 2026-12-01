@@ -73,6 +73,28 @@ bool add_float_controls(std::vector<unsigned int>& m)
     if (g_denorm == 2)  { want[nwant][0] = CapDenormFTZ; want[nwant][1] = ModeDenormFTZ; nwant++; }
     return add_float_controls_modes(m, want, nwant);
 }
+/* (gp2) PS3RECOMP_VK_PS_WAVE32: a fragment program the draw engine marked with the HLSL line
+ * RSX_SPIRV_WAVE32_HLSL gets the instruction OpSourceExtension "ps3recomp-wave32" (a debug instruction drivers
+ * ignore: the compiled code is the same) right after the module's head, so the mark travels with the SPIR-V into
+ * the shader cache and to the pipeline prewarm, which only has the cached words (rsx_spirv_has_wave32). */
+bool add_source_extension(std::vector<unsigned int>& m, const char* str)
+{
+    if (m.size() < 5 || m[0] != 0x07230203u) return false;
+    size_t at = 0;
+    for (size_t i = 5; i < m.size();) {
+        const unsigned op = m[i] & 0xFFFFu, n = m[i] >> 16;
+        if (n == 0 || i + n > m.size()) return false;
+        if (op != 17 && op != 10 && op != 11 && op != 14 && op != 15 && op != 16 && op != 331) { at = i; break; }
+        i += n;
+    }
+    if (!at) return false;
+    const size_t len = strlen(str);
+    std::vector<unsigned int> ins(1 + (len + 4) / 4, 0u);       /* the string with its NUL, padded to words */
+    ins[0] = ((unsigned)ins.size() << 16) | 4u;                 /* OpSourceExtension */
+    memcpy(&ins[1], str, len);
+    m.insert(m.begin() + (std::ptrdiff_t)at, ins.begin(), ins.end());
+    return true;
+}
 /* (edge2) the same for an explicit list of (capability, mode) pairs, fp32 */
 bool add_float_controls_modes(std::vector<unsigned int>& m, unsigned (*want)[2], int nwant)
 {
@@ -201,6 +223,11 @@ extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
     }
     if ((g_nan_preserve || g_denorm) && !add_float_controls(spirv)) {
         put_log(log, log_size, "SPIR-V float controls", "unexpected module head");
+        return -1;
+    }
+    if (stage == RSX_SHADER_STAGE_FRAGMENT && strstr(hlsl, RSX_SPIRV_WAVE32_HLSL) &&
+        !add_source_extension(spirv, RSX_SPIRV_WAVE32_MARK)) {   /* (gp2) PS3RECOMP_VK_PS_WAVE32 */
+        put_log(log, log_size, "SPIR-V wave32 mark", "unexpected module head");
         return -1;
     }
     if (spirv.size() > max_words) {

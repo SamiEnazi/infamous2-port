@@ -7135,6 +7135,7 @@ typedef struct vk_eng_pipe {
     volatile u64        pa_want, pa_done;
     volatile u64        pa_want2, pa_done2;   /* [aa] the same for the MSAA variants (vk_idx 4..7) */
     u32                 pa_prev, pa_next;
+    u8                  w32;     /* (gp2) PS3RECOMP_VK_PS_WAVE32: the fragment program is marked (32-wide waves) */
 } vk_eng_pipe;
 /* (edge2) PS3RECOMP_EDGE_GPU: a pipeline with vertex binding 1 (the Edge arena) has its whole vertex input in
  * its stride (the engine's eng_edge_detect makes it, rsx_vertex_layout_plan.b1mask): binding 0's stride in bits
@@ -7165,6 +7166,7 @@ static u32 vk_eng_decl_mask(const char* hlsl, const char* kind)
 }
 
 static vk_eng_pipe s_epipe[VK_ENG_MAX_PIPE];
+#include "vk_wave32.inc"   /* (gp2) PS3RECOMP_VK_PS_WAVE32: the guest programs' fragment shaders as 32-wide waves */
 /* (stutter) vk_pipe_async.inc, included after vk_eng_variant_ex */
 static int  vk_pa_xlate_on(void);
 static void vk_pa_queue(vk_eng_pipe* P);
@@ -7548,6 +7550,7 @@ static u32 vk_eng_pipeline_create_body(void* user, const char* vs_hlsl, const ch
     P->sblend = sbl;
     if (sbl) { static int said; if (!said++) VK_LOG("engine: FUNC_ADD_SIGNED blending emulated (lanes 0x%X)\n", sbl); }
     P->rs = *rs;
+    P->w32 = strstr(ps_hlsl, RSX_SPIRV_WAVE32_HLSL) ? 1u : 0u;   /* (gp2) PS3RECOMP_VK_PS_WAVE32 */
     P->nslots = layout->count;
     P->stride = vertex_stride;
     P->rt_count = rt_count;
@@ -7702,6 +7705,14 @@ static void vk_eng_pipeline_release(void* user, u32 pipeline)
     for (u32 t = 0; t < VK_ENG_TOPOLOGIES; t++)
         for (u32 k = 0; k < 8; k++)
             if (P->variant_neg[t][k]) pvkDestroyPipeline(s_vk.device, P->variant_neg[t][k], NULL);
+#ifdef RX1_DUAL
+    for (u32 t = 0; t < VK_ENG_TOPOLOGIES; t++)   /* (gp2) the pso check's other pipelines */
+        for (u32 k = 0; k < 8; k++)
+            for (u32 j = 0; j < 2; j++) {
+                VkPipeline* ap = &s_w32_altv[pipeline - 1][t][k][j];
+                if (*ap) { pvkDestroyPipeline(s_vk.device, *ap, NULL); *ap = VK_NULL_HANDLE; }
+            }
+#endif
     if (P->vs) pvkDestroyShaderModule(s_vk.device, P->vs, NULL);
     if (P->fs) pvkDestroyShaderModule(s_vk.device, P->fs, NULL);
     if (P->fs_neg) pvkDestroyShaderModule(s_vk.device, P->fs_neg, NULL);
@@ -7724,6 +7735,7 @@ typedef struct {
     VkShaderModule vs, fs;               /* fs: fs_neg for the negative half */
     const rsx_be_render_state* rs;
     u32 nslots, stride, rt_count, sblend, fbf_in, topo_idx, vk_idx, neg;
+    u32 w32;                             /* (gp2) PS3RECOMP_VK_PS_WAVE32: the fragment module is marked */
 } vk_ev_in;
 /* (edge2) PS3RECOMP_EDGE_GPU: the vertex input of a stride with binding 1 (VK_EG_STRIDE0 above): binding 0
  * absent when its stride is 0 */
@@ -7750,6 +7762,9 @@ static int vk_mrt_mode(void)
     return mrt_mode;
 }
 static VkResult vk_pa_create_bg(const VkGraphicsPipelineCreateInfo* gci, VkPipeline* out);
+#ifdef GP2_PSTATS
+#include "vk_pstats.inc"   /* (gp2) PS3RECOMP_VK_PSTATS: the driver's statistics and ISA per engine pipeline */
+#endif
 /* bg: on a pipeline worker, which never creates a render pass (vk_pa_queue and
  * the prewarm made them on the backend's thread). */
 static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg)
@@ -7783,6 +7798,7 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
     const VkSpecializationMapEntry ms_ent = { 200u, 0u, sizeof(u32) };
     const VkSpecializationInfo ms_spec = { 1u, &ms_ent, sizeof(u32), &s_ms.n };
     if (msv) st[1].pSpecializationInfo = &ms_spec;
+    if (s_w32.on && in->w32 && !VK_W32_ALT) st[1].pNext = &s_w32.req;   /* (gp2) PS3RECOMP_VK_PS_WAVE32 */
     VkVertexInputBindingDescription vb[2];
     vb[0].binding = 0; vb[0].stride = in->stride; vb[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
     u32 nvb = 1;
@@ -7886,6 +7902,9 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
     VkPipelineColorBlendStateCreateInfo cb = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount = in->rt_count, .pAttachments = cba };
+#ifdef RX1_DUAL
+    if (s_w32_alt == 2) cba[0].colorWriteMask &= ~(VkColorComponentFlags)VK_COLOR_COMPONENT_R_BIT;   /* (gp2) psot */
+#endif
     VkDynamicState dyn[4] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                               VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_BIAS };
     VkPipelineDynamicStateCreateInfo dy = {
@@ -7898,8 +7917,14 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
         .pDepthStencilState = &ds, .pColorBlendState = &cb, .pDynamicState = &dy,
         .layout = (in->fbf_in && s_ropt.pl) ? s_ropt.pl : s_g.pipe_layout,   /* [res] set 1: input attachments */
         .renderPass = rp, .subpass = 0 };
+#ifdef GP2_PSTATS
+    gci.flags |= vk_ps_flags();
+#endif
     const VkResult r = bg ? vk_pa_create_bg(&gci, out) : vk_sc_create_pipeline(&gci, out, 0);
     if (r != VK_SUCCESS) *out = VK_NULL_HANDLE;
+#ifdef GP2_PSTATS
+    vk_ps_dump(&gci, *out, in->fs, topo_idx, vk_idx, neg);
+#endif
     return r;
 }
 
@@ -7912,6 +7937,7 @@ static void vk_ev_from(const vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, int neg, 
     in->nslots = P->nslots; in->stride = P->stride; in->rt_count = P->rt_count;
     in->sblend = P->sblend; in->fbf_in = P->fbf_in;
     in->topo_idx = topo_idx; in->vk_idx = vk_idx; in->neg = neg ? 1u : 0u;
+    in->w32 = P->w32;
 }
 
 /* The variant built here and now, the way every draw did before
@@ -7938,6 +7964,12 @@ static VkPipeline vk_eng_variant_now(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, i
 static VkPipeline vk_pa_variant(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, int neg, VkPipeline* slotp);
 static VkPipeline vk_eng_variant_ex(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, int neg)
 {
+#ifdef RX1_DUAL
+    if (s_w32_alt) {   /* (gp2) the pso check's second run: the other pipeline, built here and now */
+        VkPipeline* ap = &s_w32_altv[P - s_epipe][topo_idx][vk_idx][neg ? 1 : 0];
+        return *ap ? *ap : vk_eng_variant_now(P, topo_idx, vk_idx, neg, ap);
+    }
+#endif
     VkPipeline* slotp = neg ? &P->variant_neg[topo_idx][vk_idx] : &P->variant[topo_idx][vk_idx];
     const VkPipeline have = __atomic_load_n(slotp, __ATOMIC_ACQUIRE);
     if (have) return have;
@@ -11802,7 +11834,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
 
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                               .pApplicationName = "ps3recomp", .pEngineName = "ps3recomp RSX",
-                              .apiVersion = VK_API_VERSION_1_0 };
+                              .apiVersion = vk_w32_instance_api() };   /* (gp2) 1.1 only for PS3RECOMP_VK_PS_WAVE32 */
     VkInstanceCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                 .pApplicationInfo = &app };
     /* (lowend) VK_KHR_get_physical_device_properties2, when the loader has it:
@@ -11874,7 +11906,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     VkDeviceQueueCreateInfo qci = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
                                     .queueFamilyIndex = s_vk.queue_family,
                                     .queueCount = 1, .pQueuePriorities = &prio };
-    const char* dev_exts[8];
+    const char* dev_exts[10];
     u32 ndext = 0;
     /* [aa] PS3RECOMP_MSAA's extensions first (none when it is off): the
      * fallbacks below drop the last one */
@@ -11957,7 +11989,13 @@ static int vk_init_all(u32 width, u32 height, const char* title)
                                .enabledExtensionCount = ndext,
                                .ppEnabledExtensionNames = ndext ? dev_exts : NULL,
                                .pEnabledFeatures = &want };
+#ifdef GP2_PSTATS
+    vk_ps_device(s_vk.phys, dev_exts, &ndext, &dci);
+#endif
+    vk_w32_device(s_vk.phys, dev_exts, &ndext, &dci);   /* (gp2) PS3RECOMP_VK_PS_WAVE32: the last extension */
     VkResult dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+    if (dr_ != VK_SUCCESS && vk_w32_drop(&ndext, &dci))   /* (gp2) never fail over it */
+        dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
     if (dr_ != VK_SUCCESS && n_ms_ext) {         /* [aa] never fail over MSAA */
         VK_LOG("[aa] WARNING: the device would not take MSAA's extensions (%d): MSAA off\n", (int)dr_);
         memmove(dev_exts, dev_exts + n_ms_ext, (ndext - n_ms_ext) * sizeof dev_exts[0]);
@@ -11994,6 +12032,9 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     VK_LOG("GPU memory: %u MB (heap %d)%s\n", vk_vram_device_local_mb(), s_vram.dl_heap,
            s_vram.budget_ok ? ", budget numbers on (VK_EXT_memory_budget)" : ", no budget numbers");
     if (vk_load_device_functions()) return -1;
+#ifdef GP2_PSTATS
+    vk_ps_load();
+#endif
     vk_ms_device_ready();                         /* [aa] the sample count in effect */
     if (s_vk.windowed && vk_load_wsi_device_functions())
         vk_window_drop("the driver has no swapchain functions");

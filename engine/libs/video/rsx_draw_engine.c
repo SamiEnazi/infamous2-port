@@ -32,6 +32,7 @@
 #include "rsx_vertex_formats.h"
 #include "rsx_vp_decompiler.h"
 #include "rsx_wtrack.h"         /* page-protection write tracking of cached guest bytes */
+#include "rsx_shader_spirv.h"   /* (gp2) RSX_SPIRV_WAVE32_HLSL: PS3RECOMP_VK_PS_WAVE32's mark */
 
 #include <math.h>
 #include <pthread.h>
@@ -4404,6 +4405,36 @@ static void eng_pidx_sync(void)
 /* The pipeline for this draw, built once per distinct key. A negative result
  * is cached too (handle 0), so a program pair that will not translate is not
  * retried on every draw of every frame. */
+/* (gp2) PS3RECOMP_VK_PS_WAVE32 (default on): the guest fragment programs listed run as 32-wide waves on a GPU whose
+ * driver offers it (the backend: vk_wave32.inc). The draw engine marks the program by putting the comment line
+ * RSX_SPIRV_WAVE32_HLSL first in its text (the code is the same; the text, and so the shader cache's key, is not);
+ * rsx_hlsl_to_spirv then marks the SPIR-V, which the backend reads (the pipeline prewarm only has the cached words).
+ * Default list: f384f111ad5956ba, the forward pass's full-screen composite at the Deck preset (ALU-bound: 337 vector
+ * instructions, 33 transcendentals a pixel): 0.796 -> 0.708 ms at a fixed 1000 MHz (gp2, GPU_PASSES.md section 9);
+ * every other program measured gained nothing above the runs' spread, and the full-screen blur / DOF / sun-mask
+ * programs got slower, so the wave size is per program. =0: no program marked and the backend as before (a Vulkan 1.0
+ * instance, no extension); =all: every guest program; =<hex>[,<hex>...]: that list. Read once. */
+static __attribute__((noinline)) void eng_w32_mark(u64 fp, int fi, int fixed)
+{
+    static u64 list[16]; static int n = -1, all;
+    if (n < 0) {
+        const char* e = getenv("PS3RECOMP_VK_PS_WAVE32");
+        n = 0;
+        if (e && *e == '0' && !e[1]) n = 0;
+        else if (e && !strcmp(e, "all")) all = 1;
+        else if (e && *e && strcmp(e, "1")) { while (*e && n < 16) { list[n++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; } }
+        else list[n++] = 0xf384f111ad5956baull;
+    }
+    if (fi <= 0 || fixed) return;
+    int hit = all;
+    for (int k = 0; k < n && !hit; k++) hit = list[k] == fp;
+    if (!hit) return;
+    static const char mark[] = RSX_SPIRV_WAVE32_HLSL;
+    const size_t len = strlen(s_ps_hlsl);
+    if (len + sizeof mark > sizeof s_ps_hlsl || strstr(s_ps_hlsl, mark)) return;
+    memmove(s_ps_hlsl + sizeof mark - 1, s_ps_hlsl, len + 1);
+    memcpy(s_ps_hlsl, mark, sizeof mark - 1);
+}
 static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
                             const rsx_be_render_state* rs,
                             rsx_be_format rt_fmt, u32 rt_count, int* out_fixed)
@@ -4829,6 +4860,25 @@ key_done:;
                     (fx_off & 1u) ? "OFF" : "on", (fx_off & 2u) ? "OFF" : "on", (unsigned long long)in_fp,
                     ok_dof && ok_edge ? "" : ": NOT applied (unexpected text)");
     }
+#ifdef GP2_DIAG
+    /* (gp2) GP2_DIAG builds only (timing diag, never shipped): PS3RECOMP_GP2_STUB=<mask> takes work out of the
+     * decompiled programs to see what it costs (the pictures are wrong): 1 the texture gamma decode's pow
+     * (_rsx_gamma_input), 2 the sRGB output encode's pow (_rsx_srgb_output), 4 _rsx_srgb2lin's pow, 8 _rsx_lin2srgb's
+     * pow. PS3RECOMP_GP2_STUB_FP=<hex>[,<hex>...]: only those programs (structural hash). */
+    if (fi > 0) { static int m = -1; static u64 only[16]; static int nonly;
+        if (m < 0) { const char* e = getenv("PS3RECOMP_GP2_STUB"); m = e ? (int)strtol(e, NULL, 0) : 0;
+            e = getenv("PS3RECOMP_GP2_STUB_FP");
+            while (e && *e && nonly < 16) { only[nonly++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; }
+            if (m) fprintf(stderr, "[gp2] stub mask 0x%X (%d programs listed)\n", m, nonly); }
+        int hit = !nonly; for (int k = 0; k < nonly; k++) if (only[k] == in_fp) hit = 1;
+        if (m && hit) { int n = 0;
+            if (m & 1) n += eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "pow(max((v + 0.055) / 1.055, (float4)0), (float4)2.4)", "max((v + 0.055) / 1.055, (float4)0)");
+            if (m & 2) n += eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "pow(max(v.rgb, (float3)0), (float3)(1.0 / 2.4))", "max(v.rgb, (float3)0)");
+            if (m & 4) n += eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "pow(max(cs + 0.055, 0.0) / 1.055, 2.4)", "(max(cs + 0.055, 0.0) / 1.055)");
+            if (m & 8) n += eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "pow(cl, 1.0 / 2.4)", "cl");
+            static u32 said; if (n && said++ < 8) fprintf(stderr, "[gp2] stub fp %016llx: %d replaced\n", (unsigned long long)in_fp, n); } }
+#endif
+    eng_w32_mark(in_fp, fi, fixed);   /* (gp2) PS3RECOMP_VK_PS_WAVE32 (a plain call: eng_pipeline_get keeps its PGO profile) */
     /* PS3RECOMP_ENG_FBFETCH: the units that read their own target. */
     u32 fbf_applied = 0;
     static char fbf_orig[sizeof s_ps_hlsl];
@@ -6683,6 +6733,40 @@ static int eng_fbf_1x(void)
     }
     return v;
 }
+/* (gp2) PS3RECOMP_ENG_FBF_RACE=1 (OFF by default: it costs GPU time, the player decides): the fragment programs known to
+ * race under framebuffer fetch take the per-draw target copies instead. Fetch reads the colour attachment while the draw itself writes it; the by-region
+ * barrier sits between draws, so a draw whose own triangles overlap can read, at a pixel, what another triangle of the
+ * SAME draw is writing there -- or not, depending on the GPU's timing. gp1 (GPU_PASSES.md section 8) found one such
+ * program on the opening, fp d85c140c710de801 (the painted stripes on the pier: under fetch 12 of its 800 checked draws
+ * came out different from the same draw drawn again, with the copies 0 of 823). The copies read one copy taken before
+ * the draw: the same pixels every time (gp2: fbf0 on the opening 0 of 15,243 draws differ, d85c's 1,460 included). The
+ * cost: on the pier d85c draws ~1.6 times a frame, each a render-pass break and three full-target copies: the passes into
+ * the G-buffer targets 2.78 -> 3.55 ms a frame and their gaps 0.11 -> 0.53 (one opening run each, GPU auto; the governor
+ * raised the GPU clock 696 -> 985 MHz, GFX +0.78 W). Unset / =0: those programs fetch, as before; =1: the list
+ * d85c140c710de801; =<hex>[,<hex>...]: that list (the engine's structural program hash, as TEXSTATE / the dual check
+ * print it). Read once.
+ * eng_fbf_race_gate: the fetch mode for this draw's program (0 for a listed one); a plain call in eng_fbf_candidate,
+ * which keeps its PGO profile. */
+static __attribute__((noinline)) int eng_fbf_race_gate(int mode)
+{
+    if (!mode) return 0;
+    static u64 list[16]; static int n = -1;
+    if (n < 0) {
+        const char* e = getenv("PS3RECOMP_ENG_FBF_RACE");
+        int k = 0;
+        if (!e || !*e || (*e == '0' && !e[1])) k = 0;
+        else if (strcmp(e, "1")) {
+            while (*e && k < 16) { list[k++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; }
+        } else list[k++] = 0xd85c140c710de801ull;
+        n = k;
+        fprintf(stderr, "[rsx engine] PS3RECOMP_ENG_FBF_RACE: %d program(s) that race under framebuffer fetch take the copies%s\n",
+                n, n ? "" : " (off: they fetch)");
+    }
+    if (!n) return mode;
+    const u64 fk = eng_current_fp_structural();
+    for (int k = 0; k < n; k++) if (fk == list[k]) return 0;
+    return mode;
+}
 static int eng_fbf_candidate(u32 u, const rsx_dsp_texture* t, const u32* target_slots,
                              u32 n_targets, u32 own_slot)
 {
@@ -6690,6 +6774,7 @@ static int eng_fbf_candidate(u32 u, const rsx_dsp_texture* t, const u32* target_
     /* Unset: on when the targets are scaled on either axis (PS3_RES_SCALE,
      * PS3_ASPECT) -- rsx_fp_wpos_scale() is 1 only when both axes are. */
     if (mode < 0) mode = rsx_fp_wpos_scale() != 1.0f || eng_fbf_1x();
+    mode = eng_fbf_race_gate(mode);   /* (gp2) PS3RECOMP_ENG_FBF_RACE: 0 for a program known to race (the copies) */
     if (!mode || !g.be->surface_view || u >= 16 || t->cubemap || t->dimension != 2) return 0;
     u32 k = 0;
     while (k < n_targets && target_slots[k] != own_slot) k++;
@@ -7903,6 +7988,24 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                           u, textures[u], t.location, t.offset, t.format, t.width, t.height, t.mipmaps, t.pitch,
                           t.cubemap, t.remap, t.filter, t.control0, t.wrap);
               } } } }
+#ifdef GP2_DIAG
+    /* (gp2) PS3RECOMP_GP2_TEXSTATE_FP=<hex>[,<hex>...]: TEXSTATE's lines for those programs whatever the draw (the first
+     * 4 draws of each), with the vertex count and the target's size. */
+    { static u64 fpl[16]; static int nfpl = -1; static u32 cnt[16];
+      if (nfpl < 0) { nfpl = 0; const char* e = getenv("PS3RECOMP_GP2_TEXSTATE_FP");
+          while (e && *e && nfpl < 16) { fpl[nfpl++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; } }
+      if (nfpl && n_targets) { const eng_fp_memo* fpm = NULL;
+          const u64 fk = eng_guest_programs(NULL, &fpm) && fpm ? fpm->structural : 0;
+          for (int k = 0; k < nfpl; k++) if (fk == fpl[k] && cnt[k] < 4) { cnt[k]++;
+              fprintf(stderr, "[gp2tex] fp=0x%016llX draw into 0x%08X %ux%u verts=%u\n", (unsigned long long)fk,
+                      g.surfaces[targets[0]].offset, g.surfaces[targets[0]].w, g.surfaces[targets[0]].h, dc.n_verts);
+              for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
+                  rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
+                  if (!t.enabled || !((tex_mask >> u) & 1u)) continue;
+                  fprintf(stderr, "[gp2tex]   unit %2u -> h%-5u fmt 0x%02X %ux%u mips %u cube %u filter 0x%08X ctl0 0x%08X addr 0x%08X\n",
+                          u, textures[u], t.format, t.width, t.height, t.mipmaps, t.cubemap, t.filter, t.control0, t.wrap);
+              } } } }
+#endif
 
     /* PS3RECOMP_ENG_SKIP_FP=<hex>[,<hex>...]: drop draws whose fragment
      * program has that structural hash (TEXSTATE's fp=). Pipeline numbers
@@ -8839,6 +8942,18 @@ extern int vk_dual_draw_begin(u32 nrt, u64 fp);
 extern void vk_dual_draw_mid(void);
 extern void vk_dual_draw_label(u64 fp, u32 tgt, u32 info);
 extern void vk_dual_draw_end(int fetch_applied);
+extern void vk_dual_pso_alt(int v);   /* (gp2) the pso kinds' other pipeline (vk_wave32.inc) */
+/* (gp2) the pso kinds: any draw, the number of colour targets */
+static u32 eng_dual_nrt(void)
+{
+    rsx_dsp_surface sf;
+    rsx_dsp_get_surface(&g.rsx, &sf);
+    if (sf.color_target == CELL_GCM_SURFACE_TARGET_1) return 1;
+    static const u32 mrt_from[3] = { CELL_GCM_SURFACE_TARGET_MRT1, CELL_GCM_SURFACE_TARGET_MRT2, CELL_GCM_SURFACE_TARGET_MRT3 };
+    u32 n = 1;
+    for (u32 i = 0; i < 3; i++) { if (sf.color_target < mrt_from[i]) break; n++; }
+    return n;
+}
 /* a superset of the framebuffer-fetch candidates: an enabled unit at one of the current colour targets' addresses */
 static u32 eng_dual_fbf_maybe(void)   /* 0, or the number of colour targets */
 {
@@ -8866,6 +8981,10 @@ static u32 eng_dual_fbf_maybe(void)   /* 0, or the number of colour targets */
 }
 static void eng_dual_draw(void* user, const rsx_dispatch* r, int dk)
 {
+    /* (gp2) the draw collection's counts as the guest's draw left them: run 1's index decode appends its
+     * references after them (dc_push_ref), so run 2 starts from these again -- without this, run 2 decoded the
+     * draw's indices a second time behind run 1's (gp1: "source refs 3 -> 6") and every such draw was excluded */
+    const u32 dc0[6] = { dc.n_refs, dc.n_source_refs, dc.n_cuts, dc.n_verts, (u32)dc.refs_remapped, (u32)dc.fetch_ok };
     /* run 1: the frame's way, from the engine state the frame has (the frame's result is the one kept) */
     s_dl_ev++;
     sink_end_body(user, r);
@@ -8883,8 +9002,12 @@ static void eng_dual_draw(void* user, const rsx_dispatch* r, int dk)
     const u32 vt0 = *vt;
     if (dk == 1) __atomic_store_n(&s_fbf_mode, eff ? 0 : 1, __ATOMIC_RELAXED);
     if (dk == 3) { float f; memcpy(&f, vt, 4); f += 1.0f; memcpy(vt, &f, 4); }
+    if (dk >= 4) vk_dual_pso_alt(dk == 4 ? 1 : dk == 6 ? 2 : 0);   /* (gp2) pso: the other pipeline; psot: the test one */
+    dc.n_refs = dc0[0]; dc.n_source_refs = dc0[1]; dc.n_cuts = dc0[2]; dc.n_verts = dc0[3];
+    dc.refs_remapped = (int)dc0[4]; dc.fetch_ok = (int)dc0[5];
     s_dl_ev++;
     sink_end_body(user, r);
+    vk_dual_pso_alt(0);
     *vt = vt0;
     __atomic_store_n(&s_fbf_mode, was, __ATOMIC_RELAXED);
     { static int said;   /* (gp1) when the second run's index path differs: what differed */
@@ -8902,7 +9025,10 @@ static void sink_end(void* user, const rsx_dispatch* r)
     if (g.ready) {
         const int dk = vk_dual_draw_kind(g.frames);
         u32 nrt;
-        if (dk && (nrt = eng_dual_fbf_maybe()) && vk_dual_draw_begin(nrt, eng_current_fp_structural())) { eng_dual_draw(user, r, dk); return; }
+        /* (gp2) a new draw serial first, so the program asked for below (PS3RECOMP_VK_DUAL_FP, the label) is this
+         * draw's, not the last draw's memo (sink_end_body bumps it again: only an extra lookup) */
+        if (dk && ++s_draw_serial == 0) s_draw_serial = 1;
+        if (dk && (nrt = dk >= 4 ? eng_dual_nrt() : eng_dual_fbf_maybe()) && vk_dual_draw_begin(nrt, eng_current_fp_structural())) { eng_dual_draw(user, r, dk); return; }
     }
 #endif
     eng_dbg_draw_delay();   /* (sz1) bench only, default off (a call, no branch here: sink_end keeps its PGO profile) */

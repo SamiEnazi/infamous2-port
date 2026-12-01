@@ -449,6 +449,20 @@ fi
 #   (bench only: PS3_AUDIO_WAV_PRESTRETCH=<file>, the mix before the stretcher in AUDIO_WAV's format: with no splice the
 #   two files are equal byte for byte; PS3_AUDIO_HOLD_STRETCH_AB=1 / 2, the stretch only in the odd / even 10 s windows of
 #   the late-audio lines, a within-run A/B)
+# (edge-gpu, gp2, 2026-12-01) GPU frame round 2 (docs/GPU_PASSES.md sections 9-12, docs/STEAM_DECK_PERF.md section 6
+# "gp2"), read once at start-up; =0 from outside = before it:
+#   PS3RECOMP_VK_PS_WAVE32=1       (engine) ON by default: the listed guest fragment programs run as 32-wide waves where the driver offers
+#                                  it (VK_EXT_subgroup_size_control: Mesa RADV); default list f384f111ad5956ba, the forward
+#                                  pass's full-screen composite (ALU-bound: -11 % of its GPU time); the same bytes (the
+#                                  dual check's pso kind). =0: a Vulkan 1.0 instance, no extension, every pipeline as before;
+#                                  =all every guest program (a test: the blur / DOF / sun-mask programs get slower);
+#                                  =<hex>[,<hex>...] that list
+#   PS3RECOMP_ENG_FBF_RACE=0       (engine) OFF by default (it costs GPU time; the player decides). =1: the decal programs
+#                                  known to race under framebuffer fetch (a draw whose own triangles overlap reads what
+#                                  another triangle of the same draw is writing) take the per-draw target copies: the list
+#                                  d85c140c710de801 (the pier's stripes in the opening): the same pixels every time, at
+#                                  ~1 ms of GPU a frame on the pier (a render-pass break and three target copies a draw);
+#                                  =<hex>[,<hex>...] that list
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

@@ -34,9 +34,19 @@
  *   zdt   the scratch run with a test shader that flips one bit (zrgba: bit 0 of green in every 256th
  *         column; zr32: the float's lowest mantissa bit there): must be caught.
  *   (post / post0 / postt, the present's AA / CAS: reserved, not built -- the fused pass they were for was not built either.)
- * Selection (fbf*): every <n>-th frame (default 1), at most PS3RECOMP_VK_DUAL_CAP draws a frame (default 48), one
+ *   pso   (gp2) any engine draw (the same selection as fbf*, without the "samples its own target" test), recorded the
+ *         frame's way and then with the OTHER pipeline of the same engine pipeline: every gp2 pipeline piece the
+ *         other way (PS3RECOMP_VK_PS_WAVE32: the driver's wave size when the frame runs 32-wide; vk_wave32.inc
+ *         vk_dual_pso_alt). The same attachments, restores and digest as fbf; every digest field must agree.
+ *   pso0  the same, both runs with the frame's pipeline (old vs old: must be 0).
+ *   psot  the same, the second run with the frame's pipeline but colour target 0's red channel not written (a
+ *         deliberately changed pipeline: must be caught wherever the draw changes red).
+ * Selection (fbf*, pso*): every <n>-th frame (default 1), at most PS3RECOMP_VK_DUAL_CAP draws a frame (default 48), one
  * candidate in PS3RECOMP_VK_DUAL_STRIDE on average (default 16; a hash of the candidate's index and the frame, so the
- * picks spread over the frame and move from frame to frame); PS3RECOMP_VK_DUAL_NRT=<n>: only passes of n targets. Cost: three full copies of the pass's attachments per checked draw, a compare per attachment.
+ * picks spread over the frame and move from frame to frame); PS3RECOMP_VK_DUAL_NRT=<n>: only passes of n targets;
+ * PS3RECOMP_VK_DUAL_FP=<hex>: only that fragment program (gp2: the draw's own program now -- sink_end takes a new draw
+ * serial first; before, it saw the previous draw's). (gp2) Run 2 starts from the draw collection's counts as the guest's
+ * draw left them (eng_dual_draw): gp1's "the second run records more indices" artefact is gone (0 excluded since). Cost: three full copies of the pass's attachments per checked draw, a compare per attachment.
  * What a "0" sees: the bytes of every attachment of the checked unit, at full size; not: draws that were not
  * selected, and anything outside the unit (later passes read the frame's own result, as without the check). */
 
@@ -46,9 +56,13 @@
 #define DQ(fn) p##fn
 #endif
 
-enum { DK_NONE, DK_FBF, DK_FBF0, DK_FBFT, DK_ZD, DK_ZD0, DK_ZDT, DK_POST, DK_POST0, DK_POSTT, DK_RESTORE, DK_N };
+enum { DK_NONE, DK_FBF, DK_FBF0, DK_FBFT, DK_ZD, DK_ZD0, DK_ZDT, DK_POST, DK_POST0, DK_POSTT, DK_PSO, DK_PSO0, DK_PSOT,
+       DK_RESTORE, DK_N };
 static const char* const s_dk_name[DK_N] = { "none", "fbf", "fbf0", "fbft", "zd", "zd0", "zdt", "post", "post0", "postt",
-                                            "restore" };   /* restore: fbf*'s attachments put back vs S (must be 0) */
+                                            "pso", "pso0", "psot",
+                                            "restore" };   /* restore: fbf*'s / pso*'s attachments put back vs S (must be 0) */
+/* the draw-level kinds (one draw recorded twice): fbf*, and (gp2) pso* */
+#define DUAL_DRAWK(k) (((k) >= DK_FBF && (k) <= DK_FBFT) || ((k) >= DK_PSO && (k) <= DK_PSOT))
 enum { DC_COLOR, DC_FLOAT, DC_STENCIL, DC_N };   /* RGBA8 (diff in 1/255), one float (diff in 2^-24), uint */
 static const char* const s_dc_name[DC_N] = { "colour", "depth/R32F", "stencil" };
 #define DUAL_E 512u                               /* compare entries per frame slot */
@@ -175,8 +189,9 @@ static void dual_init(void)
     char k[16]; size_t n = strcspn(e, ":");
     if (n >= sizeof k) n = sizeof k - 1;
     memcpy(k, e, n); k[n] = 0;
-    for (int i = 1; i < DK_POST; i++) if (!strcmp(k, s_dk_name[i])) s_dual.kind = i;   /* (post*: not built) */
-    if (!s_dual.kind) { VK_LOG("[dual] PS3RECOMP_VK_DUAL=%s: unknown kind (fbf fbf0 fbft zd zd0 zdt)\n", e); return; }
+    for (int i = 1; i < DK_RESTORE; i++)   /* (post*: not built) */
+        if ((i < DK_POST || i > DK_POSTT) && !strcmp(k, s_dk_name[i])) s_dual.kind = i;
+    if (!s_dual.kind) { VK_LOG("[dual] PS3RECOMP_VK_DUAL=%s: unknown kind (fbf fbf0 fbft zd zd0 zdt pso pso0 psot)\n", e); return; }
     s_dual.every = e[n] == ':' ? (u32)atoi(e + n + 1) : 1u;
     if (!s_dual.every) s_dual.every = 1;
     { const char* c = getenv("PS3RECOMP_VK_DUAL_CAP"); s_dual.cap = c ? (u32)atoi(c) : 48u; }
@@ -371,17 +386,17 @@ static void dual_print(void)
                     t->inst, t->inst_diff, t->ent, t->ent_diff, t->px / 1e6, t->pxd, t->maxd[0], t->maxd[1], t->maxd[2], t->maxd[3],
                     t->incomplete);
         }
-    if (s_dual.kind >= DK_FBF && s_dual.kind <= DK_FBFT)
+    if (DUAL_DRAWK(s_dual.kind))
         fprintf(stderr, "[dual] %s draws: the frame's run used framebuffer fetch in %llu / %llu (5 s: %llu / %llu); "
                         "skipped (the first run drew nothing) %llu\n", s_dk_name[s_dual.kind],
                 s_dual.fetch[1], s_dual.fetch[0] + s_dual.fetch[1], s_dual.wfetch[1], s_dual.wfetch[0] + s_dual.wfetch[1],
                 s_dual.skipped);
-    if (s_dual.kind >= DK_FBF && s_dual.kind <= DK_FBFT)
+    if (DUAL_DRAWK(s_dual.kind))
         fprintf(stderr, "[dual] %s draws excluded (the two runs recorded different work where they must not): %llu; fields that"
                         " differed in any instance: pipeline %llu, textures %llu, samplers %llu, dynamic %llu, PS constants %llu,"
                         " VS constants %llu, counts %llu\n", s_dk_name[s_dual.kind], s_dual.dgdn,
                 s_dual.dgdiff[0], s_dual.dgdiff[1], s_dual.dgdiff[2], s_dual.dgdiff[3], s_dual.dgdiff[4], s_dual.dgdiff[5], s_dual.dgdiff[6]);
-    if (s_dual.kind >= DK_FBF && s_dual.kind <= DK_FBFT) {   /* by program: the ones that differed, then the most checked */
+    if (DUAL_DRAWK(s_dual.kind)) {   /* by program: the ones that differed, then the most checked */
         static u32 nprint;
         if (++nprint % 6u == 0u)
             for (int pass = 0; pass < 2; pass++)
@@ -420,7 +435,7 @@ static void vk_dual_completed(void)
             if (md->inst != s_dual.last_inst[md->kind] || e == 0) a->inst++;   /* (an instance's first entry) */
         }
         u32 fk = 0;                                         /* fbf*: the program's row */
-        if (md->kind >= DK_FBF && md->kind <= DK_FBFT) {
+        if (DUAL_DRAWK(md->kind)) {
             while (fk < s_dual.nfpt && (s_dual.fpt[fk].fp != md->fp || s_dual.fpt[fk].tgt != md->tgt)) fk++;
             if (fk == s_dual.nfpt && fk < 256) { s_dual.fpt[fk].fp = md->fp; s_dual.fpt[fk].tgt = md->tgt; s_dual.fpt[fk].info = md->info; s_dual.nfpt++; }
         } else fk = 256;
@@ -463,10 +478,10 @@ void vk_dual_draw_end(int fetch_applied);
 int vk_dual_draw_kind(u32 frame)
 {
     if (__builtin_expect(s_dual.on < 0, 0)) dual_init();
-    if (s_dual.on <= 0 || s_dual.kind < DK_FBF || s_dual.kind > DK_FBFT) return 0;
+    if (s_dual.on <= 0 || !DUAL_DRAWK(s_dual.kind)) return 0;
     if (frame != s_dual.last_frame) { s_dual.last_frame = frame; s_dual.frame_taken = 0; s_dual.frame_idx = 0; }
     if (s_dual.every > 1 && frame % s_dual.every) return 0;
-    return s_dual.kind - DK_FBF + 1;
+    return s_dual.kind <= DK_FBFT ? s_dual.kind - DK_FBF + 1 : s_dual.kind - DK_PSO + 4;   /* fbf* 1..3, pso* 4..6 */
 }
 int vk_dual_draw_begin(u32 nrt, u64 fp)
 {
