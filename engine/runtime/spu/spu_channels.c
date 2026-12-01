@@ -2931,6 +2931,22 @@ void spu_begin_image(int image_id) { s_reg_image = image_id; }
  * replaced function, an image marked relocatable): spu_indirect_branch's
  * inline cache keys on it. */
 volatile uint32_t g_spu_reg_gen = 1;
+/* (jw3) PS3_SPU_API_DIRECT: the job-manager API memo's epoch (spu_context.api_*, spu_api_memo_fn): 0 = off, else a new
+ * value after every registry change (everything above that bumps g_spu_reg_gen) and every toggle the resolver's
+ * slow-path routing reads (spu_api_epoch_set): a memo filled under an older epoch is not used. */
+static volatile uint32_t g_spu_api_epoch;
+static uint32_t s_api_seq;
+static uint32_t spu_api_epoch_next(void)
+{
+    uint32_t e;
+    do e = __atomic_add_fetch(&s_api_seq, 1, __ATOMIC_RELAXED); while (!e);
+    return e;
+}
+static void spu_api_epoch_renew(void)   /* after a registry change (g_spu_reg_gen bumped) */
+{
+    if (__atomic_load_n(&g_spu_api_epoch, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&g_spu_api_epoch, spu_api_epoch_next(), __ATOMIC_RELEASE);
+}
 
 /* Swap the lifted function registered for (image, addr) and return the old one
  * (NULL when there is none). Registration appends, and lookups take the first
@@ -2951,6 +2967,7 @@ spu_fn spu_replace_function(int image_id, uint32_t addr, spu_fn fn)
             s_registry[i].fn = fn;
             spu_replaced_hint_note(addr);
             __atomic_add_fetch(&g_spu_reg_gen, 1, __ATOMIC_RELEASE);
+            spu_api_epoch_renew();   /* (jw3) */
             return old;
         }
     return NULL;
@@ -3000,6 +3017,7 @@ void spu_register_function(uint32_t addr, spu_fn fn)
         s_hash_next[s_hash_tail[h] - 1] = i + 1;
     s_hash_tail[h] = i + 1;
     __atomic_add_fetch(&g_spu_reg_gen, 1, __ATOMIC_RELEASE);
+    spu_api_epoch_renew();   /* (jw3) */
 }
 
 /* Report a CROSS-IMAGE match: the registry served a function some other image
@@ -3681,6 +3699,7 @@ void spu_overlay_register_region_reloc(uint32_t content_ea, uint32_t span, int i
         s_ovl_src[s_ovl_src_count - 1].reloc = 1;
         s_reloc_img[image_id] = 1;
         __atomic_add_fetch(&g_spu_reg_gen, 1, __ATOMIC_RELEASE);
+        spu_api_epoch_renew();   /* (jw3) */
     }
 }
 
@@ -4245,6 +4264,7 @@ static int ovl_try_source(spu_context* ctx, const spu_ovl_src* o, uint32_t ea, u
                 ctx->resident_code[slot].image_id = o->image_id;
                 ctx->resident_code[slot].reloc = (uint32_t)o->reloc;
                 ctx->ib_gen++;
+                ctx->slot_gen++;   /* (jw3) the API memo's key */
                 { static int _n = 0; if (PS3_LOG_FIRST(_n, 4))
                     fprintf(stderr, "[spu-ovl] img=%d code span src=0x%08X -> LS 0x%05X+0x%X resident as image %d (slot %u)\n",
                             ctx->image_id, ea, lsa, o->span, o->image_id, slot); }
@@ -4310,6 +4330,7 @@ static void spu_overlay_note_get_full(spu_context* ctx, uint32_t ea, const uint8
                         ctx->image_id, ctx->resident_code[slot].image_id, ea, lsa, size); }
             ctx->resident_code[slot].image_id = 0;
             ctx->ib_gen++;
+            ctx->slot_gen++;   /* (jw3) */
         }
     }
     if (ovl_cannot_match(ea, ls, lsa, size)) return;
@@ -5580,12 +5601,15 @@ static inline int spu_ib_diag_enabled(void)
  * or on a lookup miss, which still goes slow). PS3_SPU_FASTJOB=0 restores the
  * old routing. */
 static int s_job_slow = -1;
+static int s_api_on = -1;                 /* (jw3) PS3_SPU_API_DIRECT: -1 = not read yet */
+static void spu_api_epoch_set(void);
 static void spu_fastjob_set(int id, int fast)   /* PS3_TOGGLE_FILE can switch it live */
 {
     (void)id;
     static int diag = -1;
     if (diag < 0) diag = getenv("SPU_JOBTRACE") || getenv("SPU_JOBEXEC") || getenv("LBP_HLE_JOBDONE");
     __atomic_store_n(&s_job_slow, !fast || diag, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&s_api_on, __ATOMIC_RELAXED) >= 0) spu_api_epoch_set();   /* (jw3) the memo follows the routing */
 }
 static int spu_job_slow_routing(void)
 {
@@ -5769,6 +5793,166 @@ slow:;
     __attribute__((musttail)) return spu_indirect_branch_slow(ctx);
 #else
     spu_indirect_branch_slow(ctx);
+#endif
+}
+
+/* (jw3, 2026-12-01) PS3_SPU_API_DIRECT (default 1; 0 = every job module `bisl` takes spu_indirect_branch as before;
+ * 2 = a diagnostic: every call still takes spu_indirect_branch, and the memo's answer is compared with the function the
+ * resolver ran, read back from its inline cache; [api-direct] lines on stderr).
+ * A job calls the job-manager API (libs/spurs/wws_native.c in the native runner's contexts, image 199; the lifted policy
+ * module elsewhere) through the table at its context + 0x30..: a `bisl` every time, 9 a job 204, 14 a job 213. Each went
+ * through the resolver above, whose inline cache is keyed by resident_ovl (every job of another module misses it, then
+ * walks the registry: perf put ~15 % of the resolver's pool samples in that walk and 20 % on the cold cache line). A lifted
+ * job module's `bisl` (spu_lifter.py SPU_LIFT_API_DIRECT) calls spu_bisl_ib (below) instead, which asks the per-context
+ * API memo (spu_api_memo_fn) and jumps to the function directly when it answers. (A first version made the check inline at
+ * the lifted call site: every lifted function holding a `bisl` -- job 213's hottest, 0x103B8, among them -- then lost its
+ * PGO profile; through an engine function the lifted code's control flow is the old lift's and keeps its profile.)
+ * Each of the 5 used API addresses has its own memo slot ((pc >> 4) & 15 differs).
+ * Why the answer is the resolver's, for an API address pc (all below SPU_TASKSET_TASK_LO and 0x4000):
+ *  - its early exits to the slow path: the job recorder's hook (spu_jobrec_job_call acts only on pc >= 0x4000), a stop
+ *    request and an armed interrupt save (re-checked on every call, the save as "slow" whenever armed), pc 0xA70 / 0xA00 /
+ *    0x808 / 0x290 / 0x3FF00 (none is an API address), image 23 (never filled), PS3_SPU_FASTJOB=0 / the job trace
+ *    diagnostics / the resolver's diagnostics (the epoch is 0 while any is on: spu_api_epoch_set);
+ *  - no task image (pc < SPU_TASKSET_TASK_LO: rt = 0, and resident_task becomes 0 as the resolver sets it);
+ *  - the resolution itself: no resident code slot covers pc (else no memo), so it is lookup(pc, resident_ovl) (if the
+ *    overlay is nonzero), then lookup(pc, image_id), then the non-relocatable slots' images in order; the memo holds the
+ *    last two (keys: epoch = the registry, slot_gen = the slots, image_id) and accepts an overlay only when lookup(pc,
+ *    ovl) is NULL for every API address (api_ovl; s_api_ovl_* caches that per overlay and epoch);
+ *  - the stack-reset hint byte (re-checked on every call; set = ask the resolver, which then checks the reset).
+ * The inline cache is left as it is: it never changes which function runs. */
+static const uint32_t s_api_pcs[5] = { 0x2EB0u, 0x16E0u, 0x1738u, 0x1740u, 0x1760u };   /* wws_native.c's used API */
+static uint32_t s_api_ep2;                   /* =2: the private epoch (g_spu_api_epoch stays 0: spu_bisl_ib never answers) */
+#define SPU_API_OVL_MAX 1024
+static uint8_t  s_api_ovl_clear[SPU_API_OVL_MAX];
+static uint32_t s_api_ovl_ep[SPU_API_OVL_MAX];
+static volatile long long s_api2_cmp, s_api2_diff, s_api2_unc;
+__attribute__((destructor)) static void spu_api2_summary(void)   /* =2: the totals at exit */
+{
+    if (s_api2_cmp || s_api2_unc)
+        fprintf(stderr, "[api-direct] check total: %lld calls compared, %lld differ, %lld not in the resolver's cache\n",
+                (long long)s_api2_cmp, (long long)s_api2_diff, (long long)s_api2_unc);
+}
+
+static __attribute__((noinline, cold)) void spu_api_epoch_set(void)
+{
+    if (__atomic_load_n(&s_api_on, __ATOMIC_RELAXED) < 0) {
+        const char* e = getenv("PS3_SPU_API_DIRECT");
+        const int v = (e && e[0] == '0') ? 0 : (e && e[0] == '2') ? 2 : 1;
+        __atomic_store_n(&s_api_on, v, __ATOMIC_RELAXED);
+        fprintf(stderr, "[api-direct] PS3_SPU_API_DIRECT=%d%s\n", v, v == 2 ? " (check: the resolver runs every call)" : "");
+    }
+    const int on = __atomic_load_n(&s_api_on, __ATOMIC_RELAXED);
+    const int ok = on && !spu_ib_diag_enabled() && !spu_job_slow_routing();
+    const uint32_t e = ok ? spu_api_epoch_next() : 0;
+    if (on == 2) { __atomic_store_n(&s_api_ep2, e, __ATOMIC_RELEASE); __atomic_store_n(&g_spu_api_epoch, 0, __ATOMIC_RELEASE); }
+    else __atomic_store_n(&g_spu_api_epoch, e, __ATOMIC_RELEASE);
+}
+static inline uint32_t spu_api_epoch_now(void)
+{
+    if (__builtin_expect(__atomic_load_n(&s_api_on, __ATOMIC_RELAXED) < 0, 0)) spu_api_epoch_set();
+    return __atomic_load_n(&s_api_on, __ATOMIC_RELAXED) == 2 ? __atomic_load_n(&s_api_ep2, __ATOMIC_ACQUIRE)
+                                                             : __atomic_load_n(&g_spu_api_epoch, __ATOMIC_ACQUIRE);
+}
+/* lookup(pc, ovl) is NULL for every API address: the resolution of each is then the memo's */
+static int spu_api_ovl_clear(int ovl, uint32_t ep)
+{
+    if (!ovl) return 1;                                  /* the resolver looks the overlay up only when nonzero */
+    if (ovl > 0 && ovl < SPU_API_OVL_MAX && __atomic_load_n(&s_api_ovl_ep[ovl], __ATOMIC_ACQUIRE) == ep)
+        return s_api_ovl_clear[ovl];
+    int clear = 1;
+    for (unsigned k = 0; k < 5; k++) if (spu_lookup(s_api_pcs[k], ovl)) clear = 0;
+    if (ovl > 0 && ovl < SPU_API_OVL_MAX) {
+        s_api_ovl_clear[ovl] = (uint8_t)clear;
+        __atomic_store_n(&s_api_ovl_ep[ovl], ep, __ATOMIC_RELEASE);
+    }
+    return clear;
+}
+/* the memo's functions under (ep, slot_gen, image_id): the resolver's resolution with no overlay function */
+static __attribute__((noinline)) void spu_api_memo_fill(spu_context* ctx, uint32_t ep)
+{
+    for (unsigned i = 0; i < 16; i++) { ctx->api_fn[i] = 0; ctx->api_pc[i] = 0; }
+    ctx->api_epoch = ep; ctx->api_slot = ctx->slot_gen; ctx->api_img = ctx->image_id; ctx->api_ovl = -1;
+    if (ctx->image_id == SPU_RESOLVER_ONLY_IMAGE_ID) return;
+    for (unsigned k = 0; k < 5; k++) {
+        const uint32_t pc = s_api_pcs[k];
+        int covered = 0;
+        for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_SLOTS; ++slot)
+            if (ctx->resident_code[slot].image_id && pc >= ctx->resident_code[slot].lsa &&
+                pc - ctx->resident_code[slot].lsa < ctx->resident_code[slot].size) covered = 1;
+        if (covered) continue;
+        spu_fn fn = spu_lookup(pc, ctx->image_id);
+        for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_SLOTS && !fn; ++slot)
+            if (ctx->resident_code[slot].image_id && !ctx->resident_code[slot].reloc)
+                fn = spu_lookup(pc, ctx->resident_code[slot].image_id);
+        if (fn) { ctx->api_pc[(pc >> 4) & 15u] = pc; ctx->api_fn[(pc >> 4) & 15u] = fn; }
+    }
+}
+
+static __attribute__((noinline)) void spu_bisl_dispatch(spu_context* ctx)
+{
+    const uint32_t pc = (uint32_t)ctx->pc & SPU_LS_MASK;
+    /* the API's addresses only: 0x2EB0 0x16E0 0x1738 0x1740 0x1760 have distinct (pc >> 4) & 15 */
+    if ((pc == 0x2EB0u || pc == 0x16E0u || pc == 0x1738u || pc == 0x1740u || pc == 0x1760u)) {
+        const uint32_t ep = spu_api_epoch_now();
+        if (ep) {
+            if (ctx->api_epoch != ep || ctx->api_slot != ctx->slot_gen || ctx->api_img != ctx->image_id)
+                spu_api_memo_fill(ctx, ep);
+            if (ctx->api_ovl != ctx->resident_ovl && spu_api_ovl_clear(ctx->resident_ovl, ep))
+                ctx->api_ovl = ctx->resident_ovl;
+            const spu_api_fn f = spu_api_memo_fn(ctx, pc, ep);
+            if (f && __atomic_load_n(&s_api_on, __ATOMIC_RELAXED) == 2) {
+                /* the check: the resolver runs the call; then its inline cache entry for pc says what it ran */
+                spu_indirect_branch(ctx);
+                const typeof(&ctx->ib_cache[0]) ce = &ctx->ib_cache[(pc >> 2) & (SPU_IB_CACHE_SIZE - 1)];
+                if (ce->fn && ce->pc == pc && ce->gen == ctx->ib_gen && ce->reg_gen == g_spu_reg_gen) {
+                    const long long n = __atomic_add_fetch(&s_api2_cmp, 1, __ATOMIC_RELAXED);
+                    if (ce->fn != f) {
+                        const long long d = __atomic_add_fetch(&s_api2_diff, 1, __ATOMIC_RELAXED);
+                        if (d <= 8) fprintf(stderr, "[api-direct] DIFF pc 0x%05X img %d ovl %d: memo %p, resolver %p\n",
+                                            pc, ctx->image_id, ctx->resident_ovl, (void*)f, (void*)ce->fn);
+                    }
+                    if ((n & (n - 1)) == 0 || (n & ((1 << 20) - 1)) == 0)
+                        fprintf(stderr, "[api-direct] check: %lld calls compared, %lld differ, %lld not in the resolver's cache\n",
+                                n, (long long)s_api2_diff, (long long)s_api2_unc);
+                } else __atomic_add_fetch(&s_api2_unc, 1, __ATOMIC_RELAXED);
+                return;
+            }
+            if (f) {
+                ctx->pc = pc;
+                ctx->resident_task = 0;
+#if defined(__clang__)
+                __attribute__((musttail)) return f(ctx);
+#else
+                f(ctx); return;
+#endif
+            }
+        }
+    }
+#if defined(__clang__)
+    __attribute__((musttail)) return spu_indirect_branch(ctx);
+#else
+    spu_indirect_branch(ctx);
+#endif
+}
+
+/* the lifted `bisl` of a job module (SPU_LIFT_API_DIRECT): the memo's function when it answers, else the above */
+void spu_bisl_ib(spu_context* ctx)
+{
+    const uint32_t pc = (uint32_t)ctx->pc & SPU_LS_MASK;
+    const spu_api_fn f = spu_api_memo_fn(ctx, pc, __atomic_load_n(&g_spu_api_epoch, __ATOMIC_ACQUIRE));
+    if (__builtin_expect(f != 0, 1)) {
+        ctx->pc = pc;
+        ctx->resident_task = 0;
+#if defined(__clang__)
+        __attribute__((musttail)) return f(ctx);
+#else
+        f(ctx); return;
+#endif
+    }
+#if defined(__clang__)
+    __attribute__((musttail)) return spu_bisl_dispatch(ctx);
+#else
+    spu_bisl_dispatch(ctx);
 #endif
 }
 

@@ -110,7 +110,7 @@ typedef int  (*ps3_mv_put_rsx_hook_fn)(uint32_t ea, uint32_t size);  /* g_spu_pu
     F(ppu_lean_mem_register) F(ppu_lean_st8) F(ppu_lean_st16) F(ppu_lean_st32) F(ppu_lean_st64) \
     F(vm_read8) F(vm_read16) F(vm_read32) F(vm_read64) \
     F(vm_write8) F(vm_write16) F(vm_write32) F(vm_write64) \
-    F(spu_begin_image) F(spu_coh_is_reserved) F(spu_coh_notify_write_except) F(spu_drain_call) \
+    F(spu_begin_image) F(spu_bisl_ib) /* (jw3) */ F(spu_coh_is_reserved) F(spu_coh_notify_write_except) F(spu_drain_call) \
     F(spu_halt) F(spu_indirect_branch) F(spu_lockguard_check) F(spu_lockline_lock_mask) \
     F(spu_lockline_mask_ea) F(spu_lockline_mask_range) F(spu_lockline_unlock_mask) F(spu_lookup) \
     F(spu_native_atomic_add32) F(spu_native_dead_ls) F(spu_native_ea_ok) F(spu_native_entry) F(spu_native_get) \

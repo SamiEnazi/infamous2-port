@@ -296,6 +296,11 @@ def run(step, cmd, cwd=PORT, env_defaults=None):
             # indirect branches land on a function start) and their code cost it ~18 us a job (cp1). Its lift is then
             # SPU_LIFT_GROUP_ENTRY=0's byte for byte. SPU_LIFT_GROUP_ENTRY_SKIP= (empty) = every image with entries.
             env.setdefault("SPU_LIFT_GROUP_ENTRY_SKIP", "jobmod_9cb47b0cc0eb_e60c0")
+            # jw3 (2026-12-01): a job module's indirect calls (`bisl`: the job-manager API's GetBufferInfo / AllocTag /
+            # FreeTag / LoadNextJob, 9-14 a job) go straight to the API function the per-context memo holds when its keys
+            # and the resolver's run-time checks hold (spu_lifter.py SPU_LIFT_API_DIRECT, spu_helpers.h spu_bisl_ib; run
+            # time PS3_SPU_API_DIRECT=0 = spu_indirect_branch for every one). SPU_LIFT_API_DIRECT=0 = the old lift.
+            env.setdefault("SPU_LIFT_API_DIRECT", "1")
             # Native rewrites of lifted SPU functions (game-derived C in work/rewrites/spu, gitignored):
             # the lift hooks the functions natives.txt names; step_compile builds the rewrites.
             # PORT_SPU_NATIVES=0 = no hooks (and no rewrites compiled).

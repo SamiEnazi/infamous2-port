@@ -24,6 +24,10 @@
  * bytes past its JUMP/RETURN and inside the reserved regions are the job's own; out+0x20..0x6F (the record and
  * matrix staging) is left as the job leaves it (a later job reads out+0x28 stale).
  *
+ * (jw3, 2026-12-01) The fragment program too: op 11's second slot patches the program's constants (0x15310,
+ * PS3_J204_OP11B) and 0x62F0 uploads the patched program to the allocator's ring, binds it and caches it by key
+ * (PS3_J204_FPU); see fpu() and fp_patch().
+ *
  * PS3RECOMP_NATIVE_J204=0: off (the lifted job). PS3_SPU_NATIVE=0: every rewrite off. Off while the job recorder
  * records (the recording must hold the lifted job's own operations).
  *
@@ -81,6 +85,9 @@ enum { FB_NBITS = 17 };
 static int s_stale = 1;   /* (deck, jw2) PS3_J204_STALE=0: a job whose material reads go past the fetched bytes declines (before);
                            * diagnostic =2: the retry without mat_commit, =3: mat_commit without the retry */
 static int s_retry = 1, s_commit = 1;
+static int s_dbg;         /* J204_DEBUG */
+static int s_op11b = 1;   /* (jw3) PS3_J204_OP11B=0: a job whose op 11 has a second slot declines (FB_OP11B, before); needs s_fpu */
+static int s_fpu = 1;     /* (jw3) PS3_J204_FPU=0: a job whose fragment program is to be uploaded declines (FB_FPUPLOAD, before) */
 static unsigned s_types = 0xFu;   /* (deck) J204_TYPES=<mask>: job types the native takes (bit t = type t; default 0xF = 0..3, 0x5 = only 0 and 2 as before 2026-11-18) */
 
 typedef struct {
@@ -111,6 +118,7 @@ typedef struct {
     /* (deck) types 1 and 3 */
     int live;          /* the committing build: atomics taken and records PUT as the job goes (else nothing is written) */
     int need_live;     /* the dry build met an atomic whose outcome shapes the stream */
+    int need_fp, need_rec;   /* (jw3) of them: a program upload (fpu); a sub-draw record or matrix slot (f_69B0) */
     int wt;            /* the tag register of the current object's last wait (0: its data tag; 8, 10) */
     uint32_t ctr198;   /* scratch+0x198, the record serial (0 at job start) */
     uint32_t half;     /* 0x18F10 of IN+0x30C (type 3) or 0 */
@@ -121,11 +129,26 @@ typedef struct {
     const uint8_t* mb_src[3];       /* the material the job last fetched into buffer b (guest memory), 0 = none */
     int lsview;                     /* the retry: the material read through a view of its buffer as main sees it */
     uint32_t stale_site, stale_end; /* J204_STATS: the FB_STALE site (1..8) and how far a material read reached */
+    /* (jw3) PS3_J204_FPU: main's fragment-program state (its stack at sp - 0x7A0 + 0xF0, "fd"; see fpu()) */
+    uint32_t fd_base;               /* the program buffer's LS address (IN+0x3510) */
+    uint32_t fd_flag, fd_nc, fd_key, fd_w2, fd_w3, fd_n, fd_flag0;
+    uint32_t fp_on, fp_np;          /* (jw3) PS3_J204_OP11B: fp_img holds the code area (the dry build's patches); patches made */
+    int fb_fpu, fb_op11b;           /* (jw3) the bits precheck declines a program flag / an op 11 second slot with (0: modelled) */
+
+    uint32_t fd_up, fd_hit, fd_emit;   /* J204_STATS: uploads, cache hits, emits without an upload */
     /* kept */
     Block* blocks; uint32_t cap;
     uint8_t spill[4096];
     uint8_t mview[3][0x300];        /* (deck, jw2) the views (lsview) */
+    /* (jw3) kept across jobs (job_init does not clear them: fd_n and fp_on say what is valid) */
+    struct { uint32_t key, ea; } fd_tab[32];   /* main's program cache (fd_n entries) */
+    uint8_t fp_dirty[256];          /* the code area's quads the dry build patched (cleared when fp_on is set) */
+    uint8_t fp_img[0x1000];         /* LS fd_base+0x100.. as the dry build has patched it */
 } J;
+
+static __attribute__((noinline)) void fpu_at(J* j, uint32_t type);   /* (jw3) 0x62F0 for a type-0 / type-1 job */
+static __attribute__((noinline)) void fp_op11b(J* j, int slot, const uint32_t m[12], uint32_t flag, const uint8_t* E);   /* (jw3; noinline: the IR-level
+                                                 * PGO pre-inliner would put new control flow into f_7C18 and cost it its profile) */
 
 /* ---------------- guest memory ---------------- */
 static inline int ea_ok(uint32_t ea, uint32_t size) { return spu_native_ea_ok(ea, size); }
@@ -372,6 +395,8 @@ static uint32_t op12_phase(J* j, const uint8_t* E, uint32_t rate)
 /* 0x7C18: per-object constants */
 static void f_7C18(J* j, const uint8_t* mat, const uint8_t* E, const uint8_t* extra, uint32_t nx)
 {
+    j->fd_key = 0xFFFFFFFFu;   /* (jw3) main resets the program cache key for every object it processes (0x13654, before
+                                * 0x7C58; read only by op 11's patch here and 0x62F0 after it, so the reset can live here) */
     uint32_t nops = R32(IN1 + 0xC0);
     if (nops > 20) nops = 20;
     if (R32(IN1 + 0xB4) > 16 || R32(IN1 + 0xB8) > 0x100) { j->fallback |= FB_STALE; j->stale_site = 4; return; }
@@ -430,7 +455,7 @@ static void f_7C18(J* j, const uint8_t* mat, const uint8_t* E, const uint8_t* ex
                 m[4 * r + 3] = 0;
             }
             if (s3 >= 0) emit_vec(j, s3, m, 3);
-            if (sB0 >= 0) j->fallback |= FB_OP11B;
+            if (sB0 >= 0) fp_op11b(j, sB0, m, flag, E);   /* (jw3) 0x15310, or the decline as before (PS3_J204_OP11B=0) */
         } else if (op == 4 || op == 14) {                 /* 0x9BA0: bind texture idx of IN+0x24C to unit A6 */
             if (!inmat(j, mat, d, 4, 5)) return;
             const uint32_t idx = R32(d); d += 4;
@@ -655,6 +680,9 @@ static void f_5B60(J* j, uint32_t id)
 /* 0x5C98: streams and the draw */
 static void f_5C98(J* j, const uint8_t* rec)
 {
+    /* (jw3) PS3_J204_FPU: type 0 binds its fragment program (0x62F0) right before this (after the stencil reference). The
+     * call lives here, unconditional (fpu_at decides), so that run() and this function keep their PGO profiles */
+    fpu_at(j, 0);
     const uint8_t* L = IN1 + 0xD8;
     if (j->vfmt != R32(rec + 0x4C)) { f_5B60(j, R32(rec + 0x4C)); j->vfmt = R32(rec + 0x4C); }
     if (j->streams[0] != R32(rec + 0x38) || j->streams[1] != R32(rec + 0x3C) || j->streams[2] != R32(rec + 0x40)) {
@@ -691,6 +719,122 @@ static void f_6FE0(J* j, const uint8_t* E)
     j->stencil = ref;
 }
 
+/* (jw3) PS3_J204_FPU: 0x62F0, the fragment program (types 0 and 1, after the stencil reference). The program lives in the
+ * job's input (LS IN+0x3510: its size, the code at +0x100); main's state fd (precheck). Flag clear: bind the current program
+ * if it is not the one last bound (SET_SHADER_PROGRAM 0x8E4 = its address + the RSX offset | 2, main memory). Flag set
+ * (the job's first object, or after a patch of its constants): clear it; a cached copy of the same key is bound; else the
+ * program is copied to a new place in the allocator's ring (the 0x19138 atomic, as the matrix slots; a zero size, an
+ * address past the end or 0 stop there), PUT on tag r8 and counted in the record (words 3 / 4), bound, cached (a 33rd
+ * entry would go to a random slot: the module's LCG at 0x19490, not modelled: declines), and main waits for the PUT.
+ * The dry build assumes the allocation comes (need_live); the committing build takes it in the job's order. */
+/* (jw3) PS3_J204_OP11B: 0x15310, op 11's second slot (S16(IN1+0xB0) = sB0): its matrix rows go into the fragment program's
+ * own constants. For row r = 0..2, the word at fd_base + 24 + 4 * (sB0 + r) is the offset of a list (a halfword count n,
+ * then n halfwords h); each h names the program quad fd_base + 0x100 + (h & 255) * 16 that holds the constant, as the
+ * RSX reads it (each word's halfwords swapped). If any of them differs from the row (words 0..3, the 4th 0), all n are
+ * written and the upload flag is set (byte 0 = 1 when it or any row changed, else 0); then the cache key is ANDed with
+ * keymask: the item's material (E+12) for a matrix of the op data itself, 0 for one from the object's extras (op flag
+ * set: no cached copy is used for it). The dry build patches a copy (fp_img; written to the LS if it is the final one),
+ * the committing build the LS itself, as main does before it PUTs the program. */
+static uint8_t* fp_at(J* j, uint32_t a)            /* the byte main's lq / stq reach at LS a, as patched so far */
+{
+    a &= SPU_LS_MASK;
+    if (!j->live && a - (j->fd_base + 0x100u) < 0x1000u) {
+        if (!j->fp_on) { memcpy(j->fp_img, j->ctx->ls + j->fd_base + 0x100u, 0x1000); memset(j->fp_dirty, 0, sizeof j->fp_dirty); j->fp_on = 1; }
+        return j->fp_img + (a - (j->fd_base + 0x100u));
+    }
+    return j->ctx->ls + a;
+}
+static void fp_patch(J* j, int slot, const uint32_t m[12], uint32_t keymask)
+{
+    const uint32_t base = j->fd_base;
+    if (slot < 0 || base + 0x1100u > SPU_LS_SIZE || base + 24u + 4u * ((uint32_t)slot + 3u) > SPU_LS_SIZE) { j->fallback |= FB_OP11B; return; }
+    uint32_t flag = j->fd_flag;
+    for (int r = 0; r < 3; r++) {
+        const uint32_t pl = R32(fp_at(j, base + 24u + 4u * ((uint32_t)slot + (uint32_t)r)));
+        const uint32_t a = (base + pl) & SPU_LS_MASK;
+        if ((a & 1) || a > SPU_LS_SIZE - 2) { j->fallback |= FB_OP11B; return; }
+        const uint32_t n = R16(fp_at(j, a));
+        if (n > 256 || a + 2u + 2u * n > SPU_LS_SIZE) { j->fallback |= FB_OP11B; return; }
+        uint32_t v[4];
+        for (int c = 0; c < 4; c++) v[c] = (m[4 * r + c] << 16) | (m[4 * r + c] >> 16);
+        int changed = 0;
+        for (uint32_t i = 0; i < n && !changed; i++) {
+            const uint32_t q = base + 0x100u + (R16(fp_at(j, a + 2u + 2u * i)) & 255u) * 16u;
+            for (int c = 0; c < 4; c++) if (R32(fp_at(j, q + 4u * (uint32_t)c)) != v[c]) changed = 1;
+        }
+        if (changed) {
+            for (uint32_t i = 0; i < n; i++) {
+                const uint32_t h = R16(fp_at(j, a + 2u + 2u * i)) & 255u, q = base + 0x100u + h * 16u;
+                for (int c = 0; c < 4; c++) P32(fp_at(j, q + 4u * (uint32_t)c), v[c]);
+                if (!j->live) j->fp_dirty[h] = 1;
+            }
+            j->fp_np++;
+        }
+        flag = (flag | (uint32_t)changed) ? 1 : 0;
+        j->fd_flag = flag;
+    }
+    j->fd_key &= keymask;
+    if (s_dbg) fprintf(stderr, "[j204] op11b slot %d flag %u key %08X\n", slot, j->fd_flag, j->fd_key);
+}
+
+/* op 11's second slot: the patch (keymask: the item's material E+12 for a matrix of the op data, 0 for one of the extras) */
+static __attribute__((noinline)) void fp_op11b(J* j, int slot, const uint32_t m[12], uint32_t flag, const uint8_t* E)
+{
+    if (s_op11b) fp_patch(j, slot, m, flag ? 0 : R32(E + 12));
+    else j->fallback |= FB_OP11B;
+}
+
+/* put_ls for the program, through a pointer: a new direct caller changes how the IR PGO pre-inliner treats put_ls and
+ * costs it its profile */
+static void (*volatile s_fp_put)(J* j, uint32_t lsa, uint32_t ea, uint32_t size) = put_ls;
+
+static void fpu(J* j)
+{
+    const uint32_t off = R32(IN + 0x24);
+    if (s_dbg) fprintf(stderr, "[j204] fpu flag %u key %08X w2 %08X w3 %08X n %u cursor %X blk %u\n", j->fd_flag, j->fd_key, j->fd_w2, j->fd_w3, j->fd_n, j->cursor, j->nblocks);
+    if (!j->fd_flag) {
+        if (j->fd_w2 == j->fd_w3) return;
+        room(j, 8); W(j, 0x000408E4); W(j, (j->fd_w3 + off) | 2);
+        j->fd_w2 = j->fd_w3; j->fd_emit++;
+        return;
+    }
+    j->fd_flag = 0;
+    const uint32_t key = j->fd_key;
+    if (key && !j->fd_nc)
+        for (uint32_t i = 0; i < j->fd_n; i++)
+            if (j->fd_tab[i].key == key) {
+                const uint32_t ea = j->fd_tab[i].ea;
+                if (ea != j->fd_w3) { room(j, 8); W(j, 0x000408E4); W(j, (ea + off) | 2); }
+                j->fd_w2 = j->fd_w3 = ea; j->fd_hit++;
+                return;
+            }
+    spu_context* ctx = j->ctx;
+    const uint32_t base = j->fd_base;
+    if (base + 0x100u > SPU_LS_SIZE) { j->fallback |= FB_FPUPLOAD; return; }
+    const uint32_t size = R32(ctx->ls + base), asz = (size + 127u) & ~127u;
+    const uint32_t ctr = R32(IN + 0x20), lim = R32(IN + 0x28);
+    if (size > 0x4000u || base + 0x100u + size > SPU_LS_SIZE || (size & 15)) { j->fallback |= FB_FPUPLOAD; return; }
+    /* the dry build: assumed to come and in range, a distinct address each (as the ring's are), so the cached binds come out
+     * as the committing build's (its stream is the committing build's to make; PS3RECOMP_NATIVE_J204=2 compares it with
+     * the program addresses as wildcards) */
+    uint32_t ea = 0x10000000u + 0x10000u * (j->fd_up & 0xFFFu);
+    if (!j->live) { if ((ctr & 3) || !ea_ok(ctr, 4)) { j->fallback |= FB_EA; return; } j->need_live = 1; j->need_fp = 1; }
+    else ea = spu_native_atomic_add32(ctx, ctr, asz);   /* taken for a zero size too (0x64C4 precedes the test) */
+    if (!size || (j->live && (ea + asz > lim || !ea))) return;   /* (0x64CC..0x64DC: the flag stays clear, nothing bound) */
+    if (j->live && ea_ok(ea, size)) s_fp_put(j, base + 0x100u, ea, size);
+    j->rec[3] += 1; j->rec[4] += asz;
+    room(j, 8); W(j, 0x000408E4); W(j, (ea + off) | 2);
+    j->fd_w2 = j->fd_w3 = ea; j->fd_up++;
+    if (j->fd_n > 31) { j->fallback |= FB_FPUPLOAD; return; }   /* the 33rd: the LCG's slot */
+    j->fd_tab[j->fd_n].key = j->fd_key; j->fd_tab[j->fd_n].ea = ea; j->fd_n++;
+    j->wt = 8;                                         /* main waits for the PUT on tag r8 */
+}
+
+static __attribute__((noinline)) void fpu_at(J* j, uint32_t type)
+{
+    if (s_fpu && R32(IN1 + 4) == type) fpu(j);
+}
+
 /* (deck) 0x18F10: float to half as the job does it (no rounding; |x| < 2^-15: +0; |x| >= 65536: 0x7BFF) */
 static uint32_t f2h(uint32_t x)
 {
@@ -719,6 +863,7 @@ static uint32_t slot_fn(uint8_t* l, void* arg)
  * counter (none in range: no items). The records are staged at out+0x20, the matrix at out+0x40 (j->img). */
 static void f_69B0(J* j, const u128 M[4], const uint8_t* rec, const uint8_t* H)
 {
+    fpu_at(j, 1);   /* (jw3) type 1 binds its fragment program (0x62F0) right before this */
     spu_context* ctx = j->ctx;
     if (!j->img_on) { memcpy(j->img, ctx->ls + ((j->out + 0x20u) & SPU_LS_MASK), sizeof j->img); j->img_on = 1; }
     uint8_t* const o = j->img - 0x20;                  /* o + x = out + x */
@@ -729,7 +874,7 @@ static void f_69B0(J* j, const u128 M[4], const uint8_t* rec, const uint8_t* H)
         for (int c = 0; c < 3; c++) for (int r = 0; r < 4; r++) P32(o + 0x40 + 16 * c + 4 * r, M[r]._u32[c]);
         const uint32_t ctr = R32(IN + 0x20), lim = R32(IN + 0x28);
         uint32_t m = 0;                                /* the dry build: assumed in range (its value is the committing build's) */
-        if (!j->live) { if ((ctr & 3) || !ea_ok(ctr, 4)) { j->fallback |= FB_EA; return; } j->need_live = 1; }
+        if (!j->live) { if ((ctr & 3) || !ea_ok(ctr, 4)) { j->fallback |= FB_EA; return; } j->need_live = 1; j->need_rec = 1; }
         else { m = spu_native_atomic_add32(ctx, ctr, 128); if (m + 128 > lim || !m) return; }
         P32(o + 0x2C, m);
         if (j->live) {
@@ -750,7 +895,7 @@ static void f_69B0(J* j, const u128 M[4], const uint8_t* rec, const uint8_t* H)
         if (nl > 16 || n > 0x10000 / 80) { j->fallback |= FB_STALE; j->stale_site = 7; return; }
         for (uint32_t q = 0; q < nl; q++) if (L[17 + q] > 12) { j->fallback |= FB_STALE; j->stale_site = 8; return; }
         if ((list & 15) || (pool & 127) || !ea_ok(pool, 16)) { j->fallback |= FB_EA; return; }
-        j->need_live = 1;
+        j->need_live = 1; j->need_rec = 1;
     }
     const uint8_t* items = G(j, list, 80u * (uint32_t)n);
     if (j->fallback) return;
@@ -874,7 +1019,7 @@ static void precheck(J* j, uint32_t type, int mat_on)
             for (uint32_t i = 0; i < nops; i++) {
                 uint32_t op = R32(IN1 + 0xC4 + 4 * i);
                 if (op > 14 || op == 5 || op == 0 || op == 12) continue;
-                if (op == 11) { if (S16(IN1 + 0xB0) >= 0) j->fallback |= FB_OP11B; }
+                if (op == 11) { if (S16(IN1 + 0xB0) >= 0) j->fallback |= j->fb_op11b; }   /* (jw3) or 0 with PS3_J204_OP11B */
                 else if (op == 4 || op == 14) continue;
                 else j->fallback |= FB_OP;
             }
@@ -883,14 +1028,14 @@ static void precheck(J* j, uint32_t type, int mat_on)
     if (type == 0) {
         static const int ks[] = { 43, 45, 7, 6, 5, 9, 8 };
         for (unsigned i = 0; i < sizeof ks / sizeof *ks; i++) if (SLOT(ks[i]) >= 0) j->fallback |= FB_SIDE;
-        if (IN1[0xD4] ? 1 : IN1[0x17A]) j->fallback |= FB_FPUPLOAD;
+        if (IN1[0xD4] ? 1 : IN1[0x17A]) j->fallback |= j->fb_fpu;   /* (jw3) FB_FPUPLOAD, or 0 with PS3_J204_FPU */
         /* (deck) slot 12's y..w are main's r112 as 0x7C58's prologue saved it for this object; without that call
          * (no material ops) they are whatever an earlier callee left on the stack there: not modelled */
         if (SLOT(12) >= 0 && !(mat_on && (int32_t)R32(IN1 + 0xC0) > 0)) j->fallback |= FB_SIDE;
     }
     if (type == 1) {      /* (deck) 0x10E48: slot 6 (0x11080) and 8, 9 (0xA4A8) unmodelled, 0x62F0 as in type 0 */
         if (SLOT(6) >= 0 || SLOT(8) >= 0 || SLOT(9) >= 0) j->fallback |= FB_SIDE;
-        if (IN1[0xD4] ? 1 : IN1[0x17A]) j->fallback |= FB_FPUPLOAD;
+        if (IN1[0xD4] ? 1 : IN1[0x17A]) j->fallback |= j->fb_fpu;
     }
 }
 
@@ -1096,6 +1241,17 @@ static void job_init(J* j, spu_context* ctx)
     /* (deck, jw2) main's scratch (r7): the material buffers at +0xE80 (mat_track) */
     j->mb_ls = (ctx->gpr[7]._u32[0] & SPU_LS_MASK & ~15u) + 0xE80u;
     if (s_stale && j->mb_ls + 0x900u > SPU_LS_SIZE) j->fallback |= FB_EA;
+    /* (jw3) PS3_J204_FPU / PS3_J204_OP11B: precheck declines with these (0 = the piece is on) */
+    j->fb_fpu = s_fpu ? 0 : FB_FPUPLOAD; j->fb_op11b = s_op11b ? 0 : FB_OP11B;
+    /* (jw3) main's fragment-program state "fd" at sp - 0x7A0 + 0xF0 as its prologue leaves it (0x12E20..0x12F44): +0 the
+     * program buffer (LS IN+0x3510: its size word, the code at +0x100), the allocator's counter, the RSX offset of guest
+     * address 0, the allocator's end (IN+0x20 / +0x24 / +0x28); +0x10 byte 0 the "upload" flag (IN1[0xD4] ? 1 : IN1[0x17A]),
+     * byte 1 0, bytes 2-3 what main's stack held there (never read), word 1 the cache key -1, word 2 0 (the program last
+     * bound), word 3 0 (the program now); +0x20 the cache (main's stack +0x120, 32 entries {key, address}), its count 0.
+     * (Set here, not in precheck: precheck is inlined into run() before the PGO instrumentation, and run() keeps its profile.) */
+    j->fd_base = in + 0x3510u;
+    j->fd_flag = j->fd_flag0 = j->IN1[0xD4] ? 1 : j->IN1[0x17A]; j->fd_nc = 0; j->fd_key = 0xFFFFFFFFu;
+    j->fd_w2 = j->fd_w3 = 0; j->fd_n = 0;
 }
 
 static _Thread_local J* t_j;
@@ -1118,7 +1274,12 @@ static int j204_compare(J* j, spu_context* ctx, const uint8_t* rec_ls)
         const Block* b = &j->blocks[k];
         if (!ea_ok(ea, 4096)) return 2;
         const uint8_t* g = vm_base + ea;
-        if (memcmp(g, b->data, b->used) != 0) return 3;
+        if (!j->need_fp) { if (memcmp(g, b->data, b->used) != 0) return 3; }
+        else   /* (jw3) a dry build with program uploads: each SET_SHADER_PROGRAM's address is the committing build's to know */
+            for (uint32_t o = 0; o < b->used; o += 4) {
+                if (memcmp(g + o, b->data + o, b->used - o < 4 ? b->used - o : 4) != 0) return 3;
+                if (R32(b->data + o) == 0x000408E4u) o += 4;
+            }
         if (k + 1 == j->nblocks) break;
         const uint32_t tail = R32(g + b->used);
         ea = (tail & 0xE0000000u) == 0x20000000u ? (tail & 0x1FFFFFFFu) - j->delta : ea + 4096;
@@ -1126,7 +1287,7 @@ static int j204_compare(J* j, spu_context* ctx, const uint8_t* rec_ls)
     (void)ctx;
     return 0;
 }
-static int s_mode = -1, s_dbg, s_break;
+static int s_mode = -1, s_break;
 static int s_stats_on;   /* (deck) J204_STATS set: the native's own cycles too */
 
 static int j204_main(spu_context* ctx)
@@ -1136,9 +1297,11 @@ static int j204_main(spu_context* ctx)
         s_mode = e ? atoi(e) : 1;
         s_dbg = getenv("J204_DEBUG") != 0;
         { const char* t = getenv("J204_TYPES"); if (t && *t) s_types = (unsigned)strtoul(t, 0, 0) & 0xFu; }
-        s_break = getenv("PS3RECOMP_J204_BREAK") ? atoi(getenv("PS3RECOMP_J204_BREAK")) : 0;   /* checker self-test: a wrong block / record (3: a material buffer byte), every replay must fail */
+        s_break = getenv("PS3RECOMP_J204_BREAK") ? atoi(getenv("PS3RECOMP_J204_BREAK")) : 0;   /* checker self-test: a wrong block / record (3: a material buffer byte; 4, jw3: a program byte of a job with op 11 patches), every replay must fail */
         { const char* t = getenv("PS3_J204_STALE"); if (t && *t) s_stale = atoi(t);
           s_retry = s_stale == 1 || s_stale == 2; s_commit = s_stale == 1 || s_stale == 3; }
+        { const char* t = getenv("PS3_J204_FPU"); if (t && *t) s_fpu = atoi(t); }
+        { const char* t = getenv("PS3_J204_OP11B"); if (t && *t) s_op11b = atoi(t); if (!s_fpu) s_op11b = 0; }
         fprintf(stderr, "[j204] native render-list builder: %s\n", s_mode ? "on" : "off (PS3RECOMP_NATIVE_J204=0)");
     }
     if (!s_mode || t_bypass || (g_spu_jobrec_mode & SPU_JOBREC_RECORD)) return 0;   /* (deck) a recording holds the lifted job */
@@ -1198,6 +1361,31 @@ static int j204_main(spu_context* ctx)
                 fprintf(stderr, "; material reads ending <= 0x300 %u, past it %u; retried %u, accepted %u\n", s_sin, s_sout, s_rt, s_rok);
             }
         }
+        {   /* (jw3) the declines by their whole set of reasons (the first build's; FPUPLOAD is counted by its flag even with
+             * PS3_J204_FPU=1, as bit 10 of the set: "fpu" = the job's fragment program flag was set at its start) */
+            static unsigned s_cm[64], s_cc[64], s_cn;
+            if (j->fallback || j->fd_up || j->fd_hit) {
+                const unsigned m = (unsigned)j->fallback | (s_fpu && j->fd_flag0 ? FB_FPUPLOAD : 0);
+                unsigned i = 0;
+                while (i < s_cn && s_cm[i] != m) i++;
+                if (i == s_cn && s_cn < 64) { s_cm[i] = m; s_cn++; }
+                if (i < 64) __atomic_add_fetch(&s_cc[i], 1, __ATOMIC_RELAXED);
+            }
+            if (n % (unsigned)s_stats == 0) {
+                fprintf(stderr, "[j204] reason sets (hex: calls; 0x400 = the program flag set at the start):");
+                for (unsigned i = 0; i < s_cn; i++) fprintf(stderr, " %X:%u", s_cm[i], s_cc[i]);
+                fputc('\n', stderr);
+            }
+        }
+        {   /* (jw3) PS3_J204_FPU: accepted jobs that uploaded / reused a cached program / bound without one */
+            static unsigned s_fup, s_fhit, s_femit, s_fjobs;
+            if (!j->fallback && (j->fd_up || j->fd_hit || j->fd_emit)) {
+                __atomic_add_fetch(&s_fjobs, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&s_fup, j->fd_up, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&s_fhit, j->fd_hit, __ATOMIC_RELAXED); __atomic_add_fetch(&s_femit, j->fd_emit, __ATOMIC_RELAXED);
+            }
+            if (n % (unsigned)s_stats == 0)
+                fprintf(stderr, "[j204] fpu: %u accepted jobs with %u uploads, %u cached binds, %u binds\n", s_fjobs, s_fup, s_fhit, s_femit);
+        }
         if (n % (unsigned)s_stats == 0) {
             fprintf(stderr, "[j204] FB_TYPE by type:");
             for (int i = 0; i < 34; i++) if (s_type[i]) fprintf(stderr, " %d=%u", i, s_type[i]);
@@ -1230,9 +1418,9 @@ static int j204_main(spu_context* ctx)
     const uint32_t out = j->out;
     if (out > SPU_LS_SIZE - 32) return 0;
     if (j->nblocks && (!ea_ok(j->ring_ea, 4) || j->limit < 4096)) return 0;   /* nothing written yet: the lifted job runs */
-    if (j->need_live) {
+    if (j->need_live && (s_mode != 2 || j->need_rec)) {
         /* (deck) the committing build (types 1/3 with sub-draws): the same inputs, so no decline can come now */
-        if (s_mode == 2) return 0;   /* the live check compares dry builds only */
+        if (s_mode == 2) return 0;   /* the live check compares dry builds only (jw3: and those with program uploads, below) */
         const unsigned long long t_c = s_stats_on ? __builtin_ia32_rdtsc() : 0;
         const int lsv = j->lsview;
         job_init(j, ctx); j->live = 1; j->lsview = lsv;
@@ -1262,7 +1450,12 @@ static int j204_main(spu_context* ctx)
         ctx->host_depth++; fn(ctx); spu_drain_call(ctx, r0); ctx->host_depth--;
         spu_img_restore(ctx, si);
         t_bypass = 0;
-        const int bad = j204_compare(j, ctx, ctx->ls + out);
+        int bad = j204_compare(j, ctx, ctx->ls + out);
+        /* (jw3) the program's constants as the lifted job patched them (PS3_J204_OP11B) */
+        if (!bad && j->fp_on && memcmp(j->fp_img, ctx->ls + j->fd_base + 0x100u, 0x1000) != 0) bad = 4;
+        static unsigned long long s_cmp_fp, s_bad_fp;
+        if (j->need_fp || j->fp_np) { s_cmp_fp++; if (bad) s_bad_fp++;
+            if ((s_cmp_fp & 255) == 0) fprintf(stderr, "[j204] compared %llu jobs with program patches / uploads, %llu differ\n", s_cmp_fp, s_bad_fp); }
         s_cmp++;
         if (bad) {
             s_bad++;
@@ -1273,13 +1466,17 @@ static int j204_main(spu_context* ctx)
         ctx->pc = ctx->gpr[0]._u32[0];
         return 1;
     }
-    if (s_break && s_break != 3 && j->nblocks) j->blocks[0].data[8] ^= 1;
+    if (s_break && s_break != 3 && s_break != 4 && j->nblocks) j->blocks[0].data[8] ^= 1;
     { const unsigned long long t_p = s_stats_on ? __builtin_ia32_rdtsc() : 0;
       if (j->nblocks) publish(j);
       if (s_stats_on) { static unsigned long long s_tsc_pub, s_pub_n, s_blk; s_tsc_pub += __builtin_ia32_rdtsc() - t_p; s_blk += j->nblocks;
           if (!(++s_pub_n & 0x3FFFF)) fprintf(stderr, "[j204] publish: %.1f kcycles per call, %.2f blocks per call\n", s_tsc_pub / 1000.0 / s_pub_n, (double)s_blk / s_pub_n); } }
     if (s_break == 2) j->rec[2] ^= 1;
     mat_commit(j);   /* (deck, jw2) the material buffers as main leaves them */
+    if (j->fp_on && !j->live)   /* (jw3) PS3_J204_OP11B: the program's constants as main patched them (the dry build was final) */
+        for (uint32_t h = 0; h < 256; h++)
+            if (j->fp_dirty[h]) memcpy(ctx->ls + j->fd_base + 0x100u + 16u * h, j->fp_img + 16u * h, 16);
+    if (s_break == 4 && j->fp_np) ctx->ls[j->fd_base + 0x100u] ^= 1;   /* (jw3) checker self-test: a program byte of a patched job */
     if (s_break == 3 && j->mb_src[0]) j->ctx->ls[j->mb_ls] ^= 1;   /* (jw2) checker self-test: a wrong material buffer byte */
     for (int i = 0; i < 8; i++) P32(ctx->ls + out + 4 * i, j->rec[i]);
     if (j->img_on) memcpy(ctx->ls + ((out + 0x20u) & SPU_LS_MASK), j->img, sizeof j->img);   /* (deck) out+0x20..0x6F as the job leaves it */

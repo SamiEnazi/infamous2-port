@@ -414,6 +414,18 @@ def _group_entry_skipped(prefix) -> bool:
     return bool(prefix) and prefix.rstrip("_") in names
 
 
+# (jw3, 2026-12-01) SPU_LIFT_API_DIRECT=1: in a job module (symbol prefix "jobmod_..."), every `bisl` (an indirect call:
+# the job-manager API's GetBufferInfo / AllocTag / FreeTag / LoadNextJob, which a job reaches through the table at its
+# context + 0x30.., and the module's own function pointers) calls the engine's spu_bisl_ib (spu_channels.c) instead of
+# spu_indirect_branch: it goes straight to the function the per-context API memo holds for the target when the memo
+# answers it (the resolver's own resolution of the API's addresses, kept while nothing it reads changes) and the
+# resolver's run-time checks pass, else it fills the memo and runs the resolver. Only the callee's name changes, so the
+# lifted functions keep their PGO profiles. Run time PS3_SPU_API_DIRECT=0 = every such call takes spu_indirect_branch as
+# before. Unset / 0 = the lift before, byte for byte.
+def _api_direct(prefix) -> bool:
+    return os.environ.get("SPU_LIFT_API_DIRECT", "0") == "1" and bool(prefix) and prefix.startswith("jobmod_")
+
+
 def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return, getpc=False, extra=None) -> dict:
     """{bi addr: constant target} for unconditional `bi $rN` (bie/bid included) whose
     register was last written, inside the same chunk and with no call, branch or stop in
@@ -1813,10 +1825,12 @@ class SPULifter:
             # read the target BEFORE writing the link: rt may be the same register as ra
             _cbs = "uint32_t _cb = ctx->code_base; " if self.reloc else ""
             _cbr = " ctx->code_base = _cb;" if self.reloc else ""
+            # (jw3) SPU_LIFT_API_DIRECT: a job module's indirect call through the API memo (spu_bisl_ib)
+            _ibf = "spu_bisl_ib" if _api_direct(self.prefix) else "spu_indirect_branch"
             return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {self._link(link_rt, addr)} "
                     f"int32_t _si = (int32_t)ctx->image_id; {_cbs}"
                     f"{_ied}ctx->pc = _tg; ctx->host_depth++; "
-                    f"spu_indirect_branch(ctx);{_cbr} spu_drain_call(ctx, {self._A(addr + 4)}); "
+                    f"{_ibf}(ctx);{_cbr} spu_drain_call(ctx, {self._A(addr + 4)}); "
                     f"ctx->host_depth--; spu_img_restore(ctx, _si);{_cbr} }}")
         # bisled: set link, branch to RA only if an external event is pending.
         if mn in ("bisled",):

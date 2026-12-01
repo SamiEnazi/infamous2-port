@@ -351,6 +351,7 @@ static void jr_restore(spu_context* c, const jr_state* s)
         c->resident_code[i].image_id = s->resident_code[i].image_id;
         c->resident_code[i].reloc = s->resident_code[i].reloc;
     }
+    c->slot_gen++;   /* (jw3) the API memo's key (spu_context.api_*) */
     c->list_stall_mask = s->list_stall_mask; c->list_stall_stat = s->list_stall_stat;
     memcpy(c->list_stall_elem_lsa, s->list_stall_elem_lsa, sizeof s->list_stall_elem_lsa);
     memcpy(c->list_stall_remaining, s->list_stall_remaining, sizeof s->list_stall_remaining);
@@ -1712,6 +1713,7 @@ static void jr_replay_one(const jr_file* f, jr_result* r, uint8_t* rec_ls, jr_sl
         for (unsigned k = 0; k < SPU_RESIDENT_CODE_SLOTS; k++)
             if (ctx->resident_code[k].image_id == 3) memset(&ctx->resident_code[k], 0, sizeof ctx->resident_code[k]);
         ctx->ib_gen++;
+        ctx->slot_gen++;   /* (jw3) */
         t->active = 1; t->ctx = ctx; t->recording = 0; t->replaying = 1; t->skip = 0;
         t->f = f; t->cur[0] = t->cur[1] = 0; t->failed = 0; t->done = 0; t->why[0] = 0;
         g_spu_native_ran = 0; t_dead_n = 0; t_primed_n = 0; t->guest_locked = 0; t->native_ran = 0; t->prime_ticks = 0; t->nat_atom = 0;

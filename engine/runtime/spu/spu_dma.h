@@ -188,9 +188,26 @@ static inline void spu_put_copy_to(uint8_t* g, const void* src, uint32_t n)
 #endif
     gm_copy_to(g, src, n);
 }
+/* (jw3, 2026-12-01) PS3_SPU_PUT_DESC16 (default 1; 0 = gm_copy_to_desc, doublewords, as before): a PUT into RSX memory
+ * top-down in aligned 16-byte stores (guest_mem_atomic.h gm_copy_to_desc16: the walker's guarantee kept, the same bytes).
+ * Every 204 job's command blocks (~0.73 a job) and every other RSX PUT; ~0.2 us less a cold 4 KB block. Read once per
+ * translation unit. */
+static int s_spu_put_desc16 = -1;
+static __attribute__((noinline, cold)) int spu_put_desc16_init(void)
+{
+    const char* e = getenv("PS3_SPU_PUT_DESC16");
+    const int on = !(e && e[0] == '0');
+    __atomic_store_n(&s_spu_put_desc16, on, __ATOMIC_RELAXED);
+    return on;
+}
 static inline void spu_put_copy(uint32_t ea, uint8_t* g, const void* s, uint32_t n)
 {
-    if (n > 4u && spu_put_is_rsx(ea, n)) gm_copy_to_desc(g, s, n);
+    if (n > 4u && spu_put_is_rsx(ea, n)) {
+        int d = __atomic_load_n(&s_spu_put_desc16, __ATOMIC_RELAXED);
+        if (__builtin_expect(d < 0, 0)) d = spu_put_desc16_init();
+        if (d) gm_copy_to_desc16(g, s, n);
+        else gm_copy_to_desc(g, s, n);
+    }
     else spu_put_copy_to(g, s, n);
 }
 

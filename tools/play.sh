@@ -483,6 +483,27 @@ fi
 #                                  interrupt window 0x6848 no longer shares a slot with the SPURS kernel's stack-reset
 #                                  entry 0x848 (its const-bi guard failed every time: 14 indirect branches a 213 job).
 #                                  0 = each entry also marks its slot's aliases mod 1024: the 1024-slot table's hits
+# (edge-gpu, jw3, 2026-12-01) the job API's calls and job 204's fragment-program declines (docs/STEAM_DECK_PERF.md section 6
+# "jw3", docs/SPU_GROUP_ENTRY.md section 7), each on by default and read once at start-up; =0 from outside = before it:
+#   PS3_SPU_API_DIRECT=1           (engine + lift) a job module's indirect calls (`bisl`: the job-manager API's
+#                                  GetBufferInfo / AllocTag / FreeTag / LoadNextJob, 9 a 204 job, 14 a 213 job) go straight
+#                                  to the function spu_indirect_branch would run, from a per-context memo of its answer
+#                                  (re-checked: the registry, the resident code slots, the image, the overlay, a stop
+#                                  request, an interrupt save, the stack-reset hint). 0 = every one through
+#                                  spu_indirect_branch as before; 2 = a diagnostic: the resolver runs every call and its
+#                                  answer is compared with the memo's ([api-direct] lines). The lift: SPU_LIFT_API_DIRECT=1
+#                                  (tools/rebuild_win.py); =0 at build time = the lift before, byte for byte
+#   PS3_J204_FPU=1                 (module, job204_native.c) job 204's native builds jobs that upload their fragment
+#                                  program (0x62F0: the program copied to the allocator's ring, PUT, bound with
+#                                  SET_SHADER_PROGRAM, cached by key); 0 = those jobs decline (FB_FPUPLOAD) as before.
+#                                  A job's 33rd upload still declines (the module's PRNG picks the cache slot)
+#   PS3_J204_OP11B=1               (module) the native patches the fragment program's constants with op 11's second
+#                                  slot (0x15310) and sets the upload flag; 0 = those jobs decline (FB_OP11B) as before.
+#                                  Needs PS3_J204_FPU=1 (with FPU=0 it is off too). PS3RECOMP_J204_BREAK=4: the checker's
+#                                  self-test (a program byte of every patched job flipped: every such replay must fail)
+#   PS3_SPU_PUT_DESC16=1           (engine + module, spu_dma.h) a PUT into RSX memory is copied top-down in aligned 16-byte
+#                                  stores (guest_mem_atomic.h gm_copy_to_desc16: the same bytes, the FIFO walker's
+#                                  guarantee kept; ~0.2 us less a cold 4 KB command block). 0 = doublewords as before
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE
