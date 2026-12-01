@@ -1440,3 +1440,95 @@ In order of gain for the effort:
 - The check's limits are section 9's; the natives touch nothing outside the context and the local store and issue no DMA.
 - The 10 W stand-in is the GPU on manual 1600 MHz, not a TDP change (not touched). Its runs split by the reverb's mode,
   so 5 rounds leave a wide spread.
+
+### The candidate se3z, and se3h (agent cz2, 2026-12-01; not installed)
+
+The install candidate of the sound work through S3. No new code: a PGO retrain on the final code (03551e0), the checks, and
+one change of plan after the sitting. Raw data: work/bench/NOTES.md, "2026-12-01 The sound candidate se3z (agent cz2)"; tools
+work/bench/cz2.
+
+**The retrain.** st1's chain with its paths redone (cz2/chain-cand.sh), mg19r's recipe: six training runs (spin, spot 1, two
+video routes, the plaza, the street), GPU auto, all exit 0. The profiles are in the new real directory work/pgo-edge14: mg20
+(the training alone) and mg20r (with the player's deck.profdata, read only, weight 2 against 5).
+- Every S3 native now has counts (mg20, the largest block count): the scatter-add 156 M, the bit-reversal 45 M, the post
+  loops 5.7 / 5.7 / 22 M, the output loops 11.0 / 10.9 M.
+- se3z (work/port/se3z, both binaries on mg20r): the module matched its profile in every function; the engine in all but
+  `main` (cold), as st1z.
+- **0xEF0 is inlined into the 0x1888 stage again** (the stage 8,110 bytes with no call to 0xEF0, as st1z's; se3b called it).
+  Against the unchanged rest of the decoder the stage costs the same as st1z's (about a third of `dec` in both), so the
+  inlining gave back nothing measurable.
+
+**Exact.** The live check (`PS3_SPU_NATIVE_CHECK=1`, every call, px2 2.0x): every audio native 0 differ, 0 lost.
+- S3: the bit-reversal 29,166, the post loops 29,166 / 29,166 / 26,385, the output loops 40,440 / 33,078, the scatter-add
+  2,512,791.
+- S1's and S2's natives 0 differ too. The limits are section 9's.
+
+**The 10 W stand-in** (LABELLED: the GPU on manual 1600 MHz, px2 2.0x, the Small buffer). hd14t (installed), st1z and se3z,
+6 rounds with the order rotating, 18 runs. xruns 0, the APU at 74.9-76.5 °C, the cores 1,362-1,454 MHz.
+
+| | hd14t | st1z | se3z |
+|---|---|---|---|
+| silent ms a minute, mean (SE) | 6,110 (972) | 2,761 (643) | **1,542 (562)** |
+| per run, rounds 1..6 | 6,732 7,101 9,523 6,481 2,860 3,966 | 5,108 2,487 2,734 587 1,798 3,848 | 45 1,248 960 2,240 814 3,945 |
+| runs >= 20 ms a run; the longest | 55.2; 53.3 ms | 33.3; 96.0 ms | 16.3; 64.0 ms |
+| the writer: M cycles a Wwise frame (its clock) | 21.00 (1.30 GHz) | 18.04 (1.26) | 17.28 (1.27) |
+| S3's code, ms a frame | | 3.88 | 2.77 |
+
+- **By round.** se3z - st1z: -1,218 ms a minute (SE 915). That is inside the noise on its own. se3z is below hd14t in every
+  round (by 21 ms in the last one).
+- **The reverb's two load modes switch inside a run** (4 of the 18 runs switch once from light to full; one dips to light for
+  ~6 s). The reverb's helper 0xB50 shows them: ~28 perf samples a second in the light mode, ~58 in the full one. So the
+  split is also given by 10 s window. Mean pad ms a window, with its mode:
+
+  | reverb mode | hd14t | st1z | se3z |
+  |---|---|---|---|
+  | full | 1,203 (n 21) | 584 (n 20) | 413 (n 22) |
+  | light | 932 (n 15) | 315 (n 16) | 93 (n 14) |
+
+  By run (at least 80 % of the perf window in one mode), the full-reverb runs are hd14t 7,702, st1z 3,814 and se3z 2,333
+  ms a minute (n = 3 each).
+- **The load.** se3z's runs drew ~5 % more voice load than st1z's (the unchanged `dec` 2.98 against 2.84 ms a frame).
+  Tonight's stand-in was heavier than st1's (st1z 2,761 against 989 ms a minute).
+
+**px2 2.0x on GPU auto** (st1z / se3z, 3 rounds with the order alternating):
+- silent ms a minute 66 (64) / 0 (all three se3z runs 0);
+- fps 32.2 (1.0) / 33.4 (1.3);
+- the writer 18.58 / 16.80 M cycles a frame (by round -1.78, SE 0.71); S3's code 3.40 -> 2.30 ms a frame.
+
+**The sitting found a cost, and its cause.** In the quick street (the Deck preset 800p, GPU auto, 6 rounds), se3z ran -1.68 %
+fps against hd14t (SE 0.54, below in every round). The RSX thread took **+0.75 ms a frame** (SE 0.04).
+- **The cause is the engine's profile.** The engine's code is the same since 714b619, and se3b's engine has the same .text as
+  st1z's. A hybrid (se3b's engine on mg19r + se3z's module) was run against se3z and hd14t (4 rounds rotating):
+  - the RSX thread: hd14t 13.57, se3z 14.35, the hybrid 13.76 ms;
+  - fps, the hybrid against se3z: +1.03 % (SE 0.59);
+  - the hybrid against hd14t: -1.35 % (SE 0.90).
+- **What changed in the engine.** mg20r and mg19r agree closely on the RSX thread's functions (within a few %). The compiler
+  still laid out 65 functions differently, the draw path among them: rsx_draw_engine_write_topology_indices -313 bytes,
+  vk_eng_draw_ex_inner -222. Which change costs the time was not measured.
+- **So the candidate is se3h** (work/port/se3h, copies): **se3z's module (mg20r) with se3b's engine (mg19r; its .text is
+  st1z's)**.
+  - engine `06a2aaa0d675ee53ce66490fbebfdd650218feedfae0ac4e8cc17bb39856bf43`
+  - module `ac37084ba3cbdb4c05f56cd26e5ddf48608763b9ab21698885f846d77822f119`
+- **se3h's sound.** At the 10 W stand-in (3 rounds, se3h against se3z), se3h's sound is the same as se3z's within the noise:
+  - silent 1,457 (977) / 1,264 (505) ms a minute;
+  - the engine's DMA path 1.49 / 1.49 ms a frame.
+- **se3h's sitting** against st1z and hd14t (6 rounds rotating). se3h and st1z run the same engine .text, so the
+  difference is the module's.
+
+  | | hd14t | st1z | se3h |
+  |---|---|---|---|
+  | fps | 57.65 (SE 0.27) | 58.02 (SE 0.20) | 57.38 (SE 0.45) |
+  | the RSX thread, ms a frame | 13.56 | 13.66 | 13.80 |
+  | frames over 33 ms a run | 4.17 | 3.83 | 5.33 |
+
+  - By round: se3h -1.11 % against st1z (SE 0.86) and -0.47 % against hd14t (SE 0.73).
+  - se3h's first run was an outlier (55.28 fps, the RSX thread 14.62 ms, 10 frames over 33 ms; its other runs 13.58-13.70
+    ms). Without that round: -0.42 % against st1z (SE 0.63), the RSX thread equal (-0.01 ms).
+  - The module shows no cost this can separate from the noise.
+
+**The start test** (se3z, GPU auto, px2). Copies of the player's settings with the Sound buffer row Off, Small or Large each
+started, played and exited by themselves (xruns 0). The live menu switch Small -> Large -> Off -> Small applied each change
+at once, and the run's settings copy followed.
+
+**Not covered.** A real 10 W session (the TDP was not changed); the stand-in's load varies a lot from run to run and night to
+night. se3h's own start test (its module is se3z's, tested above; its engine's .text is st1z's, tested by st1).

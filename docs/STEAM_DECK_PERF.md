@@ -2571,12 +2571,43 @@ each exact bit for bit with its own switch (default 1, `=0` = before; tools/play
   in-game cost, then a block-level profile of the bus stage 00905b00:0x30 (6.8 %) and libsre (6.2 %). An install
   candidate with S3 needs its own PGO retrain (it should also give 0xEF0's inlining back).
 
+**The sound candidate se3z, then se3h (agent cz2, 2026-12-01; branch `edge-gpu`, not pushed, nothing installed; NOTES.md
+"2026-12-01 The sound candidate se3z (agent cz2)", docs/AUDIO_TIMING.md section 12's end, tools work/bench/cz2).** No new
+code. It is a PGO retrain on the final code (03551e0) and the checks.
+- **The retrain.** mg20 / mg20r in the new real directory work/pgo-edge14, st1's chain and recipe (six runs, all exit 0).
+  - Every S3 native has counts.
+  - se3z: the module matched its profile in every function; the engine in all but `main` (cold).
+  - 0xEF0 is inlined into the 0x1888 stage again (no measurable gain from it).
+- **se3z** (work/port/se3z, mg20r for both): engine `3162c103...`, module `ac37084b...`.
+- **The live check** (every call, px2 2.0x): every audio native 0 differ, 0 lost.
+- **The 10 W stand-in** (LABELLED: GPU manual 1600, px2 2.0x; hd14t / st1z / se3z, 6 rounds rotating):
+  - silent ms a minute **6,110 (972) / 2,761 (643) / 1,542 (562)**; runs >= 20 ms 55 / 33 / 16 a run;
+  - se3z - st1z by round -1,218 (SE 915); se3z is below hd14t in every round;
+  - the reverb's two load modes switch inside runs. By 10 s window and mode, se3z pads least in both: full 1,203 / 584 / 413,
+    light 932 / 315 / 93 ms a window.
+- **px2 2.0x, GPU auto** (st1z / se3z, 3 rounds): silent 66 / 0 ms a minute, fps 32.2 / 33.4, the writer -1.78 M cycles
+  a frame by round (SE 0.71).
+- **The sitting found a cost in se3z's engine.** se3z ran -1.68 % fps against hd14t (SE 0.54, 6 rounds). The RSX thread took
+  +0.75 ms a frame (SE 0.04).
+  - The engine's code has not changed since 714b619 (se3b's engine .text = st1z's), so the cost is mg20r's engine profile.
+  - A hybrid (se3b's mg19r engine + se3z's module) took it back: rsx 13.76 against se3z's 14.35 and hd14t's 13.57 ms, fps
+    +1.03 % against se3z (SE 0.59).
+- **The candidate is se3h** (work/port/se3h, copies): se3z's module with the engine on mg19r.
+  - engine `06a2aaa0d675ee53ce66490fbebfdd650218feedfae0ac4e8cc17bb39856bf43`
+  - module `ac37084ba3cbdb4c05f56cd26e5ddf48608763b9ab21698885f846d77822f119`
+  - Its sound at the stand-in equals se3z's within the noise (3 rounds; the engine's DMA path 1.49 / 1.49 ms a frame).
+  - Its sitting (se3h / st1z / hd14t, 6 rounds): fps 57.38 / 58.02 / 57.65. By round, se3h is -1.11 % against st1z
+    (SE 0.86) and -0.47 % against hd14t (SE 0.73). Without se3h's one outlier run (its first: the RSX thread 14.62 ms, its
+    others 13.58-13.70), se3h is -0.42 % against st1z (SE 0.63). The module (S3 on mg20r) shows no cost within the noise.
+- **The start test** (se3z): the Sound buffer row Off / Small / Large and the live menu switch all work.
+- **Not installed**: the player decides.
+
 **The roadmap order, agreed with the player 2026-11-30** (written down 2026-12-01; the sound first, then the frame):
 1. The sound: the pad (au4, hd14t), S1, S2 and the stretch (st1) are done; the candidate st1z waits for the player's
    OK (as hd14). Still short at the 10 W stand-in (~1 s of silence a minute in the heaviest fights), so **S3** (the
    writer's remaining loops and its integer decode, AUDIO_TIMING.md section 10's plan) comes next, then one more
    install with its own PGO retrain. (2026-12-01: S3 done by se3, not installed, above; S4's plan in AUDIO_TIMING.md
-   section 12.)
+   section 12. The install candidate with S3 and its retrain: se3h, built and checked by cz2, not installed, above.)
 2. The GPU frame: first an in-run dual-render picture check, then the scene and post passes (the nearest wall to
    70 fps at the Deck preset 800p).
 3. The main thread's job waits: 204's drain at frame end and 213's ordering (~2.5 ms a frame).
