@@ -292,6 +292,10 @@ def run(step, cmd, cwd=PORT, env_defaults=None):
             # running the rest of the group as single-chunk functions (spu_lifter.py SPU_LIFT_GROUP_ENTRY; run time
             # PS3_SPU_GROUP_ENTRY=0 = the single-chunk bodies again). SPU_LIFT_GROUP_ENTRY=0 = the old lift.
             env.setdefault("SPU_LIFT_GROUP_ENTRY", "1")
+            # jw1 (2026-12-01): job 216 (jobmod_9cb47b0cc0eb_e60c0) without the entries: it gains nothing from them (its
+            # indirect branches land on a function start) and their code cost it ~18 us a job (cp1). Its lift is then
+            # SPU_LIFT_GROUP_ENTRY=0's byte for byte. SPU_LIFT_GROUP_ENTRY_SKIP= (empty) = every image with entries.
+            env.setdefault("SPU_LIFT_GROUP_ENTRY_SKIP", "jobmod_9cb47b0cc0eb_e60c0")
             # Native rewrites of lifted SPU functions (game-derived C in work/rewrites/spu, gitignored):
             # the lift hooks the functions natives.txt names; step_compile builds the rewrites.
             # PORT_SPU_NATIVES=0 = no hooks (and no rewrites compiled).

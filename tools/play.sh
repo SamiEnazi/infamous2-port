@@ -464,6 +464,15 @@ fi
 #                                  ~1 ms of GPU a frame on the pier (a render-pass break and three target copies a draw);
 #                                  =<hex>[,<hex>...] that list. (gp2: the copies path missed the pier's "PIER13" sign
 #                                  decal in 2 of 1,685 draws on the opening: not explained yet)
+# (edge-gpu, jw1, 2026-12-01) main's job waits (docs/SPU_DMA_PATH.md section 11, docs/SPU_GROUP_ENTRY.md section 5,
+# docs/STEAM_DECK_PERF.md section 6 "jw1"), each on by default and read once at start-up; =0 from outside = before it:
+#   PS3_WWS_PGMASK_LEAN=1          (engine) the job runner's page masks a word at a time (0 = the byte loops: ~1.2 us more
+#                                  of every lifted job)
+#   PS3_J204_PREFETCH=1            (module, job 204's native) the item loop prefetches item k+2's records and item k+1's
+#                                  pointed-to records (0 = no prefetch)
+#   (lift, no run-time switch) SPU_LIFT_GROUP_ENTRY_SKIP=jobmod_9cb47b0cc0eb_e60c0 (tools/rebuild_win.py's default): job 216
+#                                  lifted without group entries (its lift = SPU_LIFT_GROUP_ENTRY=0's byte for byte; it gains
+#                                  nothing from them); SPU_LIFT_GROUP_ENTRY_SKIP= (empty) at build time = before it
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

@@ -134,6 +134,8 @@ static inline void ps3_ft_dump(void)
     if (!f) { fprintf(stderr, "[ftrace] cannot write %s\n", s->path); return; }
     fprintf(f, "# ps3_ftrace start_us=%.3f end_us=%.3f spans=%u dropped=%u\n",
             (double)(s->start - s->base) / 1e3, (double)(s->end - s->base) / 1e3, n, s->dropped);
+    /* (jw1) the times' zero on the clock (ps3_ft_now): lines up a perf record -k CLOCK_MONOTONIC with the spans */
+    fprintf(f, "# ps3_ftrace clock base_ns=%llu\n", (unsigned long long)s->base);
     for (uint32_t t = 0; t < PS3_FT_TIDS; t++)
         if (s->names[t][0]) fprintf(f, "T %u %s\n", t, s->names[t]);
     for (uint32_t i = 0; i < n; i++) {

@@ -404,6 +404,16 @@ def _group_entry_default() -> bool:
     return os.environ.get("SPU_LIFT_GROUP_ENTRY", "0") == "1"
 
 
+# (jw1, 2026-12-01) SPU_LIFT_GROUP_ENTRY_SKIP=<image name>[,<image name>...]: images (the symbol prefix without its
+# trailing "_", e.g. jobmod_9cb47b0cc0eb_e60c0 = job 216) lifted without group entries even with SPU_LIFT_GROUP_ENTRY=1:
+# their lift is SPU_LIFT_GROUP_ENTRY=0's, byte for byte. For an image that gains nothing from the entries (job 216: its
+# indirect branches land on a function start, 0x4030) but pays for their code (~18 us a job, cp1). Unset or empty = every
+# image gets its entries (the lift before). tools/rebuild_win.py names job 216.
+def _group_entry_skipped(prefix) -> bool:
+    names = {n.strip().rstrip("_") for n in os.environ.get("SPU_LIFT_GROUP_ENTRY_SKIP", "").split(",") if n.strip()}
+    return bool(prefix) and prefix.rstrip("_") in names
+
+
 def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return, getpc=False, extra=None) -> dict:
     """{bi addr: constant target} for unconditional `bi $rN` (bie/bid included) whose
     register was last written, inside the same chunk and with no call, branch or stop in
@@ -2242,7 +2252,10 @@ def main() -> None:
         print(f"  {len(groups)} merged function group(s) "
               f"(--merge-chunks, max {args.max_group_insns} insns)")
         lifter.group_end = dict(groups)
-        if _group_entry_default() and not args.trace and not args.relocatable:
+        if _group_entry_default() and _group_entry_skipped(args.symbol_prefix):
+            print(f"  SPU_LIFT_GROUP_ENTRY: skipped for {args.symbol_prefix.rstrip('_')} (SPU_LIFT_GROUP_ENTRY_SKIP)")
+        if (_group_entry_default() and not args.trace and not args.relocatable and
+                not _group_entry_skipped(args.symbol_prefix)):
             import bisect as _b
             gl = sorted(groups.items())
             gstarts = [g for g, _ in gl]

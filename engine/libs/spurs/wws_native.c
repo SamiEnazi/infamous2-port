@@ -89,18 +89,76 @@ enum {
 
 /* ---- page masks: 256 pages, page p = bit (7 - p%8) of byte p/8 ----------------------------- */
 typedef struct { uint8_t b[32]; } pgmask;
+/* (jw1, 2026-12-01) PS3_WWS_PGMASK_LEAN (default 1; 0 = the byte loops below, as before): the page masks a whole word
+ * at a time. pg_range set its bits one page at a time (up to 256 iterations: a buffer set's pages), and the other three
+ * walked 32 bytes with ctx->ls reloaded at every byte (a uint8_t store may alias it): ~60 % of wws_native_run's time,
+ * ~1.2 us of every lifted job (agent jw1's profile). The lean forms write / test the same bytes: pg_range fills the bytes
+ * the page range covers whole with 0xFF and the partial first / last byte with the same MSB-first bits; pg_or / pg_clr /
+ * pg_overlap do the same OR / AND-NOT / test on four 8-byte words of the same 32 bytes. Read once. */
+static int s_pgmask_lean = -1;
+static __attribute__((noinline, cold)) int pgmask_lean_init(void)
+{
+    const char* e = getenv("PS3_WWS_PGMASK_LEAN");
+    const int on = !(e && e[0] == '0');
+    fprintf(stderr, "[wws] the runner's page masks word-wise (PS3_WWS_PGMASK_LEAN): %s\n", on ? "on" : "off");
+    __atomic_store_n(&s_pgmask_lean, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline int pgmask_lean(void)
+{
+    const int v = __atomic_load_n(&s_pgmask_lean, __ATOMIC_RELAXED);
+    return __builtin_expect(v >= 0, 1) ? v : pgmask_lean_init();
+}
 static void pg_range(pgmask* m, uint32_t first, uint32_t n)
 {
     memset(m, 0, sizeof *m);
+    if (pgmask_lean()) {
+        const uint32_t hi = first + n < 256u ? first + n : 256u;   /* pages [first, hi); first + n cannot wrap (both < 2^16) */
+        if (first >= hi) return;
+        const uint32_t b0 = first >> 3, b1 = (hi - 1u) >> 3;
+        const uint8_t fm = (uint8_t)(0xFFu >> (first & 7)), lm = (uint8_t)(0xFFu << (7 - ((hi - 1u) & 7)));
+        if (b0 == b1) { m->b[b0] = (uint8_t)(fm & lm); return; }
+        m->b[b0] = fm;
+        if (b1 > b0 + 1) memset(&m->b[b0 + 1], 0xFF, b1 - b0 - 1);
+        m->b[b1] = lm;
+        return;
+    }
     for (uint32_t p = first; p < first + n && p < 256; p++) m->b[p >> 3] |= (uint8_t)(0x80u >> (p & 7));
 }
 static int pg_overlap(const spu_context* c, uint32_t at, const pgmask* m)
 {
+    if (pgmask_lean()) {
+        uint64_t a[4], b[4];
+        memcpy(a, c->ls + at, 32); memcpy(b, m->b, 32);
+        return ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) != 0;
+    }
     for (int i = 0; i < 32; i++) if (c->ls[at + i] & m->b[i]) return 1;
     return 0;
 }
-static void pg_or(spu_context* c, uint32_t at, const pgmask* m) { for (int i = 0; i < 32; i++) c->ls[at + i] |= m->b[i]; }
-static void pg_clr(spu_context* c, uint32_t at, const pgmask* m) { for (int i = 0; i < 32; i++) c->ls[at + i] &= (uint8_t)~m->b[i]; }
+static void pg_or(spu_context* c, uint32_t at, const pgmask* m)
+{
+    if (pgmask_lean()) {
+        uint8_t* p = c->ls + at;
+        uint64_t a[4], b[4];
+        memcpy(a, p, 32); memcpy(b, m->b, 32);
+        a[0] |= b[0]; a[1] |= b[1]; a[2] |= b[2]; a[3] |= b[3];
+        memcpy(p, a, 32);
+        return;
+    }
+    for (int i = 0; i < 32; i++) c->ls[at + i] |= m->b[i];
+}
+static void pg_clr(spu_context* c, uint32_t at, const pgmask* m)
+{
+    if (pgmask_lean()) {
+        uint8_t* p = c->ls + at;
+        uint64_t a[4], b[4];
+        memcpy(a, p, 32); memcpy(b, m->b, 32);
+        a[0] &= ~b[0]; a[1] &= ~b[1]; a[2] &= ~b[2]; a[3] &= ~b[3];
+        memcpy(p, a, 32);
+        return;
+    }
+    for (int i = 0; i < 32; i++) c->ls[at + i] &= (uint8_t)~m->b[i];
+}
 
 /* ---- the worker ---------------------------------------------------------------------------- */
 typedef struct cached_buf {   /* a shareable buffer the previous job of this worker left in its local store */

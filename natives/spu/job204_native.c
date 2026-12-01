@@ -896,6 +896,48 @@ static inline u128 rot12(const uint8_t* E) { return V4(R32(E + 12), R32(E), R32(
  * the type-0 handler's slot 12 quad. r112 is zero at the range's start (0x1311C) and becomes rot12(E) of each item whose
  * material main fetches (a passing item whose material EA differs from r112's x, 0x133A8). main's loop is pipelined:
  * it filters item k+1 and fetches its material (0x13130..0x13584) before it processes item k, so item k+1 counts. */
+/* (jw1, 2026-12-01) PS3_J204_PREFETCH (default 1; 0 = no prefetch, as before): the item loop chases pointers through
+ * guest memory (items[k] -> E, H -> rec, T, S, the material, the extra records), and each level waits for the one
+ * before it (the profile's hottest loads in run() are E's and H's first words and the records'). Before item k the
+ * loop now asks the cache for item k+2's E and H (their addresses are in the items array) and for item k+1's rec, T,
+ * S, material and extras (their addresses are in k+1's E and H, read only after the same guest-range check G() makes).
+ * A prefetch writes nothing and changes no value the job reads; the words read for the addresses only feed prefetches,
+ * so a store by another processor in between changes nothing either. The job's own reads stay where they were. */
+static int s_pf = -1;
+static __attribute__((noinline, cold)) int j204_pf_init(void)
+{
+    const char* e = getenv("PS3_J204_PREFETCH");
+    const int on = !(e && e[0] == '0');
+    fprintf(stderr, "[j204] item prefetch (PS3_J204_PREFETCH): %s\n", on ? "on" : "off");
+    __atomic_store_n(&s_pf, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline int j204_pf_on(void)
+{
+    const int v = __atomic_load_n(&s_pf, __ATOMIC_RELAXED);
+    return __builtin_expect(v >= 0, 1) ? v : j204_pf_init();
+}
+static inline void pf2(uint32_t ea, uint32_t n)   /* the cache lines of guest [ea, ea + n), n <= 256 */
+{
+    const uint8_t* p = vm_base + (ea & ~63u);
+    const uint32_t lines = ((ea & 63u) + (n ? n : 1u) + 63u) >> 6;
+    for (uint32_t i = 0; i < lines; i++) __builtin_prefetch(p + 64u * i);
+}
+static void j204_prefetch(const J* j, const uint8_t* items, uint32_t k, uint32_t cnt, uint32_t matsz, int mat_on)
+{
+    if (k + 2 < cnt) { pf2(R32(items + 8 * (k + 2)), 16); pf2(R32(items + 8 * (k + 2) + 4), 48); }
+    if (k + 1 >= cnt) return;
+    const uint32_t ea = R32(items + 8 * (k + 1)), ha = R32(items + 8 * (k + 1) + 4);
+    if (!ea_ok(ea, 16) || !ea_ok(ha, 48)) return;
+    const uint8_t* E = vm_base + ea; const uint8_t* H = vm_base + ha;
+    pf2(R32(E + 4) & ~15u, 0xB0);
+    pf2(R32(H + 0x14) + 48u * R16(E + 8), 48);
+    pf2(R32(H + 0x1C) + 64u * R16(E + 10), 64);
+    if (mat_on) pf2(R32(E + 12), matsz < 128 ? matsz : 128);
+    const uint32_t nx = R32(H + 0x20);
+    if (nx && nx <= 16) pf2(R32(H + 0x24), 64);
+    (void)j;
+}
 static __attribute__((noinline)) void r112_at_7C58(J* j, const uint8_t* items, uint32_t k, uint32_t cnt)
 {
     j->stk = j->r112;
@@ -959,7 +1001,10 @@ static void run(J* j)
         uint32_t last_mat = 0; const uint8_t* old_mat = 0; const uint8_t* mat = 0;
         j->r112 = SPLW(0);                      /* (deck) main's r112: rot12 of the last item whose material it fetched */
         int pend = -1, pend_t = 0; j->lt = 0; j->wo = 0;       /* the tag of the last wait of the lifted pipeline (see j204_main) */
+        const int pf = j204_pf_on();            /* (jw1) PS3_J204_PREFETCH */
+        if (pf) for (uint32_t q = 0; q < 2 && q < cnt; q++) { pf2(R32(items + 8 * q), 16); pf2(R32(items + 8 * q + 4), 48); }
         for (uint32_t k = 0; k < cnt; k++) {
+            if (pf) j204_prefetch(j, items, k, cnt, matsz, mat_on);
             const uint8_t* E = G(j, R32(items + 8 * k), 16);
             const uint8_t* H = G(j, R32(items + 8 * k + 4), 48);
             const int reject = item_reject(j, E, H);
