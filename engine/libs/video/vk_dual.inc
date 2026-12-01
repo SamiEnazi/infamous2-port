@@ -33,7 +33,7 @@
  *         scratch: the depth is not written in between): old vs old, must be 0.
  *   zdt   the scratch run with a test shader that flips one bit (zrgba: bit 0 of green in every 256th
  *         column; zr32: the float's lowest mantissa bit there): must be caught.
- *   post / post0 / postt  the present's AA / CAS (vk_postfx.c), see vk_postfx_dual.
+ *   (post / post0 / postt, the present's AA / CAS: reserved, not built -- the fused pass they were for was not built either.)
  * Selection (fbf*): every <n>-th frame (default 1), at most PS3RECOMP_VK_DUAL_CAP draws a frame (default 48), one
  * candidate in PS3RECOMP_VK_DUAL_STRIDE on average (default 16; a hash of the candidate's index and the frame, so the
  * picks spread over the frame and move from frame to frame); PS3RECOMP_VK_DUAL_NRT=<n>: only passes of n targets. Cost: three full copies of the pass's attachments per checked draw, a compare per attachment.
@@ -175,8 +175,8 @@ static void dual_init(void)
     char k[16]; size_t n = strcspn(e, ":");
     if (n >= sizeof k) n = sizeof k - 1;
     memcpy(k, e, n); k[n] = 0;
-    for (int i = 1; i < DK_RESTORE; i++) if (!strcmp(k, s_dk_name[i])) s_dual.kind = i;
-    if (!s_dual.kind) { VK_LOG("[dual] PS3RECOMP_VK_DUAL=%s: unknown kind (fbf fbf0 fbft zd zd0 zdt post post0 postt)\n", e); return; }
+    for (int i = 1; i < DK_POST; i++) if (!strcmp(k, s_dk_name[i])) s_dual.kind = i;   /* (post*: not built) */
+    if (!s_dual.kind) { VK_LOG("[dual] PS3RECOMP_VK_DUAL=%s: unknown kind (fbf fbf0 fbft zd zd0 zdt)\n", e); return; }
     s_dual.every = e[n] == ':' ? (u32)atoi(e + n + 1) : 1u;
     if (!s_dual.every) s_dual.every = 1;
     { const char* c = getenv("PS3RECOMP_VK_DUAL_CAP"); s_dual.cap = c ? (u32)atoi(c) : 48u; }
