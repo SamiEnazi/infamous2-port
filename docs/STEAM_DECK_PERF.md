@@ -2544,11 +2544,39 @@ The stretch:
   fps; by round +0.97 % (SE 0.57), p99 +0.62 ms (SE 1.30), frames over 33 ms +0.33 a run (SE 0.67): no cost.
 - **Not installed**: the player decides.
 
+**The sound engine faster, round S3 (agent se3, 2026-12-01; branch `edge-gpu`, not pushed, nothing installed; NOTES.md
+"2026-12-01 Sound engine speed-up S3 (agent se3)", docs/AUDIO_TIMING.md section 12, tools work/bench/se3; code edge-gpu
+7bd3d4d + ab89f2c).** The voice decoder's (relocmod_008f7300) transform, the rest, and two of its other loops natively,
+each exact bit for bit with its own switch (default 1, `=0` = before; tools/play.sh):
+- `PS3_NATIVE_BITREV` (the bit-reversal 0x3D48 and its swap; integer, two passes, the last swap and the last iteration
+  in the lift's statements), `PS3_NATIVE_POST` (the post loops 0x3E90 / 0x3F68 / 0x4068), `PS3_NATIVE_PCM` (the output
+  stage's float-to-16-bit loops 0x45F8 / 0x4728), `PS3_NATIVE_SCATTER` (the unpack stage's scatter-add 0x1B10). The lifter
+  now takes `T@H:C+X` (the live check's probe on a region's second way out).
+- **Exact:** offline 0 differ (random realistic and adversarial contexts); live (`PS3_SPU_NATIVE_CHECK=1`, every call,
+  px2 2.0x / 1.5x / the street fight, se3a + se3b) bit-reversal 197,237, post loops 197,237 / 197,237 / 178,172, output
+  loops 268,712 / 223,048, scatter-add 15,747,993 checks: **0 differ**, 0 lost.
+- **px2 2.0x, GPU auto** (base st1z, test build se3b on st1z's profiles, no retrain): per piece, switch off -> on, its
+  own code -0.50 / -0.23 / -0.42 / -0.19 ms a Wwise frame (-1.34 together, the heavy third -1.55). st1z against se3b,
+  7 runs each: the writer 17.69 -> 16.36 M cycles a frame (-7.5 %, SE ~1: the scene's load swings more than that), S3's
+  stages 3.33 -> 2.27 ms a frame, silent 22 -> 5 ms a minute; fps 31.5 / 31.2 with the order alternating. Without a
+  retrain the compiler stops inlining 0xEF0 into the 0x1888 stage, so that stage is about even against st1z for now.
+- **The 10 W stand-in** (GPU manual 1600, px2 2.0x, st1z / se3b, 5 rounds): silent ms a minute **1,544 (985) / 915 (369)**,
+  per run 5,335 101 648 1,551 85 / 1,288 899 57 235 2,094; S3's code 3.87 -> 2.85 ms a frame. Confounded by the reverb's
+  bimodal load (3 of 5 st1z runs in its light mode, 1 of 5 se3b runs): with the full reverb st1z 3,443 (n 2) / se3b 1,085
+  (n 4) ms a minute. Still short in the heaviest windows (se3b's worst run 2.1 s a minute).
+- **The sitting** (quick street, the Deck preset 800p, GPU auto, 6 rounds): st1z 58.11 (SE 0.28), se3b 57.80 (SE 0.18)
+  fps; by round -0.52 % (SE 0.40), p99 -0.63 ms (SE 1.04): no change.
+- *Next (S4, AUDIO_TIMING.md section 12):* the codebook decode 0x1068 (~10 % of the writer, five variants of one
+  per-symbol loop), the integer loops 0x1B78 / 0x48F8 / 0x2720 (~9.5 %), the scatter-add's per-call cost, the biquad's
+  in-game cost, then a block-level profile of the bus stage 00905b00:0x30 (6.8 %) and libsre (6.2 %). An install
+  candidate with S3 needs its own PGO retrain (it should also give 0xEF0's inlining back).
+
 **The roadmap order, agreed with the player 2026-11-30** (written down 2026-12-01; the sound first, then the frame):
 1. The sound: the pad (au4, hd14t), S1, S2 and the stretch (st1) are done; the candidate st1z waits for the player's
    OK (as hd14). Still short at the 10 W stand-in (~1 s of silence a minute in the heaviest fights), so **S3** (the
    writer's remaining loops and its integer decode, AUDIO_TIMING.md section 10's plan) comes next, then one more
-   install with its own PGO retrain.
+   install with its own PGO retrain. (2026-12-01: S3 done by se3, not installed, above; S4's plan in AUDIO_TIMING.md
+   section 12.)
 2. The GPU frame: first an in-run dual-render picture check, then the scene and post passes (the nearest wall to
    70 fps at the Deck preset 800p).
 3. The main thread's job waits: 204's drain at frame end and 213's ordering (~2.5 ms a frame).

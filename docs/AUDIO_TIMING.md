@@ -1269,3 +1269,174 @@ and no stutter change within the noise:
   stand-in was heavier and GPU auto had nothing left to fix. The listening samples are there for the player's ears.
 - The stretch on Windows (WASAPI): the hold, the pad and the stretch are on the Linux / SDL mixer only.
 - Lip-sync while stretching: up to 4 % slower, in episodes. It is off by default.
+
+## 12. The sound engine faster, round S3 (agent se3, 2026-12-01)
+
+Section 10's S3 plan, item 1 (the transform's rest) and a first piece of item 2 (the integer decode), in the voice
+decoder relocmod_008f7300. Each piece is exact bit for bit and has its own switch (default 1; `=0` = the lifted code as
+before; tools/play.sh lists them). Raw data: work/bench/NOTES.md, "2026-12-01 Sound engine speed-up S3 (agent se3)". Tools:
+work/bench/se3. Code: natives/spu/audio_xform_native.c, natives/spu/audio_unpack_native.c, their generated `*_tr_*.inc`
+(the lift's own statements for a loop body, work/bench/se3/gen_tr3.py), natives/spu/natives.txt (seven region hooks) and
+one lifter change; code commits edge-gpu 7bd3d4d (se3a) and ab89f2c (se3b: the post loops' fixed shuffles, a faster
+code-word check, 0x45F8's decline reasons).
+
+### The pieces
+
+| switch | loops | what they do |
+|---|---|---|
+| PS3_NATIVE_BITREV | 0x3D48 (+ its swap 0x40AC) | the transform's bit-reversal: a 12-bit index reversed by nibble tables, the 8-byte elements swapped |
+| PS3_NATIVE_POST | 0x3E90, 0x3F68, 0x4068 | the transform's post loops: four float lanes, 16 word shuffles and 17 float ops an iteration (0x4068: 3 ops) |
+| PS3_NATIVE_PCM | 0x45F8, 0x4728 (in 0x4398) | the output stage: four samples (fm, fma / fms, fm by 1/512), clamped to 16 bits (fcgt / selb), cflts, the halfwords into the interleaved buffer |
+| PS3_NATIVE_SCATTER | 0x1B10 (in 0x1888) | the unpack stage's scatter-add: a word added into one of two arrays in turn |
+
+- **The bit-reversal** is integer, but its swap (0x40AC) is a general unaligned one and leaves ~20 registers as the last
+  swap that ran set them. With the game's swap pattern (r22) and mask (r21), and the two addresses a < p inside the
+  local store, its effect on memory is exactly "x = the 8 bytes at a, y = the 8 at p; a <- y; then p <- x" (the window
+  bytes around are written back as they were read; this holds for p - a < 8 too). The native therefore runs in two
+  passes: (1) the iteration count and the last iteration L before the last one that swaps (integer only; it declines
+  unless no swap before the last iteration touches the nibble table); (2) the swaps before L as plain exchanges,
+  iteration L in the lift's own statements (so the swap's registers come out right), the iterations after it skipped
+  (they neither swap nor store, and the last one rewrites all their registers), the last iteration in the lift's
+  statements. The loop has two ways out (its back edge's fall-through and the swap's `br 0x3DF8`): natives.txt now takes
+  `T@H:C+X`, and the lift puts the live check's probe on X's branch too (engine/tools/spu_lifter.py; only this module's
+  lift changes).
+- **The post loops and the output loops** follow S2's float rules: each op in single precision under the SPU threads'
+  MXCSR, every result of an iteration tested below FLT_MAX before its stores, an iteration that fails and the last one
+  in the lift's statements, stored zeros +0. Each iteration reads all its quadwords before its stores, as the SPU code
+  does, so any overlap is the SPU's. The shuffle patterns must pick whole words; they run as permutes from the pattern
+  registers, or (se3b) as fixed shuffles when all twelve are the game's. The output loops' clamp is the lifted fcgt's
+  (a denormal or zero compares as 0, as the host compare under DAZ); the clamp constants must have no exponent-255 lane
+  and lie below 2^31, so the truncating conversion is the SPU's cflts. The halfword stores go in the SPU's order (its
+  read-modify-write of a quadword has nothing else in between).
+- **The scatter-add** is integer, in the SPU's load / store order; an address that is not word-aligned stops it (the rest
+  in the lift's statements).
+- Each native declines (the lifted loop runs) unless the code words are this game's (checked each call, four at a time
+  in se3b), MXCSR is the SPU threads' (the float ones) and its other preconditions hold.
+
+### Exactness
+
+**Offline** (work/bench/se3/test_xf.c, test_up.c, built with the lifted TUs' flags; the native against the lift's own
+statements run for every iteration, the whole context compared): realistic contexts (the game's patterns, tables and
+constants) and adversarial ones (-0, denormals, exponent-255 words, values near FLT_MAX and Smin, random word patterns,
+a pattern that is not whole words, twiddles inside the data, the nibble table inside the array or wrapping, the index
+past 4095, wrong swap patterns or masks, swaps near the end of the local store, odd output strides, odd clamp
+constants, MXCSR not the SPU's, misaligned scatter bases): **0 differ** in every run (the final code's counts below).
+
+**Live** (`PS3_SPU_NATIVE_CHECK=1`: every call; se3a and se3b, three scenes each; work/bench/se3/c1-check.txt, c2-check.txt):
+
+| native | px2 2.0x (se3a + se3b) | px2 1.5x | street fight | total, differ |
+|---|---|---|---|---|
+| bit-reversal 0x3D48 | 66,912 | 70,088 | 60,237 | 197,237, **0** |
+| post 0x3E90, 0x3F68 (each) | 66,912 | 70,088 | 60,237 | 197,237, **0** |
+| post 0x4068 | 60,538 | 63,565 | 54,069 | 178,172, **0** |
+| output 0x45F8 | 91,070 | 94,481 | 83,161 | 268,712, **0** |
+| output 0x4728 | 75,253 | 77,631 | 70,164 | 223,048, **0** |
+| scatter-add 0x1B10 | 5,251,455 | 5,351,693 | 5,144,845 | 15,747,993, **0** |
+
+0 lost (the probe on 0x411C saw the bit-reversal's second way out), 0 MISMATCH lines, 0 DMA operations compared (none of
+the loops issues DMA). S1's and S2's natives: 0 differ in all six runs too. Declined, so run lifted: 0x45F8 in ~7 % of
+its calls, all because r30 (loaded from the module's 0x57F0) was not a whole-word pattern then (se3b's reason counters).
+In game (px2), a call is ~387 bit-reversal iterations (2 in the lift's statements), 48 / 48 / 162 post iterations, ~64 /
+~77 output iterations, and only ~4.3 scatter-add iterations. What the check cannot see: section 9's limits (effects
+outside the context and the local store; these loops have none).
+
+### Measured (se3b = the final code on st1z's profiles mg19r, no retrain; base st1z)
+
+**m1** (px2, the player's save, 2.0x, GPU auto; perf on the writer 10..70 s after the world loads; 3 rounds interleaved;
+work/bench/se3/m1-table.txt). Each piece's own code, ms a Wwise frame at the writer's own clock (all the window / the
+heavy third of the seconds), its switch off -> on in the same binary:
+
+| piece | its code | off | on | saving |
+|---|---|---|---|---|
+| bit-reversal (PS3_NATIVE_BITREV) | 008f7300:0x3650 (+ its chunks) | 1.76 / 2.30 | 1.26 / 1.70 | -0.50 / -0.60 |
+| post loops (PS3_NATIVE_POST) | 008f7300:0x3650 | 1.49 / 1.96 | 1.26 / 1.70 | -0.23 / -0.26 |
+| output loops (PS3_NATIVE_PCM) | 008f7300:0x4398 | 0.62 / 0.80 | 0.20 / 0.27 | -0.42 / -0.53 |
+| scatter-add (PS3_NATIVE_SCATTER) | 008f7300:0x1888 + 0xEF0 | 1.01 / 1.33 | 0.82 / 1.17 | -0.19 / -0.16 |
+
+Together -1.34 / -1.55 ms of the writer's frame (~2.0 M cycles). One catch, from not retraining: st1z's PGO-compiled
+0x1888 stage inlines its callee 0xEF0; with the hook in the stage (the same profiles) se3b's does not. Against st1z the
+0x1888 stage is therefore about even (0.90 -> 0.82 ms a frame, the heavy third 1.10 -> 1.17). A retrain on the final code
+should give the inlining back.
+
+**st1z against se3b in px2 2.0x, GPU auto** (m1 and f1 pooled, 7 runs an arm; f1 = 4 rounds with the order alternating):
+
+| | st1z | se3b |
+|---|---|---|
+| the writer's CPU | 562 (18) ms/s | 517 (19) ms/s |
+| M cycles a Wwise frame (its clock 1.47 / 1.48 GHz) | 17.69 (0.77) | 16.36 (0.99) |
+| ms a frame, light / heavy third | 8.84 / 14.82 | 8.02 / 13.88 |
+| S3's code (0x3650 + 0x4398 + 0x1888 stages) | 3.33 ms a frame | 2.27 ms a frame |
+| the rest of 008f7300 (unchanged code: the same load) | 2.40 | 2.46 |
+| silent ms a minute inside sound | 22 (18) | 5 (5) |
+
+The M cycles a frame -7.5 % (S3's own code -1.06 ms a frame); the writer's totals swing with the scene by more than that
+(SE ~1 M cycles), so the stages' own figures are the like-for-like ones. **fps:** m1 alone gave st1z 33.7 against se3b's
+29.3, but there se3b always ran second in its round, right after st1z. f1 alternates the order: st1z 31.5 (0.8), se3b 31.2
+(1.0). In f1 the second run of a pair was slower whichever build it was (29.5-31.7 fps, against 31.2-33.5 for the first).
+
+**The 10 W stand-in (LABELLED: the GPU on manual 1600 MHz, px2 at 2.0x, 5 rounds, the order alternating; se3/w1-*.txt).**
+
+| | st1z | se3b |
+|---|---|---|
+| silent ms a minute (per run, rounds 1..5) | 1,544 (985) (5,335 101 648 1,551 85) | 915 (369) (1,288 899 57 235 2,094) |
+| runs >= 20 ms a run; longest | 15.4 (12.0); 10.7-48.0 ms | 13.8 (5.9); 16.0-58.7 ms |
+| the writer: M cycles a frame (its clock) | 17.66 (0.83) (1.28 GHz) | 17.00 (0.38) (1.25 GHz) |
+| S3's code, ms a frame | 3.87 | 2.85 |
+| the reverb (S1's 0x16D8 + its natives), ms a frame | 1.16 (runs 1.55 0.79 0.84 1.58 1.02) | 1.55 (1.67 1.67 1.61 1.20 1.63) |
+| fps; the cores; the APU temperature | 32.4; 1,461 MHz; 75.6-76.4 °C | 31.5; 1,442 MHz; 75.9-76.6 °C |
+
+xruns 0 in all 10 runs. The reverb's load is bimodal by run (section 9): 3 of the 5 st1z runs drew its light mode,
+1 of the 5 se3b runs did, and the full mode costs ~0.6 ms a frame more with its DMA. By that mode: full reverb st1z 3,443
+(n = 2) against se3b 1,085 (n = 4) ms a minute; light st1z 278 (n = 3) against se3b 235 (n = 1). st1's load-matched
+view (10 s windows binned by the writer's ms/s, se3/w1-winbin.txt) is printed there, but it bins se3b's windows a bin too
+high: the same scene load costs se3b ~7 % fewer cycles. This is the stand-in, not a 10 W session.
+
+**The sitting** (the quick street, the Deck preset 800p, GPU auto, a 1280x800 window, 6 rounds alternating;
+se3/sit-table.txt): st1z 58.11 (SE 0.28), se3b 57.80 (SE 0.18) fps; by round -0.52 % (SE 0.40), p99 -0.63 ms (SE 1.04),
+frames over 33 ms +0.33 a run (SE 0.42). No change.
+
+### What is left in the writer (a plan for S4, not built)
+
+The writer's cycles by function in se3b (px2 2.0x, the mean of m1's three "all" runs, % of the writer):
+
+| function | % | what it is |
+|---|---|---|
+| 008f7300:0x1068 | 9.8 | the codebook decode: five variants (0x10E8, 0x1250, 0x1430, 0x1608, 0x1760) of one per-symbol loop (~60 SPU instructions) around a bit-serial tree walk (13-16 a bit) |
+| spu_wrch_cmd_fast + mfc_do_transfer | 9.3 | the DMA command path (engine) |
+| 00905b00:0x30 | 6.8 | the bus stage: one 1,838-instruction function, control-heavy (a 253-instruction loop with 34 branches inside, small integer loops; 1 float op in its big loop) |
+| libsre 2A080:0x1450 (+ 20280:0x290) | 5.4 (+ 0.8) | the SPURS runtime's code (lifted firmware) |
+| 008f7300:0x1B78 | 5.4 | integer decode (unpack / copy) |
+| the reverb 0090ce80 (0x16D8, fdn_2af8, 0xB50) | 9.2 | S1's natives and the rest of the function |
+| r2_pass, bq_4300 / 7980, dq_2568 (S2's natives) | 3.7, 3.3 / 0.8, 1.6 | |
+| 008f7300:0xEF0 | 3.6 | the 0x1888 stage's per-element callee (inlined again after a retrain, probably) |
+| 008ed580:0x568 / 0xB10 | 3.3 / 1.3 | another Wwise module |
+| 008f7300:0x3650, 0x48F8, 0x2720, 0x35E8 | 2.9, 2.5, 1.6, 1.1 | the transform's rest, integer decode loops |
+| S3's natives (sa_1b10, br_3d48, pc_*, po_*) | 2.6, 1.6, 1.4, ~1 | |
+
+In order of gain for the effort:
+1. **The codebook decode 0x1068** (~10 %): one native per variant of the per-symbol loop, the tree walk inside it (a
+   table walk with the same results; integer, exact by construction). The inner walk has two ways out (a leaf at
+   `brhnz` to 0x1710, or the bits running out), so a region native around the inner loop alone needs a lifter hook with
+   two continuations (the native's return value picking the label); around the outer loop it has one. ~1 round;
+   halving it: ~1 ms off a heavy frame.
+2. **0x1B78, 0x48F8, 0x2720** (~9.5 % together): integer, as above; size each by its loops first (work/bench/se3/loops.py).
+3. **The scatter-add's per-call cost**: ~4.3 iterations a call, so the native's entry and its last iteration in the lift's
+   statements dominate (offline 29 against 41 TSC ticks an iteration on such calls, against 5 against 21 on long ones).
+   A last iteration written as vector C (integer: exact by construction) would take most of that.
+4. **The biquad's in-game cost** (bq_4300 3.3 %: ~76 cycles a sample in game against ~32 offline, the writer's SMT sibling
+   busy): a software-pipelined form, two samples' independent work interleaved.
+5. **00905b00:0x30** (6.8 %) and **libsre** (6.2 %): large, branchy, little float work; no single loop stands out
+   without a block-level profile. The next step is se1's line-table build (se1/gbuild.sh, s2map.py) on se3b, then the
+   hottest blocks as region natives. The DMA path (9.3 %) is the engine's: the command path's fixed cost per command.
+6. A PGO retrain on the final code (an install candidate gets one anyway) should give back 0xEF0's inlining.
+
+### Not covered
+
+- No PGO retrain: se3b reuses st1z's mg19r. The hooked functions keep their profiles, but the compiler no longer
+  inlines 0xEF0 into the 0x1888 stage (above); the new natives have no counts.
+- Item 2 of the S3 plan beyond the scatter-add (the codebook decode, 0x1B78, 0x48F8, 0x2720) was not started.
+- 0x45F8 declines in ~7 % of its calls (r30 not a whole-word pattern then: the lifted loop runs; a general shufb form
+  would take those too).
+- The check's limits are section 9's; the natives touch nothing outside the context and the local store and issue no DMA.
+- The 10 W stand-in is the GPU on manual 1600 MHz, not a TDP change (not touched). Its runs split by the reverb's mode,
+  so 5 rounds leave a wide spread.
