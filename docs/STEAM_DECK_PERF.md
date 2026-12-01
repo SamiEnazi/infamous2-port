@@ -2794,6 +2794,59 @@ mode): gp2c 3,913 / jw1z 640 ms of silence a minute (the stand-in's run-to-run s
 5. **The runner's remaining staging** (~0.7 us a job after this round: byte-wise big-endian loads / stores, the memsets of
    the slot tables): small.
 
+**Job 204's declines and 213's branches (agent jw2, 2026-12-01; branch `edge-gpu` 0d78f70 + docs, not pushed, nothing
+installed; NOTES.md "2026-12-01 Job 204's declines and 213's branches (agent jw2)", docs/SPU_GROUP_ENTRY.md section 6).**
+Every run GPU auto, PS3RECOMP_DECK_PRESET=0, the Deck preset ini, a 1280x800 window (1280x718), HUD on, the async present;
+the engine profile hd14's (mg19r), the module's mg20r, no retrain. Candidate work/port/jw2z = jw1z + the two pieces.
+
+*1. `PS3_J204_STALE` (module, on).* Job 204's main fetches each material into one of three LS buffers (r7+0xE80, 0x300 bytes
+each, the lowest one its last fetch and its last processed material do not hold), always matsz bytes at the buffer's start;
+its reads past the material read the buffer's older bytes. The native now follows that rotation, leaves the buffers as the
+lifted job leaves them, and builds a job it declined only for such a read again, reading through views of the buffers.
+Live: every STALE decline was 0x15E78's constants read past matsz but inside the buffer; all of them are now accepted
+(204's declines 4.46 -> 3.05 % of its calls, same build and sitting). **Every build so far (=0, hd14 included) left those
+0x900 LS bytes unlike the lifted path** in 20-27 % of 204's jobs (J204_MATCHECK: 99 / 500, 133 / 500, 2,070 / 8,000 replayed
+jobs); what reads them is a later 204 job that reads past its material (~1.6 % of the calls), which put those words into
+vertex / fragment program constants of its draws; any visible effect would need a shader that reads such a slot (not
+measured). =1 fixes it. Exact: FULLPUT replays (now comparing the buffers) 499 + 1 known racy / 500 twice and 8,000 / 8,000
+(9 / 10 / 178 STALE jobs in them); live check 697,344 jobs 0 differ (8,656 STALE jobs rebuilt). Only j204_main loses its PGO
+profile. Timeline (same build, switch 1 vs 0): -0.42 us a 204 job (SE 0.15), 204's CPU -0.21 ms a frame, the drain -0.03 ms.
+
+*2. `PS3_SPU_HINT_WIDE` (engine, on): 213's 0x6848.* The const-bi guard of 213's `bie` window 0x6848 failed every time
+because its stack-reset hint slot ((pc >> 2) & 1023 = 0x212) is also that of the SPURS kernel's stack-reset entry 0x848: the
+drain ran the full check and dispatched. The hint table now has 4096 slots (=0: the old 1024-slot hits). Exact by
+construction (a hint only sends a PC to the full check; the new hits are a subset of the old); the lifted code does not
+change, so no profile is lost. Indirect branches a 213 job 32.7 -> 18.5; **-1.6 us a 213 job** (SE 0.5), 213's CPU -0.16 ms
+a frame, main's 213-token waits -0.06 ms.
+
+*3. Combined.* Main's job waits a frame (timeline, 3 rounds): 2.78 -> 2.48 ms (by round -0.30, SE 0.07; without job 200's
+one long job, which lands in single runs: 2.55 -> 2.38, -0.17, SE 0.09). The sitting (6 rounds, quick street): **jw2z
+57.94 fps vs jw1z 57.16: +1.36 % (SE 0.40), every round up**; vs se3h (= hd14) +0.97 % (SE 0.71); main -0.18 ms (SE 0.07),
+pool -0.60 ms; p99 33.1 / 32.6 / 35.9 ms, frames > 33 ms 4.67 / 4.83 / 4.83 a run (jw2z / jw1z / se3h); GFX 763 / 746 / 759 MHz,
+socket 14.95 / 14.96 / 14.94 W. The plaza: +0.03 % (SE 0.46) over the rounds where both runs reached the route's high-draw
+end state (one low-draw run of each build left out, raw numbers in NOTES). The sound at px2 2.0x under auto: silent ms a
+minute jw1z 0 / 0 / 0 / 0, jw2z 0 / 40.5 / 0 / 0 (one run with 7 runs of <= 16 ms; a jw2z =0 run of a second sitting had
+12.2), xruns 0; the px2 scene's draw count moves with timing for every arm (the lifted 204 and =0 drew as much as jw2z's
+heavy runs). The labelled 10 W stand-in, one run each, not like for like (the reverb's mode differed): jw1z 907 / jw2z 36 ms
+of silence a minute.
+
+*4. Route drift (checked, not caused by the pieces).* The frame-stepped quick street does not end at the same spot across
+sittings for any build: jw1z twice in one sitting -> one spot, jw1z an hour earlier -> another; jw2z's =0 / =1 / =3 -> one
+spot, =2 another. The 204 job mix follows the spot, so census and kcycle comparisons are made inside one sitting.
+
+*Not done:* the job API's calls (14 a 213 job, 9 a 204 job) as direct calls; 204's other decline reasons (below).
+
+*What is next, ranked (sizes measured, gains estimated):* main's job waits ~2.4-2.5 ms a frame on the street (the 204 drain
+~0.59, 213 tokens ~0.61, a 204 token ~0.44).
+1. **The install's retrain** (mg21): j204_main (this round), wws_native_run and job 216's lifted functions have no profile.
+2. **The job API's calls as direct calls** (14 a 213 job, 9 a 204 job, each through spu_indirect_branch and spu_drain_call):
+   0x6848's 14 drain dispatches were worth 1.6 us a 213 job; at half that rate ~0.35 ms of pool a frame. Exact options: a
+   fast path for the six API PCs at the resolver's top keeping its checks (engine only), or a lift change after the retrain.
+3. **Job 204's remaining declines** (3.05 % of its calls, ~1 ms of pool a frame; ~0.33 ms per 1 % of the calls): FPUPLOAD
+   1.5 % (0x62F0, ~340 instructions, the module's LCG state and a GET), type 4 1.3 % (~6,000 instructions), OP11B 1.0 %
+   (0x15310, ~380 instructions), SIDE 0.7 %, CONST 0.4 % (overlapping).
+4. **Job 213's lifted code** (19 us a job, instruction-fetch bound) and **the runner's** ~0.7 us a job: as jw1 left them.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

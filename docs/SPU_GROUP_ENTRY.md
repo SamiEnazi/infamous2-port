@@ -100,3 +100,26 @@ Measured (job timeline, quick street, us a 216 job): gp2c's code 566.8 / 558.8 /
 553.4 (and 566.0 / 551.9 / 582.2, 553.8 / 573.4 / 565.2 in its other two arms): no difference within the noise (~10 us a
 run). The changed functions (all 307 of 216's lifted functions) compile without their PGO profile until the next retrain,
 which is where cp1's ~18 us (549 us a job on hd10's own profile without entries) is expected back.
+
+## 6. The hint table's shared slot: job 213's 0x6848 (agent jw2, 2026-12-01; `PS3_SPU_HINT_WIDE`)
+
+jw1's census left 14 indirect branches a 213 job at 0x6848: the `ila $r2, 0x6848; bie $r2` window right after a DMA
+command in group 0x6230, lifted as `if (ctx->pc == 0x6848 && SPU_CONST_BI_OK(ctx, 0x6848)) goto loc_00006848;`. The guard
+failed on every pass. SPU_CONST_BI_OK also tests the stack-reset hint byte `g_spu_stack_reset_hint[(pc >> 2) & 1023]`, and
+0x6848's slot (0x212) is the slot of 0x848, one of the SPURS kernel's stack-reset entries (lift_firmware_spu.py registers
+0x808 / 0x818 / 0x838 / 0x848). So the drain loop ran the full check (`spu_check_stack_reset`: the pc is not 0x848, nothing
+to do) and then dispatched to 0x6848 through spu_indirect_branch. The group's other windows (0x6408 / 0x6420 / 0x6820) have
+free slots.
+
+The fix: the table has 4096 slots, `(pc >> 2) & 4095` (`SPU_HINT_SLOTS` / `SPU_HINT_IDX` in spu_context.h; the module
+variable's size in ps3_module.h; spu_channels.c and spu_drain.c index through the macro). A hit only sends a PC to the full
+check, so the table's size cannot change what runs; the PCs a 4096-slot table sends there are a subset of the 1024-slot
+table's (a PC 0x4000 away from an entry still shares its slot). `PS3_SPU_HINT_WIDE=0` (read at the first registration):
+each entry also marks its slot's three aliases mod 1024, i.e. exactly the old table's hits. The generated code does not
+change (the guard reads a constant slot either way): no lifted function loses its PGO profile (checked on 204's and 213's
+lifts with the profile warnings on); the module recompiles whole for the header.
+
+Measured: indirect branches a 213 job 32.7 -> **18.5** (0x6848 14.1 -> 0; CP1_DIAG census, one quick street run each way);
+on the job timeline (3 rounds, the same build with the switch 0 / 1) **-1.6 us a 213 job** (SE 0.5) and ~0.06 ms less of
+main's 213-token waits a frame. Exact: FULLPUT replays of 213 (m13rec-213, cp1rec-st-213) and of 204 / 216 / 218 / 220 pass
+with the switch on and off; valP2 = hd10's table.
