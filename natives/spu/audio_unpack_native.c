@@ -44,12 +44,17 @@ static inline uint32_t up_w(const spu_context* ctx, uint32_t a) { uint32_t v; me
 static inline void up_ww(spu_context* ctx, uint32_t a, uint32_t v) { v = __builtin_bswap32(v); memcpy(&ctx->ls_store[a & (SPU_LS_MASK & ~3u)], &v, 4); }
 static inline __m128i up_gpr(const spu_context* ctx, int r) { return _mm_loadu_si128((const __m128i*)(const void*)ctx->gpr[r]._u8); }
 static inline void up_sgpr(spu_context* ctx, int r, __m128i v) { _mm_storeu_si128((__m128i*)(void*)ctx->gpr[r]._u8, v); }
+/* the n code words (n a multiple of 4) at code_base + lo are these, four at a time */
 static int up_code_ok(const spu_context* ctx, uint32_t lo, const uint32_t* words, int n)
 {
-    if (ctx->code_base + lo + 4u * (uint32_t)n > SPU_LS_SIZE) return 0;
-    for (int i = 0; i < n; i++)
-        if (up_w(ctx, ctx->code_base + lo + 4u * (uint32_t)i) != words[i]) return 0;
-    return 1;
+    if (ctx->code_base + lo + 4u * (uint32_t)n > SPU_LS_SIZE || (n & 3)) return 0;
+    const uint8_t* c = &ctx->ls_store[ctx->code_base + lo];
+    const __m128i bsw = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+    __m128i d = _mm_setzero_si128();
+    for (int i = 0; i < n; i += 4)
+        d = _mm_or_si128(d, _mm_xor_si128(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(const void*)(c + 4 * i)), bsw),
+                                          _mm_loadu_si128((const __m128i*)(const void*)(words + i))));
+    return _mm_testz_si128(d, d);
 }
 
 static void sa_exact_1b10(spu_context* ctx)

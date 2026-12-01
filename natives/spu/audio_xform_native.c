@@ -72,6 +72,7 @@ static int s_xf = -1, s_br, s_po, s_pc;
 static unsigned long long s_br_stats, s_br_calls, s_br_decl, s_br_iters, s_br_swaps, s_br_exact;
 static unsigned long long s_po_stats, s_po_calls[3], s_po_decl[3], s_po_iters[3], s_po_exact[3];
 static unsigned long long s_pc_stats, s_pc_calls[2], s_pc_decl[2], s_pc_iters[2], s_pc_exact[2];
+static unsigned long long s_pc_why[6];   /* 0x45F8's declines by reason: MXCSR, r30, r31, r27, r26, the code */
 
 static void xf_init(void)
 {
@@ -96,10 +97,19 @@ static void xf_init(void)
 static inline uint32_t xf_w(const spu_context* ctx, uint32_t a) { uint32_t v; memcpy(&v, &ctx->ls_store[a], 4); return __builtin_bswap32(v); }
 static inline __m128i xf_gpr(const spu_context* ctx, int r) { return _mm_loadu_si128((const __m128i*)(const void*)ctx->gpr[r]._u8); }
 static inline void xf_sgpr(spu_context* ctx, int r, __m128i v) { _mm_storeu_si128((__m128i*)(void*)ctx->gpr[r]._u8, v); }
+/* the n code words at code_base + lo are these (four at a time) */
 static int xf_code_ok(const spu_context* ctx, uint32_t lo, const uint32_t* words, int n)
 {
     if (ctx->code_base + lo + 4u * (uint32_t)n > SPU_LS_SIZE) return 0;
-    for (int i = 0; i < n; i++)
+    const uint8_t* c = &ctx->ls_store[ctx->code_base + lo];
+    const __m128i bsw = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+    __m128i d = _mm_setzero_si128();
+    int i = 0;
+    for (; i + 4 <= n; i += 4)
+        d = _mm_or_si128(d, _mm_xor_si128(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(const void*)(c + 4 * i)), bsw),
+                                          _mm_loadu_si128((const __m128i*)(const void*)(words + i))));
+    if (!_mm_testz_si128(d, d)) return 0;
+    for (; i < n; i++)
         if (xf_w(ctx, ctx->code_base + lo + 4u * (uint32_t)i) != words[i]) return 0;
     return 1;
 }
@@ -284,11 +294,22 @@ static int po_pats_get(const spu_context* ctx, po_pats* P)
 }
 #define PO_M (SPU_LS_MASK & ~15u)
 
-static int po_3e90(spu_context* ctx)
+/* the game's twelve patterns (the module's table at 0x5AE0..0x5BC0): the loops then use fixed shuffles */
+static int po_game(const po_pats* P)
 {
-    if (!po_stat(0)) return 0;
-    po_pats P;
-    if (!xf_mxcsr_ok() || !po_pats_get(ctx, &P) || !xf_code_ok(ctx, 0x3E90, po_w1, 50)) { s_po_decl[0]++; return 0; }
+#define PO_EQ(v, a, b, c, d) (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm256_castsi256_si128(v), _mm_setr_epi32(a, b, c, d))) == 0xFFFF)
+    return PO_EQ(P->p27, 1, 0, 3, 2) && PO_EQ(P->p28, 3, 2, 1, 0) && PO_EQ(P->p31, 1, 1, 5, 5) && PO_EQ(P->p33, 0, 0, 4, 4) &&
+           PO_EQ(P->p36, 6, 1, 4, 3) && PO_EQ(P->p38, 7, 0, 5, 2) && PO_EQ(P->p39, 1, 6, 3, 4) && PO_EQ(P->p40, 2, 5, 0, 7) &&
+           PO_EQ(P->p41, 4, 3, 6, 1) && PO_EQ(P->p42, 5, 2, 7, 0) && PO_EQ(P->p43, 3, 4, 1, 6) && PO_EQ(P->p46, 0, 7, 2, 5);
+#undef PO_EQ
+}
+/* shufb(X, Y, pattern): with g (the game's patterns) the fixed word shuffle, else the permute of (X, Y) = V by the
+ * pattern's indices I */
+#define PO_SH(V, I, X, Y, a, b, c, d) (g ? __builtin_shufflevector((X), (Y), a, b, c, d) : PO_PERM((V), (I)))
+
+static inline __attribute__((always_inline)) uint32_t po_l1(spu_context* ctx, const po_pats* Pp, const int g)
+{
+    const po_pats P = *Pp;
     const __m128 c21 = _mm_castsi128_ps(xf_gpr(ctx, 21)), c26 = _mm_castsi128_ps(xf_gpr(ctx, 26)), c29 = _mm_castsi128_ps(xf_gpr(ctx, 29));
     const __m256i i28a = po_lo(P.p28), i27a = po_lo(P.p27), i27b = po_hi(P.p27), i28b = po_hi(P.p28);
     const __m256i i31x = po_swp(P.p31), i33x = po_swp(P.p33);
@@ -301,11 +322,14 @@ static int po_3e90(spu_context* ctx)
         const uint32_t t1 = (p25 + st * k) & PO_M, t2 = (p23 + st * k) & PO_M;
         const __m128 A = po_ld(ctx, a), T1 = po_ld(ctx, t1), B = po_ld(ctx, b), T2 = po_ld(ctx, t2);
         const __m256 AB = _mm256_set_m128(B, A), TT = _mm256_set_m128(T2, T1);
-        const __m128 r67 = PO_PERM(AB, i28a), r65 = PO_PERM(AB, i27a), r18 = PO_PERM(AB, P.p46), r10 = PO_PERM(AB, P.p36);
-        const __m128 r9 = PO_PERM(AB, P.p38), r78 = PO_PERM(AB, P.p39), r71 = PO_PERM(AB, P.p43), r74 = PO_PERM(AB, P.p40);
-        const __m128 r73 = PO_PERM(AB, P.p41), r11 = PO_PERM(AB, P.p42);
-        const __m128 r70 = PO_PERM(TT, P.p31), r69 = PO_PERM(TT, P.p33), r61 = PO_PERM(TT, i33x), r63 = PO_PERM(TT, i31x);
-        const __m128 r66 = PO_PERM(AB, i27b), r64 = PO_PERM(AB, i28b);
+        const __m128 r67 = PO_SH(AB, i28a, A, A, 3, 2, 1, 0), r65 = PO_SH(AB, i27a, A, A, 1, 0, 3, 2);
+        const __m128 r18 = PO_SH(AB, P.p46, A, B, 0, 7, 2, 5), r10 = PO_SH(AB, P.p36, A, B, 6, 1, 4, 3);
+        const __m128 r9 = PO_SH(AB, P.p38, A, B, 7, 0, 5, 2), r78 = PO_SH(AB, P.p39, A, B, 1, 6, 3, 4);
+        const __m128 r71 = PO_SH(AB, P.p43, A, B, 3, 4, 1, 6), r74 = PO_SH(AB, P.p40, A, B, 2, 5, 0, 7);
+        const __m128 r73 = PO_SH(AB, P.p41, A, B, 4, 3, 6, 1), r11 = PO_SH(AB, P.p42, A, B, 5, 2, 7, 0);
+        const __m128 r70 = PO_SH(TT, P.p31, T1, T2, 1, 1, 5, 5), r69 = PO_SH(TT, P.p33, T1, T2, 0, 0, 4, 4);
+        const __m128 r61 = PO_SH(TT, i33x, T2, T1, 0, 0, 4, 4), r63 = PO_SH(TT, i31x, T2, T1, 1, 1, 5, 5);
+        const __m128 r66 = PO_SH(AB, i27b, B, B, 1, 0, 3, 2), r64 = PO_SH(AB, i28b, B, B, 3, 2, 1, 0);
         __m128i acc = _mm_setzero_si128();
         const __m128 r8 = _mm_fmadd_ps(r10, c21, r18), r68 = _mm_fmadd_ps(r78, c26, r9);
         const __m128 r62 = _mm_fmadd_ps(r73, c21, r74), r60 = _mm_fmadd_ps(r71, c26, r11);
@@ -321,6 +345,14 @@ static int po_3e90(spu_context* ctx)
         po_st(ctx, a, po_fl(r14));
         po_st(ctx, b, po_fl(r5));
     }
+    return k;
+}
+static int po_3e90(spu_context* ctx)
+{
+    if (!po_stat(0)) return 0;
+    po_pats P;
+    if (!xf_mxcsr_ok() || !po_pats_get(ctx, &P) || !xf_code_ok(ctx, 0x3E90, po_w1, 50)) { s_po_decl[0]++; return 0; }
+    const uint32_t k = po_game(&P) ? po_l1(ctx, &P, 1) : po_l1(ctx, &P, 0);
     s_po_iters[0] += k;
     const __m128i R24 = xf_gpr(ctx, 24);
     xf_sgpr(ctx, 19, xf_addk(xf_gpr(ctx, 19), -(int32_t)(16u * k)));
@@ -334,11 +366,9 @@ static int po_3e90(spu_context* ctx)
     return 1;
 }
 
-static int po_3f68(spu_context* ctx)
+static inline __attribute__((always_inline)) uint32_t po_l2(spu_context* ctx, const po_pats* Pp, const int g)
 {
-    if (!po_stat(1)) return 0;
-    po_pats P;
-    if (!xf_mxcsr_ok() || !po_pats_get(ctx, &P) || !xf_code_ok(ctx, 0x3F68, po_w2, 48)) { s_po_decl[1]++; return 0; }
+    const po_pats P = *Pp;
     const __m128 c21 = _mm_castsi128_ps(xf_gpr(ctx, 21)), c26 = _mm_castsi128_ps(xf_gpr(ctx, 26)), c29 = _mm_castsi128_ps(xf_gpr(ctx, 29));
     const __m256i i28a = po_lo(P.p28), i27a = po_lo(P.p27), i27b = po_hi(P.p27), i28b = po_hi(P.p28);
     const __m256i i31x = po_swp(P.p31), i33x = po_swp(P.p33);
@@ -351,11 +381,14 @@ static int po_3f68(spu_context* ctx)
         const uint32_t u = (r22 + r70) & PO_M, v = (r56 + r70) & PO_M;
         const __m128 A = po_ld(ctx, a), B = po_ld(ctx, b), U = po_ld(ctx, u), V = po_ld(ctx, v);
         const __m256 AB = _mm256_set_m128(B, A), UV = _mm256_set_m128(V, U);
-        const __m128 r15 = PO_PERM(AB, i28a), r49 = PO_PERM(AB, i27a), r8 = PO_PERM(AB, P.p46), r69 = PO_PERM(AB, P.p36);
-        const __m128 r68 = PO_PERM(AB, P.p38), r67 = PO_PERM(AB, P.p39), r62 = PO_PERM(AB, P.p43), r65 = PO_PERM(AB, P.p40);
-        const __m128 r64 = PO_PERM(AB, P.p41), r63 = PO_PERM(AB, P.p42);
-        const __m128 r61 = PO_PERM(UV, i33x), r54 = PO_PERM(UV, i31x), r14 = PO_PERM(UV, P.p31), r51 = PO_PERM(UV, P.p33);
-        const __m128 r52 = PO_PERM(AB, i27b), r48 = PO_PERM(AB, i28b);
+        const __m128 r15 = PO_SH(AB, i28a, A, A, 3, 2, 1, 0), r49 = PO_SH(AB, i27a, A, A, 1, 0, 3, 2);
+        const __m128 r8 = PO_SH(AB, P.p46, A, B, 0, 7, 2, 5), r69 = PO_SH(AB, P.p36, A, B, 6, 1, 4, 3);
+        const __m128 r68 = PO_SH(AB, P.p38, A, B, 7, 0, 5, 2), r67 = PO_SH(AB, P.p39, A, B, 1, 6, 3, 4);
+        const __m128 r62 = PO_SH(AB, P.p43, A, B, 3, 4, 1, 6), r65 = PO_SH(AB, P.p40, A, B, 2, 5, 0, 7);
+        const __m128 r64 = PO_SH(AB, P.p41, A, B, 4, 3, 6, 1), r63 = PO_SH(AB, P.p42, A, B, 5, 2, 7, 0);
+        const __m128 r61 = PO_SH(UV, i33x, V, U, 0, 0, 4, 4), r54 = PO_SH(UV, i31x, V, U, 1, 1, 5, 5);
+        const __m128 r14 = PO_SH(UV, P.p31, U, V, 1, 1, 5, 5), r51 = PO_SH(UV, P.p33, U, V, 0, 0, 4, 4);
+        const __m128 r52 = PO_SH(AB, i27b, B, B, 1, 0, 3, 2), r48 = PO_SH(AB, i28b, B, B, 3, 2, 1, 0);
         __m128i acc = _mm_setzero_si128();
         const __m128 r60 = _mm_fmadd_ps(r69, c21, r8), r5 = _mm_fmadd_ps(r67, c26, r68);
         const __m128 r50 = _mm_fmadd_ps(r64, c21, r65), r4 = _mm_fmadd_ps(r62, c26, r63);
@@ -371,6 +404,14 @@ static int po_3f68(spu_context* ctx)
         po_st(ctx, a, po_fl(r24));
         po_st(ctx, b, po_fl(r23));
     }
+    return k;
+}
+static int po_3f68(spu_context* ctx)
+{
+    if (!po_stat(1)) return 0;
+    po_pats P;
+    if (!xf_mxcsr_ok() || !po_pats_get(ctx, &P) || !xf_code_ok(ctx, 0x3F68, po_w2, 48)) { s_po_decl[1]++; return 0; }
+    const uint32_t k = po_game(&P) ? po_l2(ctx, &P, 1) : po_l2(ctx, &P, 0);
     s_po_iters[1] += k;
     xf_sgpr(ctx, 19, xf_addk(xf_gpr(ctx, 19), -(int32_t)(16u * k)));
     xf_sgpr(ctx, 20, xf_addk(xf_gpr(ctx, 20), (int32_t)(16u * k)));
@@ -451,8 +492,10 @@ static int pc_stat(int i)
     if (!s_pc) return 0;
     const unsigned long long nc = ++s_pc_calls[i];
     if (s_pc_stats && nc % s_pc_stats == 0)
-        fprintf(stderr, "[xform-native] output loop %s: %llu calls, %llu declined, %llu iterations, %llu in the exact form\n",
-                nm[i], nc, s_pc_decl[i], s_pc_iters[i], s_pc_exact[i]);
+        fprintf(stderr, "[xform-native] output loop %s: %llu calls, %llu declined (MXCSR %llu, r30 %llu, r31 %llu, r27 %llu, r26 %llu, "
+                "code %llu), %llu iterations, %llu in the exact form\n", nm[i], nc, s_pc_decl[i], i ? 0ull : s_pc_why[0],
+                i ? 0ull : s_pc_why[1], i ? 0ull : s_pc_why[2], i ? 0ull : s_pc_why[3], i ? 0ull : s_pc_why[4], i ? 0ull : s_pc_why[5],
+                s_pc_iters[i], s_pc_exact[i]);
     return 1;
 }
 /* a clamp constant: no lane with exponent 255 or of magnitude 2^31 or more (the clamped value then converts as cflts) */
@@ -478,9 +521,11 @@ static int pc_45f8(spu_context* ctx)
 {
     if (!pc_stat(0)) return 0;
     __m256i p30, p31;
-    if (!xf_mxcsr_ok() || !po_pat(ctx, 30, &p30) || !po_pat(ctx, 31, &p31) || !pc_clamp_ok(ctx, 27) || !pc_clamp_ok(ctx, 26) ||
-        !xf_code_ok(ctx, 0x45F8, pc_w1, 46)) {
+    const int why = !xf_mxcsr_ok() ? 0 : !po_pat(ctx, 30, &p30) ? 1 : !po_pat(ctx, 31, &p31) ? 2 : !pc_clamp_ok(ctx, 27) ? 3 :
+                    !pc_clamp_ok(ctx, 26) ? 4 : !xf_code_ok(ctx, 0x45F8, pc_w1, 46) ? 5 : -1;
+    if (why >= 0) {
         s_pc_decl[0]++;
+        s_pc_why[why]++;
         return 0;
     }
     const __m128 c29 = _mm_castsi128_ps(xf_gpr(ctx, 29)), lo = _mm_castsi128_ps(xf_gpr(ctx, 27)), hi = _mm_castsi128_ps(xf_gpr(ctx, 26));
