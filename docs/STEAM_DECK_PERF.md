@@ -2544,6 +2544,20 @@ The stretch:
   fps; by round +0.97 % (SE 0.57), p99 +0.62 ms (SE 1.30), frames over 33 ms +0.33 a run (SE 0.67): no cost.
 - **Not installed**: the player decides.
 
+**The roadmap order, agreed with the player 2026-11-30** (written down 2026-12-01; the sound first, then the frame):
+1. The sound: the pad (au4, hd14t), S1, S2 and the stretch (st1) are done; the candidate st1z waits for the player's
+   OK (as hd14). Still short at the 10 W stand-in (~1 s of silence a minute in the heaviest fights), so **S3** (the
+   writer's remaining loops and its integer decode, AUDIO_TIMING.md section 10's plan) comes next, then one more
+   install with its own PGO retrain.
+2. The GPU frame: first an in-run dual-render picture check, then the scene and post passes (the nearest wall to
+   70 fps at the Deck preset 800p).
+3. The main thread's job waits: 204's drain at frame end and 213's ordering (~2.5 ms a frame).
+4. The RSX thread's small items.
+5. The main thread's own code (weeks).
+- Along the way: a 70 fps cap option, frame-pacing checks every round, the 216 lift exclusion.
+- Open, the player's call: live resolution / aspect changes (~1-2 days).
+- Every install: asked first, saves backed up twice, a fresh PGO retrain on the final code.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
