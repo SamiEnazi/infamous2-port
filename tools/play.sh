@@ -462,7 +462,8 @@ fi
 #                                  another triangle of the same draw is writing) take the per-draw target copies: the list
 #                                  d85c140c710de801 (the pier's stripes in the opening): the same pixels every time, at
 #                                  ~1 ms of GPU a frame on the pier (a render-pass break and three target copies a draw);
-#                                  =<hex>[,<hex>...] that list
+#                                  =<hex>[,<hex>...] that list. (gp2: the copies path missed the pier's "PIER13" sign
+#                                  decal in 2 of 1,685 draws on the opening: not explained yet)
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

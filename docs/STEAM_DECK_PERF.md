@@ -1062,6 +1062,15 @@ GPU 0.0 ms, power equal: below the noise. Its CPU line has no sampler on Linux (
   19 ms (one clean pair). Push constants (item 4) would keep a per-draw constant flush, so < ~0.5 ms: not worth the
   shader-generator change on its own.
 
+* GPU frame round 2 (2026-12-01, gp2; NOTES.md "2026-12-01 GPU frame round 2", GPU_PASSES.md sections 9-12):
+  32-wide waves for EVERY guest program (`PS3RECOMP_VK_PS_WAVE32=all`) or every fragment shader (RADV_PERFTEST=pswave32):
+  at a fixed 1000 MHz only f384 gains (-0.09 ms); the full-screen blur / DOF / sun-mask programs (+0.09 ms) and the
+  backend's AA / CAS, depth decodes, light and SSAO passes (+0.5 ms) get slower: kept for f384 only (section 6 "gp2").
+  The texture gamma decode and the sRGB output as a table: exact only for 8-bit inputs read without filtering (4 of f384's
+  13 pow; ~0.06 ms at most, minus the lookups) and the output feeds a blend: not built. A hardware sRGB view instead
+  (decode before the filter): inexact, up to 0.16 ms (the stub's), not built. glslang's SPIRV-Tools passes: the build has
+  none, and NIR already scalarises the decompiler's register arrays (no program spills or uses scratch): not a lead.
+
 ## 6. Next candidates (expected gain, effort)
 
 **Ranked by measured expected gain (2026-11-20, agent sz1; street, hd4's module, 46.7 fps = 21.4 ms; section 2 "The
@@ -2658,6 +2667,52 @@ program proven byte-identical with a dual-check kind for "another pipeline for t
 (d206 0.84, 3075 0.30, a7a0 0.21 ms); (3) the fetch race on self-overlapping decals (picture: copies 0 of 823 draws of d85c
 differ run to run, fetch 12 of 800; the player's call). (The 63 -> 87 indices are the check's own artefact: the second run of the
 body reads back state the first left in the draw-collection buffers; a normal frame runs it once.)
+
+**GPU frame round 2 (agent gp2, 2026-12-01; branch `edge-gpu`, not pushed, nothing installed; NOTES.md "2026-12-01 GPU frame
+round 2 (agent gp2)", docs/GPU_PASSES.md sections 9-13).** Every run PS3RECOMP_DECK_PRESET=0, HUD on, GPU auto unless a
+labelled 1000 MHz arm; check runs on -DRX1_DUAL builds, GPU tables on CP1_GPU_DIAG builds of the same tree; the engine profile
+hd14's (mg19r), the module se3h's.
+
+*1. What the costly programs spend* (a new diag, `PS3RECOMP_VK_PSTATS`: RADV's statistics and ISA per engine pipeline;
+GPU_PASSES.md section 9). No program spills or uses scratch, VGPRs 8-40, 24-32 waves a SIMD; glslang has no optimiser
+passes in this build and NIR scalarises the decompiler's `r[48] / h[48]` completely: the emitted form is not a lead. f384 (1.03
+ms) is ALU-bound: 337 vector instructions and 33 transcendentals a pixel, 26 of them the 13 `pow` of the texture gamma decode
+and the sRGB output (stubbing the decode's pow out: -0.16 ms, inexact, diag only). 32bc / 5931 and the G-buffer programs
+(DXT1 / DXT5, trilinear, 3 targets) are texture / bandwidth-bound; d19b (a 922-vertex decal mesh) and c18a are ALU-heavy on
+~1/4 of the screen.
+
+*2. Kept: `PS3RECOMP_VK_PS_WAVE32` (on)* (GPU_PASSES.md sections 10-11). The forward composite f384 runs as 32-wide waves
+(VK_EXT_subgroup_size_control, per program: the decompiled program carries a mark into its SPIR-V, so the prewarm builds
+the same pipeline); RADV runs fragment shaders 64-wide by default, which an RDNA2 SIMD issues twice. Same bytes: the new
+dual-check kind pso (the same draw with the other pipeline) 0 px differ on the street (1,535 f384 draws), the plaza (7,091),
+the player's settings copy (1,795) and the opening (15,520); pso0 0; psot (a test pipeline) caught 1,470 of 1,470. GPU time:
+f384 0.795 -> 0.707 ms at a fixed 1000 MHz (-11 %; nothing else moves; busy 12.42 -> 12.34), 0.990 -> 0.903 at GPU auto.
+32-wide for every program is not a gain (the blur / DOF / sun-mask programs and the backend's passes get slower; section 5).
+
+*3. Built, OFF by default: `PS3RECOMP_ENG_FBF_RACE`* (GPU_PASSES.md section 12). The pier's stripe decal (d85c140c710de801)
+races under framebuffer fetch (its own triangles overlap); with =1 it takes the per-draw target copies: fbf0 on the opening
+0 of 15,243 draws differ (d85c's 1,460 included). The cost on the pier: ~+1.2 ms of GPU work a frame (a render-pass break and
+three 1280x720 copies per d85c draw, ~1.6 draws a frame; under auto the GPU clock 696 -> 985 MHz, GFX +0.78 W). A measurable
+cost: the player decides. Found on the way: the per-draw copies path (what =1 uses) misses the "PIER13" sign decal
+(253fa4c8bfc0f2ad) in 2 of 1,685 draws on the opening (fetch draws it every time, and does not race: 0 of 1,704): to be
+explained before =1 is offered.
+
+*4. The candidate gp2c* (work/port/gp2c: commit 3f7bc2e, engine 51b34493..., module se3h's; vs hd14 = se3h, GPU auto, the
+async present, a 1280x800 window). The sitting (quick street, the Deck preset 800p, 6 rounds alternating): hd14 57.36 fps (SE
+0.39), gp2c 57.66 (SE 0.25), +0.56 % by round (SE 1.03): within the noise; p99 32.7 / 31.7 ms, frames > 33 ms 4.2 / 3.7 a
+run; GPU 756 / 757 MHz, cores 3,082 / 3,075 MHz, socket 14.92 / 14.97 W (CPU 9.34 / 9.35, GFX 2.26 / 2.29). The 1080p 16:10
+copy (3 rounds): 48.34 (SE 0.22) / 48.58 (SE 0.11), +0.51 % (SE 0.48); GPU 1,250 / 1,256 MHz. The sound (px2 at 2.0x, the player's
+settings copy, one run each): silent ms a minute se3h 8.1 (2 short runs, the longest 5.3 ms) / gp2c 0, xruns 0 / 0: no
+regression.
+The f384 saving (~0.09 ms of a 15-16 ms GPU frame at ~750 MHz) is too small for the fps to show it; it is kept because it is
+exact (the player's rule).
+
+*What is next for the GPU:* the programs examined have no more exact savings of size (GPU_PASSES.md section 13): f384's
+remaining cost is the gamma decode and sRGB output (an exact table only for its two point-sampled 8-bit inputs, ~0.06 ms at
+most; inexact sRGB views up to ~0.16 ms), the G-buffer and the other composites are texture / bandwidth-bound. Unexamined:
+the full-screen blur / DOF / glow / sun-mask programs (1.45 ms at 1000 MHz) and the backend's light (0.96), AA / CAS (0.86),
+SSAO (0.69) and depth decodes (0.65); the 32-wide test says they are texture-bound as well. The GPU frame has no further
+exact saving of size in sight: move on to the main thread's job waits.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
