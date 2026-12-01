@@ -231,3 +231,28 @@ compiles without its PGO profile until the next retrain.
 Not done, sized: 213's sync-GET helper (0x123F8) and its tag update cost only 0.46 us of its 27.9 us, so a native of the
 helper would save less than that; the rest of its 5 us in spu_wrch_cmd_fast (~82 GETs, ~61 ns each) is the source
 data's first touch (pointer chasing: the next address comes from the bytes just fetched).
+
+## 12. The RSX PUT copy in 16-byte stores (agent jw3, 2026-12-01; `PS3_SPU_PUT_DESC16`)
+
+A profile of jw2z on the quick street (flat perf, 4,999 Hz) put 74 % of job 204's j204_main in one loop: the top-down
+doubleword copy of each 4 KB command block into RSX memory (gm_copy_to_desc, inlined through put_ls and publish), ~0.9 % of
+the pool's samples. critic2's top-down order is what keeps the FIFO walker -- parked on a word, then reading upward -- from
+decoding a segment an SPU is still writing.
+
+`gm_copy_to_desc16` (runtime/memory/guest_mem_atomic.h) stores the body in aligned 16-byte stores, still top down: bytes to
+the top's 8-byte alignment as before, one doubleword where the top is only 8-aligned, then 16-byte stores, then the
+doubleword and byte tails as before. An aligned 16-byte store lies in one cache line and is single-copy atomic on processors
+with AVX (PS3_SPU_PUT_WIDE, section 10's neighbour in spu_dma.h, relies on the same), so a reader that sees any new word sees
+every word above it new, and an aligned doubleword is never seen half written: the walker's guarantee holds at least as
+strongly, and the bytes are the same. spu_dma.h's spu_put_copy picks it (`PS3_SPU_PUT_DESC16`, default 1, read once per
+translation unit; 0 = gm_copy_to_desc). spu_channels.c's atomic-line write into RSX memory keeps the doubleword copy.
+
+Checks: runtime/memory/tests/test_gm_copy_order.c ported to Linux (pthreads; the scratchpad's jw3mb/order2.c against the
+repo's header): gm_copy_to_desc16 400,000 segments, 0 read half-written; gm_copy_to_desc 0; the ascending control 105.
+FULLPUT replays of 204 with =1 and =0 (every PUT byte compared). A microbenchmark (jw3mb/mb2.c, the header, clang -O2
+-march=znver2, the Deck): a 4 KB block into cold memory 693-825 -> 501-523 ns, into warm memory 215 -> 167 ns; ~0.73 blocks a
+204 job. spu_put_copy (the engine's, and the module's out-of-line copies in the 204 / 210 / Edge 223 natives) compiles
+without its PGO profile until the retrain.
+
+Measured (job timeline, quick street, 3 rounds, the same build with the switch 0 / 1): 204 +0.11 us a job with it off (SE
+0.12), the frame-end drain +0.007 ms (SE 0.015): within the noise of 3 rounds (expected ~0.15 us a 204 job).

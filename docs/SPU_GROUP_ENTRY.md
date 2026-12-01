@@ -123,3 +123,46 @@ Measured: indirect branches a 213 job 32.7 -> **18.5** (0x6848 14.1 -> 0; CP1_DI
 on the job timeline (3 rounds, the same build with the switch 0 / 1) **-1.6 us a 213 job** (SE 0.5) and ~0.06 ms less of
 main's 213-token waits a frame. Exact: FULLPUT replays of 213 (m13rec-213, cp1rec-st-213) and of 204 / 216 / 218 / 220 pass
 with the switch on and off; valP2 = hd10's table.
+
+## 7. The job API's calls as direct calls (agent jw3, 2026-12-01; `SPU_LIFT_API_DIRECT`, `PS3_SPU_API_DIRECT`)
+
+jw2's section 6 left 14 indirect branches a 213 job and 10 a 204 job on the job-manager API: a job calls GetBufferInfo
+(0x2EB0), AllocTag (0x1738), FreeTag (0x1740) and LoadNextJob (0x1760) (GetBufferInfos 0x16E0 too, unused here) through the
+table at its context + 0x30.. (`lqr` the context pointer, `lqd` the slot, `bisl`), and the lift made every `bisl` a host call
+to spu_indirect_branch. The resolver's inline cache keys these addresses on resident_ovl, which every job of another module
+changes, so the first call of each after such a job walks the registry (perf of jw2z: 20 % of the resolver's pool samples on
+the cache entry's cold line, ~15 % in spu_lookup's walk).
+
+`SPU_LIFT_API_DIRECT=1` (spu_lifter.py, tools/rebuild_win.py's default; images whose symbol prefix starts with `jobmod_`):
+a `bisl` calls the engine's `spu_bisl_ib` instead of spu_indirect_branch. Only the callee's name changes, so the lifted
+functions keep their PGO profiles (a first version put the memo check inline at the call site: every lifted function holding
+a `bisl` -- 213's hottest, 0x103B8, among them -- lost its profile). `SPU_LIFT_API_DIRECT=0` at build time = the old lift,
+byte for byte.
+
+`spu_bisl_ib` (spu_channels.c) answers the five API addresses from a per-context memo of the resolver's own resolution:
+`spu_context.api_pc / api_fn` (16 slots by (pc >> 4) & 15; the five addresses have distinct slots), keyed by an epoch (0 =
+off; renewed at every registry change -- the three places that bump g_spu_reg_gen -- and at every PS3_SPU_FASTJOB toggle;
+0 while the resolver's diagnostics or the job trace route branches to its slow path), `slot_gen` (new: bumped wherever
+resident_code[] changes -- the two GET-hook sites, jr_restore, the API replay's slot clear -- never on an overlay switch),
+image_id, and the overlay (accepted only when the registry has no function of that image at any of the five addresses;
+cached per overlay and epoch). The fill repeats the resolver's resolution for an address below the task images with no
+resident code slot covering it: lookup(pc, image_id), then the non-relocatable slots' images; a covered address gets no memo.
+Each call re-checks a stop request, an armed interrupt save (taken as "ask the resolver") and the stack-reset hint byte, then
+does what the resolver does before it calls (pc masked, resident_task = 0) and tail-calls the function. Anything else goes to
+the resolver. Its early exits that cannot apply to these addresses (the recorder's job-call hook acts only at pc >= 0x4000;
+pc 0xA70 / 0xA00 / 0x808 / 0x290 / 0x3FF00) are listed in the code. The inline cache is untouched. Not counted by the
+resolver's DM1 / CP1 diagnostic counters.
+
+`PS3_SPU_API_DIRECT` (default 1; 0 = every `bisl` through spu_indirect_branch, one call level more; 2 = a check: the resolver
+runs every call and its inline-cache entry for the address -- what it ran -- is compared with the memo's answer).
+
+Exact: live with =2, one quick street run each: the final build jw3z 16,776,945 API calls compared, 0 differ, 0 outside the
+resolver's cache (the development build 17,058,086 / 0); FULLPUT replays of 204 (500 + 500 + 8,000), 213 (400 + 400), 216, 218, 220
+with =1 / =0 / =2 (the replays' contexts are the native runner's: their API calls take the direct path; =2 in a replay
+compares >= 4,096 calls a set); valP2 = hd10's table. Indirect branches a job (a CP1_DIAG engine, PS3_CP1_IBSTAT=1, one quick
+street run each, the switch 0 vs 1): 213 18.6 -> 4.5, 204 21.6 -> 11.9, 220 42.0 -> 28.0, 218 70.8 -> 67.8, 216 unchanged.
+
+Measured (job timeline, quick street, 3 rounds, the same build with the switch 0 / 1): 213 +0.35 us a job with it off (SE
+0.39), 204 -0.31 (SE 0.26): within the noise of 3 rounds (the expectation at ~25 ns a resolver call: ~0.35 us a 213 job, ~0.25
+a 204 job); the round's three pieces together: -0.93 us a 213 job (SE 0.65), -0.73 a 204 job (SE 0.27). Gains after the
+retrain are expected to be the same: no lifted function lost its profile; spu_bisl_ib and its helpers are new (no profile).

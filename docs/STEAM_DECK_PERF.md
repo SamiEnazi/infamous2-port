@@ -1003,6 +1003,12 @@ GPU 0.0 ms, power equal: below the noise. Its CPU line has no sampler on Linux (
   685,056 jobs 0 differ), but an A/B inside one run (on / off job by job, ~400 k accepted calls a state, 2 runs) gave
   29.15 / 29.16 and 29.66 / 29.68 kcycles a call: no gain; and the change cost run() its PGO profile (+14 % until a
   retrain). The native's load stalls are not what a one-item lead hides.
+* The job API memo checked inline at each lifted `bisl` (2026-12-01, jw3; built, replaced before measuring): every lifted
+  function holding a `bisl` changed its control flow and lost its PGO profile until a retrain -- job 213's hottest
+  (0x103B8, 48 G counts) among them. The check now lives in the engine's spu_bisl_ib (the lift only renames the callee:
+  no profile lost). The same lesson for natives: the IR PGO profile is matched after the pre-inliner, so new code inside
+  a function that is inlined into a hot one before instrumentation (run()'s precheck, f_6FE0) costs the hot one its
+  profile; jw3 kept 204's new work in noinline hooks and job_init (profchk: run() and f_7C18 keep theirs).
 * Faster 216 alone for the main thread (2026-11-19, m13): exact and -10..-16 % per 216 job live, but main / fps unchanged
   within noise (section 2): the render burst is capacity-bound. Kept uncommitted behind switches (section 4).
 * Main thread, street (2026-11-18, main1; NOTES.md; street A/B `m1a` 8 interleaved rounds, zone2/m1a.out):
@@ -2636,7 +2642,8 @@ sitting se3h vs hd14t -0.47 % (SE 0.73).
 2. The GPU frame: first an in-run dual-render picture check, then the scene and post passes (the nearest wall to
    70 fps at the Deck preset 800p).
 3. The main thread's job waits: 204's drain at frame end and 213's ordering (~2.5 ms a frame). (2026-12-01: round jw1,
-   below: the runner's page masks kept, main's waits 2.73 -> 2.55 ms a frame on the timeline; not installed.)
+   below: the runner's page masks kept, main's waits 2.73 -> 2.55 ms a frame on the timeline; not installed. Rounds jw2 and jw3,
+   below: 204's STALE / FPUPLOAD / OP11B declines native, 213's branches, the job API's calls direct; not installed.)
 4. The RSX thread's small items.
 5. The main thread's own code (weeks).
 - Along the way: a 70 fps cap option, frame-pacing checks every round, the 216 lift exclusion (2026-12-01: done by jw1,
@@ -2846,6 +2853,63 @@ spot, =2 another. The 204 job mix follows the spot, so census and kcycle compari
    1.5 % (0x62F0, ~340 instructions, the module's LCG state and a GET), type 4 1.3 % (~6,000 instructions), OP11B 1.0 %
    (0x15310, ~380 instructions), SIDE 0.7 %, CONST 0.4 % (overlapping).
 4. **Job 213's lifted code** (19 us a job, instruction-fetch bound) and **the runner's** ~0.7 us a job: as jw1 left them.
+
+**The job API's calls and 204's fragment program (agent jw3, 2026-12-01; branch `edge-gpu` 84d66af + docs, not pushed,
+nothing installed; NOTES.md "2026-12-01 The job API calls and 204's FPUPLOAD / OP11B declines (agent jw3)",
+docs/SPU_GROUP_ENTRY.md section 7, docs/SPU_DMA_PATH.md section 12).** Every run GPU auto, PS3RECOMP_DECK_PRESET=0, the Deck
+preset ini, a 1280x800 window (1280x718), HUD on, the async present; the engine profile hd14's (mg19r), the module's mg20r, no
+retrain. Candidate work/port/jw3z = jw2z + the three pieces.
+
+*1. `PS3_SPU_API_DIRECT` (engine + lift, on).* A job's calls of the job-manager API (GetBufferInfo / AllocTag / FreeTag /
+LoadNextJob through the table at its context; 14 a 213 job, 10 a 204 job) went through spu_indirect_branch, whose inline
+cache keys them on the resident overlay (every job of another module misses it and walks the registry). A job module's `bisl`
+now calls the engine's spu_bisl_ib (the lift only renames the callee: the lifted code keeps its profile), which serves the five
+API addresses from a per-context memo of the resolver's own answer, keyed by a registry / toggle epoch, a new slot_gen, the
+image and the overlay, with the resolver's run-time checks repeated each call. Exact: live =2 (the resolver runs every call
+and its cache entry is compared with the memo) 16,776,945 calls, 0 differ; replays of 204 / 213 / 216 / 218 / 220 with =1 / 0
+/ 2. Indirect branches a job: 213 18.6 -> 4.5, 204 21.6 -> 11.9, 220 42 -> 28, 218 70.8 -> 67.8.
+
+*2. `PS3_J204_FPU` + `PS3_J204_OP11B` (module, on).* Job 204's native now does main's fragment program: op 11's second slot
+patches the program's own constants (0x15310), and 0x62F0 uploads the patched program to the allocator's ring (the 0x19138
+atomic), binds it (SET_SHADER_PROGRAM) and caches it by key -- the dry build assumes the allocations come, the committing build
+takes them in the job's order. In every recording the FPUPLOAD jobs also had OP11B or SIDE + CONST, so the two pieces pay only
+together. Exact: FULLPUT replays (103 such jobs compared, 469 uploads; the patched program in the LS compared), BREAK=4 fails
+exactly those; live =2 704,512 jobs 0 differ (the check now covers jobs with uploads: addresses as wildcards, the patched
+code compared), >= 6,656 of them with patches / uploads. 204's declines ~2.8 -> ~2.0 % of its calls (same sitting); a job's
+33rd upload still declines (0.014 %; the module's PRNG picks the cache slot).
+
+*3. `PS3_SPU_PUT_DESC16` (engine + module, on).* Every PUT into RSX memory (204's command blocks among them) copied top-down
+in aligned 16-byte stores instead of doublewords: the same bytes, the FIFO walker's guarantee kept (single-copy atomic aligned
+16-byte stores; the copy-order test 0 half-written of 400,000), ~0.2 us less a cold 4 KB block.
+
+*4. Combined.* The job timeline (3 rounds; the same build with all three switches 0 vs 1): -0.73 us a 204 job (SE 0.27),
+-0.93 a 213 job (SE 0.65), the render burst's 204 CPU -0.38 ms a frame (SE 0.14), the frame-end drain -0.10 ms (SE 0.02, 17
+fewer 204 jobs in it); main's job waits 2.62 -> 2.52 ms a frame (-0.10, SE 0.11; -0.12 without job 200's one-off): within
+the noise. By piece not resolved with 3 rounds (each 0.1-0.5 us a job). The sitting (6 rounds, quick street): **jw3z 58.36
+fps vs jw2z 57.79: +0.99 % (SE 0.78)**, main -0.18 ms (SE 0.12), pool -0.30 ms, p99 33.9 -> 31.9 ms, frames > 33 ms 4.83 ->
+4.33 a run; **vs se3h (= hd14) +1.40 % (SE 0.90)**, main -0.31 (SE 0.13), pool -1.27 (SE 0.44); GFX 770 / 766 / 765 MHz,
+socket 14.94 / 14.91 / 14.91 W (jw2z / jw3z / se3h). The plaza: rounds 1-3 had no pair in the route's high-draw end state
+(both builds drifted elsewhere in some runs: raw numbers in NOTES); three more rounds, every run in it: **-0.53 % (SE 0.49)**,
+main +0.06 ms (SE 0.11), the GFX clock 13 MHz lower in each round under auto. The sound at px2 2.0x under auto: silent ms a
+minute 0 / 0 / 0 / 0, xruns 0 (the sound path's code is jw2z's byte for byte). The labelled 10 W stand-in, two runs each: jw2z
+48.6 / 2,130.6, jw3z 3,601.0 / 230.9 ms of silence a minute (each build one bad and one good run; full-mode pad ms a 10 s window
+285 / 243): no regression.
+
+*PGO this round (no retrain):* module j204_main, put_ls and the natives' spu_put_copy, engine spu_put_copy lose their profile;
+run(), f_7C18, every lifted job module and spu_indirect_branch keep theirs (the 204 code kept out of run()'s pre-inlined
+callees; the lift only renames the `bisl` callee).
+
+*What is next, ranked (sizes measured, gains estimated):* main's job waits ~2.5 ms a frame on the street (the 204 drain
+~0.6, 213 tokens ~0.7, a 204 token ~0.5).
+1. **The install's retrain** (mg21) on this tree.
+2. **Job 204's type 4** (~1.2-1.3 % of its calls, the largest remaining decline; 0xC368, ~3,650 instructions + 18 callees, and
+   it calls 0x62F0 too, now modelled): ~0.4 ms of pool a frame.
+3. **204's SIDE / CONST** (~0.2 % SIDE alone, ~0.3 % SIDE + CONST + the program flag): 0xA4A8 (~425 instructions, with 0x69B0's
+   sub-draw lists and 0xB090) and the material constants of types 5..11. Modelling them would also put type 1's 0x62F0 path
+   (in place, never run accepted so far) in play: check it then.
+4. **The remaining indirect branches**: 204 11.9 a job (its crt0, 0x13E90, 0x13220 / 0x13238, 0x136A8 / 0x13690), 213 4.5, 218
+   67.8, 220 28.
+5. **213's lifted code** (~19 us a job) and its ~5 us of GETs; the runner's ~0.7 us a job; 204's run() load stalls.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
