@@ -132,6 +132,39 @@ static int s_dev_aniso   = -1;        /* the device's limit; -1 = not known yet,
 #define PFX_LOAD(v)     __atomic_load_n(&(v), __ATOMIC_RELAXED)
 #define PFX_STORE(v, x) __atomic_store_n(&(v), (x), __ATOMIC_RELAXED)
 
+#define HDR_OPTIONS(X) \
+    X(VK_HDR_CONTRAST,      contrast,      "PS3RECOMP_HDR_CONTRAST",      100, 50, 150) \
+    X(VK_HDR_SHADOWS,       shadows,       "PS3RECOMP_HDR_SHADOWS",       100, 50, 150) \
+    X(VK_HDR_HIGHLIGHTS,    highlights,    "PS3RECOMP_HDR_HIGHLIGHTS",    100, 50, 150) \
+    X(VK_HDR_SATURATION,    saturation,    "PS3RECOMP_HDR_SATURATION",    100,  0, 200) \
+    X(VK_HDR_GAMMA,         gamma,         "PS3RECOMP_HDR_GAMMA",           0,  0, 260) \
+    X(VK_HDR_HIGHLIGHT_SAT, highlight_sat, "PS3RECOMP_HDR_HIGHLIGHT_SAT",  100,  0, 200) \
+    X(VK_HDR_HUE,           hue,           "PS3RECOMP_HDR_HUE",             0,  0, 100) \
+    X(VK_HDR_GAMUT,         gamut,         "PS3RECOMP_HDR_GAMUT",           0,  0, 100) \
+    X(VK_HDR_WIDE,          wide,          "PS3RECOMP_HDR_WIDE",            0,  0,   1) \
+    X(VK_HDR_VIGNETTE,      vignette,      "PS3RECOMP_HDR_VIGNETTE",        0,  0, 100)
+#define HDR_DEFAULT(id, label, key, value, lo, hi) [id] = value,
+static int s_hdr_options[VK_HDR_OPTION_COUNT] = { HDR_OPTIONS(HDR_DEFAULT) };
+#undef HDR_DEFAULT
+#define HDR_SET(id, label, key, value, lo, hi) \
+    static int pfx_hdr_set_##label(const char* text) { \
+        if (!text || !*text) return 0; \
+        char* end; \
+        const long n = strtol(text, &end, 10); \
+        if (*end || n < lo || n > hi || (id == VK_HDR_GAMMA && n && n < 180)) return 0; \
+        PFX_STORE(s_hdr_options[id], (int)n); \
+        return 1; \
+    }
+HDR_OPTIONS(HDR_SET)
+#undef HDR_SET
+#define HDR_ENTRY(id, label, key, value, lo, hi) [id] = { key, pfx_hdr_set_##label },
+static const struct { const char* name; int (*set)(const char*); } kHdrOptions[] = { HDR_OPTIONS(HDR_ENTRY) };
+#undef HDR_ENTRY
+#undef HDR_OPTIONS
+
+int vk_postfx_hdr_option(int option) { return PFX_LOAD(s_hdr_options[option]); }
+const char* vk_postfx_hdr_key(int option) { return kHdrOptions[option].name; }
+
 static int pfx_parse_aa(const char* v)
 {
     if (!v) return -1;
@@ -401,11 +434,11 @@ typedef struct pfx_image {
 } pfx_image;
 
 enum { PS_SMAA_EDGE, PS_SMAA_WEIGHT, PS_SMAA_BLEND, PS_FXAA, PS_CAS, PS_CAS_SCALE, PS_EASU, PS_RCAS,
-       PS_DOWN,                            /* [res] the area downsample */
+       PS_DOWN, PS_HDR, PS_PQ,                    /* area downsample and scRGB output */
        PS_COUNT };
 enum { VS_PLAIN, VS_SMAA_EDGE, VS_SMAA_WEIGHT, VS_SMAA_BLEND, VS_COUNT };
 enum { DS_EDGE, DS_WEIGHT, DS_BLEND, DS_FXAA, DS_CAS_SRC, DS_CAS_AA, DS_EASU_SRC, DS_EASU_AA, DS_RCAS,
-       DS_DOWN_SRC, DS_DOWN_AA, DS_CAS_DOWN,   /* [res] */
+       DS_DOWN_SRC, DS_DOWN_AA, DS_CAS_DOWN, DS_HDR_0, DS_HDR_1, DS_PQ_0, DS_PQ_1,
        DS_COUNT };
 #define PFX_QPAIRS 4u                      /* timestamp pairs: a ring, read 3 frames later */
 
@@ -416,13 +449,16 @@ static struct {
     VkPipelineCache  cache;
     VkPhysicalDeviceMemoryProperties mp;
     VkSampler        linear, point;
-    VkRenderPass     rp_rg8, rp_rgba8_clear, rp_rgba8;
+    VkRenderPass     rp_rg8, rp_rgba8_clear, rp_rgba8, rp_hdr, rp_fp16, rp_pq;
+    VkFormat pq_format;
+    int hdr_precision;
+    pfx_image        hdr_swapchain[8], hdr_linear[8];
     VkDescriptorSetLayout dsl;
     VkPipelineLayout pl;
     VkDescriptorPool dpool;
     VkDescriptorSet  ds[DS_COUNT];
-    VkPipeline       pipe[PS_COUNT];
-    unsigned char    pipe_failed[PS_COUNT];
+    VkPipeline       pipe[2][PS_COUNT];
+    unsigned char    pipe_failed[2][PS_COUNT];
     VkShaderModule   vs[VS_COUNT];
     int              weight_ds_luts;       /* DS_WEIGHT names the lookup textures */
     /* SMAA's lookup textures: uploaded from `staging` in the first frame that uses them */
@@ -448,7 +484,7 @@ static struct {
     double           prof_t0;
 } P;
 
-typedef struct { float rt[4]; float p[4]; } pfx_pc;   /* the shaders' PfxPC block */
+typedef struct { float rt[4]; float p[4]; float ui[4]; float grade[4]; float colour[4]; } pfx_pc;   /* the shaders' PfxPC block */
 
 /* ---- GLSL ----------------------------------------------------------------
  * A shader is assembled at run time from up to five parts: our head (version,
@@ -457,7 +493,7 @@ typedef struct { float rt[4]; float p[4]; } pfx_pc;   /* the shaders' PfxPC bloc
  * main). The full-screen triangle: vertex index 0..2 -> p = (0,0), (2,0),
  * (0,2), the position p * 2 - 1 (Vulkan: -1 is the top), uv = p. */
 #define VK_PFX_PC \
-    "layout(push_constant) uniform PfxPC { vec4 rt; vec4 p; } pc;\n"
+    "layout(push_constant) uniform PfxPC { vec4 rt; vec4 p; vec4 ui; vec4 grade; vec4 colour; } pc;\n"
 #define VK_PFX_TRI \
     "    vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));\n" \
     "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
@@ -643,6 +679,147 @@ static const char kPfxDownFS[] =
     "}\n";
 
 /* Each pass: its vertex shader (an index into the VS table) and fragment parts. */
+/* Preserve the game's graded colors and use the original scene for the
+ * highlight shoulder. The pre-HUD comparison uses the unfiltered frame,
+ * independently of AA and scaling, so those passes do not mask highlights. */
+static const char kPfxHdrFS[] =
+    "#version 450\n" VK_PFX_PC
+    "layout(set=0,binding=0) uniform sampler2D picture;\n"
+    "layout(set=0,binding=1) uniform sampler2D finalScene;\n"
+    "layout(set=0,binding=2) uniform sampler2D preHud;\n"
+    "layout(set=0,binding=3) uniform sampler2D highlight;\n"
+    "layout(set=0,binding=4) uniform sampler2D hud;\n"
+    "layout(location=0) out vec4 color;\n"
+    "float maxRGB(vec3 c) { return max(c.r, max(c.g, c.b)); }\n"
+    "vec3 srgbToLinear(vec3 c) {\n"
+    "    return mix(pow(max(c + 0.055, 0.0) / 1.055, vec3(2.4)), c / 12.92,\n"
+    "               lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    // Repair small steps already present in the pre-HUD composite. Use symmetric
+    // samples, discard pairs that cross an edge and bound the change to one SDR code.
+    "vec3 darkGradient(vec2 uv, vec3 base) {\n"
+    "    const vec2 dirs[4] = vec2[4](vec2(16, 0), vec2(0, 16), vec2(9, 9), vec2(9, -9));\n"
+    "    vec2 texel = max(1.0 / vec2(textureSize(highlight, 0)), vec2(1.0 / 1280.0, 1.0 / 720.0));\n"
+    "    vec3 sum = vec3(0.0);\n"
+    "    float weights = 0.0;\n"
+    "    for (int i = 0; i < 4; ++i) {\n"
+    "        vec2 offset = dirs[i] * texel;\n"
+    "        vec3 a = textureLod(highlight, uv + offset, 0.0).rgb - base;\n"
+    "        vec3 b = textureLod(highlight, uv - offset, 0.0).rgb - base;\n"
+    "        float edge = max(maxRGB(abs(a)), maxRGB(abs(b)));\n"
+    "        float weight = 1.0 - smoothstep(2.0 / 255.0, 4.0 / 255.0, edge);\n"
+    "        sum += (a + b) * (0.5 * weight);\n"
+    "        weights += weight;\n"
+    "    }\n"
+    "    return clamp(sum / max(weights, 2.0), -1.0 / 255.0, 1.0 / 255.0);\n"
+    "}\n"
+    "void main() {\n"
+    "    vec2 uv = (gl_FragCoord.xy - pc.rt.xy) * pc.rt.zw;\n"
+    "    vec3 sdr = clamp(texture(picture, uv).rgb, 0.0, 1.0);\n"
+    "    float white = pc.p.x;\n"
+    "    float gain = white;\n"
+    "    vec3 linear = srgbToLinear(sdr);\n"
+    "    vec3 hudContribution = vec3(0.0);\n"
+    "    if (pc.p.z >= 0.0 && uv.x >= pc.p.w) {\n"
+    "        const vec3 luma = vec3(0.2126, 0.7152, 0.0722);\n"
+    "        vec3 reference = texture(preHud, uv).rgb;\n"
+    "        vec3 finalPixel = texture(finalScene, uv).rgb;\n"
+    "        float changed = maxRGB(abs(finalPixel - reference));\n"
+    "        float sceneMask = 1.0 - smoothstep(0.5 / 255.0, 3.0 / 255.0, changed);\n"
+    "        vec4 uiLayer = pc.ui.w > 0.0 ? texture(hud, uv) : vec4(0.0);\n"
+    "        float coverage = clamp(uiLayer.a, 0.0, 1.0);\n"
+    "        vec3 transmission = pc.ui.w > 1.5 ? 1.0 - clamp(uiLayer.rgb, 0.0, 1.0) : vec3(1.0 - coverage);\n"
+    "        vec3 sceneWithHud = reference * transmission + uiLayer.rgb;\n"
+    "        float confidence = coverage > 0.0 ? 1.0 - smoothstep(2.0 / 255.0, 5.0 / 255.0,\n"
+    "            maxRGB(abs(finalPixel - sceneWithHud))) : 0.0;\n"
+    "        sceneMask = mix(sceneMask, 0.0, confidence);\n"
+    "        vec3 scene = clamp(texture(highlight, uv).rgb, -2.0, 16.0);\n"
+    "        vec3 residual = clamp(clamp(scene, 0.0, 1.0) - reference, -0.5 / 255.0, 0.5 / 255.0);\n"
+    "        float matches = 1.0 - smoothstep(0.5 / 255.0, 2.0 / 255.0,\n"
+    "                                          maxRGB(abs(clamp(scene, 0.0, 1.0) - reference)));\n"
+    "        sdr = clamp(sdr + residual * matches * sceneMask, 0.0, 1.0);\n"
+    "        float darkest = maxRGB(sdr);\n"
+    "        if (darkest > 0.0 && darkest < 0.24 && sceneMask * matches > 0.5) {\n"
+    "            float weight = (1.0 - smoothstep(0.12, 0.24, darkest)) * sceneMask * matches;\n"
+    "            sdr = max(sdr + darkGradient(uv, scene) * weight, 0.0);\n"
+    "        }\n"
+    "        linear = srgbToLinear(sdr);\n"
+    "        if (pc.ui.y > 0.0) linear = mix(linear, pow(sdr, vec3(pc.ui.y)), sceneMask);\n"
+    "        vec3 sceneLinear = srgbToLinear(max(scene, 0.0));\n"
+    "        float signal = maxRGB(sceneLinear);\n"
+    "        float excess = max(signal - 1.0, 0.0) * max(pc.p.z, 1.0);\n"
+    "        float headroom = max(pc.p.y / white - 1.0, 0.0);\n"
+    "        float shoulder = headroom * excess / max(headroom + excess, 1e-6);\n"
+    "        float gradeWeight = smoothstep(0.0, 0.20, excess) * sceneMask;\n"
+    "        if (any(notEqual(pc.grade, vec4(1.0)))) {\n"
+    "            float lum = dot(linear, luma);\n"
+    "            float shadows = mix(pc.grade.y, 1.0, smoothstep(0.0, 0.35, lum));\n"
+    "            float brights = mix(1.0, pc.grade.z, smoothstep(0.18, 1.0, lum));\n"
+    "            vec3 graded = max((mix(vec3(lum), linear, pc.grade.w) - 0.18) * pc.grade.x + 0.18, 0.0);\n"
+    "            linear = mix(linear, clamp(graded * shadows * brights, 0.0, 1.0), sceneMask);\n"
+    "        }\n"
+    "        if (pc.colour.y > 0.0)\n"
+    "            linear = mix(linear, sceneLinear * (maxRGB(linear) / max(signal, 1e-6)), pc.colour.y * gradeWeight);\n"
+    "        if (pc.colour.x != 1.0)\n"
+    "            linear = mix(vec3(dot(linear, luma)), linear, 1.0 + (pc.colour.x - 1.0) * gradeWeight);\n"
+    "        if (pc.colour.z > 0.0) {\n"
+    "            vec3 wide = mat3(1.224940,-0.042057,-0.019638, -0.224940,1.042057,-0.078636,\n"
+    "                             0.0,0.0,1.098274) * linear;\n"
+    "            wide += dot(linear - wide, luma);\n"
+    "            float saturation = (maxRGB(linear) + maxRGB(-linear)) / max(maxRGB(linear), 1e-6);\n"
+    "            linear = mix(linear, wide, pc.colour.z * sceneMask * smoothstep(0.2, 0.8, saturation));\n"
+    "        }\n"
+    "        if (pc.colour.w > 0.0) linear += srgbToLinear(min(scene, 0.0)) * matches * sceneMask;\n"
+    "        if (pc.ui.z > 0.0) {\n"
+    "            vec2 edge = (uv - 0.5) * 2.0;\n"
+    "            linear *= 1.0 - pc.ui.z * sceneMask * smoothstep(0.3, 1.4, dot(edge, edge));\n"
+    "        }\n"
+    "        float lift = white * shoulder * min(pc.p.z, 1.0);\n"
+    "        gain = mix(pc.ui.x, white, sceneMask) + lift * sceneMask;\n"
+    "        if (confidence > 0.0) {\n"
+    "            gain = mix(gain, white, confidence);\n"
+    "            hudContribution = confidence * srgbToLinear(clamp(reference, 0.0, 1.0)) * lift * transmission;\n"
+    "            if (pc.ui.x != white) {\n"
+    "                vec3 sceneThroughUi = srgbToLinear(clamp(reference * transmission, 0.0, 1.0));\n"
+    "                hudContribution += confidence * max(linear - sceneThroughUi, 0.0) * (pc.ui.x - white);\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    vec3 outputColor = linear * gain + hudContribution;\n"
+    "    color = vec4(outputColor * min(1.0, pc.p.y / max(maxRGB(outputColor), 1e-6)), 1.0);\n"
+    "}\n";
+
+/* Rec.709 linear scRGB -> Rec.2020, then ST 2084 (10,000 nits full scale).
+ * The UI has already been composited in linear light. */
+static const char kPfxPqFS[] =
+    "#version 450\n" VK_PFX_PC
+    "layout(set=0,binding=0) uniform sampler2D linearImage;\n"
+    "layout(location=0) out vec4 color;\n"
+    "float hash(uvec2 p) {\n"
+    "    uint i = (p.x * 1597334677u) ^ (p.y * 3812015801u);\n"
+    "    i ^= i >> 16; i *= 2246822519u; i ^= i >> 13;\n"
+    "    return float(i >> 8) / 16777216.0;\n"
+    "}\n"
+    "void main() {\n"
+    "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
+    "    vec3 sc = texelFetch(linearImage, p, 0).rgb;\n"
+    "    vec3 bt2020 = mat3(0.627404,0.069097,0.016391, 0.329282,0.919540,0.088013,\n"
+    "                       0.043314,0.011362,0.895595) * sc;\n"
+    "    float minimum = min(bt2020.r, min(bt2020.g, bt2020.b));\n"
+    "    float luminance = max(dot(bt2020, vec3(0.2627, 0.6780, 0.0593)), 0.0);\n"
+    "    float highlight = max(bt2020.r, max(bt2020.g, bt2020.b));\n"
+    "    if (minimum < 0.0 && highlight > pc.p.y) {\n"
+    "        float weight = smoothstep(pc.p.y, max(pc.p.y + 1e-4, pc.p.z), highlight);\n"
+    "        float chroma = luminance / max(luminance - minimum, 1e-6);\n"
+    "        bt2020 = mix(vec3(luminance), bt2020, mix(1.0, chroma, weight));\n"
+    "    }\n"
+    "    vec3 l = pow(clamp(bt2020 * 0.008, 0.0, 1.0), vec3(2610.0 / 16384.0));\n"
+    "    vec3 pq = pow((0.8359375 + 18.8515625 * l) / (1.0 + 18.6875 * l), vec3(78.84375));\n"
+    "    float noise = hash(uvec2(p)) - hash(uvec2(p.yx) + uvec2(127,73));\n"
+    "    vec3 encoded = clamp(pq + noise * pc.p.x / 1023.0, 0.0, 1.0);\n"
+    "    color = vec4(mix(vec3(0.0), encoded, greaterThan(bt2020, vec3(0.0))), 1.0);\n"
+    "}\n";
+
 static const char* const kPfxVS[VS_COUNT][3] = {
     [VS_PLAIN]       = { kPfxPlainVS, NULL, NULL },
     [VS_SMAA_EDGE]   = { kPfxSmaaVSHead, kSmaaGLSL, kPfxSmaaEdgeVS },
@@ -658,6 +835,8 @@ static const struct { const char* what; int vs; const char* fs[5]; } kPfxPass[PS
     [PS_CAS_SCALE]   = { "CAS scaling",        VS_PLAIN,       { kPfxCasHead, kFfxAGLSL, kPfxCasMid, kFfxCasGLSL, kPfxCasScaleFS } },
     [PS_EASU]        = { "FSR EASU",           VS_PLAIN,       { kPfxFsrHead, kFsrAGLSL, kPfxEasuMid, kFsr1GLSL, kPfxEasuFS } },
     [PS_RCAS]        = { "FSR RCAS",           VS_PLAIN,       { kPfxFsrHead, kFsrAGLSL, kPfxRcasMid, kFsr1GLSL, kPfxRcasFS } },
+    [PS_PQ]          = { "HDR10 output",       VS_PLAIN,       { kPfxPqFS } },
+    [PS_HDR]         = { "scRGB output",       VS_PLAIN,       { kPfxHdrFS } },
     [PS_DOWN]        = { "area downsample",    VS_PLAIN,       { kPfxDownFS } },   /* [res] */
 };
 /* ---- helpers ------------------------------------------------------------ */
@@ -770,10 +949,23 @@ static VkShaderModule pfx_module(const char* const* parts, int n_parts, int stag
     return m;
 }
 
+static VkRenderPass pfx_color_pass(void)
+{
+    return P.hdr_precision ? P.rp_fp16 : P.rp_rgba8;
+}
+
+static VkFormat pfx_color_format(void)
+{
+    return P.hdr_precision ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+}
+
 static VkPipeline pfx_pipeline(int which)
 {
-    if (P.pipe[which] || P.pipe_failed[which]) return P.pipe[which];
-    P.pipe_failed[which] = 1;
+    const int fp16 = P.hdr_precision && which != PS_HDR && which != PS_PQ && which != PS_SMAA_EDGE && which != PS_SMAA_WEIGHT;
+    VkPipeline* pipe = &P.pipe[fp16][which];
+    unsigned char* failed = &P.pipe_failed[fp16][which];
+    if (*pipe || *failed) return *pipe;
+    *failed = 1;
     const clock_t t0 = clock();
     const int v = kPfxPass[which].vs;
     VkShaderModule* vs = &P.vs[v];
@@ -810,18 +1002,19 @@ static VkPipeline pfx_pipeline(int which)
         .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
         .pViewportState = &vps, .pRasterizationState = &ras, .pMultisampleState = &ms,
         .pColorBlendState = &cb, .pDynamicState = &dy, .layout = P.pl,
-        .renderPass = which == PS_SMAA_EDGE ? P.rp_rg8 : P.rp_rgba8, .subpass = 0 };
-    const VkResult r = qvkCreateGraphicsPipelines(P.dev, P.cache, 1, &gci, NULL, &P.pipe[which]);
+        .renderPass = which == PS_PQ ? P.rp_pq : which == PS_HDR ? P.rp_hdr : which == PS_SMAA_EDGE ? P.rp_rg8 :
+                      which == PS_SMAA_WEIGHT ? P.rp_rgba8_clear : pfx_color_pass(), .subpass = 0 };
+    const VkResult r = qvkCreateGraphicsPipelines(P.dev, P.cache, 1, &gci, NULL, pipe);
     qvkDestroyShaderModule(P.dev, fs, NULL);
     if (r != VK_SUCCESS) {
         PFX_LOG("%s pipeline failed (VkResult %d)\n", kPfxPass[which].what, (int)r);
-        P.pipe[which] = VK_NULL_HANDLE;
+        *pipe = VK_NULL_HANDLE;
         return VK_NULL_HANDLE;
     }
-    P.pipe_failed[which] = 0;
+    *failed = 0;
     PFX_LOG("%s pipeline built in %.0f ms\n", kPfxPass[which].what,
             (double)(clock() - t0) * 1000.0 / (double)CLOCKS_PER_SEC);
-    return P.pipe[which];
+    return *pipe;
 }
 
 static void pfx_write_set(VkDescriptorSet set, VkImageView a, VkSampler sa,
@@ -873,7 +1066,7 @@ static void pfx_pass(VkCommandBuffer cmd, int which, VkRenderPass rp, const pfx_
                                   .renderArea = { { 0, 0 }, { dst->w, dst->h } },
                                   .clearValueCount = 1, .pClearValues = &clear };
     qvkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-    qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.pipe[which]);
+    qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pfx_pipeline(which));
     VkViewport vp = { 0.0f, 0.0f, (float)dst->w, (float)dst->h, 0.0f, 1.0f };
     VkRect2D sc = { { 0, 0 }, { dst->w, dst->h } };
     qvkCmdSetViewport(cmd, 0, 1, &vp);
@@ -897,6 +1090,10 @@ int vk_postfx_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
                    PFN_vkGetInstanceProcAddr gipa, PFN_vkGetDeviceProcAddr gdpa, VkPipelineCache cache)
 {
     pfx_env();
+    for (int i = 0; i < VK_HDR_OPTION_COUNT; i++) {
+        kHdrOptions[i].set(getenv(kHdrOptions[i].name));
+        ps3_setting_register(kHdrOptions[i].name, kHdrOptions[i].set);
+    }
     memset(&P, 0, sizeof P);
 #define PFX_LOAD_I(name) if (!(q##name = (PFN_##name)gipa(inst, #name))) { PFX_LOG("no " #name "\n"); return -1; }
 #define PFX_LOAD_D(name) if (!(q##name = (PFN_##name)gdpa(dev, #name))) { PFX_LOG("no " #name "\n"); return -1; }
@@ -922,19 +1119,19 @@ int vk_postfx_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
     if (!(P.rp_rg8 = pfx_render_pass(VK_FORMAT_R8G8_UNORM, VK_ATTACHMENT_LOAD_OP_CLEAR)) ||
         !(P.rp_rgba8_clear = pfx_render_pass(VK_FORMAT_R8G8B8A8_UNORM, VK_ATTACHMENT_LOAD_OP_CLEAR)) ||
         !(P.rp_rgba8 = pfx_render_pass(VK_FORMAT_R8G8B8A8_UNORM, VK_ATTACHMENT_LOAD_OP_DONT_CARE))) return -1;
-    VkDescriptorSetLayoutBinding b[3];
-    for (uint32_t k = 0; k < 3; k++)
+    VkDescriptorSetLayoutBinding b[5];
+    for (uint32_t k = 0; k < 5; k++)
         b[k] = (VkDescriptorSetLayoutBinding){ k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                                VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
     VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-                                            .bindingCount = 3, .pBindings = b };
+                                            .bindingCount = 5, .pBindings = b };
     if (qvkCreateDescriptorSetLayout(dev, &lci, NULL, &P.dsl) != VK_SUCCESS) return -1;
     VkPushConstantRange pcr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pfx_pc) };
     VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                                         .setLayoutCount = 1, .pSetLayouts = &P.dsl,
                                         .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
     if (qvkCreatePipelineLayout(dev, &plci, NULL, &P.pl) != VK_SUCCESS) return -1;
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3u * DS_COUNT };
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5u * DS_COUNT };
     VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                                         .maxSets = DS_COUNT, .poolSizeCount = 1, .pPoolSizes = &ps };
     if (qvkCreateDescriptorPool(dev, &dpci, NULL, &P.dpool) != VK_SUCCESS) return -1;
@@ -974,6 +1171,7 @@ static void pfx_free_targets(void)
 void vk_postfx_shutdown(void)
 {
     if (!P.dev) return;
+    vk_postfx_hdr_release_swapchain();
     pfx_free_targets();
     pfx_image_destroy(&P.out);
     pfx_image_destroy(&P.up);
@@ -982,14 +1180,16 @@ void vk_postfx_shutdown(void)
     pfx_image_destroy(&P.search);
     if (P.staging)     qvkDestroyBuffer(P.dev, P.staging, NULL);
     if (P.staging_mem) qvkFreeMemory(P.dev, P.staging_mem, NULL);
-    for (int k = 0; k < PS_COUNT; k++) if (P.pipe[k]) qvkDestroyPipeline(P.dev, P.pipe[k], NULL);
+    for (int format = 0; format < 2; format++)
+        for (int k = 0; k < PS_COUNT; k++)
+            if (P.pipe[format][k]) qvkDestroyPipeline(P.dev, P.pipe[format][k], NULL);
     for (int k = 0; k < VS_COUNT; k++) if (P.vs[k]) qvkDestroyShaderModule(P.dev, P.vs[k], NULL);
     if (P.qp)    qvkDestroyQueryPool(P.dev, P.qp, NULL);
     if (P.dpool) qvkDestroyDescriptorPool(P.dev, P.dpool, NULL);
     if (P.pl)    qvkDestroyPipelineLayout(P.dev, P.pl, NULL);
     if (P.dsl)   qvkDestroyDescriptorSetLayout(P.dev, P.dsl, NULL);
-    VkRenderPass rps[3] = { P.rp_rg8, P.rp_rgba8_clear, P.rp_rgba8 };
-    for (int k = 0; k < 3; k++) if (rps[k]) qvkDestroyRenderPass(P.dev, rps[k], NULL);
+    VkRenderPass rps[] = { P.rp_rg8, P.rp_rgba8_clear, P.rp_rgba8, P.rp_hdr, P.rp_fp16, P.rp_pq };
+    for (size_t k = 0; k < sizeof rps / sizeof rps[0]; k++) if (rps[k]) qvkDestroyRenderPass(P.dev, rps[k], NULL);
     if (P.linear) qvkDestroySampler(P.dev, P.linear, NULL);
     if (P.point)  qvkDestroySampler(P.dev, P.point, NULL);
     memset(&P, 0, sizeof P);
@@ -1055,7 +1255,7 @@ static int pfx_targets(VkCommandBuffer cmd, VkImageView src_view, uint32_t w, ui
     const VkImageUsageFlags u = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (pfx_image_make(&P.edges, VK_FORMAT_R8G8_UNORM, w, h, u, P.rp_rg8) ||
         pfx_image_make(&P.weights, VK_FORMAT_R8G8B8A8_UNORM, w, h, u, P.rp_rgba8) ||
-        pfx_image_make(&P.aa_out, VK_FORMAT_R8G8B8A8_UNORM, w, h, u | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, P.rp_rgba8)) {
+        pfx_image_make(&P.aa_out, pfx_color_format(), w, h, u | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, pfx_color_pass())) {
         pfx_free_targets();
         return -1;
     }
@@ -1086,9 +1286,9 @@ static int pfx_down_target(VkCommandBuffer cmd, uint32_t w, uint32_t h)
 {
     if (P.down.img && P.down.w == w && P.down.h == h) return 0;
     if (P.down.img) { qvkDeviceWaitIdle(P.dev); pfx_image_destroy(&P.down); }
-    if (pfx_image_make(&P.down, VK_FORMAT_R8G8B8A8_UNORM, w, h,
+    if (pfx_image_make(&P.down, pfx_color_format(), w, h,
                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT, P.rp_rgba8))
+                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT, pfx_color_pass()))
         return -1;
     pfx_to_general(cmd, P.down.img);
     pfx_write_set(P.ds[DS_CAS_DOWN], P.down.view, P.point, NULL, P.point, NULL, P.point);
@@ -1106,15 +1306,16 @@ static int pfx_out_target(VkCommandBuffer cmd, uint32_t w, uint32_t h, int need_
         pfx_image_destroy(&P.up);
     }
     if (!P.out.img) {
-        if (pfx_image_make(&P.out, VK_FORMAT_R8G8B8A8_UNORM, w, h,
-                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, P.rp_rgba8))
+        if (pfx_image_make(&P.out, pfx_color_format(), w, h,
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                           VK_IMAGE_USAGE_SAMPLED_BIT, pfx_color_pass()))
             return -1;
         pfx_to_general(cmd, P.out.img);
     }
     if (need_up && !P.up.img) {
         /* new: DS_RCAS has never been bound, or the device was idled above */
-        if (pfx_image_make(&P.up, VK_FORMAT_R8G8B8A8_UNORM, w, h,
-                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, P.rp_rgba8))
+        if (pfx_image_make(&P.up, pfx_color_format(), w, h,
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, pfx_color_pass()))
             return -1;
         pfx_to_general(cmd, P.up.img);
         pfx_write_set(P.ds[DS_RCAS], P.up.view, P.point, NULL, P.point, NULL, P.point);
@@ -1218,10 +1419,10 @@ int vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint
         }
         pfx_pass(cmd, PS_SMAA_EDGE, P.rp_rg8, &P.edges, P.ds[DS_EDGE], &pc);
         pfx_pass(cmd, PS_SMAA_WEIGHT, P.rp_rgba8_clear, &P.weights, P.ds[DS_WEIGHT], &pc);
-        pfx_pass(cmd, PS_SMAA_BLEND, P.rp_rgba8, &P.aa_out, P.ds[DS_BLEND], &pc);
+        pfx_pass(cmd, PS_SMAA_BLEND, pfx_color_pass(), &P.aa_out, P.ds[DS_BLEND], &pc);
         cur = P.aa_out.img; from_aa = 1;
     } else if (aa == VK_POSTFX_AA_FXAA) {
-        pfx_pass(cmd, PS_FXAA, P.rp_rgba8, &P.aa_out, P.ds[DS_FXAA], &pc);
+        pfx_pass(cmd, PS_FXAA, pfx_color_pass(), &P.aa_out, P.ds[DS_FXAA], &pc);
         cur = P.aa_out.img; from_aa = 1;
     }
     uint32_t ow = w, oh = h;
@@ -1233,28 +1434,28 @@ int vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint
         if (ny > 8u) ny = 8u;
         const pfx_pc dc = { { 1.0f / (float)dst_w, 1.0f / (float)dst_h, (float)dst_w, (float)dst_h },
                             { (float)w, (float)h, (float)nx, (float)ny } };
-        pfx_pass(cmd, PS_DOWN, P.rp_rgba8, cas ? &P.down : &P.out, P.ds[from_aa ? DS_DOWN_AA : DS_DOWN_SRC], &dc);
+        pfx_pass(cmd, PS_DOWN, pfx_color_pass(), cas ? &P.down : &P.out, P.ds[from_aa ? DS_DOWN_AA : DS_DOWN_SRC], &dc);
         if (cas) {
             const pfx_pc cp = { { 1.0f / (float)dst_w, 1.0f / (float)dst_h, (float)dst_w, (float)dst_h },
                                 { sharp, (float)dst_w, (float)dst_h, cmp } };
-            pfx_pass(cmd, PS_CAS, P.rp_rgba8, &P.out, P.ds[DS_CAS_DOWN], &cp);
+            pfx_pass(cmd, PS_CAS, pfx_color_pass(), &P.out, P.ds[DS_CAS_DOWN], &cp);
         }
         cur = P.out.img; ow = dst_w; oh = dst_h;
     } else if (up == VK_POSTFX_UP_FSR) {
-        pfx_pass(cmd, PS_EASU, P.rp_rgba8, rcas ? &P.up : &P.out, P.ds[from_aa ? DS_EASU_AA : DS_EASU_SRC], &wc);
+        pfx_pass(cmd, PS_EASU, pfx_color_pass(), rcas ? &P.up : &P.out, P.ds[from_aa ? DS_EASU_AA : DS_EASU_SRC], &wc);
         if (rcas) {
             /* our 0..1 to RCAS's stops (0 = most, each +1 halves): 1 -> 0, 0.5 -> 1, 0.3 -> 1.4 */
             pfx_pc rc = wc;
             rc.p[0] = 2.0f * (1.0f - sharp);
-            pfx_pass(cmd, PS_RCAS, P.rp_rgba8, &P.out, P.ds[DS_RCAS], &rc);
+            pfx_pass(cmd, PS_RCAS, pfx_color_pass(), &P.out, P.ds[DS_RCAS], &rc);
         }
         cur = P.out.img; ow = dst_w; oh = dst_h;
     } else if (up == VK_POSTFX_UP_CAS) {
-        pfx_pass(cmd, PS_CAS_SCALE, P.rp_rgba8, &P.out, P.ds[from_aa ? DS_CAS_AA : DS_CAS_SRC], &wc);
+        pfx_pass(cmd, PS_CAS_SCALE, pfx_color_pass(), &P.out, P.ds[from_aa ? DS_CAS_AA : DS_CAS_SRC], &wc);
         cur = P.out.img; ow = dst_w; oh = dst_h;
     } else if (cas) {
         pfx_pc cp = { { 1.0f / (float)w, 1.0f / (float)h, (float)w, (float)h }, { sharp, (float)w, (float)h, cmp } };
-        pfx_pass(cmd, PS_CAS, P.rp_rgba8, &P.out, P.ds[from_aa ? DS_CAS_AA : DS_CAS_SRC], &cp);
+        pfx_pass(cmd, PS_CAS, pfx_color_pass(), &P.out, P.ds[from_aa ? DS_CAS_AA : DS_CAS_SRC], &cp);
         cur = P.out.img;
     }
     pfx_barrier(cmd);
@@ -1264,5 +1465,142 @@ int vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint
     }
     *out = cur; *out_w = ow; *out_h = oh;
     return 1;
+}
+
+/* Swapchain creation and replacement occur while the previous work is idle. */
+void vk_postfx_hdr_precision(int enable)
+{
+    if (enable && !P.rp_fp16)
+        P.rp_fp16 = pfx_render_pass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    const int fp16 = enable && P.rp_fp16;
+    if (fp16 == P.hdr_precision) return;
+    pfx_free_targets();
+    pfx_image_destroy(&P.out);
+    pfx_image_destroy(&P.up);
+    pfx_image_destroy(&P.down);
+    P.hdr_precision = fp16;
+    PFX_LOG("post-processing precision: %s\n", fp16 ? "FP16" : "8-bit");
+}
+
+/* The swapchain owns the images. The HDR pass owns their views and framebuffers. */
+void vk_postfx_hdr_release_swapchain(void)
+{
+    for (uint32_t i = 0; i < 8; i++) {
+        pfx_image_destroy(&P.hdr_swapchain[i]);
+        pfx_image_destroy(&P.hdr_linear[i]);
+    }
+}
+
+int vk_postfx_hdr_prepare(const VkImage* images, uint32_t count, VkExtent2D ext, VkFormat format, int pq)
+{
+    if (!P.ok || count > 8) return 0;
+    const VkFormat linear = VK_FORMAT_R16G16B16A16_SFLOAT;
+    if (!P.rp_hdr) P.rp_hdr = pfx_render_pass(linear, VK_ATTACHMENT_LOAD_OP_CLEAR);
+    if (!P.rp_hdr || !pfx_pipeline(PS_HDR)) return 0;
+    if (pq) {
+        if (P.pq_format != format) {
+            if (P.pipe[0][PS_PQ]) qvkDestroyPipeline(P.dev, P.pipe[0][PS_PQ], NULL);
+            if (P.rp_pq) qvkDestroyRenderPass(P.dev, P.rp_pq, NULL);
+            P.pipe[0][PS_PQ] = VK_NULL_HANDLE;
+            P.pipe_failed[0][PS_PQ] = 0;
+            P.pq_format = format;
+            P.rp_pq = pfx_render_pass(format, VK_ATTACHMENT_LOAD_OP_CLEAR);
+        }
+        if (!P.rp_pq || !pfx_pipeline(PS_PQ)) return 0;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (pq && pfx_image_make(&P.hdr_linear[i], linear, ext.width, ext.height,
+                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT, P.rp_hdr)) goto fail;
+        pfx_image* dst = &P.hdr_swapchain[i];
+        VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = images[i], .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+        if (qvkCreateImageView(P.dev, &vi, NULL, &dst->view) != VK_SUCCESS) goto fail;
+        VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = pq ? P.rp_pq : P.rp_hdr, .attachmentCount = 1, .pAttachments = &dst->view,
+            .width = ext.width, .height = ext.height, .layers = 1 };
+        if (qvkCreateFramebuffer(P.dev, &fi, NULL, &dst->fb) != VK_SUCCESS) goto fail;
+        dst->w = ext.width;
+        dst->h = ext.height;
+    }
+    return 1;
+fail:
+    vk_postfx_hdr_release_swapchain();
+    return 0;
+}
+
+static void pfx_hdr_begin_target(VkCommandBuffer cmd, VkImage target)
+{
+    const VkImageMemoryBarrier transition = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = target, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+    };
+    qvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &transition);
+
+}
+
+VkImage vk_postfx_hdr_linear_image(uint32_t index)
+{
+    return P.hdr_linear[index].img;
+}
+
+void vk_postfx_hdr_encode(VkCommandBuffer cmd, uint32_t slot, uint32_t index, VkImage target, int dither, float white, float peak)
+{
+    const VkDescriptorSet set = P.ds[DS_PQ_0 + slot];
+    pfx_write_set(set, P.hdr_linear[index].view, P.point, NULL, P.point, NULL, P.point);
+    pfx_hdr_begin_target(cmd, target);
+    const pfx_pc pc = { .p = { dither ? 1.0f : 0.0f, white, peak } };
+    pfx_pass(cmd, PS_PQ, P.rp_pq, &P.hdr_swapchain[index], set, &pc);
+}
+
+void vk_postfx_hdr_apply(VkCommandBuffer cmd, uint32_t slot, uint32_t index, VkImage target,
+                         VkOffset3D fit0, VkOffset3D fit1, VkImage processed, VkImageView raw,
+                         VkImageView final_scene, VkImageView pre_hud, VkImageView highlight, VkImageView hud, int hud_mode,
+                         float white, float peak, float strength, float ui)
+{
+    const VkImageView picture = processed == P.out.img ? P.out.view :
+                                processed == P.aa_out.img ? P.aa_out.view : raw;
+    const VkDescriptorSet set = P.ds[DS_HDR_0 + slot];
+    pfx_write_set(set, picture, P.linear, final_scene, P.linear, pre_hud ? pre_hud : raw, P.linear);
+    const VkDescriptorImageInfo ii[] = {
+        { P.linear, highlight ? highlight : raw, VK_IMAGE_LAYOUT_GENERAL },
+        { P.linear, hud ? hud : raw, VK_IMAGE_LAYOUT_GENERAL },
+    };
+    VkWriteDescriptorSet writes[2];
+    for (uint32_t i = 0; i < 2; i++)
+        writes[i] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
+            .dstBinding = 3 + i, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &ii[i] };
+    qvkUpdateDescriptorSets(P.dev, 2, writes, 0, NULL);
+    pfx_barrier(cmd);
+    pfx_hdr_begin_target(cmd, target);
+    const pfx_image* dst = P.hdr_linear[index].img ? &P.hdr_linear[index] : &P.hdr_swapchain[index];
+    const VkClearValue clear = { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } } };
+    const VkRenderPassBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = P.rp_hdr, .framebuffer = dst->fb, .renderArea = { { 0, 0 }, { dst->w, dst->h } },
+        .clearValueCount = 1, .pClearValues = &clear };
+    const VkRect2D rect = { { fit0.x, fit0.y }, { (uint32_t)(fit1.x - fit0.x), (uint32_t)(fit1.y - fit0.y) } };
+    const VkViewport vp = { (float)fit0.x, (float)fit0.y, (float)rect.extent.width, (float)rect.extent.height, 0, 1 };
+    const pfx_pc pc = { { vp.x, vp.y, 1.0f / vp.width, 1.0f / vp.height },
+                        { white, peak, pre_hud && highlight ? strength : -1.0f, vk_postfx_compare_frac() },
+        { ui, (float)vk_postfx_hdr_option(VK_HDR_GAMMA) / 100.0f,
+          (float)vk_postfx_hdr_option(VK_HDR_VIGNETTE) / 100.0f, (float)hud_mode },
+        { (float)vk_postfx_hdr_option(VK_HDR_CONTRAST) / 100.0f, (float)vk_postfx_hdr_option(VK_HDR_SHADOWS) / 100.0f,
+          (float)vk_postfx_hdr_option(VK_HDR_HIGHLIGHTS) / 100.0f, (float)vk_postfx_hdr_option(VK_HDR_SATURATION) / 100.0f },
+        { (float)vk_postfx_hdr_option(VK_HDR_HIGHLIGHT_SAT) / 100.0f, (float)vk_postfx_hdr_option(VK_HDR_HUE) / 100.0f,
+          (float)vk_postfx_hdr_option(VK_HDR_GAMUT) / 100.0f, (float)vk_postfx_hdr_option(VK_HDR_WIDE) } };
+    qvkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+    qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.pipe[0][PS_HDR]);
+    qvkCmdSetViewport(cmd, 0, 1, &vp);
+    qvkCmdSetScissor(cmd, 0, 1, &rect);
+    qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.pl, 0, 1, &set, 0, NULL);
+    qvkCmdPushConstants(cmd, P.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    qvkCmdDraw(cmd, 3, 1, 0, 0);
+    qvkCmdEndRenderPass(cmd);
 }
 #endif /* PS3RECOMP_RSX_VULKAN */

@@ -397,6 +397,62 @@ static void page_display(Rows& R)
       const double hh = 2.0 * atan(tan(vv * 0.5) * (16.0 / 9.0) * (double)vk_postfx_aspect_k());
       r.st(have ? sfmt("The free camera now sees %.0f\xC2\xB0 across, %.0f\xC2\xB0 up and down.", hh * 57.29578, vv * 57.29578)
                 : std::string("Not in this build (its lift has no camera hooks)."), !have); }
+    const char* hdr = getenv("PS3RECOMP_HDR");
+    const bool hdr_on = hdr && !strcmp(hdr, "1");
+    mrow_toggle(R, "hdr", "HDR output", hdr_on, [](bool on) { fx_set("PS3RECOMP_HDR", on ? "1" : "0"); })
+        .d("Uses HDR on a supported display. Enable HDR in your display settings before starting the game.")
+        .ex("PS3RECOMP_HDR").wh(hdr_on != !!vk_hdr_requested() ? WH_PENDING : WH_RESTART)
+        .st(vk_hdr_output_format() == 2 ? "HDR10 active" : vk_hdr_active() ? "scRGB HDR active" : vk_hdr_requested() ? "SDR active. HDR output is unavailable." : "");
+    const char* hdr_signal = getenv("PS3RECOMP_HDR_SIGNAL");
+    const int signal = hdr_signal && !strcmp(hdr_signal, "hdr10") ? 2 : hdr_signal && !strcmp(hdr_signal, "auto") ? 0 : 1;
+    if (hdr_on || s_census) {
+        mrow_choice(R, "hdrSignal", "HDR signal", vs({ "Auto", "scRGB", "HDR10" }), signal, [](int i) {
+            const char* options[] = { "auto", "scrgb", "hdr10" };
+            fx_set("PS3RECOMP_HDR_SIGNAL", options[i]);
+        }).d("Auto selects HDR10 when available. scRGB keeps the float output.").ex("PS3RECOMP_HDR_SIGNAL")
+          .wh(signal != vk_hdr_signal() ? WH_PENDING : WH_RESTART);
+        mrow_toggle(R, "hdrDither", "HDR10 output dithering", vk_hdr_dither(), [](bool on) {
+            fx_set("PS3RECOMP_HDR_DITHER", on ? "1" : "0");
+        }).d("Adds a fixed fine-grain pattern before 10-bit quantization.").ex("PS3RECOMP_HDR_DITHER");
+        const auto set_hdr_number = [](const char* key, float v) {
+            char value[16]; snprintf(value, sizeof value, "%d", (int)v); fx_set(key, value);
+        };
+        mrow_toggle(R, "hdrWhiteAuto", "Use Windows paper white", !vk_hdr_white(),
+                    [](bool on) { fx_set("PS3RECOMP_HDR_PAPER_WHITE", on ? "0" : "203"); })
+            .st(sfmt("%d nits active", vk_hdr_white_nits())).ex("PS3RECOMP_HDR_PAPER_WHITE");
+        if (vk_hdr_white())
+            mrow_slider(R, "hdrWhite", "HDR paper white", (float)vk_hdr_white(), 80, 500, 10,
+                        sfmt("%d nits", vk_hdr_white()),
+                        [set_hdr_number](float v) { set_hdr_number("PS3RECOMP_HDR_PAPER_WHITE", v); })
+                .d("Scene reference white.").ex("PS3RECOMP_HDR_PAPER_WHITE");
+        mrow_toggle(R, "hdrPeakAuto", "Use display peak", !vk_hdr_peak(),
+                    [](bool on) { fx_set("PS3RECOMP_HDR_PEAK", on ? "0" : "1000"); })
+            .st(sfmt("%d nits active", vk_hdr_peak_nits())).ex("PS3RECOMP_HDR_PEAK");
+        if (vk_hdr_peak())
+            mrow_slider(R, "hdrPeak", "HDR peak brightness", (float)vk_hdr_peak(), 200, 4000, 50,
+                        sfmt("%d nits", vk_hdr_peak()),
+                        [set_hdr_number](float v) { set_hdr_number("PS3RECOMP_HDR_PEAK", v); })
+                .d("Set the highlight ceiling to your display's calibrated peak.").ex("PS3RECOMP_HDR_PEAK");
+        mrow_toggle(R, "hdrUiFollow", "UI follows paper white", !vk_hdr_ui(),
+                    [](bool on) { fx_set("PS3RECOMP_HDR_UI_WHITE", on ? "0" : "200"); })
+            .st(sfmt("%d nits active", vk_hdr_ui_nits())).ex("PS3RECOMP_HDR_UI_WHITE");
+        if (vk_hdr_ui())
+            mrow_slider(R, "hdrUi", "HDR UI brightness", (float)vk_hdr_ui(), 40, 500, 10,
+                        sfmt("%d nits", vk_hdr_ui()),
+                        [set_hdr_number](float v) { set_hdr_number("PS3RECOMP_HDR_UI_WHITE", v); })
+                .d("Adjusts the port menu and detected in-game HUD. Movies stay at paper white.")
+                .ex("PS3RECOMP_HDR_UI_WHITE");
+        mrow_slider(R, "hdrStrength", "HDR highlight strength", (float)vk_hdr_strength(), 0, 200, 5,
+                    sfmt("%d%%", vk_hdr_strength()),
+                    [set_hdr_number](float v) { set_hdr_number("PS3RECOMP_HDR_STRENGTH", v); })
+            .d("Controls scene highlights. Use the split view to compare against SDR at paper white.")
+            .ex("PS3RECOMP_HDR_STRENGTH").cm(CMP_SPLIT);
+    }
+    if (vk_hdr_active())
+        mrow_action(R, "hdrShot", "HDR screenshot", "Capture", [] { vk_hdr_screenshot(); })
+            .d("Saves a floating-point image and previews to the screenshots folder. F12 also captures.");
+    if ((hdr_on != !!vk_hdr_requested() || signal != vk_hdr_signal()) && ps3_host_can_restart())
+        mrow_action(R, "hdrRestart", "Apply HDR setting", "Restart", [] { s_restart_ask = 1; });
     mrow_choice(R, "theme", "Menu theme", vs({ "Hero", "Infamous" }), vk_ov_theme_red(),
                 [](int i) { apply_setting(V_THEME, i ? "infamous" : "hero"); })
         .d("Blue or red menu colours.").c(0).live(V_THEME);
@@ -605,6 +661,41 @@ static void page_hud(Rows& R)
         .d("Per-thread load.").c(0).var(V_HUD_CPU).st(cpu);
 }
 
+static void hdr_grade_rows(Rows& R)
+{
+    const char* on = getenv("PS3RECOMP_HDR");
+    if (!s_census && (!on || strcmp(on, "1"))) return;
+    mrow_head(R, "#hdrgrade", "HDR scene grading");
+    static const struct { int option; const char* label; const char* help; int lo, hi; } rows[] = {
+        { VK_HDR_CONTRAST, "HDR contrast", "Contrast around mid-grey. 100% preserves the game's grade.", 50, 150 },
+        { VK_HDR_SHADOWS, "HDR shadows", "Adjusts low tones in the 3D scene.", 50, 150 },
+        { VK_HDR_HIGHLIGHTS, "HDR upper midtones", "Adjusts the bright part of the SDR grade before HDR output.", 50, 150 },
+        { VK_HDR_SATURATION, "HDR scene saturation", "Adjusts 3D scene saturation.", 0, 200 },
+        { VK_HDR_HIGHLIGHT_SAT, "HDR highlight saturation", "Changes saturation where the scene exceeds paper white.", 0, 200 },
+        { VK_HDR_HUE, "Unclipped highlight hue", "Blends in the hue of the FP16 scene above paper white.", 0, 100 },
+        { VK_HDR_GAMUT, "HDR colour expansion", "Expands strongly saturated colours toward P3 while retaining luminance.", 0, 100 },
+        { VK_HDR_VIGNETTE, "HDR vignette", "Adds adjustable darkening toward the picture edges.", 0, 100 },
+    };
+    for (const auto& opt : rows) {
+        const int id = opt.option;
+        const char* key = vk_postfx_hdr_key(id);
+        const int value = vk_postfx_hdr_option(id);
+        mrow_slider(R, key, opt.label, (float)value, (float)opt.lo, (float)opt.hi, 5, sfmt("%d%%", value),
+                    [key](float x) { char text[16]; snprintf(text, sizeof text, "%d", (int)x); fx_set(key, text); })
+            .d(opt.help).ex(key).cm(CMP_SPLIT);
+    }
+    const int gamma = vk_postfx_hdr_option(VK_HDR_GAMMA);
+    const char* gamma_key = vk_postfx_hdr_key(VK_HDR_GAMMA);
+    mrow_choice(R, "hdrGamma", "HDR midtone transfer", vs({ "Game", "1.8", "2.0", "2.2", "2.4", "2.6" }),
+                gamma ? 1 + (gamma - 180) / 20 : 0, [gamma_key](int i) {
+        char text[16]; snprintf(text, sizeof text, "%d", i ? 180 + (i - 1) * 20 : 0); fx_set(gamma_key, text);
+    }).d("Changes the display of the scene below paper white. Game is the original transfer curve.").ex(gamma_key).cm(CMP_SPLIT);
+    const char* wide_key = vk_postfx_hdr_key(VK_HDR_WIDE);
+    mrow_toggle(R, "hdrWide", "Preserve wide scene colours", vk_postfx_hdr_option(VK_HDR_WIDE), [wide_key](bool enabled) {
+        fx_set(wide_key, enabled ? "1" : "0");
+    }).d("Preserves signed colour values from the unclipped FP16 composite.").ex(wide_key).cm(CMP_SPLIT);
+}
+
 static void page_lighting(Rows& R)
 {
     const bool gpu_light = env_on("PS3RECOMP_ENG_GPU_LIGHT");
@@ -648,11 +739,25 @@ static void page_lighting(Rows& R)
         shadow_quality_set(0);   /* [shadow] the PS3's 1024x1024 maps */
         vk_overlay_notice("Lighting: every option back to the PS3 look"); })
         .d("Every lighting option back to the game's own.").off(cmp);
+    hdr_grade_rows(R);
 }
 
 static void page_effects(Rows& R)
 {
     const bool cmp = s_lfx.comparing;
+    static const struct { const char* key; const char* label; const char* help; int max; } strength[] = {
+        { "PS3RECOMP_BLOOM_STRENGTH", "Bloom strength", "Strength of the game's bloom before the scene composite.", 400 },
+        { "PS3RECOMP_DOF_STRENGTH", "Depth of field strength", "Strength of the game's focus blur when depth of field is enabled.", 200 },
+        { "PS3RECOMP_EDGE_STRENGTH", "Edge blur strength", "Strength of the game's screen-edge blur when enabled.", 200 },
+    };
+    for (int i = 0; i < 3; i++) {
+        const char* key = strength[i].key;
+        const int value = rsx_fx_strength(i);
+        mrow_slider(R, key, strength[i].label, (float)value, 0, (float)strength[i].max, 5, sfmt("%d%%", value),
+                    [key](float x) { char text[16]; snprintf(text, sizeof text, "%d", (int)x); fx_set(key, text); })
+            .d(strength[i].help).ex(key);
+    }
+
     { static const char* const kVal[] = { "1", "2", "full" };
       const char* e = getenv("PS3RECOMP_FX_RES");
       int cur = 0;
@@ -1002,7 +1107,9 @@ static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
     "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
-    "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
+    "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES",
+    "PS3RECOMP_BLOOM_STRENGTH", "PS3RECOMP_DOF_STRENGTH", "PS3RECOMP_EDGE_STRENGTH",
+    "PS3RECOMP_HDR", "PS3RECOMP_HDR_SIGNAL", "PS3RECOMP_HDR_DITHER", "PS3RECOMP_HDR_PAPER_WHITE", "PS3RECOMP_HDR_PEAK", "PS3RECOMP_HDR_UI_WHITE", "PS3RECOMP_HDR_STRENGTH" };
 
 /* Every page built once: a loud warning for any setting without a row; the startup line. */
 static void menu_census(void)
@@ -1661,11 +1768,11 @@ static void draw_menu(double now)
     /* the header */
     const float cx = S(L_COLX), cw = S(L_COLW);
     float y = S(L_TOP);
-    { std::string small = "SETTINGS", big = kTabName[tab_page(s_tab)];
-      if (s_sub) { small = kTabName[tab_page(s_tab)]; big = s_sub == SUB_REMAP ? "Buttons and keys" : s_sub == SUB_ZIP ? "Install from a zip" : "What's new"; }
-      for (char& ch : small) ch = (char)toupper((unsigned char)ch);
+    { std::string section_label = "SETTINGS", big = kTabName[tab_page(s_tab)];
+      if (s_sub) { section_label = kTabName[tab_page(s_tab)]; big = s_sub == SUB_REMAP ? "Buttons and keys" : s_sub == SUB_ZIP ? "Install from a zip" : "What's new"; }
+      for (char& ch : section_label) ch = (char)toupper((unsigned char)ch);
       for (char& ch : big) ch = (char)toupper((unsigned char)ch);
-      txt_spaced(dl, f_semi(), 12, ImVec2(cx, y), C_MUTED, small.c_str(), 3);
+      txt_spaced(dl, f_semi(), 12, ImVec2(cx, y), C_MUTED, section_label.c_str(), 3);
       txt_cond(dl, 38, ImVec2(cx, y + S(15)), C_TEXT, big.c_str()); }
     y += S(15 + 2 + 40 + 10);
 

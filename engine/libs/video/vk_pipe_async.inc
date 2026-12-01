@@ -24,23 +24,14 @@
  * What this does (each part has its own switch, read once at the first engine
  * pipeline; =0 is the old behaviour):
  *
- *   PS3RECOMP_VK_PIPE_ASYNC=1 (default)  pipeline workers. A variant a draw
- *       needs that is not built yet is built by a worker. A draw that can be
- *       left out for a frame without leaving garbage behind -- it is depth-
- *       tested (not ALWAYS), writes no stencil, and is not a signed-blend or
- *       framebuffer-fetch draw: the scene's objects, shadows, decals,
- *       particles -- waits for it at most PS3RECOMP_VK_PIPE_WAIT_US (default
- *       2000) per frame in all, and is otherwise skipped until the worker is
- *       done (an object appears a frame or two late instead of the frame
- *       freezing). Every other draw (full-screen passes, the HUD, post
- *       effects, stencil marks) waits for its pipeline, built right here as
- *       before. With the driver's cache warm a pipeline takes ~0.05-0.5 ms,
- *       so the budget covers a whole camera cut and nothing is skipped; only
- *       pipelines the driver has never seen are late.
- *       The same workers translate the HLSL of a pipeline whose shaders are
- *       not in the shader cache (PS3RECOMP_VK_PIPE_ASYNC_XLATE=0: glslang on
- *       this thread, as before).
- *       =2: skip any draw whose pipeline is not ready (diagnostics only).
+ *   PS3RECOMP_VK_PIPE_ASYNC=1 (default): prepare pipeline variants and
+ *       translate uncached shaders on workers. Wait for a variant when the
+ *       game needs it, so a camera turn never presents missing geometry,
+ *       shadows, or effects merely because their pipelines are cold.
+ *       PS3RECOMP_VK_PIPE_SKIP=1 restores the old timed draw skipping
+ *       (PS3RECOMP_VK_PIPE_WAIT_US, 2000 us by default).
+ *       PS3RECOMP_VK_PIPE_ASYNC_XLATE=0 translates on the recording thread.
+ *       ASYNC=2 skips any eligible cold draw for diagnostics.
  *   PS3RECOMP_VK_PIPE_PREWARM=1 (default)  every pipeline variant this
  *       backend builds is recorded as a recipe -- the two shader cache keys and
  *       every value vk_eng_variant_build reads -- in <shader cache>/
@@ -121,6 +112,7 @@ static struct {
     int  mode, xlate, prewarm, recipes;
     u32  nthreads;
     u64  wait_ns;                   /* PS3RECOMP_VK_PIPE_WAIT_US                      */
+    int  allow_skip;                /* PS3RECOMP_VK_PIPE_SKIP                         */
     int  skipw;                     /* PS3RECOMP_VK_PIPE_SKIP_STENCIL                 */
     int  skipb;                     /* PS3RECOMP_VK_PIPE_SKIP_BLEND                   */
     u64  hold_t0;                   /* backend thread: the first pass left out since the last whole frame */
@@ -506,7 +498,7 @@ static void vk_pw_build(u32 j, u32* buf)
     VkPipeline p = VK_NULL_HANDLE;
     if (vs && fs) {
         const vk_ev_in in = { vs, fs, &r.rs, r.nslots, r.stride, r.rt_count, r.sblend, r.fbf_in,
-                              r.topo, r.vk_idx, r.neg };
+                              r.topo, r.vk_idx, r.neg, VK_NULL_HANDLE };
         if (vk_eng_variant_build(&in, &p, 1) != VK_SUCCESS) p = VK_NULL_HANDLE;
         if (p) __atomic_add_fetch(&s_pw.built, 1ull, __ATOMIC_RELAXED);
         else   __atomic_add_fetch(&s_pw.failed, 1ull, __ATOMIC_RELAXED);
@@ -723,12 +715,14 @@ static void vk_pa_cfg_read(void)
     s_pa.prewarm = s_pa.recipes && !(e && *e == '0');
     e = getenv("PS3RECOMP_VK_PIPE_WAIT_US");
     s_pa.wait_ns = (u64)((e && *e) ? atoi(e) : 2000) * 1000ull;
+    e = getenv("PS3RECOMP_VK_PIPE_SKIP");
+    s_pa.allow_skip = e && *e == '1';
     e = getenv("PS3RECOMP_VK_PIPE_SKIP_STENCIL");
     s_pa.skipw = !(e && *e == '0');
     e = getenv("PS3RECOMP_VK_PIPE_SKIP_BLEND");
     s_pa.skipb = !(e && *e == '0');
     e = getenv("PS3RECOMP_VK_PIPE_HOLD_MS");
-    { int ms = (e && *e) ? atoi(e) : 300;
+    { int ms = (e && *e) ? atoi(e) : 0;
       if (ms < 0) ms = 0;
       if (ms > 5000) ms = 5000;
       s_pa.hold_ns = s_pa.mode == 1 ? (u64)ms * 1000000ull : 0; }
@@ -793,10 +787,9 @@ static void vk_pa_start(void)
            "budget %llu us/frame, translations %s); prewarm %s (%u recipes)\n",
            s_pa.nrun, s_pa.mode ? "on" : "off", s_pa.mode, (unsigned long long)(s_pa.wait_ns / 1000u),
            s_pa.xlate ? "on the workers" : "here", s_pa.prewarm ? "on" : "off", s_pw.npw);
-    VK_LOG("pipelines: objects that write stencil may be left out a frame: %s (PS3RECOMP_VK_PIPE_SKIP_STENCIL); "
-           "blended draws without a depth test too: %s (PS3RECOMP_VK_PIPE_SKIP_BLEND); "
-           "a frame missing a pass is held back for at most %llu ms (PS3RECOMP_VK_PIPE_HOLD_MS)\n",
-           s_pa.skipw ? "yes" : "no", s_pa.skipb ? "yes" : "no", (unsigned long long)(s_pa.hold_ns / 1000000ull));
+    VK_LOG("pipelines: %s on cold draws (PS3RECOMP_VK_PIPE_SKIP); frame holds up to %llu ms "
+           "(PS3RECOMP_VK_PIPE_HOLD_MS)\n", s_pa.allow_skip || s_pa.mode >= 2 ? "may skip" : "wait",
+           (unsigned long long)(s_pa.hold_ns / 1000000ull));
 }
 
 /* Draws that can be left out a frame without leaving garbage behind. */
@@ -804,6 +797,7 @@ static int vk_pa_skippable(const vk_eng_pipe* P, int neg)
 {
     if (s_pa.mode < 1 || neg || P->sblend || P->fbf_in || P->fbf_mask) return 0;
     if (s_pa.mode >= 2) return 1;
+    if (!s_pa.allow_skip) return 0;
     const rsx_be_render_state* rs = &P->rs;
     /* (freeze) A blended draw without a depth test -- the HUD, a glow, a light
      * added onto the frame -- lays itself over what its target already holds
@@ -839,7 +833,7 @@ static int vk_pa_skippable(const vk_eng_pipe* P, int neg)
  * queue, and the frame it belongs to is submitted but not shown: the window
  * keeps the last whole picture while the game, the sound and the input run
  * on, and the workers build in parallel. A picture is never held for longer
- * than PS3RECOMP_VK_PIPE_HOLD_MS (default 300; 0 = off, the old waiting):
+ * than PS3RECOMP_VK_PIPE_HOLD_MS (0 by default):
  * past that the draws wait as before, so a frame always completes.
  * Only frames that end in vk_present_async are held (vk_pa_hold_ok). */
 static int vk_pa_may_hold(void)

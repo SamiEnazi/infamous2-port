@@ -295,6 +295,7 @@ $vars = @{
     PS3_DEV_FLASH               = (Get-DevFlash)
     PS3_GAMEDATA_ROOT           = "$game\gamedata"
     PS3_TITLE                   = "inFAMOUS 2"
+    PS3_HDR_CAPTURE_DIR         = Join-Path $root "screenshots"
     PS3_GAME_MODS_DIR           = $modsDir   # F2 > Mods (the Mod Manager's mod folders; engine\docs\MODS.md)
     # F2 > Mods > "Restart to apply": the game ends with exit code 0x52455354 and this script starts
     # it again (below); without this variable the game starts itself again.

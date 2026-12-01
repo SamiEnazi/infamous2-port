@@ -16,6 +16,7 @@
  * same pad navigation from cellPad's g_pad_overlay_nav).
  */
 #include "vk_overlay.h"
+#include "rsx_shader_spirv.h"
 
 #include <SDL2/SDL.h>
 
@@ -67,13 +68,50 @@
 #endif
 #include <windows.h>
 #include <tlhelp32.h>
+#include <dxgi1_6.h>
 #else
 #include <sys/resource.h>
 #include <sys/stat.h>
 #endif
 
+#ifdef _WIN32
+/* DXGI reports the peak luminance of the same monitor as the Vulkan window. */
+extern "C" int vk_hdr_monitor_peak(void* monitor)
+{
+    HMODULE dxgi = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dxgi) return 0;
+    const auto create = reinterpret_cast<decltype(&CreateDXGIFactory1)>(GetProcAddress(dxgi, "CreateDXGIFactory1"));
+    IDXGIFactory1* factory = nullptr;
+    int nits = 0;
+    if (create && SUCCEEDED(create(IID_PPV_ARGS(&factory)))) {
+        for (UINT i = 0; !nits; ++i) {
+            IDXGIAdapter1* adapter = nullptr;
+            if (factory->EnumAdapters1(i, &adapter) != S_OK) break;
+            for (UINT j = 0; !nits; ++j) {
+                IDXGIOutput* output = nullptr;
+                if (adapter->EnumOutputs(j, &output) != S_OK) break;
+                IDXGIOutput6* output6 = nullptr;
+                if (SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&output6)))) {
+                    DXGI_OUTPUT_DESC1 desc = {};
+                    if (SUCCEEDED(output6->GetDesc1(&desc)) && desc.Monitor == monitor &&
+                        desc.MaxLuminance >= 200 && desc.MaxLuminance <= 10000)
+                        nits = (int)(desc.MaxLuminance + 0.5f);
+                    output6->Release();
+                }
+                output->Release();
+            }
+            adapter->Release();
+        }
+        factory->Release();
+    }
+    FreeLibrary(dxgi);
+    return nits;
+}
+#endif
+
 /* ---- what the menu changes: the toolkit's live setters ------------------- */
 extern "C" {
+int   rsx_fx_strength(int id);
 int   cellAudio_host_volume(void);
 void  cellAudio_host_set_volume(int pct);
 int   cellPad_host_rumble_strength(void);
@@ -565,6 +603,7 @@ static char  s_gpu_name[256];
 static int   s_refresh_hz;
 
 static VkFormat s_sc_format = VK_FORMAT_UNDEFINED;
+static bool s_sc_linear, s_rp_linear;
 static bool s_color_ok;
 
 /* Vulkan entry points the overlay itself uses (ImGui loads its own). */
@@ -1066,7 +1105,7 @@ static bool render_pass_create(VkFormat fmt)
     att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     att.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    att.finalLayout = s_sc_linear ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
     VkSubpassDescription sub = {};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -1090,6 +1129,7 @@ static bool render_pass_create(VkFormat fmt)
     ci.dependencyCount = 2; ci.pDependencies = dep;
     if (p_vkCreateRenderPass(s_vk.device, &ci, NULL, &s_rp) != VK_SUCCESS) { s_rp = VK_NULL_HANDLE; return false; }
     s_rp_format = fmt;
+    s_rp_linear = s_sc_linear;
     return true;
 }
 
@@ -1115,6 +1155,33 @@ static bool vk_backend_init(void)
     ii.PipelineInfoMain.Subpass = 0;
     ii.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ii.CheckVkResultFn = check_vk;
+    static uint32_t hdr_shader[2048];
+    static uint32_t hdr_words;
+    if (s_sc_format == VK_FORMAT_R16G16B16A16_SFLOAT && vk_hdr_active()) {
+        static const char frag[] =
+            "#version 450\n"
+            "layout(set=0,binding=0) uniform texture2D atlas;\n"
+            "layout(set=1,binding=0) uniform sampler atlasSampler;\n"
+            "layout(location=0) in struct { vec4 Color; vec2 UV; } In;\n"
+            "layout(location=0) out vec4 color;\n"
+            "layout(push_constant) uniform HdrUi { layout(offset=16) float white; } pc;\n"
+            "void main() {\n"
+            "   vec4 c = In.Color * texture(sampler2D(atlas, atlasSampler), In.UV);\n"
+            "   vec3 linear = mix(pow((c.rgb + 0.055) / 1.055, vec3(2.4)), c.rgb / 12.92,\n"
+            "                     lessThanEqual(c.rgb, vec3(0.04045)));\n"
+            "   color = vec4(linear * pc.white, c.a);\n"
+            "}\n";
+        char log[2048];
+        if (!hdr_words && rsx_glsl_to_spirv(frag, RSX_SHADER_STAGE_FRAGMENT, hdr_shader,
+                                           sizeof hdr_shader / sizeof hdr_shader[0], &hdr_words, log, sizeof log)) {
+            fprintf(stderr, "[overlay] HDR shader failed: %s\n", log);
+            return false;
+        }
+        ii.CustomShaderFragCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        ii.CustomShaderFragCreateInfo.codeSize = hdr_words * sizeof hdr_shader[0];
+        ii.CustomShaderFragCreateInfo.pCode = hdr_shader;
+        ii.CustomShaderFragFloat = true;
+    }
     if (!ImGui_ImplVulkan_Init(&ii)) { fprintf(stderr, "[overlay] ImGui_ImplVulkan_Init failed\n"); return false; }
     s_vk_ready = true;
     return true;
@@ -1985,10 +2052,11 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
             s_hud ? "on" : "off", s_ini_path[0] ? s_ini_path : "not saved (PS3_OVERLAY_INI empty)");
 }
 
-extern "C" void vk_overlay_swapchain_changed(VkFormat format, int color_ok)
+extern "C" void vk_overlay_swapchain_changed(VkFormat format, int color_ok, int linear_target)
 {
     if (s_attached) fb_destroy_all();
     s_sc_format = format;
+    s_sc_linear = linear_target != 0;
     s_color_ok = color_ok != 0;
     if (!s_color_ok) fprintf(stderr, "[overlay] swapchain images cannot be colour attachments: overlay off\n");
     update_active();
@@ -2044,7 +2112,7 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
     if (!s_open && !s_hud && !notices) { s_last_present = 0; s_stats_t0 = 0; cpu_want(false); return 0; }
 
     if (!s_imgui_ready && !imgui_setup()) { s_failed = true; update_active(); return 0; }
-    if (s_vk_ready && s_rp_format != s_sc_format) {   /* a new swapchain format: rebuild the renderer */
+    if (s_vk_ready && (s_rp_format != s_sc_format || s_rp_linear != s_sc_linear)) {   /* a new swapchain format: rebuild the renderer */
         p_vkDeviceWaitIdle(s_vk.device);
         fb_destroy_all();
         vk_backend_shutdown();
@@ -2121,6 +2189,8 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
     rb.framebuffer = s_fb[index].fb;
     rb.renderArea.extent = ext;
     p_vkCmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    if (s_rp_format == VK_FORMAT_R16G16B16A16_SFLOAT && vk_hdr_active())
+        ImGui_ImplVulkan_SetFragmentFloat((float)vk_hdr_ui_nits() / 80.0f);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
     p_vkCmdEndRenderPass(cmd);
     return 1;

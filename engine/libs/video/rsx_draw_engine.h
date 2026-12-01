@@ -102,6 +102,14 @@ typedef struct rsx_be_render_state {
     u32 bs_func, bs_fail, bs_zfail, bs_zpass;
 } rsx_be_render_state;
 
+enum {
+    RSX_HDR_COMPOSITE = 1,
+    RSX_HDR_BLOOM_DOWNSAMPLE,
+    RSX_HDR_BLOOM_FILTER,
+    RSX_HDR_BLOOM_BLEND,
+    RSX_HDR_HUD,
+};
+
 /* submit_and_wait reasons, for a backend that wants to log or count them. */
 #define RSX_BE_FLUSH_VERTEX_RING     0
 #define RSX_BE_FLUSH_GUEST_REFERENCE 1
@@ -407,6 +415,10 @@ typedef struct rsx_draw_backend {
      * drew: 3 when the frame was overlay alone (a menu, a comic, a movie:
      * black bars beside its 16:9 picture), 4 otherwise. */
     void (*set_hud)(void* user, int hud, u32 target_w);
+    /* Optional HDR capture around the game's final scene composite. */
+    int  (*hdr_capture_enabled)(void);
+    void (*hdr_capture)(u32 target, u32 pass);
+    void (*hdr_repeat)(int repeated);
     /* Optional. The draw's polygon offset (SET_POLY_OFFSET_FILL_ENABLE,
      * SET_POLYGON_OFFSET_SCALE_FACTOR / _BIAS), 0/0 when off: `constant` in
      * units of the guest depth format's resolution (2^-24 for D24), `slope`
