@@ -471,6 +471,18 @@ fi
 #   (lift, no run-time switch) SPU_LIFT_GROUP_ENTRY_SKIP=jobmod_9cb47b0cc0eb_e60c0 (tools/rebuild_win.py's default): job 216
 #                                  lifted without group entries (its lift = SPU_LIFT_GROUP_ENTRY=0's byte for byte; it gains
 #                                  nothing from them); SPU_LIFT_GROUP_ENTRY_SKIP= (empty) at build time = before it
+# (edge-gpu, jw2, 2026-12-01) job 204's declines and 213's branches (docs/STEAM_DECK_PERF.md section 6 "jw2",
+# docs/SPU_GROUP_ENTRY.md section 6), each on by default and read once at start-up; =0 from outside = before it:
+#   PS3_J204_STALE=1               (module, job204_native.c) job 204's native keeps main's three material buffers (LS
+#                                  r7+0xE80, 0x300 each) as the lifted job leaves them, and a job declined only for reading
+#                                  past its material (the stale bytes of the buffer) is built again reading through the
+#                                  buffer (~1.6 % of 204's calls, ~65 us each). 0 = before: those jobs run lifted, and the
+#                                  native leaves the buffers unlike the lifted job (as every build before it); 2 / 3 =
+#                                  diagnostics (the rebuild only / the buffers only)
+#   PS3_SPU_HINT_WIDE=1            (engine) the stack-reset hint table has 4096 slots ((pc >> 2) & 4095): job 213's
+#                                  interrupt window 0x6848 no longer shares a slot with the SPURS kernel's stack-reset
+#                                  entry 0x848 (its const-bi guard failed every time: 14 indirect branches a 213 job).
+#                                  0 = each entry also marks its slot's aliases mod 1024: the 1024-slot table's hits
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

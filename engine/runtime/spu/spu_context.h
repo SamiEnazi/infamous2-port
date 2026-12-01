@@ -1165,7 +1165,16 @@ static inline void spu_pchist_tick(const spu_context* ctx)
  * PS3_SPU_DIRECT=0 (environment or PS3_TOGGLE_FILE) = always the trampoline;
  * diagnostics that watch each drain step turn it off (spu_drain.c). */
 extern volatile int g_spu_direct;       /* -1 not read yet, 0 off, 1 on */
-extern uint8_t g_spu_stack_reset_hint[1024];
+/* (jw2, 2026-12-01) The hint table has 4096 slots, one per (pc >> 2) & 4095 (was 1024: & 1023). With 1024 a PC 0x1000
+ * apart from a registered entry shared its slot: job 213's interrupt window 0x6848 shares 0x212 with the SPURS
+ * kernel's stack-reset entry 0x848, so its const-bi guard failed every time (14 indirect branches a 213 job). A hit
+ * only sends the PC to the full check (spu_check_stack_reset, the registry): any size is exact, a larger one sends
+ * fewer PCs there (the PCs a 4096-slot table sends are a subset of the 1024-slot table's). PS3_SPU_HINT_WIDE=0 (read
+ * once at the first registration): each entry also sets its slot's three aliases mod 1024, the 1024-slot table's
+ * hits exactly (spu_channels.c). */
+#define SPU_HINT_SLOTS 4096u
+#define SPU_HINT_IDX(pc) ((((uint32_t)(pc)) >> 2) & (SPU_HINT_SLOTS - 1u))
+extern uint8_t g_spu_stack_reset_hint[SPU_HINT_SLOTS];
 #if defined(__clang__)
 #  define SPU_DIRECT_TAIL(ctx, fn) __attribute__((musttail)) return fn(ctx)
 #else
@@ -1175,7 +1184,7 @@ extern uint8_t g_spu_stack_reset_hint[1024];
         const uint32_t _dpc = (uint32_t)(PC);                                \
         (ctx)->pc = _dpc;                                                    \
         if (__builtin_expect(g_spu_direct > 0, 1) && (_dpc & SPU_LS_MASK) &&  \
-            !g_spu_stack_reset_hint[(_dpc >> 2) & 1023u] &&                  \
+            !g_spu_stack_reset_hint[SPU_HINT_IDX(_dpc)] &&                   \
             !((ctx)->int_enable && !(ctx)->irq_saved &&                      \
               (spu_ev_get((ctx)) & (ctx)->event_mask)))                       \
             SPU_DIRECT_TAIL(ctx, FN);                                        \
@@ -1196,7 +1205,7 @@ extern volatile int g_spu_group_entry;
 #define SPU_CONST_BI_OK(ctx, PC)                                                  \
     (g_spu_const_bi > 0 && g_spu_direct > 0 &&                                    \
      !__atomic_load_n(&(ctx)->stop_request, __ATOMIC_RELAXED) &&                 \
-     !(ctx)->irq_saved && !g_spu_stack_reset_hint[((PC) >> 2) & 1023u] &&        \
+     !(ctx)->irq_saved && !g_spu_stack_reset_hint[SPU_HINT_IDX(PC)] &&           \
      !((ctx)->int_enable && (spu_ev_get((ctx)) & (ctx)->event_mask)))
 
 #define SPU_RET(ctx) do {                                      \

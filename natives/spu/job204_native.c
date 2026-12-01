@@ -78,6 +78,9 @@ enum { FB_SRGB = 1, FB_CONST = 2, FB_OP11B = 4, FB_OP4 = 8, FB_OP = 16, FB_KIND2
        FB_KIND11 = 128, FB_SIDE = 256, FB_IN1_9 = 512, FB_FPUPLOAD = 1024, FB_OP5 = 2048,
        FB_TYPE = 4096, FB_EA = 8192, FB_MEM = 16384, FB_STALE = 32768, FB_RAND = 65536 };
 enum { FB_NBITS = 17 };
+static int s_stale = 1;   /* (deck, jw2) PS3_J204_STALE=0: a job whose material reads go past the fetched bytes declines (before);
+                           * diagnostic =2: the retry without mat_commit, =3: mat_commit without the retry */
+static int s_retry = 1, s_commit = 1;
 static unsigned s_types = 0xFu;   /* (deck) J204_TYPES=<mask>: job types the native takes (bit t = type t; default 0xF = 0..3, 0x5 = only 0 and 2 as before 2026-11-18) */
 
 typedef struct {
@@ -112,9 +115,16 @@ typedef struct {
     uint32_t ctr198;   /* scratch+0x198, the record serial (0 at job start) */
     uint32_t half;     /* 0x18F10 of IN+0x30C (type 3) or 0 */
     uint8_t img_on, img[0x50];   /* LS out+0x20..0x6F as the job leaves it (read at the first sub-draw list) */
+    /* (deck, jw2) PS3_J204_STALE: main's three material buffers (LS mb_ls + 0x300 b, b = 0..2; see mat_track) */
+    uint32_t mb_ls, mb_nr, mb_kl;   /* buffer 0's LS address; the range of the last fetch; the item of the last fetch */
+    int mb_bl, mb_bp;               /* the buffers of the last two fetches in the range (-1: none) */
+    const uint8_t* mb_src[3];       /* the material the job last fetched into buffer b (guest memory), 0 = none */
+    int lsview;                     /* the retry: the material read through a view of its buffer as main sees it */
+    uint32_t stale_site, stale_end; /* J204_STATS: the FB_STALE site (1..8) and how far a material read reached */
     /* kept */
     Block* blocks; uint32_t cap;
     uint8_t spill[4096];
+    uint8_t mview[3][0x300];        /* (deck, jw2) the views (lsview) */
 } J;
 
 /* ---------------- guest memory ---------------- */
@@ -228,12 +238,14 @@ static void emit_v(J* j, int slot, u128 v)
     uint32_t w[4] = { v._u32[0], v._u32[1], v._u32[2], v._u32[3] };
     emit_vec(j, slot, w, 1);
 }
-/* Is [p, p+n) inside the material the job fetched? Past it the SPU reads
- * stale local store, which no native pass can reproduce: the job falls back. */
-static inline int inmat(J* j, const uint8_t* mat, const uint8_t* p, uint32_t n)
+/* Is [p, p+n) inside the material the job fetched? Past it the SPU reads the stale local store of the material's
+ * buffer: the job falls back, and (deck, jw2) PS3_J204_STALE builds it again reading the material through a view of
+ * its buffer (mat_track: j->matsz is then the buffer's 0x300). site / stale_end: J204_STATS's census only. */
+static inline int inmat(J* j, const uint8_t* mat, const uint8_t* p, uint32_t n, uint32_t site)
 {
     if (p >= mat && (uint64_t)(p - mat) + n <= j->matsz) return 1;
     j->fallback |= FB_STALE;
+    j->stale_site = site; j->stale_end = (uint32_t)(p - mat) + n;
     return 0;
 }
 
@@ -246,7 +258,7 @@ static void f_143F0(J* j, const uint8_t* mat)
     for (uint32_t i = 0; i < n; i++) {
         int unit = S16(D + 4 * i) & 15; uint16_t ti = R16(D + 4 * i + 2);
         const uint8_t* t = mat + 8 + 44 * (uint32_t)ti;
-        if (!inmat(j, mat, t, 36)) return;
+        if (!inmat(j, mat, t, 36, 1)) return;
         uint32_t w0 = R32(t), w4 = R32(t + 4), w8 = R32(t + 8), w12 = R32(t + 12), w16 = R32(t + 16),
                  w20 = R32(t + 20), w24 = R32(t + 24), w28 = R32(t + 28), w32 = R32(t + 32);
         u128* c = &j->tex[unit];
@@ -267,14 +279,14 @@ static void f_15E78(J* j, const uint8_t* mat, const uint8_t* old)
 {
     uint32_t n = R32(IN1 + 0x9C), ntex = R32(IN1 + 0xB4);
     if (n > 17) n = 17;
-    if (ntex > 16) { j->fallback |= FB_STALE; return; }
+    if (ntex > 16) { j->fallback |= FB_STALE; j->stale_site = 2; return; }
     const uint8_t* nb = mat + 8 + 44 * ntex; const uint8_t* ob = old ? old + 8 + 44 * ntex : 0;
     for (uint32_t i = 0; i < n; i++) {
         uint32_t e = R32(IN1 + 0x58 + 4 * i); int slot = (int16_t)(e >> 16);
         uint32_t type = (e >> 10) & 31, off = e & 1023;
         const uint8_t* np = nb + 4 * off; const uint8_t* op = ob ? ob + 4 * off : 0;
         if (type > 11) continue;
-        if (!inmat(j, mat, np, 16)) return;
+        if (!inmat(j, mat, np, 16, 3)) return;
         if (type <= 3) {                                /* skipped when words 0..type are unchanged */
             if (op) { u128 m = spu_fceq(LQ(np), LQ(op)); uint32_t same = ~0u;
                 for (uint32_t q = 0; q <= type; q++) same &= m._u32[q];
@@ -362,26 +374,26 @@ static void f_7C18(J* j, const uint8_t* mat, const uint8_t* E, const uint8_t* ex
 {
     uint32_t nops = R32(IN1 + 0xC0);
     if (nops > 20) nops = 20;
-    if (R32(IN1 + 0xB4) > 16 || R32(IN1 + 0xB8) > 0x100) { j->fallback |= FB_STALE; return; }
+    if (R32(IN1 + 0xB4) > 16 || R32(IN1 + 0xB8) > 0x100) { j->fallback |= FB_STALE; j->stale_site = 4; return; }
     const uint8_t* d = mat + 8 + 44 * R32(IN1 + 0xB4) + 4 * R32(IN1 + 0xB8);
     for (uint32_t i = 0; i < nops; i++) {
         uint32_t op = R32(IN1 + 0xC4 + 4 * i);
         if (op > 14) continue;
         if (op == 0) {
-            if (!inmat(j, mat, d, 24)) return;
+            if (!inmat(j, mat, d, 24, 5)) return;
             const uint8_t* dd = d; d += 24;
             if (R16(IN1 + 0xA4) == 0xFFFF) continue;    /* only -1 skips */
             uint32_t w[4] = { 0, 0, 0, 0 };
             op0_uv(j, E, dd, &w[0], &w[1]);
             emit_vec(j, S16(IN1 + 0xA4), w, 1);
         } else if (op == 12) {
-            if (!inmat(j, mat, d, 4)) return;
+            if (!inmat(j, mat, d, 4, 5)) return;
             const uint32_t rate = R32(d); d += 4;
             if (S16(IN1 + 0xAC) < 0) continue;
             uint32_t w[4] = { op12_phase(j, E, rate), 0, 0, 0 };
             emit_vec(j, S16(IN1 + 0xAC), w, 1);
         } else if (op == 5) {
-            if (!inmat(j, mat, d, 8)) return;
+            if (!inmat(j, mat, d, 8, 5)) return;
             int slot = S16(IN1 + 0xA8); int32_t a = (int32_t)R32(d), b = (int32_t)R32(d + 4); d += 8;
             if (slot < 0) continue;
             int32_t k = E[1], ab = (int32_t)((uint32_t)a * (uint32_t)b);
@@ -398,7 +410,7 @@ static void f_7C18(J* j, const uint8_t* mat, const uint8_t* E, const uint8_t* ex
             j->op5cache = V4(w[0], w[1], w[2], w[3]);
             emit_vec(j, slot, w, 1);
         } else if (op == 11) {
-            if (!inmat(j, mat, d, 40)) return;
+            if (!inmat(j, mat, d, 40, 5)) return;
             int s3 = S16(IN1 + 0xAE), sB0 = S16(IN1 + 0xB0); uint32_t flag = R32(d); const uint8_t* dd = d; d += 40;
             if (s3 < 0 && sB0 < 0) continue;
             uint32_t m[12];
@@ -420,7 +432,7 @@ static void f_7C18(J* j, const uint8_t* mat, const uint8_t* E, const uint8_t* ex
             if (s3 >= 0) emit_vec(j, s3, m, 3);
             if (sB0 >= 0) j->fallback |= FB_OP11B;
         } else if (op == 4 || op == 14) {                 /* 0x9BA0: bind texture idx of IN+0x24C to unit A6 */
-            if (!inmat(j, mat, d, 4)) return;
+            if (!inmat(j, mat, d, 4, 5)) return;
             const uint32_t idx = R32(d); d += 4;
             const int unit = S16(IN1 + 0xA6);
             if (unit < 0 || j->tex194 == idx) continue;   /* scr+0x194, -1 at job start */
@@ -735,8 +747,8 @@ static void f_69B0(J* j, const u128 M[4], const uint8_t* rec, const uint8_t* H)
     const uint8_t* L = IN1 + 0xD8;
     const uint32_t nl = L[0], pool = R32(IN + 0x14);
     if (!j->live) {                                    /* past what the model covers: the job reads stale LS */
-        if (nl > 16 || n > 0x10000 / 80) { j->fallback |= FB_STALE; return; }
-        for (uint32_t q = 0; q < nl; q++) if (L[17 + q] > 12) { j->fallback |= FB_STALE; return; }
+        if (nl > 16 || n > 0x10000 / 80) { j->fallback |= FB_STALE; j->stale_site = 7; return; }
+        for (uint32_t q = 0; q < nl; q++) if (L[17 + q] > 12) { j->fallback |= FB_STALE; j->stale_site = 8; return; }
         if ((list & 15) || (pool & 127) || !ea_ok(pool, 16)) { j->fallback |= FB_EA; return; }
         j->need_live = 1;
     }
@@ -905,6 +917,41 @@ static __attribute__((noinline)) void r112_at_7C58(J* j, const uint8_t* items, u
     if (!item_reject(j, E1, H1) && R32(E1 + 12) != j->r112._u32[0]) j->stk = rot12(E1);
 }
 
+/* (deck, jw2) PS3_J204_STALE: main fetches each material (matsz bytes, 0x13440) to the start of one of three LS buffers,
+ * scr+0xE80 + 0x300 b (scr = r7 at entry, 0x27000): the lowest b that is neither r90 (the buffer of its last fetch) nor
+ * r101 (the buffer of the last material it processed, 0x13DE4). main's loop fetches item k's material before it
+ * processes item k-1, and a material is processed iff it was fetched, so at item k's fetch r101 is the buffer of the
+ * last fetch of an item <= k-2. Both are -1 at a range's start (0x13114, 0x13124). matsz is the job's own (IN1+0xBC),
+ * so bytes matsz..0x2FF of a buffer are what the LS held there before the job, and main's reads past the material
+ * (the stale reads) see them. This tracks the buffers (mb_src: what mat_commit leaves in them, as main does) and, in
+ * the retry (lsview), returns a view of the buffer as main reads it: the material, then the LS bytes past it; reads
+ * that leave the buffer still decline (inmat against the buffer's 0x300). */
+static __attribute__((noinline)) const uint8_t* mat_track(J* j, uint32_t k, const uint8_t* mat)
+{
+    if (!s_stale) return mat;
+    if (j->mb_nr != j->nrange) { j->mb_nr = j->nrange; j->mb_bl = j->mb_bp = -1; }
+    const int r90 = j->mb_bl, r101 = (j->mb_bl >= 0 && j->mb_kl + 1 == k) ? j->mb_bp : j->mb_bl;
+    int b = 0;
+    while (b == r90 || b == r101) b++;
+    j->mb_bp = j->mb_bl; j->mb_bl = b; j->mb_kl = k;
+    j->mb_src[b] = mat;
+    if (!j->lsview) return mat;
+    uint8_t* v = j->mview[b];
+    memcpy(v, j->ctx->ls + j->mb_ls + 0x300u * (uint32_t)b, 0x300);
+    memcpy(v, mat, (R32(IN1 + 0xBC) + 15) & ~15u);   /* <= 0x300: run() declines a larger one */
+    j->matsz = 0x300;
+    return v;
+}
+/* (deck, jw2) the material buffers as main leaves them: each holds the last material fetched into it (matsz bytes) */
+static __attribute__((noinline)) void mat_commit(J* j)
+{
+    if (!s_commit) return;
+    const uint32_t msz = (R32(IN1 + 0xBC) + 15) & ~15u;
+    if (msz > 0x300) return;
+    for (uint32_t b = 0; b < 3; b++)
+        if (j->mb_src[b]) memcpy(j->ctx->ls + j->mb_ls + 0x300u * b, j->mb_src[b], msz);
+}
+
 /* The job's main, 0x12C50. */
 static void run(J* j)
 {
@@ -978,7 +1025,7 @@ static void run(J* j)
                 if (j->fallback) return;
             }
             int changed = 0;
-            if (mat_on && R32(E + 12) != last_mat) { mat = G(j, R32(E + 12), matsz); last_mat = R32(E + 12); changed = 1; j->r112 = rot12(E); }
+            if (mat_on && R32(E + 12) != last_mat) { mat = G(j, R32(E + 12), matsz); last_mat = R32(E + 12); changed = 1; j->r112 = rot12(E); mat = mat_track(j, k, mat); }
             const uint8_t* rec = G(j, R32(E + 4) & ~15u, 0xB0);
             const uint8_t* T = G(j, R32(H + 0x14) + 48 * R16(E + 8), 48);
             const uint8_t* S = G(j, R32(H + 0x1C) + 64 * R16(E + 10), 64);
@@ -990,7 +1037,7 @@ static void run(J* j)
                 if (changed) { f_143F0(j, mat); f_15E78(j, mat, old_mat); old_mat = mat; }
                 if ((int32_t)R32(IN1 + 0xC0) > 0) {
                     /* (deck) no material fetched in this range yet (its EA 0): 0x7C58 reads a stale LS buffer */
-                    if (!mat) { j->fallback |= FB_STALE; return; }
+                    if (!mat) { j->fallback |= FB_STALE; j->stale_site = 6; return; }
                     if (type == 0 && SLOT(12) >= 0) r112_at_7C58(j, items, k, cnt);
                     f_7C18(j, mat, E, extra, nx);
                 }
@@ -1046,6 +1093,9 @@ static void job_init(J* j, spu_context* ctx)
     uint32_t in = ctx->gpr[3]._u32[0] & SPU_LS_MASK & ~15u;
     if (in > SPU_LS_SIZE - 0x520) { j->fallback |= FB_EA; in = 0; }
     j->IN = ctx->ls + in; j->IN1 = j->IN + 0x380; j->IN2 = j->IN + 0x500;
+    /* (deck, jw2) main's scratch (r7): the material buffers at +0xE80 (mat_track) */
+    j->mb_ls = (ctx->gpr[7]._u32[0] & SPU_LS_MASK & ~15u) + 0xE80u;
+    if (s_stale && j->mb_ls + 0x900u > SPU_LS_SIZE) j->fallback |= FB_EA;
 }
 
 static _Thread_local J* t_j;
@@ -1086,7 +1136,9 @@ static int j204_main(spu_context* ctx)
         s_mode = e ? atoi(e) : 1;
         s_dbg = getenv("J204_DEBUG") != 0;
         { const char* t = getenv("J204_TYPES"); if (t && *t) s_types = (unsigned)strtoul(t, 0, 0) & 0xFu; }
-        s_break = getenv("PS3RECOMP_J204_BREAK") ? atoi(getenv("PS3RECOMP_J204_BREAK")) : 0;   /* checker self-test: a wrong block / record, every replay must fail */
+        s_break = getenv("PS3RECOMP_J204_BREAK") ? atoi(getenv("PS3RECOMP_J204_BREAK")) : 0;   /* checker self-test: a wrong block / record (3: a material buffer byte), every replay must fail */
+        { const char* t = getenv("PS3_J204_STALE"); if (t && *t) s_stale = atoi(t);
+          s_retry = s_stale == 1 || s_stale == 2; s_commit = s_stale == 1 || s_stale == 3; }
         fprintf(stderr, "[j204] native render-list builder: %s\n", s_mode ? "on" : "off (PS3RECOMP_NATIVE_J204=0)");
     }
     if (!s_mode || t_bypass || (g_spu_jobrec_mode & SPU_JOBREC_RECORD)) return 0;   /* (deck) a recording holds the lifted job */
@@ -1098,6 +1150,13 @@ static int j204_main(spu_context* ctx)
     const unsigned long long t_a = s_stats_on ? __builtin_ia32_rdtsc() : 0;
     job_init(j, ctx);
     run(j);
+    /* (deck, jw2) PS3_J204_STALE: a job declined only for reading past its material is built again, reading the
+     * materials through views of their buffers (mat_track); a read that leaves the buffer declines again */
+    const uint32_t st_site = j->stale_site, st_end = j->stale_end;
+    int st_retry = 0;
+    if (j->fallback == FB_STALE && s_retry && (st_site == 1 || st_site == 3 || st_site == 5) && st_end <= 0x300) {
+        st_retry = 1; job_init(j, ctx); j->lsview = 1; run(j);
+    }
     const unsigned long long t_b = s_stats_on ? __builtin_ia32_rdtsc() : 0;
     if (s_dbg) fprintf(stderr, "[j204] D draws %u items %u ranges %u lastcnt %u type %u fb %X s12 %d nops %d rnd %u\n", j->rec[2], j->nitems, j->nrange, j->lastcnt, R32(j->IN1 + 4), j->fallback,
                        S16(j->IN1 + 0x110 + 2 * 12), (int32_t)R32(j->IN1 + 0xC0), R32(j->IN2 + 0xC));
@@ -1124,6 +1183,19 @@ static int j204_main(spu_context* ctx)
             if (j->fallback & FB_TYPE) {
                 const uint32_t ty = R32(j->IN1 + 4);
                 __atomic_add_fetch(&s_type[ty == 0 || ty == 2 ? 33 : ty < 32 ? ty : 32], 1, __ATOMIC_RELAXED);
+            }
+        }
+        {   /* (deck, jw2) FB_STALE by site (the first build's): 1 textures 0x143F0, 2 constants' ntex > 16, 3 constants 0x15E78,
+             * 4 0x7C58's offsets, 5 0x7C58's reads, 6 0x7C58 with no material, 7 / 8 the sub-draw lists 0x69B0; by how far a
+             * material read reached (<= 0x300: inside its buffer); the retries and how many the retry accepted */
+            static unsigned s_ss[9], s_sin, s_sout, s_rt, s_rok;
+            if (st_site) { __atomic_add_fetch(&s_ss[st_site < 9 ? st_site : 0], 1, __ATOMIC_RELAXED);
+                if (st_site == 1 || st_site == 3 || st_site == 5) __atomic_add_fetch(st_end <= 0x300 ? &s_sin : &s_sout, 1, __ATOMIC_RELAXED); }
+            if (st_retry) { __atomic_add_fetch(&s_rt, 1, __ATOMIC_RELAXED); if (!j->fallback) __atomic_add_fetch(&s_rok, 1, __ATOMIC_RELAXED); }
+            if (n % (unsigned)s_stats == 0) {
+                fprintf(stderr, "[j204] FB_STALE by site (first build):");
+                for (int i = 1; i < 9; i++) fprintf(stderr, " %d=%u", i, s_ss[i]);
+                fprintf(stderr, "; material reads ending <= 0x300 %u, past it %u; retried %u, accepted %u\n", s_sin, s_sout, s_rt, s_rok);
             }
         }
         if (n % (unsigned)s_stats == 0) {
@@ -1162,7 +1234,8 @@ static int j204_main(spu_context* ctx)
         /* (deck) the committing build (types 1/3 with sub-draws): the same inputs, so no decline can come now */
         if (s_mode == 2) return 0;   /* the live check compares dry builds only */
         const unsigned long long t_c = s_stats_on ? __builtin_ia32_rdtsc() : 0;
-        job_init(j, ctx); j->live = 1;
+        const int lsv = j->lsview;
+        job_init(j, ctx); j->live = 1; j->lsview = lsv;
         run(j);
         if (__builtin_expect(j->fallback, 0)) {   /* the inputs changed between the builds (another processor wrote them) */
             static int nw;
@@ -1200,12 +1273,14 @@ static int j204_main(spu_context* ctx)
         ctx->pc = ctx->gpr[0]._u32[0];
         return 1;
     }
-    if (s_break && j->nblocks) j->blocks[0].data[8] ^= 1;
+    if (s_break && s_break != 3 && j->nblocks) j->blocks[0].data[8] ^= 1;
     { const unsigned long long t_p = s_stats_on ? __builtin_ia32_rdtsc() : 0;
       if (j->nblocks) publish(j);
       if (s_stats_on) { static unsigned long long s_tsc_pub, s_pub_n, s_blk; s_tsc_pub += __builtin_ia32_rdtsc() - t_p; s_blk += j->nblocks;
           if (!(++s_pub_n & 0x3FFFF)) fprintf(stderr, "[j204] publish: %.1f kcycles per call, %.2f blocks per call\n", s_tsc_pub / 1000.0 / s_pub_n, (double)s_blk / s_pub_n); } }
     if (s_break == 2) j->rec[2] ^= 1;
+    mat_commit(j);   /* (deck, jw2) the material buffers as main leaves them */
+    if (s_break == 3 && j->mb_src[0]) j->ctx->ls[j->mb_ls] ^= 1;   /* (jw2) checker self-test: a wrong material buffer byte */
     for (int i = 0; i < 8; i++) P32(ctx->ls + out + 4 * i, j->rec[i]);
     if (j->img_on) memcpy(ctx->ls + ((out + 0x20u) & SPU_LS_MASK), j->img, sizeof j->img);   /* (deck) out+0x20..0x6F as the job leaves it */
     /* the tag wait the lifted main ends in: the tag of its last object's slot (the job's two tags r5/r6 alternate), r4 when it fetched none.
@@ -1227,7 +1302,13 @@ static int j204_main(spu_context* ctx)
         spu_native_dead_ls(sp - 0x1800, sp);
         spu_native_dead_ls(0x80, 0x100);
         spu_native_dead_ls(0x19AC0, 0x19AE0);   /* the staging quads of the two-vector constant burst (0x16A54) */
-        spu_native_dead_ls(0x27000, 0x28800 + 512 * j->nq + 0x400);
+        static int s_matchk = -1;   /* (jw2) J204_MATCHECK=1: compare the material buffers in a replay even when mat_commit is off (=0
+                                     * then fails every job that fetched a material: the LS the old native leaves there is not main's) */
+        if (s_matchk < 0) s_matchk = getenv("J204_MATCHECK") != 0;
+        if (s_commit || s_matchk) {   /* (deck, jw2) the material buffers are left as main leaves them (mat_commit): compared */
+            spu_native_dead_ls(0x27000, j->mb_ls);
+            spu_native_dead_ls(j->mb_ls + 0x900u, 0x28800 + 512 * j->nq + 0x400);
+        } else spu_native_dead_ls(0x27000, 0x28800 + 512 * j->nq + 0x400);
         spu_native_dead_ls(0x2C000, 0x2C800);
         spu_native_replay_end(ctx, 1);
     }

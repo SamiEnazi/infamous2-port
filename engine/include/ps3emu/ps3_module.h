@@ -62,7 +62,7 @@ typedef int  (*ps3_mv_put_rsx_hook_fn)(uint32_t ea, uint32_t size);  /* g_spu_pu
     R(unsigned char, g_ppu_toc_ok, [PS3_MODULE_TOC_MAX]) \
     R(volatile uint8_t, g_ppu_patch, [256]) \
     R(volatile uint8_t, g_spu_patch, [PS3_MODULE_SPU_PATCH]) \
-    R(uint8_t, g_spu_stack_reset_hint, [1024]) \
+    R(uint8_t, g_spu_stack_reset_hint, [4096]) \
     R(volatile int, g_spu_const_bi, ) \
     R(volatile int, g_spu_group_entry, ) \
     R(uint32_t, g_spu_depth_max_pub, ) \

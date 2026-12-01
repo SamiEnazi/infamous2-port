@@ -3694,7 +3694,7 @@ static unsigned s_stack_reset_count;
  * only on a hit. The call itself, on every dispatch and drain step, was the
  * single hottest SPU leaf in a New Marais profile (~6% of SPU samples) for a
  * check that almost never matches. */
-PS3_MV_DEF(uint8_t, g_spu_stack_reset_hint, [1024], )   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
+PS3_MV_DEF(uint8_t, g_spu_stack_reset_hint, [SPU_HINT_SLOTS], )   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
 /* PS3_SPU_STACK_HINT=0: every slot set, i.e. the full check on every dispatch
  * as before the hint table (for an A/B). Live from PS3_TOGGLE_FILE: the
  * dispatchers read the table while this rewrites it, so no byte a registered
@@ -3702,29 +3702,39 @@ PS3_MV_DEF(uint8_t, g_spu_stack_reset_hint, [1024], )   /* (slim split) the game
  * on clears the others and (re)sets the owned ones. */
 static uint32_t s_replaced_pc[32];      /* spu_replace_function's addresses: their hint bytes stay set */
 static unsigned s_replaced_n;
+/* (jw2) an entry's slot (SPU_HINT_IDX); PS3_SPU_HINT_WIDE=0: also its three aliases mod 1024, i.e. exactly the PCs the
+ * 1024-slot table sent to the full check (spu_context.h) */
+static int s_hint_wide = -1;
+static void spu_hint_mark(uint8_t* t, uint32_t addr)
+{
+    if (s_hint_wide < 0) { const char* e = getenv("PS3_SPU_HINT_WIDE"); s_hint_wide = !(e && e[0] == '0'); }
+    const uint32_t i = SPU_HINT_IDX(addr & SPU_LS_MASK);
+    if (s_hint_wide) { t[i] = 1; return; }
+    for (uint32_t k = i & 1023u; k < SPU_HINT_SLOTS; k += 1024u) t[k] = 1;
+}
 static void spu_stack_hint_set(int id, int on)
 {
     (void)id;
     if (!on) { memset(g_spu_stack_reset_hint, 1, sizeof g_spu_stack_reset_hint); return; }
-    uint8_t own[1024] = { 0 };
+    uint8_t own[SPU_HINT_SLOTS] = { 0 };
     for (unsigned i = 0; i < s_stack_reset_count; ++i)
-        own[(s_stack_reset[i].entry >> 2) & 1023u] = 1;
+        spu_hint_mark(own, s_stack_reset[i].entry);
     for (unsigned i = 0; i < s_replaced_n; ++i)
-        own[(s_replaced_pc[i] >> 2) & 1023u] = 1;
-    for (unsigned i = 0; i < 1024u; ++i) g_spu_stack_reset_hint[i] = own[i];
+        spu_hint_mark(own, s_replaced_pc[i]);
+    for (unsigned i = 0; i < SPU_HINT_SLOTS; ++i) g_spu_stack_reset_hint[i] = own[i];
 }
 static void spu_replaced_hint_note(uint32_t addr)
 {
     addr &= SPU_LS_MASK;
     if (s_replaced_n < 32) s_replaced_pc[s_replaced_n++] = addr;
-    g_spu_stack_reset_hint[(addr >> 2) & 1023u] = 1;
+    spu_hint_mark(g_spu_stack_reset_hint, addr);
 }
 void spu_register_stack_reset_entry(uint32_t entry, int image_id)
 {
     if (s_stack_reset_count < 16) {
         s_stack_reset[s_stack_reset_count].entry = entry & SPU_LS_MASK;
         s_stack_reset[s_stack_reset_count++].image_id = image_id;
-        g_spu_stack_reset_hint[((entry & SPU_LS_MASK) >> 2) & 1023u] = 1;
+        spu_hint_mark(g_spu_stack_reset_hint, entry);
         ps3_toggle_watch(PS3T_SPU_STACK_HINT, spu_stack_hint_set);
     }
 }
@@ -5304,7 +5314,7 @@ static __attribute__((noinline)) void spu_indirect_branch_slow(spu_context* ctx)
                   s_dumped = 1; } } }
     }
     if (fn) {
-        if (g_spu_stack_reset_hint[(ctx->pc >> 2) & 1023u]) spu_check_stack_reset(ctx, fn);
+        if (g_spu_stack_reset_hint[SPU_HINT_IDX(ctx->pc)]) spu_check_stack_reset(ctx, fn);
         /* MUSTTAIL: a guest loop that iterates through an indirect branch (the
          * Bink decoder's per-command dispatch does) must not grow the host
          * stack -- a plain call here leaked a resolver+callee frame per
@@ -5746,7 +5756,7 @@ void spu_indirect_branch(spu_context* ctx)
     have_fn:
         ctx->pc = pc;
         ctx->resident_task = rt;
-        if (g_spu_stack_reset_hint[(ctx->pc >> 2) & 1023u]) spu_check_stack_reset(ctx, fn);
+        if (g_spu_stack_reset_hint[SPU_HINT_IDX(ctx->pc)]) spu_check_stack_reset(ctx, fn);
 #if defined(__clang__)
         __attribute__((musttail)) return fn(ctx);
 #else
