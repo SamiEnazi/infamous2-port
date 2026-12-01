@@ -2628,6 +2628,37 @@ sitting se3h vs hd14t -0.47 % (SE 0.73).
 - Open, the player's call: live resolution / aspect changes (~1-2 days).
 - Every install: asked first, saves backed up twice, a fresh PGO retrain on the final code.
 
+**GPU frame round 1 (agent gp1, 2026-12-01; branch `edge-gpu`, not pushed, nothing installed; NOTES.md "2026-12-01 GPU frame
+round 1 (agent gp1)", docs/GPU_PASSES.md sections 6-8).** Every run GPU auto, PS3RECOMP_DECK_PRESET=0, HUD on; check runs on
+-DRX1_DUAL builds, GPU tables on CP1_GPU_DIAG builds; the engine profile hd14's (mg19r), the module se3h's.
+
+*1. The in-run dual-render picture check* (`PS3RECOMP_VK_DUAL`, check builds only; GPU_PASSES.md section 6). Old vs old 0 (draws
+with copies 1,088, with fetch 1,236; decodes 9,283 + snapshots 7,028); deliberately changed passes caught (a one-pixel shift:
+663 of 1,942 draws; a one-bit test shader: every decode and snapshot). Running a draw's body twice is not always the same
+work (11-23 % of the picked decal draws record more indices the second time: the first run's leftovers in the draw-collection
+buffers), so the frame's way runs first and a digest of both runs guards each compare (those draws are excluded and counted).
+*First use: PS3_RSX_FBF1X_RADV at the Deck preset* (framebuffer fetch vs the per-draw copies): street 1,427 and plaza 12,612
+draws, 0 px differ; the opening 18 of 14,727 draws differ, all one decal program (d85c140c710de801, the pier's stripes), and that
+program also differs from itself under fetch (12 of 800 draws): a race inside a self-overlapping decal draw, not a fetch-vs-copy
+mapping error. Everything else is byte-identical.
+
+*2. Per-program GPU time* (`PS3RECOMP_VK_GPU_PROF=3`; GPU_PASSES.md section 7): five one-draw full-screen programs of the forward
+pass are 1.88 of its 2.68 ms (f384f111ad5956ba alone 1.03 ms); the decal pass's 0.65 ms is 55 % one full-screen draw
+(d19bc3a8f8f548d7, 0.36); the G-buffer's 3.1 ms is spread over 79 programs (d206f53b30311400 0.84 ms in 90 draws).
+
+*3. The first exact GPU savings: none this round.* The decode skip (`PS3RECOMP_VK_ZSKIP`, exact by a change serial) was built
+after the check showed half the zrgba decodes identical to the previous one, and never fired: every identical decode followed a
+pipeline that could have written the depth. FXAA + CAS fused: FXAA 1.00 / CAS 0.42 / both 1.20 ms measured, a fused pass saves
+~0.05-0.1 ms of traffic and recomputes FXAA on the tile borders (+0.13-0.27 ms): not built. So no candidate and no sitting;
+the GPU frame at the Deck preset stays 15.2-15.6 ms (GPU_PASSES.md section 7's runs).
+
+*What is next for the GPU, ranked (sizes measured, gains estimated):* (1) the forward composites f384 / 32bc / 5931 / c18a and the
+decal pass's d19b: 2.2 ms in five full-screen draws; what each spends (ISA, fetches, the decompiled code) first, then a cheaper
+program proven byte-identical with a dual-check kind for "another pipeline for the same draw"; (2) the G-buffer's top programs
+(d206 0.84, 3075 0.30, a7a0 0.21 ms); (3) the fetch race on self-overlapping decals (picture: copies 0 of 823 draws of d85c
+differ run to run, fetch 12 of 800; the player's call). (The 63 -> 87 indices are the check's own artefact: the second run of the
+body reads back state the first left in the draw-collection buffers; a normal frame runs it once.)
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job

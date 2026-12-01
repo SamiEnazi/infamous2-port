@@ -109,3 +109,103 @@ The game goes on with the old way's output, so the picture and the run are uncha
   difference instead, and the player decides (the 2026-11-19 rule for GPU work).
 - Cost when off: none (the check build only). Effort: the scratch copies and the compare shader ~1 day; the per-pass
   draw log for re-issuing a scene pass ~1-2 days (vk_r5c_replay is the model).
+
+## 6. The in-run dual-render check as built (agent gp1, 2026-12-01; NOTES.md "2026-12-01 GPU frame round 1")
+
+Code: engine/libs/video/vk_dual.inc (included by rsx_vulkan_backend.c) and the draw-level hook in rsx_draw_engine.c (sink_end,
+eng_dual_draw), all under `-DRX1_DUAL`: a normal build has none of it (built from this tree with hd14's profile, every function keeps its
+profile and its size; 151 bytes of .text differ, the __LINE__ constants a few calls pass). Switch:
+`PS3RECOMP_VK_DUAL=<kind>[:<every n frames>]`; `PS3RECOMP_VK_DUAL_DIR` (dumps), `_STRIDE` (one draw in n, default 16),
+`_CAP` (draws a frame, default 48), `_NRT` (passes of n targets only), `_FP` (one program, approximate).
+
+- **Compare:** a compute shader per attachment (RGBA8: the bytes; depth / R32F: the float's bits; stencil: the byte) counts
+  pixels compared (per workgroup: a compare that did not run shows as "incomplete"), pixels that differ, the largest difference
+  per channel and the first differing pixel, into a 32-byte slot of a host-visible buffer (a region per frame slot), read at
+  the slot's completion (vk_batch_completed): no wait. `[dual] <kind> <class>` lines every 5 s (window | run totals). The first
+  differing colour instance is dumped as PPMs (a = the frame's run, b = the other, s = before both, d = |a - b| x 32). The
+  compute work is recorded directly on the RSX thread after draining the recording worker (the real entry points).
+- **Backend passes** (`zd`, `zd0`, `zdt`: the depth decodes zrgba and the R32F snapshots zr32): the pass recorded once more
+  into a scratch target from the same inputs (the real one last for zrgba), then compared; `zd` compares a new decode with the
+  previous decode of the same (depth, size), i.e. what a skip would have served.
+- **Draw level** (`fbf`, `fbf0`, `fbft`): a draw that may sample one of its own colour targets is recorded twice by running the
+  engine's draw (sink_end_body) twice: first the frame's way (from the engine state the frame has), its result kept aside, the
+  attachments (colour, depth, stencil) put back as they were, then the other way (fbf: the per-draw target copies when the
+  frame fetches; fbf0: the same way again; fbft: one pixel to the right), the two compared, and the frame's result put back.
+  The design's order (the other way first, the old way last) was tried first and changed: running a draw's body twice is not
+  always the same work -- **11-23 % of the picked draws (decals) record MORE INDICES the second time in the same frame** (e.g.
+  24 vertices / 63 indices, then 24 / 87), so the second run sees a different draw. The draw's source references grow by
+  exactly its unique reference count (30 -> 46 with 16 unique, 78 -> 108 with 30, the full-screen 32bc composite 3 -> 6): the
+  first run leaves its own state in the draw-collection buffers and the second reads it again -- an artefact of running the
+  body twice (a normal frame runs it once per guest draw), not a draw the game makes. Each run's first backend draw leaves a
+  digest (pipeline, textures, samplers, dynamic state, PS / VS constant bytes, vertex / index counts); an instance whose runs
+  differ where the kind must not is excluded and counted. The restores are themselves compared ("restore" lines: 0 always).
+- **Proof:** old vs old: fbf0 with the copies 1,088 draws, with fetch 1,236 draws (2.8 / 3.1 Gpx), 0 px differ; zd0 9,283
+  decodes + 7,028 snapshots, 0. Changed passes caught: fbft 663 of 1,942 draws (the rest are flat over their area); zdt (a
+  test shader flipping one bit in every 256th column) every one of 8,071 decodes and 6,048 snapshots, max difference 1.
+- **First use, PS3_RSX_FBF1X_RADV (fetch vs the copies, the Deck preset):** quick street 1,427 draws, plaza 12,612 draws:
+  0 px differ (35.7 Gpx compared on the plaza). The opening: 14,727 draws, **18 differ, all of one decal program
+  (fp d85c140c710de801, the pier's painted stripes)**, a few to a few hundred pixels each. fbf0 on the opening (fetch vs
+  fetch) shows the same program differing from itself (12 of its 800 draws): **under fetch that decal is not deterministic**
+  -- it overlaps itself, and a fragment reads through the input attachment a pixel another triangle of the same draw is
+  writing (the by-region barrier is between draws). The copies take one copy before the draw: no race.
+- **Cost:** check builds only; a checked draw costs three full copies of its attachments and a compare per attachment (the
+  quick street runs at ~10-25 fps frame-stepped with the defaults).
+
+## 7. The scene passes by fragment program (gp1, `PS3RECOMP_VK_GPU_PROF=3`, CP1_GPU_DIAG builds)
+
+A timestamp wherever the engine pipeline changes inside an engine pass; each interval is credited to that group of draws'
+fragment program (the engine's structural hash, set at its bind) and pass. Bottom-of-pipe stamps between draws: an interval
+is the time the GPU's completion advanced while that group was the newest work (overlapping groups split by when they
+finish; the sum is the pass). The stamps cost nothing visible: the categories agree with section 2 (G-buffer 3.12 ms,
+forward 2.68, decals 0.65, G-buffer 1-target 0.44; GPU busy 15.60 vs 15.80 ms at =2). Tool: work/bench/gp1/progcat.py,
+table work/bench/gp1/progcat-deck.txt (the Deck preset, the panel's 1280x800 fullscreen as section 2, GPU auto, 2 runs,
+guest 2-22 s, 1,135 frames).
+
+| fp (structural) | pass | ms a frame | draws a frame | what it is |
+|---|---|---|---|---|
+| f384f111ad5956ba | forward / composite 0x011C0000 | 1.03 | 1 | one full-screen draw (38 % of the forward pass) |
+| d206f53b30311400 | G-buffer (3 targets) | 0.84 | 90 | 9.3 us a draw (27 % of the G-buffer) |
+| 32bc9d574d84b5a0 | forward / composite | 0.37 | 1 | one full-screen draw |
+| d19bc3a8f8f548d7 | decals (4 targets) | 0.36 | 1 | one full-screen draw (55 % of the decal pass) |
+| 307505fb9a7b70fd | G-buffer | 0.30 | 77 | 3.9 us a draw |
+| 20e579e1b50ec50d | G-buffer 1-target | 0.27 | 3 | 91 us a draw |
+| 59313a119f622eb5 | forward / composite | 0.25 | 1 | one full-screen draw |
+| 83d934dc18efcea3 | forward | 0.24 | 18 | 13 us a draw |
+| a7a0f128989a0f31 | G-buffer | 0.21 | 23 | 9.4 us a draw |
+| df75760410b0ebc3 | G-buffer | 0.17 | 0.9 | 183 us a draw (one large mesh) |
+| 67de822cd6878355 | G-buffer 1-target | 0.16 | 2 | 80 us a draw |
+| 6304bfd61114c039 | forward | 0.15 | 3.4 | 43 us a draw |
+| d8be777a85b02b1a | G-buffer | 0.15 | 20 | 7.5 us a draw |
+| c18ae6f0c25198de | forward / composite | 0.14 | 1 | one full-screen draw |
+| 5c30dd09fbf7b7ec | G-buffer | 0.13 | 8 | 17 us a draw |
+
+Five one-draw full-screen programs of the forward pass (f384, 32bc, 5931, c18a, 0a57) are 1.88 of its 2.68 ms; with the
+decal pass's d19b (0.36) and the two 1-target G-buffer programs (0.43) that is **2.7 ms in ~10 draws a frame**. The G-buffer's
+1,600 draws are spread: 79 programs, the top one 27 %, the top six 59 %. A program's draws come in one group a frame (the
+title sorts by program), so its interval is its cost. The decompiled programs (PS3RECOMP_ENG_SHADER_DUMP, one quick street run
+on se3h: work/bench/gp1/shaders, manifest.txt maps fp to p<n>_ps.hlsl): f384 172 HLSL lines, 11 texture samples (6 through the
+decompiler's gamma-input helper, one cube-map lookup with an explicit level), no discard or depth output; 32bc 85 lines, 4
+samples; d19b 203 lines, 11 samples (3 with a LOD bias); d206 103 lines, 8 samples; 3075 76 lines, 4 samples.
+
+## 8. The GPU pieces tried in round 1 (gp1)
+
+- **Skip an unchanged depth decode** (section 4 item 3). Measured first with the zd check: half of the zrgba decodes (3,492 of
+  7,012 on the quick street) are byte-identical to the previous decode of the same target, so ~0.25 ms of the 0.50 ms was
+  there. Built exact (`PS3RECOMP_VK_ZSKIP`, a change serial per depth object: creation, clears, and every pipeline bind that can
+  change depth or stencil values with it attached -- depth writes with a compare other than NEVER / EQUAL, stencil ops other
+  than KEEP), and it **never fired**: every identical decode followed a pipeline that could have written the depth (the values
+  came out the same). An exact CPU-side test cannot see that, and a GPU-side test costs what the decode costs (~0.1 ms). Not
+  kept (patch work/bench/gp1/gp1-with-zskip.patch). The zr32 snapshots change every time (6,029 of 6,030); the three sun
+  cascades' are crops (1024x1024 of a 1280x1024 zeta), so a view of the depth itself cannot stand in for them either.
+- **FXAA + CAS in one pass** (item 2). Measured split: FXAA 1.00 ms, CAS 0.42, both 1.20 ms a frame (postfx profiler, quick
+  street, the window). A fused pass saves the intermediate's write + read (~0.05-0.1 ms) and must compute FXAA again for CAS's
+  border (+13-27 % of 1.0 ms): ~0 or a cost before the byte-exactness work. Not built.
+- **What is next for the GPU (sizes from section 7; gains are estimates):**
+  1. The forward pass's full-screen composites (f384 1.03 ms, 32bc 0.37, 5931 0.25, c18a 0.14) and the decal pass's d19b (0.36):
+     2.2 ms in five draws. What each program spends (ISA, texture fetches, the decompiler's code for it) is the next look; a
+     cheaper program must give the same bytes (decompiler-level work, proven with a dual-check kind "another pipeline for the
+     same draw").
+  2. The G-buffer's top programs (d206 0.84 ms in 90 draws, 3075 0.30, a7a0 0.21): per-draw cost 4-9 us.
+  3. The fetch race on self-overlapping decals (d85c on the pier; fbf0 with the copies on the opening: 0 of its 823 draws
+     differ, with fetch 12 of 800): a picture question, not speed (fetch stays faster: 12.2-12.7 vs 14.3-15.0 ms of GPU busy,
+     rx1). The player's call: keep fetch (a few pixels at a stripe's edge vary frame to frame) or the copies for that program.
