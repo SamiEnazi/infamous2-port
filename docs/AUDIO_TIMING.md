@@ -655,6 +655,9 @@ mg19 by au4/pgotrain-mg19.sh, merges mg19 / mg19r by au4/pgomerge-mg19.sh, the c
 
 ### Next (a sketch, not built): a time stretch when the lead runs low
 
+*Built and measured in section 11 (agent st1): it works and is exact at r = 1, but it is off by default; the thresholds
+had to be 8 / 12 blocks, not 4 / 8.*
+
 The pad pays a late frame with silence. A stretch would pay it with slightly slower sound: when the title's lead runs
 low, the mixer would play its blocks a few percent longer, so the reader takes blocks more slowly and the writer gets
 time to catch up before the floor.
@@ -1068,3 +1071,201 @@ effort:
 - The check's limits are section 9's; the natives here touch nothing outside the context and the local store and
   issue no DMA.
 - The 10 W stand-in is the GPU on manual 1600 MHz, not a TDP change (not touched).
+
+## 11. Round 4: a time stretch when the lead runs low, and the sound candidate (agent st1, 2026-11-30)
+
+Section 8's sketch, built and measured: when the title's audio writer runs late, play its blocks a few percent longer
+(the pitch kept), so it gets time before the pad's silence. It works as designed, it is exact at r = 1, and it is **off
+by default**: at the 10 W stand-in it did not clearly beat the pad alone. Details: work/bench/NOTES.md "2026-11-30 Audio
+time stretch and the sound candidate (agent st1)"; tools in work/bench/st1.
+
+### How it works (PS3_AUDIO_HOLD_STRETCH; engine/libs/audio/audio_stretch.h, cellAudio.c; code edge-gpu 714b619)
+
+- **Where.** The Linux / SDL mixer thread, between `audio_mix_one_block()` and the backend. `audio_submit_mix()` became
+  `audio_submit_frames(buf, frames)`, so a block can leave longer than 256 frames. Each consumed block still moves the
+  read index by one, so while the stretch is on the port is read at the device's rate / r.
+- **The key.** Before each mixed block: slack = (the device queue - the floor) / 256 + the title's lead (its written
+  blocks from the reader's slot on, the PUT hook's marks), in blocks. Below `PS3_AUDIO_HOLD_STRETCH_LO` (8) the ratio r
+  rises from 1, reaching `PS3_AUDIO_HOLD_STRETCH_MAX` (1.04) at half that slack; it stays up until the slack is above
+  `PS3_AUDIO_HOLD_STRETCH_HI` (12), then falls back to 1 over 4 blocks.
+- **Why 8 and 12, not the sketch's 4 and 8.** The title writes its ring in 4-block frames (every PUT in au4's diag logs is
+  8,192 bytes), so the lead at a mixed block is at least 1 and jumps by 4 when a late frame lands. Before a floor event
+  the slack is 4-6 blocks; below 4 it was in 4 of 22,598 blocks (st1/slackdiag.py on au4's logs). A threshold of 4 never
+  fired in the game (m3's lo4 arm: 0 blocks stretched in 3 runs).
+- **The stretcher.** WSOLA in its sparse form. At r > 1, a credit of 256 (r - 1) frames a block accrues. When it is
+  positive (at once for the first block of an episode), the block is spliced:
+  - a similarity search finds the lag L (128-640 frames, 2.7-13.3 ms) where the block's 256 frames best match the sound
+    L frames earlier (normalised cross-correlation of L + R, on a 4x box-filtered copy, then +-3 frames at full rate);
+  - the block is cross-faded into that earlier sound over its 256 frames (a raised cosine whose weights sum to 1);
+  - then it plays on to the block's end.
+  The block leaves 256 + L frames long (the title's own sound, repeated where it repeats best: whole pitch periods for a
+  voice or a note), and the credit drops by L. A poor match waits for a better block: the bar is 0.7 and falls 0.1 a
+  block, so it waits at most 7 blocks.
+- **No delay of its own.** No FIFO: every block leaves in the pass it was mixed. A splice is limited to the room under
+  the queue's target (the queue never goes above where a plain block could take it), so the delay stays bounded as
+  before.
+- **When not.** No stretch while another port has sound (a movie's Bink sound keeps its sync; counted as "another port's
+  sound N"), on an unwritten block, for a writer that stopped, or with the buffer Off (Off = hd12's reader exactly). The
+  pad stays the fall-back: a pad breaks the stretcher's history (no splice reaches back across the silence) and drops
+  any credit owed.
+- **Counters** (the 10 s line, next to the pad's): "stretched N blocks (r mean / max), S splices (+M ms), X us a block
+  (max Y), another port's sound K". silscan cannot see a stretch (it finds only digital silence): these show it.
+- **Bench switches.** `PS3_AUDIO_WAV_PRESTRETCH=<file>`: the mix before the stretcher, and the pads, in AUDIO_WAV's
+  format. `PS3_AUDIO_HOLD_STRETCH_AB=1 / 2`: the stretch only in the odd / even 10 s windows, for a within-run A/B.
+
+### Exact at r = 1 (proven in the game) and the bug the proof found
+
+- **Never triggered.** The stretch on but held at r = 1 (`PS3_AUDIO_HOLD_STRETCH_MAX=1.0`: the bypass path, the history
+  copied every block), the 10 W stand-in, px2. What the device got (AUDIO_WAV) and the mix before the stretcher (the
+  pre-stretch tap = what se2b's path hands the device) were **equal byte for byte**: 22,929 blocks, 122.3 s.
+- **Triggered.** With the stretch working (the fixed build), work/bench/st1/splicecheck.py walked both files:
+  - **22,644 blocks bit-identical**;
+  - **112 splices, each verified to the bit**: the tail an exact copy, the fade equal to the float32 formula on every
+    sample;
+  - +42,999 frames = 895.8 ms (the counter said +896), 0 mismatches.
+- **The bug.** The first triggered run did not verify. A splice's tail (frames 256..256 + L = the sound L frames back)
+  read the mixed block at negative offsets when L > 256, so in the engine it read whatever lies before `s_mix_buffer`.
+  The offline harness had missed it, because its block pointer pointed into the whole recording. It was fixed (the tail
+  reads the history), and the harness now gives the stretcher each block alone in a NaN-guarded buffer: the old code
+  gave 41,924 NaN samples in 27 s, the fixed code 0. No measurement used the buggy build except that one run.
+- **CPU** (the counters, the mixer thread): 1.9-6.4 us a stretched block on average per run, at most 96 us (a block with
+  a splice). At r = 1 only the history copy runs (0.5-0.8 us a block offline).
+
+### The sound, checked without ears (work/bench/st1/sttest.c on the player's session game-1.wav; st1/offline.txt)
+
+- **Bypass.** r = 1 over all 326 s: the output is the input bit for bit.
+- **Splices.** Constant r over the 145 s with no dropout: 347 splices at 1.02 (2.5-3.1 a second), 668 at 1.04
+  (4.4-5.7 a second); the matches average 0.43-0.68 (the game's mix is dense).
+- **Discontinuities.** Per splice, the largest sample-to-sample step in what was played, against the largest step in
+  the source frames it was made from: **0 of 1,015 splices above it by more than 1e-3** (-60 dBFS); the largest step
+  in all is the source's own in every stretch.
+- **Level.** The fade's level against its two sources: mean 0.91-0.98, the lowest 0.65 (-3.7 dB for a few ms on a poor
+  match). A level-keeping fade removed the dip but made steps up to 0.04 larger than the source's, so it was not kept.
+- **Pitch.** A steady 220 Hz tone with harmonics keeps its pitch: 220.00 / 220.01 Hz at r 1.02 / 1.04 (660.01 / 660.02
+  for the third harmonic). A plain resampler gives 215.69 / 211.54 Hz.
+- **Listening samples** (work/bench/st1/listen/): the same 10 s of the player's session at r 1.00 (the source), 1.02 and
+  1.04, constant for the whole 10 s. That is the worst case: in the game the stretch comes in episodes.
+
+### Measured at the 10 W stand-in (LABELLED: GPU manual 1600 MHz, px2 2.0x, the Small buffer)
+
+**Arms, 3 rounds interleaved (m3).** Silent ms a minute, mean (SE) and per run:
+
+| arm | silent ms a minute | per run |
+|---|---|---|
+| se2b | 3,412 (334) | 3,783 3,706 2,746 |
+| the stretch (1.04, 8 / 12) | 3,268 (1,333) | 3,733 5,310 762 |
+| LO 4 (never stretched: se2b's path) | 2,835 (1,468) | 3,455 41 5,011 |
+| MAX 1.06 | 1,638 (996) | 762 3,625 527 |
+| LO 12 / HI 16 | 2,317 (1,847) | 883 85 5,982 |
+
+The silence follows each run's load, not the arm: the writer's CPU over the window, 516 ms/s -> 41 ms of silence a
+minute, 652-664 ms/s -> 3,706-5,982 ms a minute, in every arm.
+
+**Within-run A/B (8 runs).** The stretch on only in every other 10 s window; the two phases across runs put each window
+of the scene on and off. Pad ms in a window, on minus off: the defaults +49 (SE 113), MAX 1.06 with LO 12 / HI 16 -125
+(SE 143). The splices added about 100 ms in each on window.
+
+**Why it cannot do much here.** Where the pads are, the writer is 10-15 % short of real time (0.5-1.7 s of pads in a
+heavy 10 s window). A stretch of 4-6 % for part of the time adds about 1 % of the time in all (+0.6-1.6 s a 122 s run).
+So even a perfect stretch could take back at most the ~100 ms a window it adds, which this scene's noise hides.
+
+**se2's figure was not reproduced tonight.** Section 10 gave se2b 464 ms a minute at the stand-in; tonight it gave 3,412
+on the same binary, with the same core clocks (1,410-1,520 MHz) and APU power (14.7 W). The writer had more work: 19.0-20.6
+against 17.7-18.2 M cycles a Wwise frame (+10 %), at the same IPC (1.79-1.92 against 1.85-1.95) and its own clock (1.28-1.33
+GHz). The extra cycles sat in the voice decoder (008f7300: 4.5-4.9 against 4.0-4.4 ms a frame, its transform 2.5-2.7
+against 2.2-2.4), which points to more voices in the scene. The temperature was not logged for those runs.
+
+**The decision.** `PS3_AUDIO_HOLD_STRETCH` defaults to 0, the pad alone, exactly as se2b. `=1` turns it on, with MAX 1.04
+and LO 8 / HI 12. LO 8 is the lowest threshold that fires at all. MAX 1.06 and LO 12 could not be told apart from the
+defaults, and they stretch more sound (LO 12 stretched 1.7x the blocks for 16 % more time).
+
+### Measured elsewhere (px2, 3 rounds interleaved; se2b against the final code with `PS3_AUDIO_HOLD_STRETCH=1`)
+
+Silent ms a minute, mean (SE) and per run:
+
+| arm | se2b | the stretch | stretched a run |
+|---|---|---|---|
+| GPU auto, 2.0x | 47 (47): 142, 0, 0 | 19 (19): 0, 57, 0 | 169 blocks, 2 splices, +15 ms |
+| GPU auto, 1.5x | 0: 0, 0, 0 | 0: 0, 0, 0 | never fired |
+| the player's Large buffer at the 10 W stand-in | 2,252 (1,797): 5,817, 73, 867 | 628 (394): 454, 49, 1,381 | 1,525 blocks, +296 ms |
+
+- At GPU auto, S1 + S2 already leave almost nothing for the stretch to fix.
+- With Large at the stand-in, the stretch's arm is lower but inside the noise: the writer's load ran 546-678 ms/s across
+  the runs.
+- The delay: the stretch adds a few ms to the mean, from the queue it fills (2.0x: 79.8 -> 87.9 ms; Large: 84.2 -> 92.7).
+  It adds nothing to the maximum (115-139 ms, set by the queue's target). Nothing grew over a run.
+- xruns: 0 in all 45 runs of the round so far (pw-top).
+- **The menu.** The pause menu at the stand-in, with the stretch on: 0 blocks stretched and no wait at all. The writer
+  keeps up there, so the menu needs no gate.
+
+### The sound candidate st1z (S1 + S2 + the pad + the buffer + the stretch, off; not installed)
+
+**Build.** Code edge-gpu 714b619, built with a fresh PGO retrain on the final code. au4's never-run chain was used, with
+its paths redone (work/bench/st1/chain-cand.sh), and mg18r's recipe.
+- The training: six runs (spin, spot 1, two video routes, the plaza, the street), GPU auto, all exit 0. The profiles
+  went into the new real directory work/pgo-edge13: mg19 is the training alone; mg19r adds the player's deck.profdata,
+  read only, at weight 2 against 5.
+- Both the engine and the module were rebuilt with mg19r:
+  - module: every function matched its profile;
+  - engine: everything matched but `main` (cold).
+- work/port/st1z hashes:
+  - engine `2caeb832e72f0033770539513ea3ca1bb5a6f60344d4326d2aed0cd4509702e0`
+  - module `ffffec5af135ed7dd1c81a5b5776215f39731fb866e64edd07fb3062ba912cba`
+- The S1 / S2 natives all have profile counts now. Their largest block counts in mg19: the reverb FDN 148 M, the
+  biquads 51 M / 80 M, the dequantisation 89 M, each twiddle loop 11 M, the radix-2 pass 143 M. The stretch has none:
+  it is off, so the training never ran it.
+
+**At the 10 W stand-in** (LABELLED: GPU manual 1600 MHz, px2 2.0x, the Small buffer). The installed hd14t, st1z and se2b,
+5 rounds interleaved. xruns 0, the APU at 75-76 °C in every run, the core clocks overlapping (1,388-1,479 MHz).
+
+| | hd14t (installed) | st1z | se2b |
+|---|---|---|---|
+| silent ms a minute, mean (SE) | 7,699 (2,044) | **989 (627)** | 4,670 (1,482) |
+| per run (the same round in each column) | 3,367 7,456 5,832 6,743 15,356 | 16 452 624 371 3,420 | 7,576 308 6,709 1,892 6,652 |
+| runs >= 20 ms a run; the longest | 118 (52); 90.7 ms | 13 (12); 90.7 ms | 66 (24); 74.7 ms |
+| the writer: ms/s; M cycles a Wwise frame; IPC | 708; 20.37; 2.01 | 586; 17.17; 1.93 | 643; 18.51; 1.87 |
+| fps | 30.8 | 33.8 | 31.2 |
+
+- **Against hd14t.** st1z cuts the silence by ~87 % and the runs of 20 ms or more by ~89 %. Every st1z run is far below
+  the hd14t run of its round.
+- **Against se2b**, the same audio code: the writer used 7 % fewer cycles a frame, in the decoder, its transform, the
+  biquads and the DMA path. The retrained profile now covers the natives and the changed DMA path; se2b compiled them
+  without their profile. Part of the gap may be the scene (se2b's SE is 1.23 M).
+- **The load-matched view.** The 10 s windows binned by the writer's ms/s over the same 10 s (work/bench/st1/winbin.py),
+  mean pad ms a window:
+
+  | writer ms/s | hd14t | st1z | se2b |
+  |---|---|---|---|
+  | 550-600 | 478 | 62 | 424 |
+  | 600-650 | 1,517 | 39 | 395 |
+  | 650-700 | 2,178 | 347 | 851 |
+
+  The writer's ms/s is not the same scene load on different code (hd14t needs about 1 / 0.84 the cycles for the same
+  sound). Scaled by that estimate, hd14t's windows move down a bin and still pad several times more than st1z's.
+
+**The start test** (st1z, GPU auto, px2 2.0x). st1z was started from copies of the player's settings, with the Sound
+buffer row Off, Small or Large. Each run played and exited by itself, with xruns 0.
+- **Off** is hd12's reader: no hold counters, one 3-block title gap in the run.
+- **Small and Large** worked as before: the delay averaged 88.8 and 111.1 ms.
+- **The live switch** (the overlay menu's own test script, au3/menutest.sh) went Small -> Large -> Off -> Small. The
+  engine applied each change at once ("PS3_AUDIO_HOLD: 4 -> 8 ... live"), and the run's settings copy followed.
+
+**The sitting** (the quick street, the Deck preset 800p, GPU auto, a 1280x800 window, 6 rounds alternating). No fps cost,
+and no stutter change within the noise:
+
+| | hd14t | st1z | st1z - hd14t, by round (SE) |
+|---|---|---|---|
+| fps | 56.96 (SE 0.34) | 57.50 (SE 0.25) | +0.97 % (0.57) |
+| p99 | 33.1 ms | 33.7 ms | +0.62 ms (1.30) |
+| frames over 33 ms a run | 4.50 | 4.83 | +0.33 (0.67) |
+
+**Not installed.** The coordinator asks the player.
+
+### Not covered
+
+- A real 10 W session: the TDP was not changed. The stand-in is the GPU on manual 1600 MHz, and its load varies a lot
+  from run to run and from night to night (section 11 above).
+- The stretch's benefit where the writer's shortfall is under ~4 %. That is where it could help, but tonight's
+  stand-in was heavier and GPU auto had nothing left to fix. The listening samples are there for the player's ears.
+- The stretch on Windows (WASAPI): the hold, the pad and the stretch are on the Linux / SDL mixer only.
+- Lip-sync while stretching: up to 4 % slower, in episodes. It is off by default.

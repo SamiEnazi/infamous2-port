@@ -2506,6 +2506,44 @@ the stand-in's clocks. The sitting (quick street, Deck preset): +0.44 % (SE 0.71
 (no PGO retrain: the test build se2b reuses mg18r). *Next (S3, AUDIO_TIMING.md section 10):* the transform's post loops
 and bit-reversal, 0x4398's loops, then the integer decode stages; the biquad native's in-game cost (2.4x its bench).
 
+**Audio round 4: the time stretch, and the sound candidate st1z (agent st1, 2026-11-30 / 12-01; branch `edge-gpu`, not
+pushed, nothing installed; NOTES.md "2026-11-30 Audio time stretch and the sound candidate (agent st1)",
+docs/AUDIO_TIMING.md section 11, tools work/bench/st1; code edge-gpu 714b619).**
+
+The stretch:
+- `PS3_AUDIO_HOLD_STRETCH` (default **0**; `=1` with the buffer on). When the title's audio writer runs late, the mixer
+  plays its blocks up to a few percent longer, with the pitch kept. It is WSOLA in its sparse form: a block now and then
+  is 2.7-13.3 ms longer, spliced where its sound repeats best. There is no FIFO and no delay of its own. Its other
+  switches are `_MAX` (1.04) and `_LO` / `_HI` (8 / 12 blocks of slack); it is listed in tools/play.sh.
+- **Exact at r = 1, proven in game.** Held at r = 1, what the device got equalled the pre-stretch mix byte for byte
+  (22,929 blocks). Stretching, 22,644 blocks were bit-identical and all 112 splices were verified to the bit. That proof
+  also caught a bug (a splice's tail read before the mix buffer when L > 256), fixed before any measurement.
+- **Offline, on the player's own session.** 0 of 1,015 splices step beyond their source by more than 1e-3; the pitch is
+  kept (220.00 -> 220.01 Hz, where a resampler gives 211.5); listening samples are in work/bench/st1/listen/.
+- **Cost.** 2-6 us a stretched block on the mixer thread.
+- **Off by default: it did not clearly beat the pad alone at the 10 W stand-in.**
+  - 3 rounds: se2b 3,412 (SE 334) against the stretch's 3,268 (1,333) ms of silence a minute.
+  - A within-run A/B: +49 (SE 113) ms of pad a window for the defaults, -125 (143) for 1.06 with LO 12.
+  - Where the pads are, the writer is 10-15 % short and the stretch adds ~1 % of the time.
+  - At GPU auto it has almost nothing to fix: se2b 47 / 0 ms a minute at 2.0x / 1.5x.
+
+**The candidate st1z** (S1 + S2 + the pad + the buffer + the stretch, off):
+- A fresh PGO retrain on the final code: mg19 / mg19r in the new work/pgo-edge13, mg18r's recipe. The module matched
+  its profile everywhere; the S1 / S2 natives now have counts.
+- Hashes: engine `2caeb832e72f0033770539513ea3ca1bb5a6f60344d4326d2aed0cd4509702e0`, module
+  `ffffec5af135ed7dd1c81a5b5776215f39731fb866e64edd07fb3062ba912cba`.
+- **The 10 W stand-in** (GPU manual 1600, px2 2.0x; hd14t / st1z / se2b, 5 rounds interleaved): silent ms a minute
+  **7,699 (2,044) / 989 (627) / 4,670 (1,482)**.
+  - Every st1z run is below its round's hd14t run; runs of 20 ms or more fall 118 -> 13 a run.
+  - The writer: 20.37 / 17.17 / 18.51 M cycles a Wwise frame.
+  - Load-matched (10 s windows binned by the writer's ms/s), st1z pads far less in every bin both arms share. The
+    writer's ms/s is not the same scene load on different code; scaled by an estimate, hd14t still pads several times
+    more.
+- The start test: Off / Small / Large from the settings copy, plus the live switch, all pass; Off = hd12.
+- **The sitting** (quick street, the Deck preset 800p, GPU auto, 6 rounds): hd14t 56.96 (SE 0.34), st1z 57.50 (SE 0.25)
+  fps; by round +0.97 % (SE 0.57), p99 +0.62 ms (SE 1.30), frames over 33 ms +0.33 a run (SE 0.67): no cost.
+- **Not installed**: the player decides.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
