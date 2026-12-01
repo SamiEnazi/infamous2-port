@@ -1361,7 +1361,11 @@ static void vk_invalidate(vk_buffer* b)
  * target size, so the deferred pipeline's passes can be told apart. Every 5 s
  * of batches it prints the top intervals per presented frame.
  * -------------------------------------------------------------------------*/
+#ifndef CP1_GPU_DIAG
 #define VK_GPROF_N 2048u
+#else
+#define VK_GPROF_N 8192u   /* (gp1) =3: a stamp per group of draws */
+#endif
 enum { GP_START = 0, GP_GAP = 1, GP_PASS = 2, GP_BGAP = 3, GP_BPASS = 4, GP_PGAP = 5, GP_BLIT = 6, GP_END = 7 };
 static struct {
     int          on;                 /* -1 unread, 0 off, 1 on */
@@ -1371,6 +1375,7 @@ static struct {
         u32         label[VK_GPROF_N];
 #ifdef CP1_GPU_DIAG
         u32         id[VK_GPROF_N];      /* (cp1/gpu2) =2: what the interval is */
+        u64         fp[VK_GPROF_N];      /* (gp1) =3: a draws interval's fragment program (structural hash) */
 #endif
         u32         ops[VK_GPROF_N][8];  /* commands recorded in each interval */
     } sl[VK_FIF_MAX];                    /* one per frame-in-flight slot */
@@ -1391,11 +1396,22 @@ static const char* const gp_kind[8] = { "start", "gap", "pass", "bgap", "bpass",
  * backend pass's kind (0x40000000 | VK_PASS_*), 0 for the rest -- and the summary is split by it, with each pass's
  * draws per frame and its targets' formats and guest addresses (g_eng_gp_guest, written by the engine at each bind
  * while this is on); "post" = the present's AA / CAS / FSR (vk_postfx_apply) apart from the window blit. */
-static const char* const gp_kind[9] = { "start", "gap", "pass", "bgap", "bpass", "pgap", "blit", "end", "post" };
-enum { GP_POST = 8 };
+static const char* const gp_kind[10] = { "start", "gap", "pass", "bgap", "bpass", "pgap", "blit", "end", "post", "draws" };
+enum { GP_POST = 8, GP_DRAWS = 9 };
 static u32 s_gp_id, s_gp_rp_id;
 extern u32 g_eng_gp_guest[8192];
 extern int g_eng_gp_detail;
+/* (gp1) PS3RECOMP_VK_GPU_PROF=3: the scene passes timed by groups of draws -- a stamp wherever the engine pipeline
+ * changes inside an engine pass (vk_gprof_group), the interval credited to the group's fragment program
+ * (g_eng_gp_fph: the engine's structural hash of the program each pipeline handle was bound with) and its pass.
+ * Bottom-of-pipe stamps between draws: an interval is the time the GPU's completion advanced while that group's
+ * draws were the newest work, so overlapping groups split their time by when they finish (the sum is the pass). */
+extern u64 g_eng_gp_fph[32768];
+static u32 s_gpg_pipe, s_gpg_draws;
+static u64 s_gpg_fp, s_gp_cur_fp;
+#define VK_GPG_N 4096u
+static struct { u64 fp; u32 id, lab; double ms; unsigned long long cnt; double drw; } s_gpg[VK_GPG_N];
+static u32 s_gpg_used;
 #endif
 #define GPS (s_gp.sl[s_fif_cur])
 static void vk_gprof_init(void)
@@ -1405,7 +1421,7 @@ static void vk_gprof_init(void)
       s_gp.on = (e && *e && strcmp(e, "0")) ? 1 : 0; }
     if (!s_gp.on) return;
 #ifdef CP1_GPU_DIAG
-    s_gp.detail = atoi(getenv("PS3RECOMP_VK_GPU_PROF")) >= 2;
+    s_gp.detail = atoi(getenv("PS3RECOMP_VK_GPU_PROF")) >= 2 ? atoi(getenv("PS3RECOMP_VK_GPU_PROF")) : 0;   /* (gp1) the level */
     g_eng_gp_detail = s_gp.detail;
 #endif
     VkPhysicalDeviceProperties p;
@@ -1424,7 +1440,8 @@ static void vk_gprof_stamp(u32 kind, u32 w, u32 h)
     pvkCmdWriteTimestamp(s_vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, GPS.pool, GPS.n);
     memcpy(GPS.ops[GPS.n], s_gp_ops, sizeof s_gp_ops); memset(s_gp_ops, 0, sizeof s_gp_ops);
 #ifdef CP1_GPU_DIAG
-    GPS.id[GPS.n] = (s_gp.detail && kind >= GP_GAP && kind <= GP_BPASS) ? s_gp_id : 0u;
+    GPS.id[GPS.n] = (s_gp.detail && ((kind >= GP_GAP && kind <= GP_BPASS) || kind == GP_DRAWS)) ? s_gp_id : 0u;
+    GPS.fp[GPS.n] = kind == GP_DRAWS ? s_gp_cur_fp : 0u;
 #endif
     GPS.label[GPS.n++] = (kind << 28) | ((w >> 2) & 0x3FFFu) << 14 | ((h >> 2) & 0x3FFFu);
 }
@@ -1440,6 +1457,7 @@ static void vk_gprof_begin(void)
 static void vk_gprof_note_present(void) { if (s_gp.on > 0) s_gp.frames++; }
 #ifdef CP1_GPU_DIAG
 static void vk_gprof_print_detail(int k, double F);   /* (cp1/gpu2) after the object table */
+static void vk_gprof_print_groups(double F);          /* (gp1) =3 */
 #endif
 /* the batch is complete: read its stamps and credit the intervals */
 static void vk_gprof_collect(void)
@@ -1471,6 +1489,16 @@ static void vk_gprof_collect(void)
         for (; k < s_gp.nk && (s_gp.klab[k] != lab || s_gp.kid[k] != gid); k++) {}
         if (k == s_gp.nk) { if (s_gp.nk == 512) continue; s_gp.klab[s_gp.nk] = lab; s_gp.kid[s_gp.nk] = gid; s_gp.kdrw[s_gp.nk] = 0; s_gp.nk++; }
         s_gp.kms[k] += ms; s_gp.kcnt[k]++; s_gp.kdrw[k] += GPS.ops[i][7];
+        if ((lab >> 28) == GP_DRAWS) {   /* (gp1) =3: by program */
+            const u64 fp = GPS.fp[i];
+            u32 h = (u32)((fp ^ (fp >> 29) ^ ((u64)gid * 0x9E3779B97F4A7C15ull)) >> 7) & (VK_GPG_N - 1u);
+            for (u32 t = 0; t < VK_GPG_N; t++, h = (h + 1u) & (VK_GPG_N - 1u)) {
+                if (s_gpg[h].cnt && (s_gpg[h].fp != fp || s_gpg[h].id != gid)) continue;
+                if (!s_gpg[h].cnt) { if (s_gpg_used >= VK_GPG_N - 64u) break; s_gpg_used++; s_gpg[h].fp = fp; s_gpg[h].id = gid; s_gpg[h].lab = lab; s_gpg[h].ms = 0; s_gpg[h].drw = 0; }
+                s_gpg[h].ms += ms; s_gpg[h].cnt++; s_gpg[h].drw += GPS.ops[i][7];
+                break;
+            }
+        }
 #endif
     }
     s_gp.total_ms += (double)(ts[n - 1] - ts[0]) * s_gp.ns_per_tick / 1e6;
@@ -1498,6 +1526,9 @@ static void vk_gprof_collect(void)
                 (double)s_gp.kcnt[best] / F, gp_kind[lab >> 28], ((lab >> 14) & 0x3FFFu) << 2, (lab & 0x3FFFu) << 2);
         s_gp.kcnt[best] = 0;
     }
+#ifdef CP1_GPU_DIAG
+    if (s_gp.detail >= 3) vk_gprof_print_groups(F);   /* (gp1) */
+#endif
     /* [light] the per-interval sums too: a label slot reused after nk = 0 kept
      * adding to the old window's ms (intervals summed to more than the total) */
     for (u32 k = 0; k < s_gp.nk; k++) { s_gp.kms[k] = 0.0; s_gp.kcnt[k] = 0; }
@@ -1560,6 +1591,12 @@ static void vk_batch_end_pass(void)
         pvkCmdEndRenderPass(s_vk.cmd); s_batch.rp_open = 0;
 #ifdef CP1_GPU_DIAG
         s_gp_id = s_gp_rp_id;   /* (cp1/gpu2) */
+        if (s_gp.detail >= 3 && s_gpg_draws) {   /* (gp1) the pass's last group of draws */
+            s_gp_cur_fp = s_gpg_fp; s_gpg_draws = 0; s_gpg_pipe = 0;
+            vk_gprof_stamp(GP_DRAWS, s_batch.rp_w, s_batch.rp_h);
+            return;
+        }
+        s_gpg_draws = 0; s_gpg_pipe = 0;
 #endif
         vk_gprof_stamp(GP_PASS, s_batch.rp_w, s_batch.rp_h);
     }
@@ -1590,6 +1627,11 @@ static void vk_flush_note(int line, u32 draws)
     if (k < 32) { s_flush_why[k].line = line; s_flush_why[k].n++; s_flush_why[k].draws += draws; }
 }
 static void vk_batch_completed(void);
+#ifdef RX1_DUAL
+static void vk_dual_completed(void);   /* (gp1) the dual-render check (vk_dual.inc) */
+static u32 s_dual_zw[8192];            /* (gp1) the zd check: depth / stencil changing pipeline binds + clears, by depth handle */
+static void vk_dual_draw_hook_at(u32 vertex_count, u32 index_count);
+#endif
 static void vk_vb_free_now(u32 h);
 static u32 s_dset_gen;
 /* (r8) R5 (vk_eng_batch_set, "the sets kept across frames"): each slot's kept-table generation and kill mark */
@@ -1643,6 +1685,9 @@ static void vk_batch_completed(void)
 {
     vk_edge_completed();                       /* (edge2) mode 2's comparisons, the upload ring's mark */
     vk_gprof_collect();
+#ifdef RX1_DUAL
+    vk_dual_completed();                       /* (gp1) the dual check's compares of this slot */
+#endif
     {
         /* (rsx5) PS3RECOMP_LIMITS: what this batch used of the arenas and sets */
         rsx_lim_cap(RSX_LIM_VK_ARENA_V, s_batch.varena.size >> 20); rsx_lim_use(RSX_LIM_VK_ARENA_V, s_batch.vcur >> 20);
@@ -6249,6 +6294,9 @@ static void vk_eng_clear_depth_stencil(void* user, u32 depth, u32 flags,
     if (flags & RSX_BE_CLEAR_DEPTH) a |= VK_IMAGE_ASPECT_DEPTH_BIT;
     if (flags & RSX_BE_CLEAR_STENCIL) a |= (VK_DS_ASPECT & VK_IMAGE_ASPECT_STENCIL_BIT);
     if (!o || !a || vk_begin()) return;
+#ifdef RX1_DUAL
+    s_dual_zw[depth & 8191u]++;   /* (gp1) the zd check's change test */
+#endif
     VkClearDepthStencilValue d = { depth_value, stencil };
     VkImageSubresourceRange r = { a, 0, 1, 0, 1 };
     const int chained = s_batch.recording && !o->ms.img && vk_bb_chain_ok(o->im.img, VK_NULL_HANDLE);   /* (track C); [aa] a target with an MSAA twin keeps its barriers */
@@ -7269,6 +7317,22 @@ static VkStencilOp vk_gcm_stencil_op(u32 op)
     default:     return VK_STENCIL_OP_KEEP;               /* GL_KEEP 0x1E00 */
     }
 }
+#ifdef RX1_DUAL
+/* (gp1) the zd check: can a pipeline of this state change the depth or stencil values of its depth target? Depth: the test on, writes
+ * on, a compare other than NEVER (writes nothing) or EQUAL (writes the value already there); stencil: the test on, a write
+ * mask, and an op of either face (as the pipeline builds them: vk_gcm_stencil_face) that is not KEEP. */
+static int vk_rs_writes_ds(const rsx_be_render_state* rs)
+{
+    const VkCompareOp zc = vk_gcm_compare(rs->depth_func);
+    if (rs->depth_test && rs->depth_write && zc != VK_COMPARE_OP_NEVER && zc != VK_COMPARE_OP_EQUAL) return 1;
+    if (!rs->stencil_enable || !(rs->s_write_mask & 0xFFu)) return 0;
+    if (vk_gcm_stencil_op(rs->s_fail) != VK_STENCIL_OP_KEEP || vk_gcm_stencil_op(rs->s_zfail) != VK_STENCIL_OP_KEEP ||
+        vk_gcm_stencil_op(rs->s_zpass) != VK_STENCIL_OP_KEEP) return 1;
+    return rs->stencil_two_sided && (vk_gcm_stencil_op(rs->bs_fail) != VK_STENCIL_OP_KEEP ||
+                                     vk_gcm_stencil_op(rs->bs_zfail) != VK_STENCIL_OP_KEEP ||
+                                     vk_gcm_stencil_op(rs->bs_zpass) != VK_STENCIL_OP_KEEP);
+}
+#endif
 static VkStencilOpState vk_gcm_stencil_face(u32 func, u32 fail, u32 zfail, u32 zpass,
                                             u32 cmp_mask, u32 write_mask)
 {
@@ -9405,6 +9469,9 @@ static void vk_eng_draw_ex_inner(rsx_topology topology, const void* vertices, Vk
                                  u32 vertex_count, u32 stride, const u32* indices, VkBuffer pib, VkDeviceSize pio,
                                  u32 index_count)
 {
+#ifdef RX1_DUAL
+    vk_dual_draw_hook_at(vertex_count, index_count);   /* (gp1) the dual check: the first run's attachments copied aside first */
+#endif
     const vk_eng_pipe* P =(s_e2.pipeline && s_e2.pipeline <= VK_ENG_MAX_PIPE) ? &s_epipe[s_e2.pipeline - 1] : NULL;
     if (P && P->used && P->fbf_in) {
         /* [res] input attachments: the set naming the bound targets, found
@@ -9646,12 +9713,28 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
         s_ecs.valid = 0;
     }
     VK_BST(5);
+#ifdef CP1_GPU_DIAG
+    if (__builtin_expect(s_gp.detail >= 3, 0) && s_batch.rp_open) {   /* (gp1) =3: a group of draws ends at a pipeline change */
+        const u32 ep = s_e2.pipeline;
+        if (s_gpg_draws && ep != s_gpg_pipe) {
+            s_gp_id = s_gp_rp_id; s_gp_cur_fp = s_gpg_fp; s_gpg_draws = 0;
+            vk_gprof_stamp(GP_DRAWS, s_batch.rp_w, s_batch.rp_h);
+        }
+        if (ep != s_gpg_pipe) { s_gpg_pipe = ep; s_gpg_fp = g_eng_gp_fph[ep & 32767u]; }
+        s_gpg_draws++;
+    }
+#endif
     const u64 mg_t0 = s_mg.on > 0 ? vk_mg_tsc() : 0;   /* PS3RECOMP_VK_MERGE_STATS */
     static int filt = -1;
     if (filt < 0) { const char* e = getenv("PS3RECOMP_VK_STATE_FILTER"); filt = !(e && e[0] == '0'); }
     const int known = filt && s_ecs.valid;
     u32 rec = 0;   /* (fastdraw) VERIFY: which state this draw recorded (s_fdc.rec) */
-    if (!known || s_ecs.pipe != pipe) { pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); rec |= 1u; }
+    if (!known || s_ecs.pipe != pipe) { pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); rec |= 1u;
+#ifdef RX1_DUAL
+        /* (gp1) the zd check's change test: a pipeline that can change depth or stencil values, bound with this depth */
+        if (s_eng_bound.depth && vk_rs_writes_ds(&P->rs)) s_dual_zw[s_eng_bound.depth & 8191u]++;
+#endif
+    }
     else s_ecs_skipped++;
     VkViewport vp = { 0.0f, 0.0f, (float)w, (float)h, 0.0f, 1.0f };
     /* [wide] the title's HUD (set_hud 1) into a scaled target: its guest
@@ -10155,6 +10238,9 @@ enum { VK_PASS_LIGHT, VK_PASS_SSAO_HD, VK_PASS_SSAO_AO, VK_PASS_SSAO_BLUR_H, VK_
        VK_PASS_ZRGBA_D, VK_PASS_ZRGBA_DN, VK_PASS_ZR32,
        /* (gpu2) PS3RECOMP_VK_LIGHT_CULL: the light pass with its exact early-out (kVkLightCullFS) */
        VK_PASS_LIGHT_CULL, VK_PASS_LIGHT_DITHER_CULL, VK_PASS_LIGHT_TILE, VK_PASS_LIGHT_BOX,
+#ifdef RX1_DUAL
+       VK_PASS_DUALT_Z, VK_PASS_DUALT_Z32,   /* (gp1) the dual check's test shaders (vk_dual.inc) */
+#endif
        VK_PASS_COUNT };
 #define VK_PASS_TEXTURES  3u                /* bindings 1..3: MSL texture(0..2) */
 #define VK_SSAO_UBO_BYTES 512u              /* the engine's bound (s_gs.consts) */
@@ -10525,6 +10611,24 @@ static void vk_gprof_print_detail(int k, double F)
     fprintf(stderr, "[gpu-prof]   %6.3f ms/frame  %5.1f x  %-5s %4ux%-4u %6.0f drw  %s\n", s_gp.kms[k] / F,
             (double)s_gp.kcnt[k] / F, gp_kind[lab >> 28], ((lab >> 14) & 0x3FFFu) << 2, (lab & 0x3FFFu) << 2,
             s_gp.kdrw[k] / F, what);
+}
+/* (gp1) PS3RECOMP_VK_GPU_PROF=3: the groups of draws by program, the largest first */
+static void vk_gprof_print_groups(double F)
+{
+    {
+        for (int r = 0; r < 300; r++) {
+            int best = -1;
+            for (u32 k = 0; k < VK_GPG_N; k++) if (s_gpg[k].cnt && (best < 0 || s_gpg[k].ms > s_gpg[best].ms)) best = (int)k;
+            if (best < 0 || s_gpg[best].ms / F < 0.002) break;
+            const u32 id = s_gpg[best].id, rt0 = id & 0x1FFFu, z = (id >> 13) & 0x1FFFu, nrt = (id >> 26) & 7u;
+            const vk_eng_obj* c = rt0 ? &s_eobj[rt0] : NULL;
+            fprintf(stderr, "[gpu-prog] %7.4f ms/frame %6.1f x %7.1f drw fp %016llx | rt c%08X %ux%u n%u | z%08X\n",
+                    s_gpg[best].ms / F, (double)s_gpg[best].cnt / F, s_gpg[best].drw / F, (unsigned long long)s_gpg[best].fp,
+                    g_eng_gp_guest[rt0], c ? c->w : 0u, c ? c->h : 0u, nrt, g_eng_gp_guest[z]);
+            s_gpg[best].cnt = 0;
+        }
+        memset(s_gpg, 0, sizeof s_gpg); s_gpg_used = 0;
+    }
 }
 #endif
 
@@ -11205,6 +11309,9 @@ static u32 vk_eng_ssao_pass(void* user, u32 depth, u32 normals, const void* cons
     return vk_submit_and_wait() ? 0 : s_lp.ssao_out;
 }
 
+#ifdef RX1_DUAL
+#include "vk_dual.inc"   /* (gp1) the in-run dual-render picture check (check builds only) */
+#endif
 /* rsx_draw_backend.depth_snapshot_rgba8 (Metal: eng_depth_snapshot_rgba8,
  * eng_depth_rgba8_fs): the depth copied into an R32F scratch, then packed by
  * a full-screen pass into one persistent RGBA8 target per (depth, w, h),
@@ -11237,6 +11344,9 @@ static u32 vk_eng_depth_snapshot_rgba8(void* user, u32 depth, u32 w, u32 h)
 
     const u32 tag = VK_TAG_ZRGBA | depth;
     u32 dst = 0, slot = VK_ZRGBA_MAX;
+#ifdef RX1_DUAL
+    int dual_fresh = 0;   /* (gp1) dst made just now: no earlier decode in it */
+#endif
     for (u32 i = 0; i < s_zrgba_count; i++)
         if (s_zrgba[i].depth == depth && s_zrgba[i].w == gw && s_zrgba[i].h == gh) {
             slot = i;
@@ -11246,6 +11356,9 @@ static u32 vk_eng_depth_snapshot_rgba8(void* user, u32 depth, u32 w, u32 h)
         }
     if (!dst) {
         if (!(dst = vk_pass_color(user, gw, gh, z->scaled, tag))) return 0;
+#ifdef RX1_DUAL
+        dual_fresh = 1;
+#endif
         if (slot == VK_ZRGBA_MAX) {
             if (s_zrgba_count >= VK_ZRGBA_MAX)
                 rsx_lim_event(RSX_LIM_VK_ZRGBA, 1, "depth-decode table full: an entry is reused (decoded again next time)");
@@ -11292,7 +11405,14 @@ decode:;
     int rc = vk_begin();
     if (!rc) {
         if (s_batch.recording) vk_barrier_all();
+#ifdef RX1_DUAL
+        const int dual_zd = s_batch.recording && vk_dual_zd();   /* (gp1) */
+        if (dual_zd) vk_dual_zrgba_before(rp, pipe, zset, w, h, dst, dual_fresh, pipe == s_lp.pipe[VK_PASS_ZRGBA_D], depth, slot);
+#endif
         vk_pass_record(rp, fb, pipe, zset, w, h);
+#ifdef RX1_DUAL
+        if (dual_zd) vk_dual_zrgba_after(w, h, dst);
+#endif
         if (s_batch.recording) {             /* stays in the batch; fb dies with it */
             s_batch.zrgba_pending++;
             vk_batch_retire_fb(fb);
@@ -11333,6 +11453,9 @@ static u32 vk_eng_depth_snapshot_pass(void* user, const vk_eng_obj* z, u32 gw, u
     const VkDescriptorSet zset = s_lp.zset[s_batch.recording ? (u32)s_batch.zrgba_pending : 0u];
     vk_pass_write_set(zset, &s_lp.ssao_ubo, z->zv.view, VK_NULL_HANDLE, VK_NULL_HANDLE);
     vk_pass_record(rp, fb, pipe, zset, w, h);
+#ifdef RX1_DUAL
+    if (s_batch.recording && vk_dual_zd()) vk_dual_zr32_after(rp, pipe, zset, w, h, (u32)(z - s_eobj), t);   /* (gp1) */
+#endif
     if (s_batch.recording) {                 /* stays in the batch; fb dies with it */
         s_batch.zrgba_pending++;
         vk_batch_retire_fb(fb);

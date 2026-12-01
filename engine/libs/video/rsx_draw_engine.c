@@ -7481,6 +7481,7 @@ static __attribute__((noinline)) void eng_hud_next_frame_log(void)
  * only): the guest address of each target handle, written at each bind while it is on */
 u32 g_eng_gp_guest[8192];
 int g_eng_gp_detail;
+u64 g_eng_gp_fph[32768];   /* (gp1) =3: each pipeline handle's fragment program (structural hash), set at its bind */
 #endif
 
 /* (deck) PS3RECOMP_ENG_PASSSTATS=<frames>: draws per frame by pass (depth buffer, colour targets, size, colour
@@ -8397,6 +8398,9 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     }
 #endif
     g.be->bind_targets(g.be->user, handles, n_targets, depth_handle);
+#ifdef CP1_GPU_DIAG
+    if (__builtin_expect(g_eng_gp_detail >= 3, 0)) g_eng_gp_fph[pipeline & 32767u] = eng_current_fp_structural();   /* (gp1) */
+#endif
     g.be->bind_pipeline(g.be->user, pipeline);
     if (vpc_range) {
         if (g.be->vs_constants_gen) g.be->vs_constants_gen(g.be->user, g.rsx.const_gen);   /* (rsx-vtx) */
@@ -8822,8 +8826,85 @@ static __attribute__((noinline)) void eng_dbg_draw_delay(void)
     ps3_dbg_wait_ns((uint64_t)v, spin);
 }
 /* (rnd1) PS3RECOMP_ENG_DELTA's counters: the time a draw takes on this thread. */
+#ifdef RX1_DUAL
+/* (gp1) The in-run dual-render check's draw level (rsx_vulkan_backend.c vk_dual.inc; check builds only, -DRX1_DUAL;
+ * PS3RECOMP_VK_DUAL=fbf|fbf0|fbft): a draw that may sample one of its own colour targets is recorded twice --
+ * first the frame's way, from the engine state the frame has, then the other way (fbf: the per-draw target copies
+ * when the frame fetches, the fetch when it copies; fbf0: the frame's way again; fbft: the frame's way with the
+ * viewport one pixel to the right); the backend copies the attachments aside before the first run, takes its result
+ * and puts them back before the second, compares the two results, and puts the frame's result back. Both runs go the
+ * whole way (s_dl_ev); the backend also compares what the two runs recorded (vk_dual.inc dual_digest_cmp). */
+extern int vk_dual_draw_kind(u32 frame);
+extern int vk_dual_draw_begin(u32 nrt, u64 fp);
+extern void vk_dual_draw_mid(void);
+extern void vk_dual_draw_label(u64 fp, u32 tgt, u32 info);
+extern void vk_dual_draw_end(int fetch_applied);
+/* a superset of the framebuffer-fetch candidates: an enabled unit at one of the current colour targets' addresses */
+static u32 eng_dual_fbf_maybe(void)   /* 0, or the number of colour targets */
+{
+    rsx_dsp_surface sf;
+    rsx_dsp_get_surface(&g.rsx, &sf);
+    u32 loc[4], off[4], n = 0;
+    if (sf.color_target == CELL_GCM_SURFACE_TARGET_1) { loc[0] = sf.color_location[1]; off[0] = sf.color_offset[1]; n = 1; }
+    else {
+        static const u32 mrt_from[3] = { CELL_GCM_SURFACE_TARGET_MRT1, CELL_GCM_SURFACE_TARGET_MRT2, CELL_GCM_SURFACE_TARGET_MRT3 };
+        loc[0] = sf.color_location[0]; off[0] = sf.color_offset[0]; n = 1;
+        for (u32 i = 0; i < 3; i++) {
+            if (sf.color_target < mrt_from[i]) break;
+            loc[n] = sf.color_location[i + 1]; off[n] = sf.color_offset[i + 1]; n++;
+        }
+    }
+    const u32 tm = eng_fp_tex_mask();   /* the units the fragment program samples */
+    for (u32 u = 0; u < 16; u++) {
+        if (!((tm >> u) & 1u)) continue;
+        rsx_dsp_texture t;
+        rsx_dsp_get_texture(&g.rsx, u, &t);
+        if (!t.enabled) continue;
+        for (u32 k = 0; k < n; k++) if (t.location == loc[k] && t.offset == off[k]) return n;
+    }
+    return 0;
+}
+static void eng_dual_draw(void* user, const rsx_dispatch* r, int dk)
+{
+    /* run 1: the frame's way, from the engine state the frame has (the frame's result is the one kept) */
+    s_dl_ev++;
+    sink_end_body(user, r);
+    const int fetch1 = s_fbf.applied != 0;
+    const u32 dg1[4] = { dc.n_source_refs, dc.n_cuts, (u32)s_ic_hit, dc.n_refs };   /* (gp1) the index path's state after run 1 */
+    { rsx_dsp_surface sf; rsx_dsp_get_surface(&g.rsx, &sf);
+      vk_dual_draw_label(eng_current_fp_structural(), sf.color_offset[sf.color_target == CELL_GCM_SURFACE_TARGET_1 ? 1 : 0],
+                         eng_dual_fbf_maybe() | (rsx_dsp_reg(&g.rsx, M_BLEND_ENABLE) & 1u) << 4 |
+                         (rsx_dsp_reg(&g.rsx, 0x0A70u) & 1u) << 5 | (fetch1 ? 0x40u : 0u)); }   /* NV4097_SET_DEPTH_MASK */
+    vk_dual_draw_mid();
+    /* run 2: the other way (fbf), the same way (fbf0), the same way one pixel to the right (fbft) */
+    const int was = __atomic_load_n(&s_fbf_mode, __ATOMIC_RELAXED);
+    const int eff = was >= 0 ? (was != 0) : (rsx_fp_wpos_scale() != 1.0f || eng_fbf_1x());
+    u32* const vt = &g.rsx.regs[(0x0A20u & 0xFFFFCu) >> 2];   /* NV4097_SET_VIEWPORT_OFFSET x (M_VIEWPORT_TRANSLATE) */
+    const u32 vt0 = *vt;
+    if (dk == 1) __atomic_store_n(&s_fbf_mode, eff ? 0 : 1, __ATOMIC_RELAXED);
+    if (dk == 3) { float f; memcpy(&f, vt, 4); f += 1.0f; memcpy(vt, &f, 4); }
+    s_dl_ev++;
+    sink_end_body(user, r);
+    *vt = vt0;
+    __atomic_store_n(&s_fbf_mode, was, __ATOMIC_RELAXED);
+    { static int said;   /* (gp1) when the second run's index path differs: what differed */
+      if ((dg1[0] != dc.n_source_refs || dg1[1] != dc.n_cuts || dg1[2] != (u32)s_ic_hit) && said++ < 12)
+          fprintf(stderr, "[dual] the second run's index path: source refs %u -> %u, cuts %u -> %u, index-cache hit %u -> %u, refs %u -> %u"
+                          " (prim %u, fp %016llx)\n", dg1[0], dc.n_source_refs, dg1[1], dc.n_cuts, dg1[2], (u32)s_ic_hit, dg1[3], dc.n_refs,
+                  g.rsx.current_primitive, (unsigned long long)eng_current_fp_structural()); }
+    vk_dual_draw_end(fetch1);
+    s_dl_ev++;
+}
+#endif
 static void sink_end(void* user, const rsx_dispatch* r)
 {
+#ifdef RX1_DUAL
+    if (g.ready) {
+        const int dk = vk_dual_draw_kind(g.frames);
+        u32 nrt;
+        if (dk && (nrt = eng_dual_fbf_maybe()) && vk_dual_draw_begin(nrt, eng_current_fp_structural())) { eng_dual_draw(user, r, dk); return; }
+    }
+#endif
     eng_dbg_draw_delay();   /* (sz1) bench only, default off (a call, no branch here: sink_end keeps its PGO profile) */
     /* (track C) PS3_RSX_DIGEST: the draw's state + packets as the engine starts it;
      * =check: against the split walker's hash of the same draw (g_rsx_tc_ref) */
