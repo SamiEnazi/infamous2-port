@@ -2602,6 +2602,17 @@ code. It is a PGO retrain on the final code (03551e0) and the checks.
 - **The start test** (se3z): the Sound buffer row Off / Small / Large and the live menu switch all work.
 - **Not installed**: the player decides.
 
+**Installed 2026-12-01 07:28: hd14** (the player: "Can you install?") = edge-gpu f8a9826, tag hd14, exe dir work/port/se3h:
+engine 06a2aaa0 (mg19r, work/pgo-edge13; its .text = st1z's; the engine code is unchanged since 714b619, and mg20r's
+engine cost the RSX thread +0.75 ms), module ac37084b (S1 + S2 + S3, mg20r, work/pgo-edge14). The pad and the buffer
+as hd14t; the stretch off. 10 W stand-in silent ms a minute: hd14t 6,110 -> se3z 1,542 (se3h = se3z within noise);
+sitting se3h vs hd14t -0.47 % (SE 0.73).
+- Backups: E/work/port/installed-hd14t-20261201/, E/{input.toml,settings.ini,tools/play.sh}.installed-hd14t-20261201,
+  saves E/saves-backup/before-hd14-20261201-072840 + ~/JP_games/Infamous_2_pc/infamous2-saves-backup-before-hd14-20261201-072840.
+- Start test play/20261201-072845: started, the audio lines as expected (HOLD 4, PAD 1, STRETCH 0, PRIO 2, CHAIN), exit
+  clean; slot 0's STATE / PARAM.SFO / ICON0.PNG restored from the backup, all 86 save files verified.
+- Rollback: `git -C E switch -C installed hd14t` + the two binaries from E/work/port/installed-hd14t-20261201/.
+
 **The roadmap order, agreed with the player 2026-11-30** (written down 2026-12-01; the sound first, then the frame):
 1. The sound: the pad (au4, hd14t), S1, S2 and the stretch (st1) are done; the candidate st1z waits for the player's
    OK (as hd14). Still short at the 10 W stand-in (~1 s of silence a minute in the heaviest fights), so **S3** (the
