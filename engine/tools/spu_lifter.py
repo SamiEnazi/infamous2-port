@@ -489,7 +489,9 @@ def load_native_edges(prefix: str) -> dict:
     a lifted function that starts at T, entered from the instruction at H (H branches to T: the taken edge; or H + 4 = T:
     the fall-through edge), and then the function goes on at C (inside the same lifted function). The lift puts
     `if (spu_native_entry(ctx, T)) goto loc_C;` on that edge, and spu_native_probe(ctx, T) on the lifted code's own way
-    into C (falling through from C - 4: PS3_SPU_NATIVE_CHECK compares there). Returns {H: (T, C)} for this image."""
+    into C (falling through from C - 4: PS3_SPU_NATIVE_CHECK compares there). (se3, 2026-12-01) `T@H:C+X[+Y...]`: the
+    lifted region also leaves by a branch to C at X (inside the function): the probe goes on that branch too. Returns
+    {H: (T, C, (X, ...))} for this image."""
     path = os.environ.get("SPU_NATIVE_FILE", "")
     want = prefix[:-1] if prefix.endswith("_") else prefix
     out = {}
@@ -507,7 +509,8 @@ def load_native_edges(prefix: str) -> dict:
             h, _, c = rest.partition(":")
             if not c:
                 sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: {tok}: a region native needs T@H:C")
-            out[int(h, 0)] = (int(t, 0), int(c, 0))
+            c, *xs = c.split("+")
+            out[int(h, 0)] = (int(t, 0), int(c, 0), tuple(int(x, 0) for x in xs))
     return out
 
 
@@ -1221,12 +1224,14 @@ class SPULifter:
                 internal.add(ct)
         # (se1) region natives whose hook is in this function: the region and its continuation must be in it too
         # (a chunk of a merged group is also lifted alone: there the region may not fit, and that copy gets no hook)
-        probes, edges = {}, {}
-        for h, (t, c) in self.native_edges.items():
-            if start <= h < end and start <= t < end and start <= c < end:
+        probes, edges, xprobes = {}, {}, {}
+        for h, (t, c, xs) in self.native_edges.items():
+            if start <= h < end and start <= t < end and start <= c < end and all(start <= x < end for x in xs):
                 internal.add(c)
                 probes[c] = t
                 edges[h] = (t, c)
+                for x in xs:   # (se3) another way out: a branch to C at x
+                    xprobes[x] = (t, c)
 
         # (cp1) SPU_LIFT_GROUP_ENTRY: the group function's mid-group entries (a label each, the switch first) ...
         ents = self.group_ents.get(start) if end > start else None
@@ -1265,6 +1270,14 @@ class SPULifter:
             c = self._translate(insn, func)
             if insn.addr in self.patches:   # SPU_PATCH_FILE: run-time alternatives
                 c = self._patch_line(insn, func, c)
+            if insn.addr in xprobes:   # (se3) the lifted region's other way out into C: the probe on that branch too
+                t, cn = xprobes[insn.addr]
+                g = f"goto loc_{cn:08X};"
+                if not c or c.count(g) != 1:
+                    sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: the exit at 0x{insn.addr:X} to 0x{cn:X} is not lifted "
+                             f"as one goto: {c!r}")
+                c = c.replace(g, f"{{ {{ extern void spu_native_probe(spu_context*, uint32_t); "
+                                 f"spu_native_probe(ctx, 0x{t:X}u); }} {g} }}")
             if insn.addr in edges:   # (se1) a region native's entry edge
                 t, cn = edges[insn.addr]
                 hook = f"if (spu_native_entry(ctx, 0x{t:X}u)) goto loc_{cn:08X};"
@@ -2205,7 +2218,7 @@ def main() -> None:
     lifter.native_edges_done = set()
     if lifter.native_edges:
         print(f"  {len(lifter.native_edges)} region native(s) (SPU_NATIVE_FILE): "
-              f"{', '.join(f'0x{t:X}@0x{h:X}:0x{c:X}' for h, (t, c) in sorted(lifter.native_edges.items()))}")
+              f"{', '.join(f'0x{t:X}@0x{h:X}:0x{c:X}' + ''.join(f'+0x{x:X}' for x in xs) for h, (t, c, xs) in sorted(lifter.native_edges.items()))}")
     if lifter.native_entries:
         starts = {s for s, e in bounds}
         missing = [a for a in lifter.native_entries if a not in starts]

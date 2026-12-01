@@ -419,6 +419,19 @@ fi
 #   PS3_NATIVE_RADIX2=1            its two radix-2 passes 0x3948 / 0x39B8 natively, exact (the three:
 #                                  natives/spu/audio_decode_native.c; the last iteration and any that leaves the ordinary
 #                                  range in the lift's own statements; _STATS=<n> a line every n calls)
+# (edge-gpu, se3, 2026-12-01) the sound engine speed-up S3 (docs/AUDIO_TIMING.md section 12, docs/STEAM_DECK_PERF.md
+# section 6 "se3"), all in the module, the voice decoder relocmod_008f7300, read once at start-up; =0 from outside = the
+# lifted loop as before:
+#   PS3_NATIVE_BITREV=1            its transform's bit-reversal 0x3D48 (and its 8-byte swap 0x40AC) natively, exact (integer;
+#                                  the last swap and the last iteration in the lift's own statements)
+#   PS3_NATIVE_POST=1              its transform's post loops 0x3E90 / 0x3F68 / 0x4068 natively, exact (four float lanes,
+#                                  the word shuffles from the pattern registers)
+#   PS3_NATIVE_PCM=1               its output stage's loops 0x45F8 / 0x4728 (float to 16-bit PCM: clamp, cflts, the
+#                                  halfwords into the interleaved buffer) natively, exact (the three:
+#                                  natives/spu/audio_xform_native.c)
+#   PS3_NATIVE_SCATTER=1           its unpack stage's scatter-add loop 0x1B10 natively, exact (integer;
+#                                  natives/spu/audio_unpack_native.c; each: the last iteration and any that leaves the
+#                                  ordinary range in the lift's own statements; _STATS=<n> a line every n calls)
 # (edge-gpu, st1, 2026-11-30) audio round 4, the time stretch (docs/AUDIO_TIMING.md section 11, docs/STEAM_DECK_PERF.md
 # section 6 "st1"), the Linux / SDL mixer, read once at start-up:
 #   PS3_AUDIO_HOLD_STRETCH=0       (engine) OFF by default (measured: at the 10 W stand-in it did not clearly beat the pad
