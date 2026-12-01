@@ -84,3 +84,19 @@ thread, which waits ~1.3 ms a frame for the GPU at the slot swap). At a fixed 11
 Costs inside the piece: the new lift makes job 216 ~18 us a job slower in either setting (the entry test and switch in
 its code; 216 gains nothing from them; ~0.11 ms of pool a frame); 201 +0.4..+3.5 us a job with the entries on, 200 not
 resolved (its mean follows its rare 1.8 ms jobs). Next lift change: no entries for modules that gain none (216).
+
+## 5. Job 216 without entries (agent jw1, 2026-12-01; `SPU_LIFT_GROUP_ENTRY_SKIP`)
+
+Section 4's "next lift change". `SPU_LIFT_GROUP_ENTRY_SKIP=<image>[,<image>...]` (spu_lifter.py; the symbol prefix without
+its trailing `_`) lifts the named images without entries even with `SPU_LIFT_GROUP_ENTRY=1`; tools/rebuild_win.py names
+job 216 (`jobmod_9cb47b0cc0eb_e60c0`). Empty = every image with entries, the lift before. There is no run-time switch:
+the binary holds one lift of 216; `PS3_SPU_GROUP_ENTRY=0` still turns the other images' entries off.
+
+Exact: 216's lift with the skip is the `SPU_LIFT_GROUP_ENTRY=0` lift byte for byte (lift_jobmods.py on 216's image alone
+both ways: 868,051 bytes, sha256 16eaa6ef..., the header too; with the skip empty: 925,762 bytes, 278 chunk entries and 29
+group switches, as section 4 counted); FULLPUT replays m13rec-216 400 / 400; the valP2 set as hd10.
+
+Measured (job timeline, quick street, us a 216 job): gp2c's code 566.8 / 558.8 / 568.3, the candidate jw1z 576.6 / 551.4 /
+553.4 (and 566.0 / 551.9 / 582.2, 553.8 / 573.4 / 565.2 in its other two arms): no difference within the noise (~10 us a
+run). The changed functions (all 307 of 216's lifted functions) compile without their PGO profile until the next retrain,
+which is where cp1's ~18 us (549 us a job on hd10's own profile without entries) is expected back.

@@ -200,3 +200,34 @@ switch at 0 slower per job (213 +0.1..+1.6 us, 204 +0.1..+1.0, all jobs +0.1..+1
 floor, without it -0.3..-1.2 %): no switch is a cost. Plaza vs cq1z by end state -0.7 / +1.7 %; the 1080p copy +0.23 %
 (SE 0.67, GPU-bound). Profile, all on vs all off: the path main 1.11 -> 0.67 %, pool 7.23 -> 6.03 %, SPU threads 0.62 ->
 0.53 % of all samples.
+
+## 11. The runner's page masks (agent jw1, 2026-12-01; `PS3_WWS_PGMASK_LEAN`)
+
+Main's job waits round (docs/STEAM_DECK_PERF.md section 6 "jw1"; work/bench/NOTES.md "2026-12-01 Main's job waits").
+Placing every perf sample of a pool thread in the job run its thread was running (the job timeline's spans, lined up
+with `perf record -k CLOCK_MONOTONIC` through the ftrace header's `base_ns`; work/bench/jw1/tlattr.py) split a live job:
+
+| Job | us a job | lifted / native | DMA path | runner (wws_native_run) | indirect branches |
+|---|---|---|---|---|---|
+| 204 | 21.3 | native 10.6, lifted 3.6 (the 4.7 % declined jobs) | 3.2 (spu_wrch_cmd_fast 1.4, the native's block PUTs 0.9) | 2.1 (2.0) | 0.75 |
+| 213 | 27.9 | lifted 19.0 | 6.4 (spu_wrch_cmd_fast 5.0) | 2.3 (2.0) | 1.1 |
+
+About 61 % of wws_native_run was four small helpers that walk the 256-page local-store masks a page or a byte at a
+time: pg_range (the mask of a buffer set's pages, up to 256 iterations) 40 %, pg_or 11.5 %, pg_clr 6 %, pg_overlap 4 %;
+pg_or / pg_clr / pg_overlap reloaded ctx->ls at every byte (a uint8_t store may alias it).
+
+`PS3_WWS_PGMASK_LEAN=1` (engine, default; read once; 0 = the byte loops): pg_range fills the bytes the range covers whole
+with 0xFF and its first and last byte with the same MSB-first bits; the other three do their OR / AND-NOT / test on four
+8-byte words of the same 32 bytes. The same bytes and answers by construction; checked by a unit test against the byte
+loops (394,800 pg_range cases: every first page 0..299 with n up to 70,000; 2 M random cases each of the other three: 0
+differ) and live with `PS3_NATIVE_JOBS_VERIFY=1` (the lifted policy module stages every job again on a copy and the
+staged local store, page masks included, is compared: 294,179 jobs, 0 differ). Job replays do not run the runner.
+
+On the job timeline (same build, the switch at 0 vs 1, two series of 3 rounds): 204 -1.27 / -1.11, 213 -1.38 / -0.91,
+212 -1.54 / -0.94, 218 -1.8 / -2.5 us a job; ~830 lifted jobs a frame: ~1 ms of pool CPU a frame; main's job waits
+-0.22 / -0.16 ms a frame. wws_native_run changed, so it
+compiles without its PGO profile until the next retrain.
+
+Not done, sized: 213's sync-GET helper (0x123F8) and its tag update cost only 0.46 us of its 27.9 us, so a native of the
+helper would save less than that; the rest of its 5 us in spu_wrch_cmd_fast (~82 GETs, ~61 ns each) is the source
+data's first touch (pointer chasing: the next address comes from the bytes just fetched).

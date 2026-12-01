@@ -998,6 +998,11 @@ GPU 0.0 ms, power equal: below the noise. Its CPU line has no sampler on Linux (
   recorded street jobs, REPEAT=40); the rest is ~85 small synchronous GET-and-wait DMAs a job (pointer chasing, cache
   misses on the copies) and the runner's staging, which a native of its game logic (16k SPU instructions in 769 lifted
   fragments, a flat call tree, no leaf kernel) would still do. Faster 213 = a cheaper DMA command (section 6, M8).
+* Prefetching job 204's item records in its native (2026-12-01, jw1; `PS3_J204_PREFETCH`, built, taken out in 12177c2):
+  before item k, item k+2's E / H and item k+1's rec / T / S / material / extras asked for. Exact (replays, live check
+  685,056 jobs 0 differ), but an A/B inside one run (on / off job by job, ~400 k accepted calls a state, 2 runs) gave
+  29.15 / 29.16 and 29.66 / 29.68 kcycles a call: no gain; and the change cost run() its PGO profile (+14 % until a
+  retrain). The native's load stalls are not what a one-item lead hides.
 * Faster 216 alone for the main thread (2026-11-19, m13): exact and -10..-16 % per 216 job live, but main / fps unchanged
   within noise (section 2): the render burst is capacity-bound. Kept uncommitted behind switches (section 4).
 * Main thread, street (2026-11-18, main1; NOTES.md; street A/B `m1a` 8 interleaved rounds, zone2/m1a.out):
@@ -2630,10 +2635,12 @@ sitting se3h vs hd14t -0.47 % (SE 0.73).
    section 12. The install candidate with S3 and its retrain: se3h, built and checked by cz2, not installed, above.)
 2. The GPU frame: first an in-run dual-render picture check, then the scene and post passes (the nearest wall to
    70 fps at the Deck preset 800p).
-3. The main thread's job waits: 204's drain at frame end and 213's ordering (~2.5 ms a frame).
+3. The main thread's job waits: 204's drain at frame end and 213's ordering (~2.5 ms a frame). (2026-12-01: round jw1,
+   below: the runner's page masks kept, main's waits 2.73 -> 2.55 ms a frame on the timeline; not installed.)
 4. The RSX thread's small items.
 5. The main thread's own code (weeks).
-- Along the way: a 70 fps cap option, frame-pacing checks every round, the 216 lift exclusion.
+- Along the way: a 70 fps cap option, frame-pacing checks every round, the 216 lift exclusion (2026-12-01: done by jw1,
+  its gain waits for the retrain).
 - Open, the player's call: live resolution / aspect changes (~1-2 days).
 - Every install: asked first, saves backed up twice, a fresh PGO retrain on the final code.
 
@@ -2713,6 +2720,79 @@ most; inexact sRGB views up to ~0.16 ms), the G-buffer and the other composites 
 the full-screen blur / DOF / glow / sun-mask programs (1.45 ms at 1000 MHz) and the backend's light (0.96), AA / CAS (0.86),
 SSAO (0.69) and depth decodes (0.65); the 32-wide test says they are texture-bound as well. The GPU frame has no further
 exact saving of size in sight: move on to the main thread's job waits.
+
+**Main's job waits (agent jw1, 2026-12-01; branch `edge-gpu` 76be7dc, 12177c2 + docs, not pushed, nothing installed; NOTES.md
+"2026-12-01 Main's job waits (agent jw1)", docs/SPU_DMA_PATH.md section 11, docs/SPU_GROUP_ENTRY.md section 5).** Every run
+GPU auto, PS3RECOMP_DECK_PRESET=0, the Deck preset ini, a 1280x800 window (KWin: 1280x718), HUD on, the async present;
+timelines on -DSZ1_DIAG builds of the same code; the engine profile hd14's (mg19r), the module's mg20r, no retrain.
+
+*1. Where main waits now (gp2c's code; timeline 3 runs street, 2 plaza).* Main's job waits **2.84 ms a frame on the quick
+street** (main runs jobs in 0.87 of it): the 204 drain at the frame end 0.75, 213 tokens 0.67 (26.8 waits of 25 us: each
+the length of the 213 job that started as main began to wait), a 204 token mid-frame 0.52, 216 0.12, job 200's long job
+0.11, 218 0.11, 208 / 212 / 210 ~0.3. Plaza 3.58 (drain 0.92, 213 0.83, 204 token 0.51, 216 0.27). Main's frame 17.6-17.8
+ms: own code ~12.3, waits 2.8, jobs outside them 0.74, usleep polls ~1.0 (the frame-end RSX poll is down to 0.22-0.28 with
+the third frame in flight). The render burst: 204 11.2 ms of pool a frame (515 jobs); the frame-end drain (main's last
+kick -> the last render job) 1.05 ms with the pool 76 % busy and ~185 204 jobs in it; a pool thread goes from one job to
+the next queued one in 0.55 us (the pick is not a cost).
+
+*Per job (perf placed in the timeline's job runs; new: the ftrace header's clock zero + `perf record -k CLOCK_MONOTONIC`,
+work/bench/jw1/tlattr.py).* 204 21.3 us = native 10.6 + lifted 3.6 (its 4.7 % declined jobs, ~76 us each: ~1.8 ms of pool a
+frame) + DMA path 3.2 + the runner 2.1 + indirect branches 0.75; 213 27.9 us = lifted 19.0 + DMA path 6.4 (spu_wrch_cmd_fast
+5.0) + the runner 2.3 + indirect branches 1.1. About 61 % of the runner's wws_native_run was four page-mask helpers walking
+the local store's 256 pages a page or a byte at a time.
+
+*2. Kept: `PS3_WWS_PGMASK_LEAN` (engine, on; SPU_DMA_PATH.md section 11).* The page masks a word at a time. Exact: unit test
+against the byte loops 394,800 + 6 M cases 0 differ; live `PS3_NATIVE_JOBS_VERIFY=1` 294,179 jobs staged by both 0 differ.
+Same build, the switch 0 vs 1 (timeline, 3 + 3 rounds): **-1.1 to -1.5 us of every lifted job** (204 -1.27 / -1.11, 213
+-1.38 / -0.91, 212 -1.5 / -0.9, 218 -1.8 / -2.5: ~1 ms of pool a frame), main's waits -0.22 / -0.16 ms a frame.
+
+*3. Built, measured, taken out: a prefetch in job 204's native item loop (`PS3_J204_PREFETCH`; section 5).* Exact (replays,
+live check 685,056 jobs 0 differ), but an A/B inside one run gave no gain (29.15 / 29.16 kcycles a call) and it cost run()
+its PGO profile.
+
+*4. Job 213: no further exact piece of size.* Its GET helper and tag update are 0.46 us of 27.9; the rest of its DMA time is
+the source data's first touch (pointer chasing); its lifted code (19 us) runs at the pool's IPC ~1.5 with most stalls in
+instruction fetch (cq1). The 32 indirect branches left (~1.1 us): 32.7 a job by a census (CP1_DIAG, PS3_CP1_IBSTAT): 14.0 at 0x6848 (a
+`bie` window right after a DMA command whose const-bi guard fails at run time: an event pending under the job's event mask
+or a hint-table byte, to be explained), 11 into the policy module's region (the job API's natives, reached through the
+drain), 3 at 0x2EB0, ~4 one-offs.
+
+*5. Kept: job 216 without group entries (`SPU_LIFT_GROUP_ENTRY_SKIP`, lift; SPU_GROUP_ENTRY.md section 5).* Its lift is the
+no-entry lift byte for byte; replays 400 / 400. A job of 216 measured 564.6 -> 563.8 us (3 / 9 runs) and 568.0 -> 557.2
+(3 + 3, SE 7): within the noise, with all its 307 lifted functions now without a PGO profile; cp1's 18 us should come back
+with the retrain.
+
+*6. The candidate jw1z* (work/port/jw1z = gp2c + 2 + 5; engine 222a7b8a..., module 1f8c4d7b...; mg19r / mg20r; functions
+without profile until the retrain: wws_native_run, job 216's lifted functions; cold: vk_pw_module, vk_eng_variant_build,
+rsx_vulkan_backend_init, rsx_hlsl_to_spirv, main). On the timeline (3 rounds, against gp2c's code): main's job waits **2.73
+-> 2.55 ms a frame (SE 0.11)**, the drain 0.76 -> 0.63; 204 -1.29 us a job (SE 0.20), 213 -1.08, 218 -3.9; main's frame
+17.84 -> 17.48 ms, its CPU 16.16 -> 15.79; render burst CPU 19.1 -> 18.3, anim 26.1 -> 25.2 ms a frame.
+The sitting (quick street, the Deck preset 800p, GPU auto, 6 rounds, three arms rotated): gp2c 57.15 fps (SE 0.53), jw1z
+57.69 (SE 0.54), se3h (= hd14) 56.66 (SE 0.24); **jw1z vs gp2c +0.98 % (SE 1.29)**, main -0.20 ms (SE 0.25), p99 34.2 -> 32.8
+ms, frames > 33 ms 5.3 -> 4.2 a run; **jw1z vs se3h +1.81 % (SE 0.92)**, main -0.28 (0.17), pool -1.07 (0.39). GFX 741 / 755
+/ 746 MHz, cores 3,091 / 3,078 / 3,078 MHz, socket 14.94 / 14.93 / 14.96 W (CPU 9.37 / 9.32 / 9.44, GFX 2.26 / 2.28 /
+2.22). Within the noise for fps.
+The plaza (3 rounds alternating, every run in the route's high-draw state, 7,972-8,228 draws): gp2c 63.65 (SE 0.21), jw1z
+63.64 (SE 0.23), -0.02 % (SE 0.47); main -0.06 ms, p99 18.8 / 19.1 ms.
+The sound: px2 at 2.0x, the player's settings copy, GPU auto, 2 runs each: 0 / 0 silent ms a minute on both, pads 0,
+xruns 0, the delay 86.6 / 83.6 ms; the labelled 10 W stand-in (manual 1600 MHz, one run each, both in the reverb's full
+mode): gp2c 3,913 / jw1z 640 ms of silence a minute (the stand-in's run-to-run spread is large): no regression.
+
+*What is next, ranked (sizes measured, gains estimated):* main's job waits are ~2.55 ms a frame on the street (the 204 drain
+~0.63, 213 tokens ~0.66, a 204 token ~0.46); every job a frame costs main through the bursts, not one to one.
+1. **Job 204's declines** (4.7 % of its calls run the lifted job after the native gives up: ~76 us each, ~1.8 ms of pool a
+   frame, 16 % of 204's CPU): STALE (the stale local-store material the lifted code reads: the bytes are in the context's
+   local store when the native runs) ~38 % of them, type 4 (a ~6,000-instruction handler) ~30 %, FPUPLOAD ~25 %, OP11B
+   ~17 %, SIDE ~13 %, CONST ~8 % (a job can have several). Exact natives need the replays per kind; the stale-LS reads first.
+   Up to ~0.1 ms of the drain.
+2. **The install's retrain** (mg21): wws_native_run (the hottest runner function) and job 216's 307 lifted functions compile
+   without a profile now; cp1's ~18 us a 216 job should come back.
+3. **Job 213's indirect branches** (~1.1 us a job, 120 jobs a frame: ~0.13 ms of pool, a few hundredths of main): 0x6848's failing guard first (14 a job, ~0.4 us); the job
+   API's 9-11 calls a job through the drain (204 and 213 alike) could be direct calls.
+4. **Job 213's lifted code** (19 us a job): instruction-fetch bound (the pool's IPC ~1.5, cq1); code size and layout, not
+   one hot spot.
+5. **The runner's remaining staging** (~0.7 us a job after this round: byte-wise big-endian loads / stores, the memsets of
+   the slot tables): small.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
