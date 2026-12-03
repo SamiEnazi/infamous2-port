@@ -8732,7 +8732,12 @@ static __attribute__((noinline)) void eng_jitter_xf(float* xf, const rsx_be_rend
 static __attribute__((noinline)) void eng_fd_hud_note(void)
 {
     static int on = -1;
-    if (__builtin_expect(on < 0, 0)) { const char* e = getenv("PS3RECOMP_ENG_FASTDRAW_HUD"); on = e && *e ? e[0] != '0' : PORT_DECK_DEFAULT; }
+    /* (GitHub #47, 2026-12-03) on on Windows too, measured there: off, every aspect but 16:9 lost the short tail AND
+     * the native executor (s_fd_hud_block also gates rsx_pcr_native.inc), so a player's 16:10 drew 0 of ~7,600 draws
+     * natively: the dock at 1728x1080, 16:10 105 -> 201 fps, 32:9 82 -> 140 (16:9: 191-206). Checked at 32:9 with
+     * the pause map: PS3RECOMP_ENG_FASTDRAW_VERIFY=1 differences as at 16:9 (set memo notes only), PS3_PC_NATIVE_VERIFY=1
+     * 0 of 6,520 draws a frame differing, the HUD where it was. */
+    if (__builtin_expect(on < 0, 0)) { const char* e = getenv("PS3RECOMP_ENG_FASTDRAW_HUD"); on = e && *e ? e[0] != '0' : 1; }
     s_fd_hud_block = s_hud_n != 0 && (!on || s_hud_n < 0 || s_hud_after || s_ov_mode || s_hud_frame != g.frames);
 }
 /* (GitHub #47 / #105, agent wide) PS3RECOMP_WIDE_NEXTFRAME (default 1; 0 = as before): the title's next frame can start

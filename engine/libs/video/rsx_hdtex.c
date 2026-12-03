@@ -638,6 +638,29 @@ int rsx_hdtex_make(void)
     return s_make;
 }
 
+/* the *.hd3 files of one folder into the table (hd_note_file); returns how many the table holds after it */
+static unsigned hd_scan_dir(const char* dir)
+{
+#ifdef _WIN32
+    char pat[1100]; snprintf(pat, sizeof pat, "%s\\*.hd3", dir);
+    struct __finddata64_t fd;
+    const intptr_t h = _findfirst64(pat, &fd);
+    if (h != -1) { do hd_note_file(fd.name, (unsigned long long)fd.size); while (_findnext64(h, &fd) == 0); _findclose(h); }
+#else
+    DIR* dd = opendir(dir);
+    if (dd) {
+        struct dirent* de;
+        while ((de = readdir(dd)) != NULL) {
+            char p[1300]; struct stat st;
+            snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
+            if (stat(p, &st) == 0) hd_note_file(de->d_name, (unsigned long long)st.st_size);
+        }
+        closedir(dd);
+    }
+#endif
+    return s_files;
+}
+
 static void hd_init_locked(void)
 {
     if (s_init) return;
@@ -646,22 +669,36 @@ static void hd_init_locked(void)
     if (d && *d) snprintf(s_dir, sizeof s_dir, "%s", d); else hd_port_dir(s_dir, sizeof s_dir, "hdtex");
     hd_mkdir(s_dir);
 #ifdef _WIN32
-    char pat[1100]; snprintf(pat, sizeof pat, "%s\\*.hd3", s_dir);
+    char pat[1100];
     struct __finddata64_t fd;
-    const intptr_t h = _findfirst64(pat, &fd);
-    if (h != -1) { do hd_note_file(fd.name, (unsigned long long)fd.size); while (_findnext64(h, &fd) == 0); _findclose(h); }
-#else
-    DIR* dd = opendir(s_dir);
-    if (dd) {
-        struct dirent* de;
-        while ((de = readdir(dd)) != NULL) {
-            char p[1300]; struct stat st;
-            snprintf(p, sizeof p, "%s/%s", s_dir, de->d_name);
-            if (stat(p, &st) == 0) hd_note_file(de->d_name, (unsigned long long)st.st_size);
-        }
-        closedir(dd);
-    }
 #endif
+    hd_scan_dir(s_dir);
+    if (!s_files && !(d && *d)) {
+        /* (GitHub #152) the pack's zip holds a hdtex folder: unzipped INTO <port>\hdtex it lands in hdtex\hdtex, and
+         * Windows' "Extract All" puts it in a new folder named after the zip. Either is found here (the first that
+         * has textures), so the pack works however it was unzipped. */
+        char alt[4][1100], base[1000];
+        snprintf(alt[0], sizeof alt[0], "%s/hdtex", s_dir);
+        hd_port_dir(base, sizeof base, "inFAMOUS2-port-HD-textures");
+        snprintf(alt[1], sizeof alt[1], "%s/hdtex", base);
+        snprintf(alt[2], sizeof alt[2], "%s/inFAMOUS2-port-HD-textures/hdtex", s_dir);
+        /* Setup.exe downloaded alone installs into a new inFAMOUS2-port folder beside itself: the pack unzipped
+         * where Setup.exe is lands one folder above the port */
+        hd_port_dir(alt[3], sizeof alt[3], "../hdtex");
+        for (int i = 0; i < 4 && !s_files; i++)
+            if (hd_scan_dir(alt[i])) {
+                fprintf(stderr, "[hdtex] the pack is one folder deeper than %s: used from %s\n", s_dir, alt[i]);
+                snprintf(s_dir, sizeof s_dir, "%s", alt[i]);
+            }
+    }
+    {   /* the full path: the menu names the folder it reads, so a pack in another copy of the port is easy to see */
+        char full[1024];
+#ifdef _WIN32
+        if (_fullpath(full, s_dir, sizeof full)) snprintf(s_dir, sizeof s_dir, "%s", full);
+#else
+        if (realpath(s_dir, full)) snprintf(s_dir, sizeof s_dir, "%s", full);
+#endif
+    }
     fprintf(stderr, "[hdtex] HD texture pack: %s, %u texture(s) (%.1f GB)\n", s_dir, s_files, s_disk / 1073741824.0);
     if (!rsx_hdtex_make()) return;
     /* the maker: what was staged before is not staged again (its .txt / .skp) */

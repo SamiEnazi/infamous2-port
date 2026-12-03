@@ -568,7 +568,8 @@ static void page_graphics(Rows& R)
                             [](bool on) { s_ui.hdtex = on; apply_setting(V_HDTEX, on ? "1" : "0"); });
       r.d("Sharper, more detailed textures from the HD pack (a separate download into the hdtex folder).").c(1).live(V_HDTEX)
        .st(files ? sfmt("This PC: %s Pack: %u textures, up to %u px a side here.", why, files, rsx_hdtex_max_side())
-                 : sfmt("This PC: %s The pack is not installed (put it in the hdtex folder).", why), v == 0 || !files)
+                 : sfmt("This PC: %s No pack in %s (unzip it into the port's folder, the one with Play inFAMOUS 2).",
+                        why, rsx_hdtex_dir()), v == 0 || !files)
        .nt("Smaller video cards load each texture at a lower size from the same pack."); }
 }
 
