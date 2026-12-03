@@ -12723,6 +12723,19 @@ static void vk_amd_driver_check(void)
                               "Update your driver if you see black spots on faces.", 14.0);
 }
 
+/* (GitHub #151) vkCreateDevice with `s` (a features struct, NULL: none) first in dci's chain. The device creation's
+ * fallbacks below rewrite dci.pNext (through chain_rest, or dci.pNext itself), which can drop it: it is put back
+ * before every try, unless it is still in the chain. */
+static VkResult vk_create_device_with(VkDeviceCreateInfo* dci, void* s)
+{
+    if (s) {
+        const VkBaseInStructure* b = (const VkBaseInStructure*)dci->pNext;
+        while (b && b != (const VkBaseInStructure*)s) b = b->pNext;
+        if (!b) { ((VkBaseOutStructure*)s)->pNext = (VkBaseOutStructure*)dci->pNext; dci->pNext = s; }
+    }
+    return pvkCreateDevice(s_vk.phys, dci, NULL, &s_vk.device);
+}
+
 static int vk_init_all(u32 width, u32 height, const char* title)
 {
     s_vk.width  = width  ? width  : 1280;
@@ -12995,6 +13008,33 @@ static int vk_init_all(u32 width, u32 height, const char* title)
       g_rsx_dbounds_native = s_vk_dbounds_ok;
       fprintf(stderr, "[RSX vulkan] depth bounds: %s (PS3_PC_DEPTH_BOUNDS)\n",
               s_vk_dbounds_ok ? "the device's own test" : have.depthBounds ? "emulated (switched off)" : "emulated (the device has none)"); }
+    /* (GitHub #151) PS3RECOMP_VK_SCALAR_LAYOUT=1 / 0: the device's scalarBlockLayout feature. v0.6.4 lost the device
+     * (VK_ERROR_DEVICE_LOST) a few frames in on AMD's Windows driver (reported on RX 9070 XT and RX 6700 XT; tested on
+     * an RX 9070 XT, Adrenalin 26.11.2): a black screen with sound. With this feature on (nothing else changed) it
+     * plays; none of the
+     * other features GPU-AV turns on helped, and validation (core, sync) reported nothing before the loss. The
+     * feature only allows more buffer layouts in SPIR-V: no shader or call here changes. Unset: on for an AMD GPU
+     * (vendorID 0x1002, as the #27 defaults decide), off for every other GPU (their device as before). Core in
+     * Vulkan 1.2: only with a 1.2 instance and device, and only when the device reports it. Put in the chain by
+     * vk_create_device_with before each try below; dropped last if the device will not take it. */
+    VkPhysicalDeviceScalarBlockLayoutFeatures sbl_f = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES };
+    { VkPhysicalDeviceProperties dp;
+      pvkGetPhysicalDeviceProperties(s_vk.phys, &dp);
+      const char* e = getenv("PS3RECOMP_VK_SCALAR_LAYOUT");
+      const int want = (e && *e) ? *e != '0' : dp.vendorID == 0x1002u;
+      int has = 0;
+      if (want && s_vk.inst_api >= VK_API_VERSION_1_2 && dp.apiVersion >= VK_API_VERSION_1_2) {
+          PFN_vkGetPhysicalDeviceFeatures2 gf2 = (PFN_vkGetPhysicalDeviceFeatures2)
+              pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceFeatures2");
+          VkPhysicalDeviceScalarBlockLayoutFeatures q = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES };
+          VkPhysicalDeviceFeatures2 f2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &q };
+          if (gf2) { gf2(s_vk.phys, &f2); has = q.scalarBlockLayout ? 1 : 0; }
+      }
+      sbl_f.scalarBlockLayout = (want && has) ? VK_TRUE : VK_FALSE;
+      VK_LOG("scalar block layout: %s (PS3RECOMP_VK_SCALAR_LAYOUT%s; GitHub #151)\n",
+             sbl_f.scalarBlockLayout ? "on" : !want ? "off" : "off (needs Vulkan 1.2 and the device's feature)",
+             (e && *e) ? " set" : dp.vendorID == 0x1002u ? " unset: AMD GPU default" : " unset: not an AMD GPU"); }
+    void* const sbl = sbl_f.scalarBlockLayout ? (void*)&sbl_f : NULL;
     s_vk.bc_ok = have.textureCompressionBC ? 1 : 0;
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
@@ -13006,7 +13046,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     /* [up] FSR's features first; the fallbacks below then change the rest of the chain through *chain_rest */
     const void** chain_rest = &dci.pNext;
     if (ffx_head) { *ffx_tail = (void*)dci.pNext; dci.pNext = ffx_head; chain_rest = (const void**)ffx_tail; }
-    VkResult dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+    VkResult dr_ = vk_create_device_with(&dci, sbl);
     if (dr_ != VK_SUCCESS && n_ilp_ext) {  /* (input064) never fail over the probe (added after DLSS's: drop it first) */
         memmove(dev_exts + ilp_ext_at, dev_exts + ilp_ext_at + 2, (ndext - ilp_ext_at - 2) * sizeof dev_exts[0]);
         ndext -= 2; n_ilp_ext = 0;
@@ -13014,7 +13054,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
         *chain_rest = n_vid ? (void*)&vid_f : NULL;
         if (n_vid) vid_at -= 2;
-        dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+        dr_ = vk_create_device_with(&dci, sbl);
     }
     if (dr_ != VK_SUCCESS && n_vid) {      /* (pcr) never fail over the dynamic vertex input */
         VK_LOG("[pcr-raw] the device would not take VK_EXT_vertex_input_dynamic_state (%d): GPU vertex conversion off\n", (int)dr_);
@@ -13023,7 +13063,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         dci.enabledExtensionCount = ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
         if (n_ilp_ext) ilp_fid.pNext = NULL; else *chain_rest = NULL;
-        dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+        dr_ = vk_create_device_with(&dci, sbl);
     }
     if (dr_ != VK_SUCCESS && n_ffx) {            /* [up] never fail over FSR's shader features */
         VK_LOG("[fsr3] the device would not take fp16 / subgroup size control (%d): off\n", (int)dr_);
@@ -13032,7 +13072,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         dci.enabledExtensionCount = ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
         dci.pNext = *chain_rest; chain_rest = &dci.pNext;
-        dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+        dr_ = vk_create_device_with(&dci, sbl);
     }
     if (dr_ != VK_SUCCESS && n_dlss) {           /* [up] never fail over DLSS */
         VK_LOG("[dlss] the device would not take NGX's extensions (%d): DLSS off\n", (int)dr_);
@@ -13040,7 +13080,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         ndext -= n_dlss; n_dlss = 0;
         dci.enabledExtensionCount = ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
-        dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+        dr_ = vk_create_device_with(&dci, sbl);
     }
     if (dr_ != VK_SUCCESS && n_ms_ext) {         /* [aa] never fail over MSAA */
         VK_LOG("[aa] WARNING: the device would not take MSAA's extensions (%d): MSAA off\n", (int)dr_);
@@ -13048,19 +13088,25 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         ndext -= n_ms_ext; n_ms_ext = 0; s_ms.exts = 0;
         dci.enabledExtensionCount = ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
-        dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+        dr_ = vk_create_device_with(&dci, sbl);
     }
     if (dr_ != VK_SUCCESS && s_vram.budget_ok) {   /* (lowend) never fail over the budget extension */
         s_vram.budget_ok = 0;
         dci.enabledExtensionCount = --ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
-        dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+        dr_ = vk_create_device_with(&dci, sbl);
     }
     if (dr_ != VK_SUCCESS && (nanp || denorm)) {   /* (amdnan) nor over float controls */
         nanp = denorm = 0;
         dci.enabledExtensionCount = --ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
-        dr_ = pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device);
+        dr_ = vk_create_device_with(&dci, sbl);
+    }
+    if (dr_ != VK_SUCCESS && sbl) {               /* (#151) nor over scalar block layout (first in the chain) */
+        VK_LOG("the device would not take scalar block layout (%d): off\n", (int)dr_);
+        if (dci.pNext == sbl) dci.pNext = sbl_f.pNext;
+        sbl_f.scalarBlockLayout = VK_FALSE;
+        dr_ = vk_create_device_with(&dci, NULL);
     }
     VK_CHECK(dr_, "vkCreateDevice");
     if (n_dlss) vk_dlss_init(s_vk.instance, s_vk.phys, s_vk.device, pvkGetInstanceProcAddr, pvkGetDeviceProcAddr);   /* [up] */

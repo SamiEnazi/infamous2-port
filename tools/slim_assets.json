@@ -1,8 +1,8 @@
 {
  "format": 1,
- "made": "2026-12-02 23:06:31",
+ "made": "2026-12-03 17:31:50",
  "release": "v0.6.4",
- "engine_kit": "20391102cbb3",
+ "engine_kit": "1d10520a8036",
  "module": {
   "abi": 2,
   "layout": [
@@ -91,7 +91,7 @@
     "amd_fidelityfx_LICENSE.md"
    ],
    "files_sha256": {
-    "Infamous2Recomp.exe": "DDD964160273DA18C5BBC93C34D24989A95FC4D4F7928D00BECBCEE42BB02BEF",
+    "Infamous2Recomp.exe": "D2256E43751A084EB84377362CD02DFAB8E7A542304F9C583C4AAB1B4372164D",
     "SDL2.dll": "F1A82C299206D5BD3231F5EDB16FB7F33AAF4DC7C20BF57C25CF8E92EDA6EC72",
     "nvngx_dlss.dll": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E",
     "amd_fidelityfx_loader_vk.dll": "38A56A01FB3565C0757D9F5C1E4E69DE4B65E5F2E5769B323B200DC1F142BAB9",
@@ -100,8 +100,8 @@
     "amd_fidelityfx_LICENSE.md": "410F9C138E766E846ACF2DC93DB768198DEF0293A017D7E3296815B451688DBE"
    },
    "release": "v0.6.4",
-   "size": 67377186,
-   "sha256": "AF19D0AAECF705F58A2C1CAC3E5C414CA864F161F8439762EEF8A540CEB46360"
+   "size": 67379316,
+   "sha256": "09FFF654386534FDC50E5EA96EEFFF685575D2128702ADCC059C093970986D8B"
   }
  ],
  "release_note": "each asset names the release that holds it (\"release\"): the engine is new in v0.6.3, the compiler is v0.6.1's, Python and pycryptodome are v0.6.0's"
