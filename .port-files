@@ -740,6 +740,8 @@ engine/runtime/ppu/ppu_fs.cpp
 engine/runtime/ppu/ppu_fs_lang.h
 engine/runtime/ppu/ppu_fs_mods.h
 engine/runtime/ppu/ppu_fs_mods_zip.h
+engine/runtime/ppu/ppu_fs_xcombine.h
+engine/runtime/ppu/ppu_fs_xmerge.h
 engine/runtime/ppu/ppu_hle.cpp
 engine/runtime/ppu/ppu_loader.cpp
 engine/runtime/ppu/ppu_memory.h

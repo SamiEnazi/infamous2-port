@@ -23,6 +23,9 @@
 #include <stdint.h>
 #include <math.h>
 #include <ctype.h>
+#ifdef __linux__
+#include <sys/stat.h>   /* (GitHub #101) the PipeWire socket check */
+#endif
 
 /* Event-queue push/lookup (runtime/syscalls/sys_event.c). Forward-declared
  * rather than including sys_event.h to avoid pulling PPU context/syscall
@@ -279,6 +282,25 @@ static const char* audio_sdl_pick_device(void)
 
 static int audio_backend_init(void)
 {
+#ifdef __linux__
+    /* (GitHub #101, #94, #95) SDL2 tries PulseAudio before PipeWire; on a PipeWire system (SteamOS, Bazzite, recent
+     * Mint/Ubuntu) that goes through pipewire-pulse, where opening the device could hang with no sound, and players
+     * fixed it with SDL_AUDIODRIVER=pipewire. So PipeWire first when its socket is there and nothing was chosen;
+     * an SDL without PipeWire (or a failure) falls back to SDL's own choice. */
+    if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && !getenv("SDL_AUDIODRIVER")) {
+        const char* rt = getenv("XDG_RUNTIME_DIR");
+        char sock[512];
+        struct stat st;
+        if (rt && *rt && snprintf(sock, sizeof sock, "%s/pipewire-0", rt) < (int)sizeof sock && stat(sock, &st) == 0) {
+            setenv("SDL_AUDIODRIVER", "pipewire", 1);
+            if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) printf("[cellAudio] audio driver: pipewire (its socket is there)\n");
+            else {
+                printf("[cellAudio] pipewire audio not available here (%s): SDL's default driver\n", SDL_GetError());
+                unsetenv("SDL_AUDIODRIVER");
+            }
+        }
+    }
+#endif
     if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
             printf("[cellAudio] SDL audio init failed: %s\n", SDL_GetError());

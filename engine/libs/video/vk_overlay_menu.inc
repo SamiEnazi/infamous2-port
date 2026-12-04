@@ -256,6 +256,7 @@ static void menu_escape(void)
 {
     if (s_quit_ask) { s_quit_cancel = true; return; }
     if (s_restart_ask) { s_restart_cancel = true; return; }
+    if (s_cf_ask) { s_cf_cancel = true; return; }
     if (s_upd_ask) { s_upd_cancel = true; return; }
     if (remap_escape() || remap_capturing()) return;
     if (s_sub) { s_sub_want = SUB_NONE; return; }
@@ -680,6 +681,10 @@ static void page_controls(Rows& R)
       mrow_slider(R, "sens", "Mouse sensitivity", sens * 100.0f, 10.0f, 500.0f, 10.0f, sfmt("%.0f%%", sens * 100.0f), [ix, iy](float v) {
           cellPad_host_set_mouse_settings(v / 100.0f, ix, iy); char b[16]; snprintf(b, sizeof b, "%.2f", v / 100.0f); extra_set("PS3_MOUSE_SENS", b); })
           .d("Camera speed.").c(0).ex("PS3_MOUSE_SENS");
+      /* (GitHub #91) input.toml's [mouse] invert_y, live; saved as PS3_MOUSE_INVERT_Y, which wins over input.toml */
+      mrow_toggle(R, "invy", "Invert mouse up / down", iy != 0, [sens, ix](bool b) {
+          cellPad_host_set_mouse_settings(sens, ix, b ? 1 : 0); extra_set("PS3_MOUSE_INVERT_Y", b ? "1" : "0"); })
+          .d("Moving the mouse up looks down.").c(0).ex("PS3_MOUSE_INVERT_Y");
       mrow_slider(R, "aim", "Aiming sensitivity", aim * 100.0f, 10.0f, 500.0f, 10.0f, sfmt("%.0f%%", aim * 100.0f), [](float v) {
           cellPad_host_set_mouse_aim_sens(v / 100.0f); char b[16]; snprintf(b, sizeof b, "%.2f", v / 100.0f); extra_set("PS3_MOUSE_AIM_SENS", b); })
           .d("Camera speed while aiming (Direct).").c(0).ex("PS3_MOUSE_AIM_SENS").off(!pick); }
@@ -872,12 +877,22 @@ static void page_mods(Rows& R)
         std::string by = sfmt("%s%s%s%s", ver ? "v" : "", ver ? m.version : "", who ? (ver ? " by " : "By ") : "", who ? m.author : "");
         const bool good = m.active && m.on && m.next;
         const bool bad = !m.for_game || !strncmp(m.status, "Not used", 8) || (m.on && !m.next && !m.live);
-        MRow& r = mrow_toggle(R, ("mod:" + std::string(m.folder)).c_str(), m.name, m.on != 0, [i](bool on) { ps3_game_mods_set_on(i, on ? 1 : 0); });
+        MRow& r = mrow_toggle(R, ("mod:" + std::string(m.folder)).c_str(), m.name, m.on != 0, [i](bool on) { ps3_game_mods_set_on(i, on ? 1 : 0); if (on) mods_conflict_open(i, true); });
         r.d(by.empty() ? sfmt("Folder: %s", m.folder) : by).st(m.status, bad).off(!m.for_game)
          .wh(m.live ? WH_INSTANT : (m.on != 0) != (m.active != 0) ? WH_PENDING : WH_RESTART);
         if (m.live) r.nt(sfmt("Live mod: %d texture patch(es), %d xpps patch(es), on and off at once", m.n_tex, m.n_xpps));
         else r.nt(sfmt("%d file(s), %d texture patch(es), %d xpps patch(es)%s", m.n_files, m.n_tex, m.n_xpps, good ? ", in use now" : ""));
         r.pic = pic_for(i, m);
+        if (m.conflicts && m.on && m.for_game)
+            mrow_action(R, ("conflict:" + std::string(m.folder)).c_str(), "Combine with the mods it conflicts with", "Combine",
+                        [i] { mods_conflict_open(i, false); })
+                .d(sfmt("It and %s change the same bytes in %d place(s) of the game files: combine them to use both.", m.conflicts_with, m.conflicts))
+                .ind().wh(m.live ? WH_INSTANT : WH_RESTART);
+        else if (m.merged_with[0] && m.on && m.for_game)
+            mrow_action(R, ("merged:" + std::string(m.folder)).c_str(), "Combined", "Change",
+                        [i] { mods_conflict_open(i, false); })
+                .d(sfmt("Used together with %s. Change whose bytes are used where both change the same place.", m.merged_with)).ind()
+                .wh(m.live ? WH_INSTANT : WH_RESTART);
         if (m.clash && m.on)
             mrow_action(R, ("prefer:" + std::string(m.folder)).c_str(), "Use this one instead", "Use", [i] { ps3_game_mods_prefer(i); })
                 .d(m.prefer).ind().wh(WH_RESTART);
@@ -1234,7 +1249,7 @@ static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
     "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
-    "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
+    "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
 
 /* [menu-g] A group's rows (kGroups, vk_overlay.cpp): from its page (and a second page under a heading). */
 static bool id_listed(const char* list, const std::string& id)
@@ -1331,7 +1346,7 @@ static void menu_census(void)
 /* ---- input ---------------------------------------------------------------------- */
 static bool menu_modal(void)
 {
-    return s_quit_ask || s_restart_ask || s_upd_ask || s_rm.state != RM_IDLE ||
+    return s_quit_ask || s_restart_ask || s_cf_ask || s_upd_ask || s_rm.state != RM_IDLE ||
            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 }
 static bool kp(ImGuiKey k, bool rep = true) { return ImGui::IsKeyPressed(k, rep); }
@@ -2110,6 +2125,7 @@ static void draw_menu(double now)
 
     quit_confirm();
     restart_confirm();   /* [modsui] */
+    conflict_dialog();   /* [modsui] a mod turned on conflicts with another */
     update_confirm();    /* [update] */
     ImGui::End();
 

@@ -591,6 +591,11 @@ warn about it, as they can for any new, unsigned file. On the Windows message, c
 anyway**. The source is open (`tools/setup_exe/` in this repository), and here is the VirusTotal scan of this
 release's `Setup.exe`: https://www.virustotal.com/gui/file/648c45ed01ec7c697f95e1e789790badfca6c42ed236c5d66f3bd5c4756731ac
 
+**The game runs but there is no sound (Windows).**
+Some antivirus programs block the game's sound output until they trust it. Add `Infamous2Recomp.exe` (in the port's
+`work\portuild` folder) to your antivirus' exclusions, then start the game again. Also check F2 → Audio: the
+master volume and the output device.
+
 **Does DLC work?**
 Yes, when its unlock files are in the port's folder. inFAMOUS 2's DLC (the extra skins, amps and powers) is a set
 of small unlock files, `dev_hdd0\game\<your game's ID>\USRDIR\dlc\ulf\unlock_*.edat`; the content itself is
@@ -669,7 +674,8 @@ audio output, GPU light; [#137](../../pull/137), [#138](../../pull/138), [#112](
 [#109](../../pull/109), [#113](../../pull/113), [#111](../../pull/111)); [karellopez](https://github.com/karellopez)
 (Steam Deck performance, [#119](../../pull/119)); [gwennocas](https://github.com/gwennocas) (the Linux controller
 crash, [#130](../../pull/130)); [Xarishark](https://github.com/Xarishark) (RecompLauncher on Linux,
-[#148](../../pull/148)); [3941701](https://github.com/3941701) (inFAMOUS 1 trophies, [#49](../../issues/49)).
+[#148](../../pull/148)); [3941701](https://github.com/3941701) (inFAMOUS 1 trophies, [#49](../../issues/49));
+[LxLiner](https://github.com/LxLiner) (the AMD black screen fix, [#161](../../pull/161)).
 
 ## How it works
 
