@@ -1145,20 +1145,24 @@ namespace Inf2Setup
         }
 
         // settings.ini: PS3_HDTEX=1 / 0, kept with the player's other lines
-        public static bool Saved(string repo)
+        public static bool Saved(string repo) { return IniOn(repo, "PS3_HDTEX", false); }
+        public static void Save(string repo, bool on) { IniSet(repo, "PS3_HDTEX", on); }
+
+        // a KEY=1 / KEY=0 line of settings.ini (unset = def), kept with the player's other lines
+        public static bool IniOn(string repo, string key, bool def)
         {
             try
             {
-                if (repo == null) return false;
+                if (repo == null) return def;
                 string p = Path.Combine(repo, "settings.ini");
-                if (!File.Exists(p)) return false;
+                if (!File.Exists(p)) return def;
                 foreach (string l in File.ReadAllLines(p))
-                    if (l.StartsWith("PS3_HDTEX=", StringComparison.Ordinal)) return l.Length > 10 && l[10] != '0';
+                    if (l.StartsWith(key + "=", StringComparison.Ordinal)) return l.Length > key.Length + 1 && l[key.Length + 1] != '0';
             }
             catch (Exception) { }
-            return false;
+            return def;
         }
-        public static void Save(string repo, bool on)
+        public static void IniSet(string repo, string key, bool on)
         {
             if (repo == null) return;
             try
@@ -1167,8 +1171,8 @@ namespace Inf2Setup
                 var lines = File.Exists(p) ? new List<string>(File.ReadAllLines(p)) : new List<string>();
                 bool done = false;
                 for (int i = 0; i < lines.Count; i++)
-                    if (lines[i].StartsWith("PS3_HDTEX=", StringComparison.Ordinal)) { lines[i] = "PS3_HDTEX=" + (on ? "1" : "0"); done = true; }
-                if (!done) lines.Add("PS3_HDTEX=" + (on ? "1" : "0"));
+                    if (lines[i].StartsWith(key + "=", StringComparison.Ordinal)) { lines[i] = key + "=" + (on ? "1" : "0"); done = true; }
+                if (!done) lines.Add(key + "=" + (on ? "1" : "0"));
                 File.WriteAllLines(p, lines.ToArray());
             }
             catch (Exception) { }
@@ -2768,6 +2772,8 @@ namespace Inf2Setup
         readonly Label pgoNote;
         readonly CheckBox hdBox;         // (hdtex) "HD texture pack": PS3_HDTEX in settings.ini
         readonly Label hdNote;
+        readonly CheckBox dcBox;         // (privacy) "Show what I'm playing on Discord": PS3_DISCORD in settings.ini
+        readonly CheckBox upBox;         // (privacy) "Check GitHub for updates": PS3_UPDATE_CHECK in settings.ini
         readonly TextBox logBox;
         readonly System.Windows.Forms.Timer pump, anim;
         bool showLog, forceClose;
@@ -2841,7 +2847,7 @@ namespace Inf2Setup
             // (no license to accept any more: nothing of Microsoft's is downloaded)
             license = Theme.Link("Downloads about 110 MB of the port's tools from GitHub, and your game's update from Sony", Theme.Small);
             license.LinkArea = new LinkArea(0, 0);
-            license.Location = new Point((cw - license.PreferredWidth) / 2, S(520));
+            license.Location = new Point((cw - license.PreferredWidth) / 2, S(543));
 
             // "Optimise for this PC" (profile-guided optimisation trained here): on unless it was turned
             // off for this folder before (work\setup-no-pgo) or --no-pgo
@@ -2885,6 +2891,16 @@ namespace Inf2Setup
             hdNote.Location = new Point(hx + hw + S(6), S(498) + (hdBox.PreferredSize.Height - hdNote.PreferredHeight) / 2);
             hdNote.Click += delegate { hdBox.Checked = !hdBox.Checked; };
 
+            // (privacy; the code signing policy in README.md) the only two things the game sends out by itself, said
+            // here with their switches before anything is installed (F2 -> About / Update change them later):
+            // Discord Rich Presence (libs/misc/ps3_discord.c: the Discord app on this PC shows the game, the karma and
+            // the time played) and the update check (tools/update_check.ps1: asks GitHub for the newest release).
+            dcBox = PrivacyBox("Show what I'm playing on Discord", HdCheck.IniOn(repo, "PS3_DISCORD", true));
+            upBox = PrivacyBox("Check GitHub for updates", HdCheck.IniOn(repo, "PS3_UPDATE_CHECK", true));
+            int dw = dcBox.PreferredSize.Width, uw = upBox.PreferredSize.Width, dx = Math.Max(S(14), (cw - dw - S(18) - uw) / 2);
+            dcBox.Location = new Point(dx, S(520));
+            upBox.Location = new Point(dx + dw + S(18), S(520));
+
             details = Theme.Link("Details", Theme.Small);
             details.Location = new Point(S(18), S(BaseH) - S(32));
             details.LinkClicked += delegate { ToggleLog(); };
@@ -2904,7 +2920,7 @@ namespace Inf2Setup
             logBox.Location = new Point(S(14), S(BaseH));
             logBox.Size = new Size(cw - S(28), S(LogH) - S(14));
 
-            Controls.AddRange(new Control[] { logo, title, sub, pickHead, pickLine, pickFolder, pickFile, big, bar, status, line, pgoBox, pgoNote, hdBox, hdNote, license, details, copyLog, again, logBox });
+            Controls.AddRange(new Control[] { logo, title, sub, pickHead, pickLine, pickFolder, pickFile, big, bar, status, line, pgoBox, pgoNote, hdBox, hdNote, dcBox, upBox, license, details, copyLog, again, logBox });
             AcceptButton = big;
             // dropped anywhere on the window (each control takes it, not only the bare form)
             AllowDrop = true;
@@ -2993,6 +3009,7 @@ namespace Inf2Setup
             license.Visible = s == State.Start || s == State.Failed;
             pgoBox.Visible = pgoNote.Visible = s == State.Start || s == State.Failed;
             hdBox.Visible = hdNote.Visible = s == State.Start || s == State.Failed;
+            dcBox.Visible = upBox.Visible = s == State.Start || s == State.Failed;
             pickHead.Visible = pickLine.Visible = s != State.Done;
             pickFolder.Visible = pickFile.Visible = s == State.Start || s == State.Failed;
             copyLog.Visible = s == State.Failed;
@@ -3604,6 +3621,21 @@ namespace Inf2Setup
             }
         }
 
+        CheckBox PrivacyBox(string text, bool on)
+        {
+            var b = new CheckBox();
+            b.Text = text;
+            b.Font = Theme.Body; b.ForeColor = Theme.Text; b.BackColor = Theme.Bg;
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderColor = Theme.Dim;
+            b.FlatAppearance.CheckedBackColor = Theme.Bg;
+            b.FlatAppearance.MouseOverBackColor = Theme.Bg;
+            b.FlatAppearance.MouseDownBackColor = Theme.Bg;
+            b.AutoSize = true; b.UseMnemonic = false; b.Cursor = Cursors.Hand;
+            b.Checked = on;
+            return b;
+        }
+
         void BuildEnded(int code)
         {
             Native.KeepAwake(false);
@@ -3613,6 +3645,8 @@ namespace Inf2Setup
                 ExitCode = 0;
                 FinishUpdate(true);
                 HdCheck.Save(repo, hdBox.Checked);   // (hdtex) after the player's settings.ini is back
+                HdCheck.IniSet(repo, "PS3_DISCORD", dcBox.Checked);        // (privacy) the two choices, the same way
+                HdCheck.IniSet(repo, "PS3_UPDATE_CHECK", upBox.Checked);
                 SetState(State.Done);
                 if (opt.Update) line.Text = "Updated" + (string.IsNullOrEmpty(opt.To) ? "" : " to " + opt.To) + (pgoUsed ? ", optimised for this PC" : "") +
                                             ". Your saves, settings, mods and controls are kept." + PgoLine();

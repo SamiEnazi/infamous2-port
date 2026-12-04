@@ -757,6 +757,32 @@ This port stands on other people's work:
 
   Their license files are in `engine/third_party/`.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
+[SignPath Foundation](https://signpath.org/). Only `Setup.exe` is signed. It is built by GitHub Actions from this
+repository (`.github/workflows/setup-exe.yml`) and each release is approved by hand before it is signed.
+
+- Committers and reviewers: [SamiEnazi](https://github.com/SamiEnazi). Pull requests from anyone else are reviewed
+  before they are merged.
+- Approvers: [SamiEnazi](https://github.com/SamiEnazi).
+
+**Privacy.** This program will not transfer any information to other networked systems unless specifically
+requested by the user or the person installing or operating it. What it does on its own, both with an off switch
+in Setup and in the F2 menu:
+
+- **Discord** (*Show what I'm playing on Discord*; F2 → About → *Show on Discord*): when the Discord app is running
+  on your PC, the game tells it the game's name, your karma and the time played, for your Discord profile.
+- **Updates** (*Check GitHub for updates*; F2 → Update): the game asks GitHub for this repository's newest release
+  and its supporters list. Nothing about you or your PC is sent.
+
+Setup downloads the port's tools from this repository's GitHub releases and the game's update and system software
+from Sony's own servers. NVIDIA DLSS (`nvngx_dlss.dll`, NVIDIA's redistributable runtime under its own license) is
+used only on NVIDIA RTX graphics cards.
+
+**Uninstall.** Delete the port's folder and the desktop shortcut (copy your saves out first). Nothing is installed
+into Windows.
+
 ## Legal
 
 This is a fan project for people who own the game. It is not affiliated with or endorsed by Sony
