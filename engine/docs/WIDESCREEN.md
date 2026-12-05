@@ -15,19 +15,19 @@ in the session's scratchpad `wide/`), with what it is, why it changes and what r
 
 | Variable | Values | Read |
 |---|---|---|
-| `PS3RECOMP_ASPECT` | `16:9` (default = unset: the old path exactly), `auto`, `21:9`, `32:9`, `16:10`, `<w>:<h>`, `<w>x<h>`, a ratio (`2.39`); 6:5 .. 64:9 | once, at start |
+| `PS3RECOMP_ASPECT` | `16:9` (default = unset: the old path exactly), `auto`, `4:3`, `21:9`, `32:9`, `16:10`, `<w>:<h>`, `<w>x<h>`, a ratio (`2.39`); 6:5 .. 64:9 | once, at start |
 | `PS3RECOMP_VK_WINDOW_SIZE` | `<w>x<h>`: the window's client size at start (unset: 1280x720 as before, or the picture's shape at 720 high when it is wide) | at start |
 | `PS3_ASPECT_HUD_AFTER` | the title's final composite program(s); the port sets `136d0d1989147bd8` for this game when it widens the cameras | first draw |
 
 `auto` = the shape of the screen in fullscreen (`PS3RECOMP_VK_FULLSCREEN=1`, the primary display's mode,
 EnumDisplaySettingsW), else of `PS3RECOMP_VK_WINDOW_SIZE`; a plain windowed start (1280x720) is 16:9.
 `PS3_ASPECT` (the Metal port's name) is read when `PS3RECOMP_ASPECT` is unset.
-Menu: F2 > Display > Aspect ratio (16:9 / Auto / 21:9 / 32:9 / 16:10), "on restart": the cameras and
+Menu: F2 > Display > Aspect ratio (16:9 / Auto / 4:3 / 21:9 / 32:9 / 16:10), "on restart": the cameras and
 every render target are made at start. Any shape within 0.5% of 16:9 (1366x768, 1920x1080) is 16:9.
 
-Hor+: the vertical field of view is the game's, the horizontal one follows the shape: wider at 21:9 and
-32:9, a little narrower at 16:10 (90% of 16:9's width: Vert+ there would need a code change in SetFov,
-see below, not done).
+The vertical field of view is the game's, and the horizontal one follows the shape: wider at 21:9 and
+32:9, narrower at 16:10, and narrower still at 4:3. This matches the game's original 4:3 camera view
+while keeping the same vertical view.
 
 ## The game's half (port `patches/port/0010-aspect-hor-plus-follows-the-toolkit.patch`, game_patches.cpp)
 

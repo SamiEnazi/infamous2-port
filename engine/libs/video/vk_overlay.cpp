@@ -1356,7 +1356,7 @@ static const char* const kPresent[] = { "fifo", "mailbox", "immediate" };
 static const char* const kScale[] = { "1", "1.5", "2", "3" };
 static const char* const kAniso[] = { "1", "2", "4", "8", "16" };
 /* [wide] PS3RECOMP_ASPECT (vk_postfx.c ps3_aspect_wanted, docs/WIDESCREEN.md) */
-static const char* const kAspect[] = { "16:9", "auto", "21:9", "32:9", "16:10" };
+static const char* const kAspect[] = { "16:9", "auto", "4:3", "21:9", "32:9", "16:10" };
 static const char* const kUp[] = { "fsr", "cas", "bilinear" };   /* VK_POSTFX_UP_* order */
 /* [up] PS3RECOMP_UPSCALE_MODE (vk_postfx.c): the share of the window's height the game is drawn at */
 static const char* const kUpMode[] = { "off", "100", "ultra", "quality", "balanced", "performance" };   /* [dlaa] "100": older builds read it too */
@@ -1444,7 +1444,7 @@ static void ui_load(void)
     { const int v = vk_postfx_aniso();
       s_ui.aniso = v >= 16 ? 4 : v >= 8 ? 3 : v >= 4 ? 2 : v >= 2 ? 1 : 0; }
     { const char* e = getenv(kVar[V_ASPECT]);   /* [wide] what the next start reads */
-      s_ui.aspect = (!e || !*e) ? 0 : pick(e, kAspect, 5, -1); }
+      s_ui.aspect = (!e || !*e) ? 0 : pick(e, kAspect, 6, -1); }
     s_ui.volume = cellAudio_host_volume();
     s_ui.input_mode = cellPad_host_input_mode();
     s_ui.button_icons = ps3_button_icons_mode_setting();

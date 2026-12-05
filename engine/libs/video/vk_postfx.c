@@ -399,7 +399,7 @@ int ps3_aspect_wanted(unsigned* num, unsigned* den)
                 if (end && end != e && !*end && r > 0.0 && r < 100.0) { w = (unsigned)(r * 10000.0 + 0.5); h = 10000u; }
             }
             if (w && h) { n = w; d = h; }
-            else fprintf(stderr, "[aspect] %s=%s not understood (16:9, auto, 21:9, 32:9, 16:10, <w>:<h>, <w>x<h> or a ratio): 16:9\n", name, e);
+            else fprintf(stderr, "[aspect] %s=%s not understood (16:9, auto, 4:3, 21:9, 32:9, 16:10, <w>:<h>, <w>x<h> or a ratio): 16:9\n", name, e);
         }
         { unsigned a = n, b = d; while (b) { const unsigned t = a % b; a = b; b = t; } if (a > 1u) { n /= a; d /= a; } }
         const double r = (double)n / (double)d;
@@ -409,7 +409,7 @@ int ps3_aspect_wanted(unsigned* num, unsigned* den)
             fprintf(stderr, "[aspect] %s=%s: %u:%u (%.3f) is outside 6:5 .. 64:9; 16:9\n", name, e, n, d, r);
         } else {
             s_asp_on = 1; s_asp_n = n; s_asp_d = d;
-            fprintf(stderr, "[aspect] %s=%s: %u:%u (%.4f%s%s), hor+ (the vertical view is the game's); read at start\n",
+            fprintf(stderr, "[aspect] %s=%s: %u:%u (%.4f%s%s; the vertical view is the game's); read at start\n",
                     name, e, n, d, r, from ? ", from " : "", from ? from : "");
         }
     }
