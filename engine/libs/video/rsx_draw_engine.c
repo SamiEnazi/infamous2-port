@@ -10085,8 +10085,9 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                   }
               } }
         }
-        g.be->set_hud(g.be->user, hud ? 1 : (s_hud_n && display ? 2 : 0), g.surfaces[target].w);
-        s_pcr_hud_v = hud ? 1 : (s_hud_n && display ? 2 : 0); s_pcr_hud_w = g.surfaces[target].w;   /* (pcr) */
+        const int hud_mode = hud ? (s_hud_after ? 1 : RSX_HUD_STANDALONE) : (s_hud_n && display ? 2 : 0);
+        g.be->set_hud(g.be->user, hud_mode, g.surfaces[target].w);
+        s_pcr_hud_v = hud_mode; s_pcr_hud_w = g.surfaces[target].w;   /* (pcr) */
         eng_fd_hud_note();   /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD: the short tail's HUD verdict */
     }
     if (g.be->set_composite && s_up_gate_comp) eng_composite_note();   /* [up] the title's composite (vk_upscale.inc) */

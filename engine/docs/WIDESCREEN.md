@@ -93,10 +93,12 @@ No SPU code, data or float path is touched, so the job-replay gate is not affect
     the composite, and those of frames without one (menus, motion comics, movies, loading screens), as
     the HUD (`PS3_ASPECT_HUD_AFTER` logic, `rsx_draw_engine.c`); their viewport and scissor go into the
     target's 16:9 rectangle at one scale (`vk_wide_pin_rect`: y's scale centred across when wider,
-    x's scale centred top to bottom when narrower). No stretch.
+    x's scale centred top to bottom when narrower). At 4:3, the gameplay HUD still uses
+    this uniform scale, while standalone overlays use the full frame.
   - Bars: a frame of overlay alone (`set_hud 3`) gets black beside its 16:9 in the display image
     (`vk_wide_bars`: blits of an 8x8 black image after the frame's blit / tone pass): movies and menus
-    are pillarboxed (letterboxed at 16:10).
+    are pillarboxed (letterboxed at 16:10). At 4:3, standalone overlays such as pause menus
+    fill the frame by scaling each axis separately, so their 16:9 artwork can look taller.
   - Present: the frame goes into the window by its own shape, centred, the rest cleared black
     (`vk_wide_fit`, `vk_wide_window_black`, both present paths); AA / sharpening / FSR run at the
     fitted size. At 16:9 the whole window, as before.
