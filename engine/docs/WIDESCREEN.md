@@ -15,19 +15,19 @@ in the session's scratchpad `wide/`), with what it is, why it changes and what r
 
 | Variable | Values | Read |
 |---|---|---|
-| `PS3RECOMP_ASPECT` | `16:9` (default = unset: the old path exactly), `auto`, `21:9`, `32:9`, `16:10`, `<w>:<h>`, `<w>x<h>`, a ratio (`2.39`); 6:5 .. 64:9 | once, at start |
+| `PS3RECOMP_ASPECT` | `16:9` (default = unset: the old path exactly), `auto`, `4:3`, `21:9`, `32:9`, `16:10`, `<w>:<h>`, `<w>x<h>`, a ratio (`2.39`); 6:5 .. 64:9 | once, at start |
 | `PS3RECOMP_VK_WINDOW_SIZE` | `<w>x<h>`: the window's client size at start (unset: 1280x720 as before, or the picture's shape at 720 high when it is wide) | at start |
 | `PS3_ASPECT_HUD_AFTER` | the title's final composite program(s); the port sets `136d0d1989147bd8` for this game when it widens the cameras | first draw |
 
 `auto` = the shape of the screen in fullscreen (`PS3RECOMP_VK_FULLSCREEN=1`, the primary display's mode,
 EnumDisplaySettingsW), else of `PS3RECOMP_VK_WINDOW_SIZE`; a plain windowed start (1280x720) is 16:9.
 `PS3_ASPECT` (the Metal port's name) is read when `PS3RECOMP_ASPECT` is unset.
-Menu: F2 > Display > Aspect ratio (16:9 / Auto / 21:9 / 32:9 / 16:10), "on restart": the cameras and
+Menu: F2 > Display > Aspect ratio (16:9 / Auto / 4:3 / 21:9 / 32:9 / 16:10), "on restart": the cameras and
 every render target are made at start. Any shape within 0.5% of 16:9 (1366x768, 1920x1080) is 16:9.
 
-Hor+: the vertical field of view is the game's, the horizontal one follows the shape: wider at 21:9 and
-32:9, a little narrower at 16:10 (90% of 16:9's width: Vert+ there would need a code change in SetFov,
-see below, not done).
+The vertical field of view is the game's, and the horizontal one follows the shape: wider at 21:9 and
+32:9, narrower at 16:10, and narrower still at 4:3. This matches the game's original 4:3 camera view
+while keeping the same vertical view.
 
 ## The game's half (port `patches/port/0010-aspect-hor-plus-follows-the-toolkit.patch`, game_patches.cpp)
 
@@ -93,10 +93,12 @@ No SPU code, data or float path is touched, so the job-replay gate is not affect
     the composite, and those of frames without one (menus, motion comics, movies, loading screens), as
     the HUD (`PS3_ASPECT_HUD_AFTER` logic, `rsx_draw_engine.c`); their viewport and scissor go into the
     target's 16:9 rectangle at one scale (`vk_wide_pin_rect`: y's scale centred across when wider,
-    x's scale centred top to bottom when narrower). No stretch.
+    x's scale centred top to bottom when narrower). At 4:3, the gameplay HUD still uses
+    this uniform scale, while standalone overlays use the full frame.
   - Bars: a frame of overlay alone (`set_hud 3`) gets black beside its 16:9 in the display image
     (`vk_wide_bars`: blits of an 8x8 black image after the frame's blit / tone pass): movies and menus
-    are pillarboxed (letterboxed at 16:10).
+    are pillarboxed (letterboxed at 16:10). At 4:3, standalone overlays such as pause menus
+    fill the frame by scaling each axis separately, so their 16:9 artwork can look taller.
   - Present: the frame goes into the window by its own shape, centred, the rest cleared black
     (`vk_wide_fit`, `vk_wide_window_black`, both present paths); AA / sharpening / FSR run at the
     fitted size. At 16:9 the whole window, as before.

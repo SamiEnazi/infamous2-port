@@ -1,5 +1,5 @@
 From: SamiEnazi <85966743+SamiEnazi@users.noreply.github.com>
-Subject: [PATCH] aspect: the cameras' hor+ patch follows the toolkit's PS3RECOMP_ASPECT, narrower too, and says so
+Subject: [PATCH] aspect: cameras follow the toolkit's selected picture shape, including 4:3
 
 infamous2_apply_aspect (erikomis' hor+ camera patch: the width entry 0x009AF3EC
 of the camera module's table repointed at round(720 x aspect) in the unused gap
@@ -24,11 +24,11 @@ index b61c069..de16cf4 100644
 - * picture, hor+ (the vertical field of view kept, the horizontal one wider).
 - * The toolkit's Metal backend renders every target that much wider
 - * (anamorphic) and presents the wide image; this is the game's half.
-+ * The picture's shape, hor+ (the vertical field of view kept, the horizontal
-+ * one wider -- or, below 16:9, narrower): the game's cameras built for it.
-+ * The toolkit decides the shape (PS3RECOMP_ASPECT=16:9|auto|21:9|32:9|16:10|
++ * The picture's shape: the game's cameras keep the vertical field of view and
++ * match the horizontal one to the selected ratio (wider or narrower than 16:9).
++ * The toolkit decides the shape (PS3RECOMP_ASPECT=16:9|auto|4:3|21:9|32:9|16:10|
 + * <w>:<h>, vk_postfx.c ps3_aspect_wanted; PS3_ASPECT, the Metal port's name,
-+ * when that is unset), renders every screen target that much wider
++ * when that is unset), renders every screen target at that shape
 + * (anamorphic, rsx_vulkan_backend.c [wide]) and keeps the HUD 16:9; this is
 + * the game's half. Everything here is written down in the toolkit's
 + * docs/WIDESCREEN.md.
@@ -130,6 +130,6 @@ index b61c069..de16cf4 100644
 +#endif
 +    }
 +    ps3_aspect_game_set(width, height);
-+    fprintf(stderr, "[patch] aspect %u:%u: cameras at %u:%u (aspect %.4f, hor+: the vertical view is the game's)\n",
++    fprintf(stderr, "[patch] aspect %u:%u: cameras at %u:%u (aspect %.4f; the vertical view is the game's)\n",
 +            n, d, width, height, (double)width / (double)height);
  }

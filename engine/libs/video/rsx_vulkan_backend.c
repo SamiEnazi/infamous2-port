@@ -6951,9 +6951,16 @@ static int vk_lfx_tone(const vk_eng_obj* src);   /* [light] the Lighting page's 
  * image's 16:9 rectangle -- where the guest's clear showed beside the pinned
  * menu or movie. Blits of the 8x8 black image, after the write that made the
  * frame (the blit or the tone pass). */
+static int vk_wide_overlay_fills(void)
+{
+    return 3u * s_wide.cw == 4u * s_vk.height;
+}
+
 static void vk_wide_bars(const vk_image* di, u32 w, u32 h)
 {
     if (!s_wide.on || !s_wide.bars || !s_wide.black.img || !di || !di->img) return;
+    /* Standalone overlays fill a 4:3 frame, so there are no bars to draw. */
+    if (vk_wide_overlay_fills()) return;
     u32 ox = 0u, oy = 0u;
     const int axis = vk_wide_pin_rect(s_vk.width, s_vk.height, w, h, &ox, &oy);
     const VkImageSubresourceLayers sl = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
@@ -8750,6 +8757,7 @@ static void vk_eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
 static void vk_eng_set_hud(void* user, int hud, u32 target_w)
 {
     (void)user; (void)target_w;
+    if (hud == RSX_HUD_STANDALONE) hud = vk_wide_overlay_fills() ? 2 : 1;
     if (hud >= 3) { s_wide.bars = s_wide.on && hud == 3; return; }
     VK_FD_BUMP(s_wide.pin != (s_wide.on && hud == 1));   /* (fastdraw) */
     s_wide.pin = s_wide.on && hud == 1;

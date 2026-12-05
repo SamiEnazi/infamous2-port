@@ -227,6 +227,8 @@ extern volatile long g_rsx_hudlog_key;
 /* ---- the backend interface ---------------------------------------------- */
 
 struct rsx_be_raw_attr;   /* (pcr) draw_raw's slots, defined after the backend table */
+enum { RSX_HUD_STANDALONE = 5 };
+
 typedef struct rsx_draw_backend {
     void* user;
 
@@ -416,7 +418,8 @@ typedef struct rsx_draw_backend {
      * wide picture); 0: anything else. Called before set_viewport on every
      * draw (PS3_ASPECT_HUD_AFTER, rsx_draw_engine.c). Before a present that
      * drew: 3 when the frame was overlay alone (a menu, a comic, a movie:
-     * black bars beside its 16:9 picture), 4 otherwise. */
+     * black bars beside its 16:9 picture), 4 otherwise. Draw mode
+     * RSX_HUD_STANDALONE identifies 2D draws in an overlay-only frame. */
     void (*set_hud)(void* user, int hud, u32 target_w);
     /* Optional ([up] PS3RECOMP_UPSCALE_MODE, the Vulkan backend's
      * vk_upscale.inc). Before a draw whose flag differs from the last one

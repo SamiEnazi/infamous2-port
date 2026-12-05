@@ -407,10 +407,10 @@ static void page_display(Rows& R)
         .d("Borderless. Also Alt+Enter or F11.").c(0).live(V_FULLSCREEN);
     mrow_toggle(R, "capture", "Capture-friendly window", s_ui.capture, [](bool on) { s_ui.capture = on; apply_setting(V_CAPTURE, on ? "1" : "0"); })
         .d("Lets Lossless Scaling and OBS grab the game.").c(0).live(V_CAPTURE);
-    { MRow& r = mrow_choice(R, "aspect", "Aspect ratio", vs({ "16:9", "Auto", "21:9", "32:9", "16:10" }), s_ui.aspect,
+    { MRow& r = mrow_choice(R, "aspect", "Aspect ratio", vs({ "16:9", "Auto", "4:3", "21:9", "32:9", "16:10" }), s_ui.aspect,
                             [](int i) { s_ui.aspect = i; apply_setting(V_ASPECT, kAspect[i]); });
       if (s_ui.aspect < 0) { const char* e = getenv(kVar[V_ASPECT]); r.vtext = e ? e : "?"; }
-      r.d("Auto follows your screen. Ultrawide shows more of the city.").c(1).live(V_ASPECT);
+      r.d("Auto follows your screen. 4:3 narrows the view; ultrawide shows more of the city.").c(1).live(V_ASPECT);
       SDL_Window* w = (SDL_Window*)s_vk.sdl_window;
       int ww = 0, wh = 0; if (w && !s_census) SDL_GetWindowSize(w, &ww, &wh);
       const float rs = vk_postfx_render_scale(), ka = vk_postfx_aspect_k();

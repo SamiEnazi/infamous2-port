@@ -4840,6 +4840,7 @@ static void eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
 static void eng_set_hud(void* user, int hud, u32 target_w)
 {
     (void)user;
+    if (hud == RSX_HUD_STANDALONE) hud = 1;
     if (hud >= 3) { s_eng_bars_next = hud == 3 && s_aspect_k != 1.0f; return; }
     s_eng_hud_pin = hud == 1 && s_aspect_k != 1.0f;
     if (target_w) s_eng_hud_w = target_w;
