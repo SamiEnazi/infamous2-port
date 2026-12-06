@@ -44,6 +44,7 @@
 #include "ps3emu/ps3_ftrace.h"   /* PS3_FTRACE timeline */
 #include "ps3emu/ps3_limits.h"   /* PS3RECOMP_LIMITS: runtime gauges */
 #include "ps3emu/ps3_hitchcatch.h"   /* PS3RECOMP_HITCHCATCH: the frozen-frame sampler */
+#include "ps3emu/ps3_slowframe.h"   /* (freeze-events) PS3_SLOWFRAME: main's slow frames */
 extern "C" const char* g_hle_inflight[];   /* ppu_hle.cpp: each guest thread's HLE call in flight */
 #include "ps3emu/milestone.h"   /* ps3_ms / ps3_msf -- boot milestone log */     /* ppu_context, func decls, ppu_recomp_register */
 /* VSCR at thread start: NJ = 1 like the PS3 (see ppu_vscr_default in
@@ -2983,6 +2984,15 @@ extern "C" int ppu_hook_set(uint32_t addr, ppu_hook_fn fn)
     }
     return 0;
 }
+/* (spoons probe) the function now in a hook slot (or waiting for it), so a later diagnostic can chain to it */
+extern "C" ppu_hook_fn ppu_hook_get(uint32_t addr)
+{
+    for (int i = 0; i < s_ppu_hook_n; i++)
+        if (s_ppu_hooks[i].addr == addr) return __atomic_load_n(s_ppu_hooks[i].slot, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < s_ppu_hook_npend; i++)
+        if (s_ppu_hook_pending[i].addr == addr) return s_ppu_hook_pending[i].fn;
+    return 0;
+}
 extern "C" int ppu_patch_lifted(int slot)
 {
     return slot >= 0 && slot < 256 && s_ppu_patch_lifted[slot];
@@ -4084,16 +4094,17 @@ extern "C" void lv2_syscall(ppu_context* ctx)
     /* It also closes the PS3_FTRACE span: how long this thread sat in the
      * syscall, and at which guest call site (lr at entry). */
     struct _ScGuard {
-        ppu_context* c; uint64_t num, t0; uint32_t lr;
+        ppu_context* c; uint64_t num, t0; uint32_t lr; uint64_t sf0;
         ~_ScGuard() { unsigned t = (unsigned)c->thread_id;
                       if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = 0;
+                      if (sf0) ps3_sf_syscall((uint32_t)num, lr, ps3_sf_tsc() - sf0);   /* (freeze-events) PS3_SLOWFRAME */
                       if (PS3_FT_ON() && t0) {
                           const uint64_t t1 = ps3_ft_now();
                           if (num == 141) ps3_ft_usleep(t, lr, t0, t1);   /* sys_timer_usleep */
                           else if (t1 - t0 >= ps3_ft_min_ns())
                               ps3_ft_span(PS3_FT_SYSCALL, t, (uint32_t)num, lr, t0, t1);
                       } }
-    } _sg{ ctx, num, PS3_FT_ON() ? ps3_ft_now() : 0, (uint32_t)ctx->lr };
+    } _sg{ ctx, num, PS3_FT_ON() ? ps3_ft_now() : 0, (uint32_t)ctx->lr, ps3_sf_main() ? ps3_sf_tsc() : 0 };
     { unsigned t = (unsigned)ctx->thread_id;
       if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = (uint32_t)num; }
     /* PS3_SC_BT_LR=<hex>[,<hex>...]: dump the guest stack (and the thread's

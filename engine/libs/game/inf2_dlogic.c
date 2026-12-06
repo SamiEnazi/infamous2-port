@@ -42,8 +42,12 @@
  */
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
+#include "../../include/ps3emu/crit_probe.h"   /* (critprobe) PS3_CRIT_PROBE: the tick loop's anim probes */
+#include "../../include/ps3emu/ps3_title_view.h"   /* (critcuts) PS3_CRIT_HALFANIM: gameplay or cutscene */
+#include "../../include/ps3emu/inf2_frame.h"       /* (spoons2) */
 
 #include <stdint.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -351,6 +355,184 @@ static int poll_not_done(ppu_context* c, uint32_t item, uint32_t vt)
     return 1;
 }
 
+/* ---- (critcuts) the main thread's job waits (work/maps/critical-jobs) --------------------------------------
+ * g_wws_crit_window (wws_runner.c): which span the main thread is in, for the runner's critical ring
+ * (PS3_CRIT_ANIM: bit 1, the entity loop below; PS3_CRIT_PHYS: bit 2, the two 0x4B902C calls in tick_native).
+ *
+ * PS3_CRIT_HALFANIM=<metres> (0 = off; unset = (spoons2 item 9) PS3_FAR_WORK decides: on at its near distance, 40 m, on
+ * small CPUs only, inf2_farwork.c): far street walkers posed every second frame, and past PS3_FAR_WORK_M's far distance
+ * (80 m) every 4th while PS3_FAR_WORK is on. A visible-quality cut (the
+ * maintainer's "cut corners"), on its own switch. animation.md H1: 66-80% of the 40-50 pose jobs (218) a frame are
+ * for characters more than 40 m from Cole, and each costs the same ~90-200 us as a near one (no LOD).
+ * Who: only walkers of the pedestrian manager (cheats.cpp hook_ped_spawn: its list +0x180, entry +0x20), so never
+ * Cole, a mission or story character, a karma-moment group (the population director's); only while the title
+ * says the player's camera runs (ps3_title_view.h: no cutscene); only when the root is more than <metres> from
+ * Cole; only every second frame per character (the frame before, its job ran).
+ * How (hook 0x000F3DE8, the pose job's kick; its only caller is 0x32C04, inside the entity's own tick):
+ *  - everything before the kick ran as always (0x30158's layer and fade state, the attachments' callbacks,
+ *    the double-buffer flip, the root into the new palette record and bone 0);
+ *  - no job: the game's own no-job path takes over. When a character has no active layer, 0x32C04 calls 0x2D220,
+ *    which sets the token's slot to -1 and calls 0x32BF14(owner, 0): flip, root into the new record, and every
+ *    palette matrix of the old buffer re-rooted into the new one (new root x old root^-1 x old). Here the flip
+ *    0x32C04 already made is undone first, so 0x32BF14 makes it again (the same stores 0x32C04 made, then the
+ *    palette). The token's slot byte is 0xFF as 0x2D220 leaves it: 0x32F24 says "done" this frame (no poll).
+ *  - the bone matrices (owner+0xF8, 4x4, the hit / attachment proxies' and 0x4AAF28's source; 0x32BF14 leaves
+ *    them) get the same re-root: M x (old root^-1 x new root) in the game's row-vector form, so attachments and
+ *    hit proxies move with the character; limbs are one frame old.
+ *  - not: the job's 16-byte vector at [a1+1588] (kept, one frame old).
+ * Anything unexpected (registers not as 0x32C04 leaves them, counts that differ, a root that is not affine) =
+ * the job is kicked as always. */
+extern volatile int g_wws_crit_window;
+void wws_critcuts_counters(uint64_t out[3]);
+unsigned long long ps3_ms_now(void);
+volatile uint32_t g_inf2_ped_mgr;     /* cheats.cpp hook_ped_spawn: the pedestrian manager (0 = not seen yet) */
+static float s_half_cm2;              /* PS3_CRIT_HALFANIM's distance, squared, in the game's units (cm) */
+static float s_half4_cm2 = 3.0e38f;   /* (spoons2 item 9) past this, every 4th frame (only while PS3_FAR_WORK is on) */
+static int s_half_on = -1;
+int inf2_farwork_on(void);            /* inf2_farwork.c: small-spoons item 9's switch (small CPU, PS3_FAR_WORK) */
+double inf2_farwork_near_m(void);
+double inf2_farwork_far_m(void);
+void inf2_farwork_poll(void);
+void inf2_farwork_install(void);
+static _Thread_local uint32_t t_half_item, t_half_e;   /* the entity whose tick runs now (tick_list) */
+static volatile uint64_t s_hc[7];     /* kicks seen, far, far walkers, skipped, declined, cutscene, walker list seen */
+int inf2_dlogic_half_on(void)
+{
+    if (s_half_on < 0) {
+        const char* e = getenv("PS3_CRIT_HALFANIM");
+        /* (spoons2 item 9) default = small CPUs only, at PS3_FAR_WORK_M's near distance (critcuts: +3.5-4% fps at
+         * m04 6C/6T); an explicit value still forces it on any PC */
+        const double m = e && *e ? atof(e) : inf2_farwork_on() ? inf2_farwork_near_m() : 0.0;
+        s_half_cm2 = (float)(m * 100.0 * m * 100.0);
+        s_half_on = m > 0.0;
+        if (s_half_on && inf2_farwork_on()) {
+            const double m4 = inf2_farwork_far_m();
+            if (m4 > m) s_half4_cm2 = (float)(m4 * 100.0 * m4 * 100.0);
+        }
+    }
+    return s_half_on;
+}
+void inf2_dlogic_half_counts(uint64_t* ran, uint64_t* deferred) { *deferred = s_hc[3]; *ran = s_hc[0] - s_hc[3]; }
+/* (spoons2 item 9) the native tick's frame number (S.frames, +1 a game frame); 0 = no native tick (it would not advance) */
+int inf2_dlogic_frame(uint32_t* f) { *f = (uint32_t)S.frames; return s_tick && !s_tick_chk; }
+#define HA_CAP 4096u
+static struct { uint32_t a, f; } s_ha[HA_CAP];   /* anim object -> the frame of its last kicked job (main thread) */
+static uint32_t* ha_slot(uint32_t a)
+{
+    uint32_t sl = (a * 2654435761u) & (HA_CAP - 1), old = sl;
+    for (int i = 0; i < 32; i++, sl = (sl + 1) & (HA_CAP - 1)) {
+        if (s_ha[sl].a == a) return &s_ha[sl].f;
+        if (!s_ha[sl].a) { s_ha[sl].a = a; s_ha[sl].f = 0xFFFFFFF0u; return &s_ha[sl].f; }
+        if (s_ha[sl].f < s_ha[old].f) old = sl;     /* full: the slot kicked longest ago goes */
+    }
+    s_ha[old].a = a; s_ha[old].f = 0xFFFFFFF0u;
+    return &s_ha[old].f;
+}
+static inline int gok(uint32_t ea) { return ea >= 0x10000u && ea < 0xF0000000u; }
+static inline double RFd(uint32_t ea) { const uint32_t u = R32(ea); float f; memcpy(&f, &u, 4); return (double)f; }
+static inline void WFd(uint32_t ea, double d) { const float f = (float)d; uint32_t u; memcpy(&u, &f, 4); W32(ea, u); }
+static int half_walker(uint32_t item, uint32_t e)
+{
+    const uint32_t a = g_inf2_ped_mgr;
+    if (!gok(a)) return 0;
+    const uint32_t arr = R32(a + 0x180);
+    const int32_t n = (int32_t)R32(a + 0x184);
+    if (!gok(arr) || n <= 0 || n > 128) return 0;
+    s_hc[6]++;
+    for (int32_t i = 0; i < n; i++) {
+        const uint32_t w = R32(arr + 48u * (uint32_t)i + 0x20u);
+        if (w && (w == e || w == item)) return 1;
+    }
+    return 0;
+}
+GFN_DECL(F_32BF14, 0x0032BF14u)
+/* the frame's re-root instead of the job; 0 = nothing written (the job is kicked) */
+static int half_reroot(ppu_context* c, uint32_t a, uint32_t owner)
+{
+    const int ni = (int8_t)R8(owner + 0x11E);
+    if (ni != 0 && ni != 1) return 0;
+    const int oi = 1 - ni;
+    const uint32_t rec_new = owner + 496u + 96u * (uint32_t)ni, rec_old = owner + 496u + 96u * (uint32_t)oi;
+    const uint32_t bones = R32(owner + 0xF8);
+    if (!gok(bones) || (uint32_t)c->gpr[7] != bones + 64u || (uint32_t)c->gpr[8] != R32(rec_new + 72u)) return 0;
+    if (!gok(R32(rec_old + 72u))) return 0;
+    const uint32_t mdl = R32(owner + 20u), sk = gok(mdl) ? R32(mdl + 272u) : 0;
+    const int32_t np = gok(sk) ? (int32_t)(int16_t)(R32(sk) & 0xFFFFu) : -1;   /* 0x322FE0: the s16 at +2 */
+    if (np <= 0 || np > 1024 || R32(owner + 252u) != (uint32_t)np + 1u) return 0;
+    double Ro[4][4], Rn[4][4];
+    for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) { Ro[i][k] = RFd(rec_old + 16u * i + 4u * k); Rn[i][k] = RFd(owner + 176u + 16u * i + 4u * k); }
+    for (int i = 0; i < 3; i++) if (Ro[i][3] != 0.0 || Rn[i][3] != 0.0) return 0;
+    if (Ro[3][3] != 1.0 || Rn[3][3] != 1.0) return 0;
+    /* row-vector form (p' = p x R, translation in row 3): D = Ro^-1 x Rn. Ro^-1 = [A^-1 0; -t A^-1 1] */
+    const double (*A)[4] = Ro;
+    const double det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0])
+                     + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    if (!(det > 1e-9 || det < -1e-9)) return 0;
+    double Ai[3][3];
+    Ai[0][0] = (A[1][1] * A[2][2] - A[1][2] * A[2][1]) / det; Ai[0][1] = (A[0][2] * A[2][1] - A[0][1] * A[2][2]) / det;
+    Ai[0][2] = (A[0][1] * A[1][2] - A[0][2] * A[1][1]) / det; Ai[1][0] = (A[1][2] * A[2][0] - A[1][0] * A[2][2]) / det;
+    Ai[1][1] = (A[0][0] * A[2][2] - A[0][2] * A[2][0]) / det; Ai[1][2] = (A[0][2] * A[1][0] - A[0][0] * A[1][2]) / det;
+    Ai[2][0] = (A[1][0] * A[2][1] - A[1][1] * A[2][0]) / det; Ai[2][1] = (A[0][1] * A[2][0] - A[0][0] * A[2][1]) / det;
+    Ai[2][2] = (A[0][0] * A[1][1] - A[0][1] * A[1][0]) / det;
+    double D[4][3];
+    for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) D[i][k] = Ai[i][0] * Rn[0][k] + Ai[i][1] * Rn[1][k] + Ai[i][2] * Rn[2][k];
+    double ti[3];                                    /* -t A^-1 */
+    for (int k = 0; k < 3; k++) ti[k] = -(Ro[3][0] * Ai[0][k] + Ro[3][1] * Ai[1][k] + Ro[3][2] * Ai[2][k]);
+    for (int k = 0; k < 3; k++) D[3][k] = ti[0] * Rn[0][k] + ti[1] * Rn[1][k] + ti[2] * Rn[2][k] + Rn[3][k];
+    /* the bone matrices 1..np: M x D (rows 0..2 by D's 3x3, row 3 also + D's translation; w kept) */
+    for (int32_t b = 1; b <= np; b++) {
+        const uint32_t m = bones + 64u * (uint32_t)b;
+        double M[4][3];
+        for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) M[i][k] = RFd(m + 16u * i + 4u * k);
+        for (int i = 0; i < 4; i++)
+            for (int k = 0; k < 3; k++)
+                WFd(m + 16u * i + 4u * k, M[i][0] * D[0][k] + M[i][1] * D[1][k] + M[i][2] * D[2][k] + (i == 3 ? D[3][k] : 0.0));
+    }
+    /* the palette: the game's own re-root (0x32BF14(owner, 0), as 0x2D220 calls it), after undoing 0x32C04's flip */
+    const uint64_t lr0 = c->lr, r3 = c->gpr[3];
+    W8(owner + 0x11E, (uint32_t)oi);
+    c->gpr[3] = owner; c->gpr[4] = 0;
+    gcall(c, F_32BF14(), (uint32_t)lr0);
+    c->lr = lr0;
+    /* the token as 0x2D220 leaves it: slot byte 0xFF, the rest as it was */
+    const uint32_t tok = (uint32_t)r3;
+    W8(tok, 0xFF); W8(tok + 1, R8(a + 1553)); W8(tok + 2, R8(a + 1554)); W8(tok + 3, R8(a + 1555));
+    c->gpr[3] = r3;
+    return 1;
+}
+static void hook_F3DE8(ppu_context* c, ppu_hook_body body)
+{
+    const uint32_t e = t_half_e, item = t_half_item;
+    const uint32_t a = (uint32_t)c->gpr[31];         /* 0x32C04 keeps its a1 in r31 and the owner in r28 */
+    if (!e || c->thread_id != 1 || R32(e + 400) != a || !gok(a)) { ppu_hook_call(c, body); return; }
+    const uint32_t owner = R32(a + 1560);
+    uint32_t* last = ha_slot(a);
+    const uint32_t f = (uint32_t)S.frames, since = f - *last;
+    int skip = 0;
+    s_hc[0]++;
+    inf2_farwork_poll();
+    /* the frame after a kick (and, past the far distance, the 2nd and 3rd after it): limbs re-rooted, no job */
+    if (since >= 1u && since <= 3u && gok(owner) && owner == (uint32_t)c->gpr[28]) {
+        const uint32_t cole = R32(0x00A6E9E4u);
+        if (gok(cole) && cole != e && cole != item) {
+            double d2 = 0;
+            for (int k = 0; k < 3; k++) { const double d = RFd(owner + 176u + 48u + 4u * k) - RFd(cole + 0x1560u + 4u * k); d2 += d * d; }
+            if (d2 > (double)s_half_cm2 && (since == 1u || d2 > (double)s_half4_cm2)) {
+                s_hc[1]++;
+                if (half_walker(item, e)) {
+                    s_hc[2]++;
+                    if (ps3_title_view_gameplay(ps3_ms_now()) != 1) s_hc[5]++;
+                    else if (half_reroot(c, a, owner)) skip = 1;
+                    else s_hc[4]++;
+                }
+            }
+        }
+    }
+    if (skip) { s_hc[3]++; return; }
+    ppu_hook_call(c, body);
+    *last = f;
+}
+
 /* phase 1 + 2 of one list (the code from 0x32E1D0 to 0x32E82C), exactly as the game does it in its
  * frame at sp (the same scratch arrays, the same header words, the same calls) */
 static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
@@ -485,6 +667,12 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
     }
     const uint64_t t2 = tsc();
     uint64_t tcalls = 0;
+    /* (critprobe) P2 / P3 / P4: pass times, kicks, postponements (PS3_CRIT_PROBE only) */
+    const int cp = g_crit_probe;
+    uint64_t cp_tp = t2;
+    static uint8_t cp_pp[8192];
+    if (cp && n2 > 0) memset(cp_pp, 0, (size_t)(n2 < 8192 ? n2 : 8192));
+    __atomic_store_n(&g_wws_crit_window, 1, __ATOMIC_RELAXED);   /* (critcuts) PS3_CRIT_ANIM's span */
     if (n2 > 0) {
         const uint32_t F = R32(sp + 0xBC), O = R32(sp + 0x7C);
         int32_t lo = 0x7FFFFFFF, hi = -1, k = 0, end = n2;
@@ -496,7 +684,10 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
             {
                 const int32_t p = (int32_t)R32(O + 4 * (uint32_t)k);
                 const uint32_t item = R32(R32(L + 4) + 4 * (uint32_t)k);
-                if (p >= 0 && R8(F + (uint32_t)p) == 0) goto postpone;
+                if (p >= 0 && R8(F + (uint32_t)p) == 0) {
+                    if (cp) { g_cp_anim.postpones++; if (k < 8192 && !cp_pp[k]) cp_pp[k] = 1; }   /* (critprobe) P4 */
+                    goto postpone;
+                }
                 const uint32_t vt = R32(item);
                 int32_t res;
                 int skipped = 0;
@@ -517,11 +708,27 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
                     }
                 } else {
                     const uint64_t tc = s_timing ? tsc() : 0;
+                    uint32_t cpa = 0, cpe = 0, cpp = 1;
+                    if (cp) {   /* (critprobe) P3: does this tick kick the entity's pose job? */
+                        const int kk = vt8_slot(vt);
+                        if (s_vt8[kk].kind) {
+                            cpe = item + (uint32_t)s_vt8[kk].adj;
+                            cpa = R32(cpe + 400);
+                            if (cpa) cpp = R8(cpa + 1644);
+                        }
+                        if (k < 8192 && cp_pp[k]) { g_cp_anim.postponed_ran++; if (npass > cp_pp[k]) cp_pp[k] = (uint8_t)(npass > 255 ? 255 : npass); }
+                    }
+                    if (s_half_on > 0) {   /* (critcuts) PS3_CRIT_HALFANIM: whose tick this is (hook_F3DE8) */
+                        const int kh = vt8_slot(vt);
+                        t_half_item = item; t_half_e = s_vt8[kh].kind ? item + (uint32_t)s_vt8[kh].adj : 0;
+                    }
                     c->gpr[3] = item;
                     gvcall(c, R32(vt + 8), 0x0032E764u);
+                    t_half_e = 0;
                     if (s_timing) tcalls += tsc() - tc;
                     res = (int32_t)(uint32_t)c->gpr[3];
                     S.ticks++;
+                    if (cpa && !cpp && R8(cpa + 1644) == 1) inf2_cp_anim_kick(cpe, cpa, (int)npass);
                 }
                 if (s_stats_s > 0) th_note(vt8_slot(vt), res != 2, skipped);
                 if (res == 2) { W8(F + (uint32_t)k, 1); k++; done_pass++; goto chk; }
@@ -534,6 +741,15 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
             if (end > k) continue;
             {   /* a pass ends: one in which nothing finished is waiting (for the anim jobs) */
                 if (npass != 0 && done_pass == 0) S.idle_passes++;
+                if (cp) {   /* (critprobe) the pass's anim polls go to the wait classification if it was idle */
+                    const uint64_t tn = tsc();
+                    const int idle = npass != 0 && done_pass == 0;
+                    wws_crit_anim_pass(idle);
+                    g_cp_anim.passes++;
+                    if (npass == 0) { g_cp_anim.pass1_t += tn - cp_tp; inf2_cp_pass1_end(cp_tp, tn); }
+                    else if (idle) { g_cp_anim.idle_passes++; g_cp_anim.idle_t += tn - cp_tp; }
+                    cp_tp = tn;
+                }
                 if (s_timing) {
                     const uint64_t tn = tsc();
                     if (npass == 0) S.t_first += tn - tpass;
@@ -546,6 +762,12 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
             k = lo; end = hi; lo = 0x7FFFFFFF; hi = -1;
             S.passes++;
         }
+    }
+    __atomic_store_n(&g_wws_crit_window, 0, __ATOMIC_RELAXED);
+    if (cp && n2 > 0) {   /* (critprobe) P4: the deepest pass a postponed entity ticked in */
+        uint32_t mx = 0;
+        for (int32_t i = 0; i < n2 && i < 8192; i++) if (cp_pp[i] > mx) mx = cp_pp[i];
+        g_cp_anim.max_depth_sum += mx; g_cp_anim.frames++;
     }
     S.t_p2 += tsc() - t2;
     S.t_p2_calls += tcalls;
@@ -573,7 +795,9 @@ static void tick_native(ppu_context* c)
         v6 = 0;
         const uint32_t w = a1 + 51264;
         c->gpr[3] = w; gcall(c, F_29C23C(), 0x0032E864u);
+        __atomic_store_n(&g_wws_crit_window, 2, __ATOMIC_RELAXED);   /* (critcuts) PS3_CRIT_PHYS's span */
         c->gpr[3] = w; gcall(c, F_4B902C(), 0x0032E870u);
+        __atomic_store_n(&g_wws_crit_window, 0, __ATOMIC_RELAXED);
         c->gpr[3] = a1; gcall(c, F_7A1AC(), 0x0032E87Cu);
         c->gpr[3] = R32(0x009AB1FCu); gcall(c, F_1DFE78(), 0x0032E888u);
     }
@@ -585,9 +809,12 @@ static void tick_native(ppu_context* c)
     c->gpr[3] = a1; gcall(c, F_7A1AC(), 0x0032E0E4u);
     if (a2 != 0) {
         const uint32_t w = a1 + 51264;
+        if (g_crit_probe) inf2_cp_solver1(w);   /* (critprobe) B5: H1's room and safety */
         c->gpr[3] = w; c->gpr[4] = 1; gcall(c, F_4BB070(), 0x0032E10Cu);
         c->gpr[3] = w; gcall(c, F_29C23C(), 0x0032E118u);
+        __atomic_store_n(&g_wws_crit_window, 2, __ATOMIC_RELAXED);
         c->gpr[3] = w; gcall(c, F_4B902C(), 0x0032E124u);
+        __atomic_store_n(&g_wws_crit_window, 0, __ATOMIC_RELAXED);
         c->gpr[3] = a1; gcall(c, F_7A1AC(), 0x0032E130u);
         c->gpr[3] = w; c->gpr[4] = 6; gcall(c, F_4BB070(), 0x0032E140u);
         c->gpr[3] = a1 + 444992; gcall(c, F_D0F14(), 0x0032E154u);
@@ -963,6 +1190,18 @@ static void stats_loop(void)
             lj = j; lns = ns; ll = l;
         }
         fprintf(stderr, " | MEMCPY %.0f native calls/frame\n", PF(m_calls));
+        {   /* (critcuts) */
+            static uint64_t lh[7], lr[3];
+            uint64_t r[3]; wws_critcuts_counters(r);
+            uint64_t h[7]; for (int i = 0; i < 7; i++) h[i] = s_hc[i];
+            fprintf(stderr, "[critcuts] per frame: empty 204 jobs skipped %.1f, 213 picks %.1f, critical tickets %.1f | half-rate"
+                            " anim: kicks %.1f, far %.1f, far walkers %.1f, skipped %.1f, declined %.2f, not gameplay %.1f, walker"
+                            " lists read %.1f (ped manager %08X)\n",
+                    (double)(r[0] - lr[0]) / f, (double)(r[1] - lr[1]) / f, (double)(r[2] - lr[2]) / f,
+                    (double)(h[0] - lh[0]) / f, (double)(h[1] - lh[1]) / f, (double)(h[2] - lh[2]) / f, (double)(h[3] - lh[3]) / f,
+                    (double)(h[4] - lh[4]) / f, (double)(h[5] - lh[5]) / f, (double)(h[6] - lh[6]) / f, g_inf2_ped_mgr);
+            memcpy(lh, h, sizeof lh); memcpy(lr, r, sizeof lr);
+        }
         if (s_digest) fflush(s_digest);
         static int nlines;
         if ((++nlines % 12) == 4) {   /* the ticks by function, since start: who is polled */
@@ -994,7 +1233,11 @@ static DWORD WINAPI stats_main(LPVOID arg) { (void)arg; stats_loop(); return 0; 
 static void* stats_main(void* arg) { (void)arg; stats_loop(); return NULL; }
 #endif
 
+/* (freeze-events) PS3_SLOWFRAME: the world tick's running total (TSC), for main's slow-frame line */
+uint64_t inf2_dlogic_tick_tsc(void) { return S.t_total; }
+void inf2_evbus_install(void);   /* inf2_evbus.c (the script event lists' probe; kept in the link through this call) */
 void inf2_physics_install(void);   /* inf2_physics.c (kept in the link through this call) */
+void inf2_critprobe_install(void);   /* inf2_critprobe.c (PS3_CRIT_PROBE; the same) */
 void inf2_rthread_install(void);   /* inf2_rthread.c (M7 render thread; the same) */
 void inf2_dlogic_install(void)
 {
@@ -1003,6 +1246,7 @@ void inf2_dlogic_install(void)
     done = 1;
     inf2_physics_install();
     inf2_rthread_install();
+    inf2_evbus_install();
     const int all = env_flag("PS3_D", 1);
     const int chk = env_flag("PS3_D_CHECK", 0);
     s_tick = all && env_flag("PS3_D_TICK", 1);
@@ -1025,9 +1269,20 @@ void inf2_dlogic_install(void)
     tsc_calibrate();
     /* a part that is off leaves its slot empty (the lifted function, one never-taken branch) */
     if (s_tick || s_tick_chk || s_digest || inf2_rthread_overlap()) ppu_hook_set(0x0032E030u, hook_tick);
+    if (inf2_dlogic_half_on() && s_tick && !s_tick_chk) {   /* (critcuts) PS3_CRIT_HALFANIM (needs the native tick loop) */
+        ppu_hook_set(0x000F3DE8u, hook_F3DE8);
+        fprintf(stderr, "[critcuts] far walkers posed every second frame beyond %.0f m%s (PS3_CRIT_HALFANIM)%s\n",
+                sqrt((double)s_half_cm2) / 100.0, s_half4_cm2 < 1.0e38f ? ", every 4th beyond PS3_FAR_WORK_M's far distance" : "",
+                ppu_hook_exists(0x000F3DE8u) ? "" : " -- NOT applied: this lift has no hook slot 0x000F3DE8");
+    }
     if (s_tick_chk) ppu_hook_set(0x006AB340u, hook_copy_resize);
     if (s_qsort || s_qsort_chk) ppu_hook_set(0x00629138u, hook_qsort);
     if (s_memcpy) { ppu_hook_set(0x00626900u, hook_memcpy); ppu_hook_set(0x00630538u, hook_memset); }
+    inf2_frame_install();       /* (spoons2) the frame clock + the loader slice (inf2_frame.c); the other spoons2 parts chain after it */
+    { void inf2_lights_install(void); inf2_lights_install(); }   /* (spoons2) item 7: each lit object its 48 nearest lights + counter (inf2_lights.c) */
+    { void inf2_pop_install(void); inf2_pop_install(); }   /* (spoons2) item 10: population follows Detail distance (inf2_pop.c) */
+    inf2_farwork_install();     /* (spoons2 item 9) far work at a lower rate on small CPUs (inf2_farwork.c) */
+    inf2_critprobe_install();   /* (critprobe) after the others: its hooks win the shared slots */
     fprintf(stderr, "[dlogic] track D: TICK %s, POLL %s, HELP %s, QSORT %s, MEMCPY %s%s%s (PS3_D=0: all off)\n",
             s_tick_chk ? "check" : s_tick ? "on" : "off", s_tick && !s_tick_chk && s_poll ? (s_poll_chk ? "check" : "on") : "off",
             s_tick && !s_tick_chk && s_poll && inf2_dlogic_help ? "on (job runner)" : "off",

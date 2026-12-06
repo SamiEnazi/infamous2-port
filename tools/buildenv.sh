@@ -12,11 +12,14 @@
 #                                                /usr/include. libstdc++ and libgcc are linked statically (the .cfg's
 #                                                -static-libstdc++ -static-libgcc), so the game needs no C++ library
 #                                                from the system: only a glibc of 2.35 or newer and the Vulkan driver.
-#   be_sdl2 <tools-cache> <download folder>     the SDL2 library the game runs with: Valve's own build for the Steam
-#                                                Runtime (it loads X11, PulseAudio / PipeWire / ALSA, udev by itself
-#                                                when they are there, and needs nothing else) -> tools-cache/sdl2; the
-#                                                build links against it and puts it beside the game program (RUNPATH
-#                                                $ORIGIN); sets PORT_SDL2_RUNTIME
+#   be_sdl3 <tools-cache> <SDL3 source folder>  the SDL3 library the game runs with, built here from SDL's official
+#                                                source (tools/setup.sh downloads it): it loads X11 / Wayland,
+#                                                PulseAudio / PipeWire / ALSA and udev by itself when they are there
+#                                                (dlopen) -> tools-cache/sdl3; the build links against it and puts it
+#                                                beside the game program (RUNPATH $ORIGIN); sets PORT_SDL3_RUNTIME and
+#                                                BE_SDL3_HAS (the video and sound drivers it got). SDL2 until 2026-12-05
+#                                                (Valve's Steam Runtime build; sdl2-compat over SDL3 on SteamOS,
+#                                                Bazzite, Fedora, Arch: GitHub #120, #122)
 # The game's binaries are built for glibc 2.35 (Ubuntu 22.04, Debian 12, Fedora 36 and every later release; SteamOS 3.5+).
 
 BE_GLIBC_MIN=2.35
@@ -45,12 +48,35 @@ EOF
 }
 BE_GCC_VER=12
 
-# SDL2: the Steam Runtime 1 (scout) build of SDL 2.32.10 from Valve's package repository (585 KB; it needs only
-# libc / libm / libdl / libpthread / librt of glibc 2.14+). Valve's pool holds only the newest build: when this one is
-# gone, setup uses the system's libSDL2-2.0.so.0 instead (as before) and says so.
-BE_SDL_FILE="libsdl2-2.0-0_2.32.10+dfsg-4+steamrt1.1+srt1_amd64.deb"
-BE_SDL_SHA=102f431dddb13556099a915aadbb9060a3f9028795a04229abcab84958e91052
-BE_SDL_URL="https://repo.steampowered.com/steamrt/pool/main/libs/libsdl2/libsdl2-2.0-0_2.32.10%2Bdfsg-4%2Bsteamrt1.1%2Bsrt1_amd64.deb"
+# SDL3: the official source release (tools/setup.sh: the download and its SHA-256), built by be_sdl3.
+BE_SDL3_VER=3.4.22
+
+# The development files SDL3's drivers are built from, so a PC without -dev / -devel packages still gets SDL3 with
+# sound (PulseAudio, PipeWire, ALSA), X11 and its extensions, D-Bus and udev: Ubuntu 22.04 (jammy) -dev packages,
+# amd64 (or all), same row format as the sysroot's (+ "all" for an architecture-independent package). Only their
+# headers and .pc files are used (tools/buildenv.py devroot): SDL loads every one of these libraries at run time, the
+# system's own. libpulse-dev's libglib2.0-dev and libx11-dev's xcb / Xau / Xdmcp / xtrans packages are not needed by
+# the headers SDL includes. 2.3 MB of packages.
+be_sdl3_dev_table() {
+    cat <<'EOF'
+libpulse-dev 1:15.99.1+dfsg1-1ubuntu1 768af0abf0b65cb79b6663898a5b9a590b00959376d180737ab0371af0954cda main/p/pulseaudio
+libasound2-dev 1.2.6.1-1ubuntu1 c302d0f11457c4b95943b029520505613079ca6c34e2ae18ba1b4b53bf0de7df main/a/alsa-lib
+libpipewire-0.3-dev 0.3.48-1ubuntu1 8f9595329971029484bb27ec4cd8c18f18b02facaa9d2211edd51a7024f4ec3b main/p/pipewire
+libspa-0.2-dev 0.3.48-1ubuntu1 2f1bf81e91709ced5be704ff30e249b9871456a685ac415f15ea426b48f4dc2b main/p/pipewire
+libudev-dev 249.11-0ubuntu3 1423f4c78806cab848c7dfc6cafbdb86f25c82ea8c66e08b69129544ca1a891d main/s/systemd
+libdbus-1-dev 1.12.20-2ubuntu4 af7f5da3f63ff0126244015c6d8fcbdd345a55896d4d3168cea5413c8f6ab6f8 main/d/dbus
+libx11-dev 2:1.7.5-1 4b06bfd5ad9409ade5dd873ddd732d1c1f90aa1581e545c432a60303b08e980e main/libx/libx11
+x11proto-dev 2021.5-1 7cb2471a23ea50e197cec019d0596840b6ddd714e8deb75e427472e820e83548 main/x/xorgproto all
+libxext-dev 2:1.3.4-1build1 3ecc871072ee30cdf166409b8e264c631b917f93bc340d54c0a47dec9cca2147 main/libx/libxext
+libxrender-dev 1:0.9.10-1build4 aee8c60c7f381ec72ae559f43bc21533b7402fc28bbab3270a1c2583da5ef333 main/libx/libxrender
+libxfixes-dev 1:6.0.0-1 2504131bb60678e238dc6dc9af244793263ee245d420b0e43e8f0243b26de024 main/libx/libxfixes
+libxi-dev 2:1.8-1build1 0de737897ef7238346e7d6bcd40286c1f414b455f74470e8da4bf95dd8c8553d main/libx/libxi
+libxcursor-dev 1:1.2.0-2build4 7f45bdccf60c15056a08aaac5ce46a88f415ccb20a1b78d933fbc7138463a4a9 main/libx/libxcursor
+libxrandr-dev 2:1.5.2-1build1 c1a8e74cb5eac5c6d641fc3d366316143834a6bfdc486268546b0dc7faa17822 main/libx/libxrandr
+libxss-dev 1:1.2.3-1build2 272d5c1d600630b4f047e9b6981fbd5b8dceb267deb007e442ca5e9f961d6c0c main/libx/libxss
+libxtst-dev 2:1.2.3-1build4 4408b4d99d4afd6dfbdf26d2201c3a0ffaaa50bcc28a3d521b48d7102aa635a3 main/libx/libxtst
+EOF
+}
 
 be_urlenc() { local s="${1//+/%2B}"; printf '%s' "${s//\~/%7E}"; }
 
@@ -114,24 +140,114 @@ be_cfg() {
     printf '%s\n' '--sysroot=<CFGDIR>/../../sysroot' -static-libgcc -static-libstdc++ > "$1/llvm/bin/clang++.cfg"
 }
 
-# be_sdl2 <tools-cache> <download folder>: PORT_SDL2_RUNTIME = tools-cache/sdl2/libSDL2-2.0.so.0
-be_sdl2() {
-    local cache="$1" dl="$2" d="$1/sdl2" tmp="$1/sdl2.tmp" so
-    if [ "$(cat "$d/.ready" 2>/dev/null)" = "$BE_SDL_FILE" ] && [ -f "$d/libSDL2-2.0.so.0" ]; then
-        PORT_SDL2_RUNTIME="$d/libSDL2-2.0.so.0"; export PORT_SDL2_RUNTIME; return 0
-    fi
+# be_sdl3_drivers <libSDL3.so>: the video and sound drivers a built SDL3 can load (SDL keeps the library names it
+# dlopens as strings: "x11 wayland pulseaudio pipewire alsa", those it has)
+be_sdl3_drivers() {
+    local f="$1" out=""
+    grep -aq 'libX11\.so\.6' "$f" && out="$out x11"
+    grep -aq 'libwayland-client\.so\.0' "$f" && out="$out wayland"
+    grep -aq 'libpulse\.so\.0' "$f" && out="$out pulseaudio"
+    grep -aq 'libpipewire-0\.3\.so\.0' "$f" && out="$out pipewire"
+    grep -aq 'libasound\.so\.2' "$f" && out="$out alsa"
+    printf '%s' "${out# }"
+}
+
+# be_sdl3_headers: which of the headers SDL3's drivers are built from this system has (they come with its -dev / -devel
+# packages; SDL builds the drivers it finds headers for). A change (a -dev package installed since) builds SDL again.
+be_sdl3_headers() {
+    local h out=""
+    for h in X11/Xlib.h X11/extensions/Xext.h X11/extensions/XInput2.h X11/extensions/Xrandr.h X11/Xcursor/Xcursor.h \
+             wayland-client.h xkbcommon/xkbcommon.h pulse/pulseaudio.h pipewire-0.3/pipewire/pipewire.h alsa/asoundlib.h \
+             libudev.h dbus-1.0/dbus/dbus.h libdecor-0/libdecor.h; do
+        [ -f "/usr/include/$h" ] && out="$out $h"
+    done
+    printf '%s' "${out# }"
+}
+
+# be_sdl3_dev <tools-cache>: tools-cache/sdl3-dev = the -dev packages above, unpacked for this system (made again each
+# time SDL3 is built: which libraries the system has decides what is kept), and tools-cache/sdl3-dev/pkg-config (a
+# pkg-config over those .pc files only: tools/buildenv.py pkgconfig, so the build needs no pkg-config here). Needs
+# PORT_PY. Fails (BE_WHY) when a package could not be downloaded; SDL3 is then built from this system's headers.
+be_sdl3_dev() {
+    local cache="$1" dl="$1/dl" dev="$1/sdl3-dev" name ver sha pool arch f debs=()
     mkdir -p "$dl"
-    lh_get "SDL2 2.32.10 (Valve's Steam Runtime build)" "$BE_SDL_SHA" "$dl/$BE_SDL_FILE" "$BE_SDL_URL" \
-        || { BE_WHY="Valve's SDL2 package could not be downloaded"; return 1; }
-    rm -rf "$tmp"
-    "$PORT_PY" -I "$BE_HERE/buildenv.py" deb "$tmp" "$dl/$BE_SDL_FILE" >/dev/null 2>&1 \
-        || { rm -rf "$tmp"; BE_WHY="unpacking Valve's SDL2 package failed"; return 1; }
-    so="$(ls "$tmp"/usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0.* 2>/dev/null | head -n 1)"
-    [ -n "$so" ] || { rm -rf "$tmp"; BE_WHY="Valve's SDL2 package has no libSDL2-2.0.so.0"; return 1; }
-    rm -rf "$d" && mkdir -p "$d" && cp -f "$so" "$d/libSDL2-2.0.so.0" && rm -rf "$tmp"
-    echo "$BE_SDL_FILE" > "$d/.ready"
-    PORT_SDL2_RUNTIME="$d/libSDL2-2.0.so.0"; export PORT_SDL2_RUNTIME
-    echo "  SDL2: tools-cache/sdl2 (2.32.10, Valve's Steam Runtime build)"
+    while read -r name ver sha pool arch; do
+        f="${name}_${ver#*:}_${arch:-amd64}.deb"
+        lh_get "$name $ver" "$sha" "$dl/$f" "$BE_UBUNTU/$pool/$(be_urlenc "$f")" "$BE_LAUNCHPAD/$(be_urlenc "$f")" \
+            || { BE_WHY="downloading $f failed (Ubuntu's archive and Launchpad)"; return 1; }
+        debs+=("$dl/$f")
+    done < <(be_sdl3_dev_table)
+    rm -rf "$dev"
+    "$PORT_PY" -I "$BE_HERE/buildenv.py" devroot "$dev" "${debs[@]}" > "$cache/sdl3-dev.log" 2>&1 \
+        || { rm -rf "$dev"; BE_WHY="unpacking the -dev packages failed ($(tail -n 1 "$cache/sdl3-dev.log"))"; return 1; }
+    printf '#!/bin/sh\nPORT_PKG_ROOT=%q exec %q -I %q pkgconfig "$@"\n' "$dev" "$PORT_PY" "$BE_HERE/buildenv.py" > "$dev/pkg-config"
+    chmod +x "$dev/pkg-config"
+    return 0
+}
+
+# be_sdl3 <tools-cache> <SDL3 source folder>: PORT_SDL3_RUNTIME = tools-cache/sdl3/libSDL3.so.0 (built here). Needs
+# PORT_CMAKE, PORT_NINJA, PORT_LLVM and PORT_TOOLCHAIN (tools/setup.sh step 2). With the sysroot toolchain SDL is
+# compiled against the sysroot's glibc 2.35 (so it links into the game like the rest) and finds the X11 / Wayland /
+# PulseAudio / PipeWire / ALSA headers in /usr/include after the sysroot's own (-idirafter); with the system's
+# toolchain, with the system's compiler and headers; either way the -dev packages of be_sdl3_dev come after those
+# (a header this PC has wins), with their .pc files. Every driver is a "shared" one: SDL loads its library at run time
+# when the PC has it, so the library needs only glibc to start. Fails (BE_WHY) when it could not be built or has no
+# video driver at all (no X11 or Wayland headers here); BE_SDL3_HAS names the drivers it has.
+# SDL3's CMake stops on Linux when an optional X11 extension (Xcursor, Xrandr, XTest, ...) has no headers or no
+# development library (it names the -D<option>=OFF to skip it); each one it names is turned off and it is configured
+# again, so a PC with only part of the X11 development files still gets an X11 driver (without that extension).
+be_sdl3() {
+    local cache="$1" src="$2" d="$1/sdl3" b="$1/sdl3.build" log="$1/sdl3-build.log" id so cc cflags ldflags off="" opt n=0
+    local dev="$1/sdl3-dev" devargs=() devinc=""
+    id="$BE_SDL3_VER $PORT_TOOLCHAIN $(be_sdl3_headers) dev:$(be_sdl3_dev_table | cksum | cut -d' ' -f1)"
+    if [ "$(cat "$d/.ready" 2>/dev/null)" = "$id" ] && [ -f "$d/libSDL3.so.0" ]; then
+        BE_SDL3_HAS="$(be_sdl3_drivers "$d/libSDL3.so.0")"
+        PORT_SDL3_RUNTIME="$d/libSDL3.so.0"; export PORT_SDL3_RUNTIME; return 0
+    fi
+    [ -f "$src/CMakeLists.txt" ] || { BE_WHY="no SDL3 source in $src"; return 1; }
+    if be_sdl3_dev "$cache"; then
+        devinc=" -idirafter \"$dev/usr/include\""
+        devargs=(-DPKG_CONFIG_EXECUTABLE="$dev/pkg-config" -DCMAKE_INCLUDE_PATH="$dev/usr/include"
+                 -DCMAKE_LIBRARY_PATH="$dev/usr/lib/x86_64-linux-gnu")
+    else
+        echo "  note: $BE_WHY; SDL3 is built from this PC's own development files"
+    fi
+    if [ "${PORT_TOOLCHAIN:-}" = sysroot ]; then
+        cc="$PORT_LLVM/bin/clang"; cflags="-idirafter /usr/include$devinc"; ldflags="-fuse-ld=lld"
+    else
+        cc="$(command -v cc || command -v gcc || command -v clang || true)"; cflags="${devinc# }"; ldflags=""
+        [ -n "$cc" ] || { cc="$PORT_LLVM/bin/clang"; ldflags="-fuse-ld=lld"; }
+    fi
+    rm -rf "$b" "$d.tmp"
+    while ! "$PORT_CMAKE" -S "$src" -B "$b" -G Ninja -DCMAKE_MAKE_PROGRAM="$PORT_NINJA" -DCMAKE_C_COMPILER="$cc" \
+               -DCMAKE_C_FLAGS="$cflags" -DCMAKE_SHARED_LINKER_FLAGS="$ldflags" -DCMAKE_BUILD_TYPE=Release \
+               -DCMAKE_INSTALL_PREFIX="$d.tmp" -DCMAKE_INSTALL_LIBDIR=lib \
+               -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+               -DSDL_DEPS_SHARED=ON -DSDL_RPATH=OFF -DSDL_VENDOR_INFO="inFAMOUS 2 port setup" "${devargs[@]}" $off > "$log" 2>&1; do
+        opt="$(sed -n '/CMake Error/,$p' "$log" | grep -o -- '-DSDL_[A-Z0-9_]*=OFF' | head -n 1)"
+        n=$((n + 1))
+        case " $off " in *" $opt "*) opt="" ;; esac
+        if [ -z "$opt" ] || [ $n -gt 20 ]; then
+            rm -rf "$b" "$d.tmp"; BE_WHY="building SDL3 failed (tools-cache/sdl3-build.log: $(tail -n 1 "$log"))"; return 1
+        fi
+        off="$off $opt"; rm -rf "$b"
+    done
+    [ -z "$off" ] || echo "(turned off, no development files on this PC:$off)" >> "$log"
+    if ! { "$PORT_CMAKE" --build "$b" && "$PORT_CMAKE" --install "$b"; } >> "$log" 2>&1; then
+        rm -rf "$b" "$d.tmp"; BE_WHY="building SDL3 failed (tools-cache/sdl3-build.log: $(tail -n 1 "$log"))"; return 1
+    fi
+    so="$(readlink -f "$d.tmp/lib/libSDL3.so.0" 2>/dev/null)"
+    [ -n "$so" ] && [ -f "$so" ] || { rm -rf "$b" "$d.tmp"; BE_WHY="the SDL3 build made no libSDL3.so.0"; return 1; }
+    BE_SDL3_HAS="$(be_sdl3_drivers "$so")"
+    case " $BE_SDL3_HAS " in
+        *" x11 "*|*" wayland "*) ;;
+        *) rm -rf "$b" "$d.tmp"; BE_WHY="SDL3 was built without a video driver (this PC has no X11 or Wayland headers)"; return 1 ;;
+    esac
+    rm -rf "$d" && mkdir -p "$d" && cp -f "$so" "$d/libSDL3.so.0" && rm -rf "$b" "$d.tmp"
+    echo "$id" > "$d/.ready"
+    PORT_SDL3_RUNTIME="$d/libSDL3.so.0"; export PORT_SDL3_RUNTIME
+    echo "  SDL3: tools-cache/sdl3 ($BE_SDL3_VER, built here; drivers: $BE_SDL3_HAS)"
+    [ -z "$off" ] || echo "        without (no development files here):$(printf '%s' "$off" | sed 's/-DSDL_//g; s/=OFF//g')"
     return 0
 }
 

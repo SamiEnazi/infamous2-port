@@ -60,6 +60,13 @@ void ps3_host_place_self(int role);
 int ps3_host_cpus(void);          /* logical CPUs in the mask */
 int ps3_host_cores(void);         /* physical cores in the mask */
 int ps3_host_core_scarce(void);
+/* (spoons2) the machine's size from what the OS reports, never a timing: fast cores = physical cores of the
+ * highest efficiency class (the P-cores of a hybrid CPU; every core of a uniform one) inside the affinity mask.
+ * "Small CPU" = 6 fast cores or fewer; PS3_SMALL_CPU=0/1 forces the answer (tests on a big PC). Read once;
+ * the first call logs one "[place] small CPU" line. */
+int ps3_host_fast_cores(void);
+int ps3_host_slow_cores(void);       /* efficiency-class cores in the mask (0 on a uniform CPU) */
+int ps3_host_small_cpu(void);
 void ps3_host_place_self_once(int role);   /* no-op if this thread was placed */
 void ps3_host_name_self(const char* nm);   /* (mainperf) thread name unless it has one (Windows) */
 int  ps3_host_place_rsx_sibling(void);      /* (deck, Linux rsxcore) this thread on the RSX core's other CPU */

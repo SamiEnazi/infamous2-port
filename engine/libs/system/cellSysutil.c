@@ -81,6 +81,15 @@ void cellSysutilQueueEvent(int slot, uint32_t status, uint32_t param)
     s_event_tail = next;
 }
 
+/* A system event goes to every registered slot, as on the console (the OSK's
+ * FINISHED etc.). Guest thread only, like the queue itself. */
+void ps3_sysutil_queue_event_all(uint32_t status, uint32_t param)
+{
+    for (int i = 0; i < CELL_SYSUTIL_MAX_CALLBACKS; i++)
+        if (s_callbacks[i].registered && s_callbacks[i].guest_opd)
+            cellSysutilQueueEvent(i, status, param);
+}
+
 /* Dialog and other one-shot completions carry their own OPD, rather than a
  * registered sysutil slot. Detach one batch before invoking guest code so a
  * callback may safely enqueue another completion for the next poll. */
@@ -225,6 +234,9 @@ s32 cellSysutilCheckCallback(void)
     /* A pending PSN terms-of-service answer (cellSysutilNpEula.c) joins the
      * completions, so this same poll runs the title's callback. */
     { extern void ps3_np_eula_tick(void); ps3_np_eula_tick(); }
+    /* The on-screen keyboard's events (cellOskDialog.c): the player finished
+     * or cancelled -> FINISHED / INPUT_CANCELED, delivered on this poll. */
+    { extern void ps3_osk_tick(void); ps3_osk_tick(); }
     drain_guest_completions();
     /* No cellMsgDialog_pump() here: #155 replaced that mechanism with
      * drain_guest_completions() above, deferring a dialog answer to this poll

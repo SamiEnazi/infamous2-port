@@ -1023,6 +1023,29 @@ static void test_hostile_pack()
     }
 }
 
+/* A game whose big archives the Manager's "Unlocker" moved away (#43): the
+ * original comes from the loose copy under USRDIR, and only with neither is a
+ * file "not in the game's archives". */
+static void test_loose()
+{
+    const std::string vfs = join(W, "loose_vfs");
+    put_file(join(vfs, "PS3_GAME/USRDIR/characters/cole_test.xpps"), "PACKloose");
+    ppu_vfs_root = vfs.c_str();
+    _putenv_s("PS3_HDD0_ROOT", join(W, "loose_no_hdd").c_str());
+    Arcs arcs;
+    Bytes d;
+    std::string from, err;
+    CHECK(arcs.get("characters/cole_test.xpps", d, from, err));
+    CHECK(std::string(d.begin(), d.end()) == "PACKloose");
+    CHECK(from == join(vfs, "PS3_GAME/USRDIR/characters/cole_test.xpps"));
+    CHECK(!arcs.get("characters/missing.xpps", d, from, err));
+    CHECK(err == "characters/missing.xpps is not in the game's archives");
+    CHECK(arcs.loose("../PS3_GAME/USRDIR/characters/cole_test.xpps").empty());   /* never out of USRDIR */
+    CHECK(arcs.loose("characters").empty());                                     /* a folder is no file */
+    _putenv_s("PS3_HDD0_ROOT", "");
+    ppu_vfs_root = ".";
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: test_game_mods <work folder> [<downloads> [<game folder>] [<png> <jpg>]]\n"); return 2; }
@@ -1041,6 +1064,8 @@ int main(int argc, char** argv)
     fprintf(stderr, "+conflicts: %d ok, %d failed\n", g_pass, g_fail);
     test_hostile_pack();
     fprintf(stderr, "+hostile files: %d ok, %d failed\n", g_pass, g_fail);
+    test_loose();
+    fprintf(stderr, "+loose files: %d ok, %d failed\n", g_pass, g_fail);
     if (argc >= 6) test_images(slashes(argv[4]), slashes(argv[5]));
     fprintf(stderr, "+images: %d ok, %d failed\n", g_pass, g_fail);
     if (argc >= 3) test_real(slashes(argv[2]), argc >= 4 ? slashes(argv[3]) : std::string());

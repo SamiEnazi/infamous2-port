@@ -1,8 +1,8 @@
 # Download the third-party pieces the build needs into deps\ (tools\build_deps.cmd then builds glslang).
 #   deps\Vulkan-Headers   KhronosGroup/Vulkan-Headers v1.3.296         (Apache-2.0 / MIT)
 #   deps\glslang-src      KhronosGroup/glslang 15.1.0                  (BSD-3 and others)
-#   deps\SDL2-2.30.10     libsdl-org SDL2-devel-2.30.10-VC.zip         (zlib)
-#   deps\sdl2-inc\SDL2    SDL2's headers again, under SDL2\ (the toolkit includes <SDL2/SDL.h>)
+#   deps\SDL3-3.4.22     libsdl-org SDL3-devel-3.4.22-VC.zip          (zlib; its include\SDL3\ is what the
+#                         engine includes, <SDL3/SDL.h>; SDL2 until 2026-12-05)
 # Only what Windows has: GitHub's ZIP archives of the two tags (no git), .NET for the download and
 # the unpacking. "Already there" = the folder's .source file names the same tag (or an older
 # Setup's git checkout).
@@ -34,25 +34,21 @@ function Get-RepoZip([string]$Repo, [string]$Tag, [string]$Dir) {
 Get-RepoZip "KhronosGroup/Vulkan-Headers" "v1.3.296" (Join-Path $deps "Vulkan-Headers")
 Get-RepoZip "KhronosGroup/glslang" "15.1.0" (Join-Path $deps "glslang-src")
 
-$sdl = Join-Path $deps "SDL2-2.30.10"
-if (-not (Test-Path -LiteralPath (Join-Path $sdl "cmake"))) {
-    $dl = Join-Path $deps "sdl2-dl"
+$sdl = Join-Path $deps "SDL3-3.4.22"
+$sdlSha = "8E2ABF2C6A0D91593B1CC9AF6DA5368F916DA7FC8DEFAE1BB1921247BA30954B"
+if (-not (Test-Path -LiteralPath (Join-Path $sdl "cmake\SDL3Config.cmake"))) {
+    $dl = Join-Path $deps "sdl3-dl"
     New-Item -ItemType Directory -Force $dl | Out-Null
-    $zip = Join-Path $dl "SDL2-devel-2.30.10-VC.zip"
+    $zip = Join-Path $dl "SDL3-devel-3.4.22-VC.zip"
     if (-not (Test-Path -LiteralPath $zip)) {
-        Save-Url "https://github.com/libsdl-org/SDL/releases/download/release-2.30.10/SDL2-devel-2.30.10-VC.zip" $zip `
-            "SDL2 2.30.10" "A9ADAB9A570A72D2E4F1565DCF0275B7D9EF7B487E05BA0CF7A7A0F35C79C5E7"
+        Save-Url "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-VC.zip" $zip `
+            "SDL3 3.4.22" $sdlSha
     }
     $h = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-    if ($h -ne "A9ADAB9A570A72D2E4F1565DCF0275B7D9EF7B487E05BA0CF7A7A0F35C79C5E7") {
-        Remove-Item -LiteralPath $zip; throw "SDL2 download has the wrong SHA-256 ($h): deleted, run again"
+    if ($h -ne $sdlSha) {
+        Remove-Item -LiteralPath $zip; throw "SDL3 download has the wrong SHA-256 ($h): deleted, run again"
     }
     Remove-Tree $sdl      # a half-unpacked earlier try
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $deps)
-} else { "  SDL2-2.30.10: already there" }
-$inc = Join-Path $deps "sdl2-inc\SDL2"
-if (-not (Test-Path -LiteralPath (Join-Path $inc "SDL.h"))) {
-    New-Item -ItemType Directory -Force $inc | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $sdl "include") | Copy-Item -Destination $inc
-}
+} else { "  SDL3-3.4.22: already there" }
 "deps ready"

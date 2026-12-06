@@ -3,7 +3,7 @@
 # Deletes: tools-cache\ (the port's tools: tools-cache\slim, and any build tools of v0.5.x), deps\, work\venv\,
 #          work\port\ (the translated sources and the object files) except the finished game, the build logs,
 #          build\, and what a download or unpack left behind
-# Keeps:   work\port\build\Infamous2Recomp.exe + SDL2.dll (the engine) + Infamous2Game.dll (the game module) (+ their
+# Keeps:   work\port\build\Infamous2Recomp.exe + SDL3.dll (the engine; SDL2.dll too, an older engine's) + Infamous2Game.dll (the game module) (+ their
 #          .pdb, for crash reports), work\EBOOT.elf (the game reads it), work\icon, game\ (your game's files, firmware
 #          files, saves), eboot\, the desktop shortcut, and "Optimise for this PC"'s profile (work\pgo-setup\
 #          setup-*.profdata, ~30 MB): an update compiles with it instead of training again while it still fits
@@ -60,7 +60,7 @@ if (-not $env:PORT_SONY_DOWNLOADS) { Remove-Tree (Join-Path $root "work\sony-dow
 foreach ($l in Get-ChildItem -LiteralPath (Join-Path $root "work\logs") -Filter "compile*.log" -ErrorAction SilentlyContinue) {
     try { Remove-Item -LiteralPath $l.FullName -Force -ErrorAction Stop } catch { "  could not delete $($l.Name)" }
 }
-$game = @("Infamous2Recomp.exe", "SDL2.dll", "Infamous2Game.dll", "Infamous2Recomp.pdb", "Infamous2Game.pdb", "Infamous2Game_v2.dll", "Infamous2Game_v2.pdb",
+$game = @("Infamous2Recomp.exe", "SDL3.dll", "SDL2.dll", "Infamous2Game.dll", "Infamous2Recomp.pdb", "Infamous2Game.pdb", "Infamous2Game_v2.dll", "Infamous2Game_v2.pdb",
           "nvngx_dlss.dll", "nvngx_dlss_LICENSE.txt", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll", "amd_fidelityfx_LICENSE.md")   # DLSS / FSR beside the exe
 if ($KeepBuildCache) {
     "  cleaning up: logs and leftovers; the port's tools and the build files stay for quick updates"

@@ -217,12 +217,16 @@ static char    g_fd_path[FS_MAX][192];   /* guest path per fd (diagnostics) */  
 static DIR*  g_dirs[FS_MAX];
 static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
 
+/* PS3_FSCACHE: read-ahead and a RAM cache under cellFsRead (see the header). */
+#include "ppu_fs_cache.h"
+
 /* PS3RECOMP_LIMITS: open descriptors (the highest one in use) and a full table. */
 static ps3_lim s_lim_fds = PS3_LIM_INIT("fs_fds", FS_MAX - 3);
 static int fd_alloc_file(FILE* f)
 {
     for (int i = 3; i < FS_MAX; i++) if (!g_files[i] && !g_dirs[i]) {
-        g_files[i] = f; if (i - 2 > s_lim_fds.peak) ps3_lim_set(&s_lim_fds, i - 2); return i; }
+        g_files[i] = f; fsc::on_close(i);   /* unbound until cellFsOpen binds it */
+        if (i - 2 > s_lim_fds.peak) ps3_lim_set(&s_lim_fds, i - 2); return i; }
     ps3_lim_full(&s_lim_fds, "cellFsOpen: no descriptor -> EIO");
     return -1;
 }
@@ -293,6 +297,8 @@ static void cellFsOpen(ppu_context* ctx)
     int fd = fd_alloc_file(f);
     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
+    if (acc == CELL_FS_O_RDONLY && !(flags & (CELL_FS_O_CREAT | CELL_FS_O_TRUNC | CELL_FS_O_APPEND)))
+        fsc::on_open(fd, hpath);   /* a read-only file of 1 MB+: read through the cache */
     g_fd_usm[fd] = (strstr(gpath, ".usm") != nullptr) ? 1 : 0;
     lang_on_open(fd, hpath);   /* a language's archive TOC / movie tracks to patch on read */
     inf2_movie_note_open(fd, gpath, hpath);   /* a cutscene movie: skippable while open (libs/game/inf2_movie_skip.c) */
@@ -417,6 +423,7 @@ static void cellFsClose(ppu_context* ctx)
     if (fd >= 0 && fd < FS_MAX && g_files[fd]) {
         if (g_fd_usm[fd] && getenv("PS3_FSLOG_READS")) fprintf(stderr, "[USMRD] CLOSE usm fd=%d\n", fd);
         fclose(g_files[fd]); g_files[fd] = nullptr; g_fd_usm[fd] = 0;
+        fsc::on_close(fd);
         lang_on_close(fd);
         inf2_movie_note_close(fd);
     }
@@ -461,8 +468,13 @@ static void cellFsRead(ppu_context* ctx)
     if (io_hook) io_hook(buf, (uint32_t)nbytes, 0);
     fs_prefault(buf, nbytes);
     const unsigned long long gfs_t0 = ps3_gfs_now();
-    size_t n = fread(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);   /* raw bytes, no swap */
+    /* PS3_FSCACHE: a bound file's bytes come from the RAM cache (same bytes; the FILE* is moved past them) */
+    const int64_t fsc_n = fsc::serve(fd, fpos_before, vm_base + buf, nbytes);
+    size_t n;
+    if (fsc_n >= 0) { n = (size_t)fsc_n; FS_FSEEK64(g_files[fd], fpos_before + fsc_n, SEEK_SET); }
+    else n = fread(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);   /* raw bytes, no swap */
     ps3_gfs_note(n, gfs_t0);
+    fsc::note((int64_t)((ps3_gfs_now() - gfs_t0) / 1000ull), fd, fpos_before, n, (uint64_t)ctx->thread_id);
     if (io_hook) io_hook(buf, (uint32_t)nbytes, 1);
     if (fpos_before >= 0) lang_apply(fd, (uint64_t)fpos_before, vm_base + buf, n);
     gmods::live_note_read(n);   /* a load: live mods look again (ppu_fs_mods.h) */

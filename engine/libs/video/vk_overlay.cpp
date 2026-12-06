@@ -3,8 +3,8 @@
  *
  * Dear ImGui (third_party/imgui v1.92.9b, MIT) with its own Vulkan renderer
  * (imgui_impl_vulkan, entry points loaded through the backend's
- * vkGetInstanceProcAddr: the backend loads libvulkan at run time) and SDL2
- * platform backend (imgui_impl_sdl2, started the first time the menu opens:
+ * vkGetInstanceProcAddr: the backend loads libvulkan at run time) and SDL3
+ * platform backend (imgui_impl_sdl3, started the first time the menu opens:
  * the HUD alone needs no input and leaves SDL's cursor and capture alone).
  *
  * It draws into the swapchain image after the game's frame was blitted into
@@ -17,12 +17,12 @@
  */
 #include "vk_overlay.h"
 
-#include <SDL2/SDL.h>
+#include <SDL3/SDL.h>
 
 #include "imgui.h"
 #include "imgui_internal.h"   /* [modsui] ImGui::RegisterUserTexture: the mods' preview pictures (as vk_overlay_saves.cpp) */
 #include "backends/imgui_impl_vulkan.h"
-#include "backends/imgui_impl_sdl2.h"
+#include "backends/imgui_impl_sdl3.h"
 
 #include "../../include/ps3emu/ps3_settings.h"
 #include "../../include/ps3emu/ps3_liveab.h"   /* (ft1) PS3_LIVEAB=PS3_OVERLAY_HUD=<a>|<b>: the HUD flipped in-run */
@@ -176,6 +176,8 @@ enum {
     V_UPSCALER,               /* [up] auto / fsr1 / fsr2 / dlss */
     V_DETAIL,                 /* [lod] the title's level-of-detail distances (cheats.cpp), live */
     V_HDTEX,                  /* (hdtex) HD textures made on this PC (rsx_hdtex.c), live */
+    V_CROWD,                  /* [crowd] the title's street crowd, percent (cheats.cpp), live */
+    V_QUALITY,                /* [preset] the Quality preset last picked: low | medium | high | ultra | custom (menu only) */
     V_N
 };
 static const char* const kVar[V_N] = {
@@ -197,6 +199,8 @@ static const char* const kVar[V_N] = {
     "PS3RECOMP_UPSCALER",                             /* [up] read once, at start */
     "PS3RECOMP_DETAIL_DISTANCE",                      /* [lod] low | normal | high | ultra */
     "PS3_HDTEX",                                      /* (hdtex) 1 = on */
+    "PS3_CROWD_DENSITY",                              /* [crowd] 100 | 75 | 50 | 25 */
+    "PS3_QUALITY_PRESET",                             /* [preset] vk_overlay_menu.inc kPreset; no module reads it */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
  * main (zero-initialised storage exists before any of it runs). */
@@ -696,8 +700,9 @@ static void set_open(int o)
     if (o) {
         s_open_held = true;              /* [menu-g] the press that opened it is not the menu's (feed_pad) */
         /* The cursor back for the menu, whatever the game had done with it. */
-        s_rel_mouse_saved = SDL_GetRelativeMouseMode() == SDL_TRUE;
-        if (s_rel_mouse_saved) SDL_SetRelativeMouseMode(SDL_FALSE);
+        SDL_Window* w = (SDL_Window*)s_vk.sdl_window;
+        s_rel_mouse_saved = w && SDL_GetWindowRelativeMouseMode(w);
+        if (s_rel_mouse_saved) SDL_SetWindowRelativeMouseMode(w, false);
         if (s_imgui_ready) {
             ImGuiIO& io = ImGui::GetIO();
             io.ClearInputKeys();
@@ -714,8 +719,8 @@ static void set_open(int o)
             io.ClearInputKeys();
             io.ClearInputMouse();
         }
-        if (s_sdl_ready) SDL_CaptureMouse(SDL_FALSE);
-        if (s_rel_mouse_saved) SDL_SetRelativeMouseMode(SDL_TRUE);
+        if (s_sdl_ready) SDL_CaptureMouse(false);
+        if (s_rel_mouse_saved && s_vk.sdl_window) SDL_SetWindowRelativeMouseMode((SDL_Window*)s_vk.sdl_window, true);
         s_rel_mouse_saved = false;
         if (s_dirty) {
             if (settings_save()) vk_overlay_notice("Settings saved");
@@ -749,28 +754,30 @@ static void toggle_fullscreen(void)
  * has any. A new settings page goes before it: TAB_CHEATS is the number of pages before it
  * ([light] Lighting = 5, [fx] Effects = 6, [trophies] Trophies = 9: a list, no settings). */
 enum { TAB_MODS = 7, TAB_UPDATE = 8, TAB_TROPHIES = 9, TAB_CHEATS = 10, TAB_ABOUT = 11, MENU_TABS = TAB_CHEATS };   /* [mods] Mods, [update] Update before Cheats */
-/* [menu-g] The menu's GROUPS (2026-11-25): what the player picks in the left
- * column, named for what a player looks for ("Detail distance" sits in World detail, not deep in Graphics).
- * Each group shows rows of one or two pages (kPageFn, vk_overlay_menu.inc): ids NULL = all of the page's
- * rows, "a,b" = those ids, "-a,b" = all but those, "*" = the page's rows that no other group lists.
- * Pages stay the census's unit (every setting has a row); a group only picks which rows it shows.
- * s_tab counts along the visible groups (Cheats only when the title has cheats). */
-struct MGroup { const char* name; const char* key; int page; const char* ids; int page2; const char* ids2; };
+/* [menu-g] The menu's GROUPS: what the player picks in the left column, named for what a player
+ * looks for. [layout] 2026-12-05: one layout for the F2 menu and the launcher
+ * (work/setup_design/SETTINGS_LAYOUT.md; tools/check_settings_parity.py reads this table): each
+ * page has its everyday rows, then a visible "Advanced" heading and the rarer rows.
+ * `rows` lists what the group shows, in order: "P:id" = the row `id` of page P (kPageFn,
+ * vk_overlay_menu.inc), "P:*" = page P's rows that no group names by id (its headings too),
+ * "#Text" = a heading. Pages stay the census's unit (every setting has a row); a group only picks
+ * which rows it shows and where. `page` is the group's main page (sub-pages, icons, Cheats shown
+ * only when the title has cheats). s_tab counts along the visible groups. */
+struct MGroup { const char* name; const char* key; int page; const char* rows; };
 static const MGroup kGroups[] = {
-    { "Display",            "display",    0,            "-theme",                       -1, NULL },
-    { "Resolution",         "resolution", 1,            "res,upmode,uptech,up,sharpen", -1, NULL },
-    { "Image quality",      "image",      1,            "*",                            -1, NULL },
-    { "World detail",       "detail",     1,            "detail,trim,shlod",            -1, NULL },
-    { "Lighting",           "lighting",   5,            NULL,                           -1, NULL },
-    { "Effects",            "effects",    6,            NULL,                           -1, NULL },
-    { "Controls",           "controls",   3,            NULL,                           -1, NULL },
-    { "Audio and language", "audio",      2,            NULL,                           -1, NULL },
-    { "Interface",          "interface",  0,            "theme",                         4, NULL },
-    { "Mods",               "mods",       TAB_MODS,     NULL,                           -1, NULL },
-    { "Cheats",             "cheats",     TAB_CHEATS,   NULL,                           -1, NULL },
-    { "Trophies",           "trophies",   TAB_TROPHIES, NULL,                           -1, NULL },
-    { "Update",             "update",     TAB_UPDATE,   NULL,                           -1, NULL },
-    { "About",              "about",      TAB_ABOUT,    NULL,                           -1, NULL },
+    { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#Advanced,0:capture" },
+    { "Quality",              "quality",   1,            "1:preset,1:res,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,#Advanced,1:up,1:thin" },
+    { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,#Advanced,1:trim" },
+    { "Lighting and effects", "lighting",  5,            "5:shadowres,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
+                                                         "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
+    { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:mouse,3:sens,3:invy,3:aim,3:remap,"
+                                                         "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
+    { "Audio and language",   "audio",     2,            "2:vol,2:lang,2:voice,2:text" },
+    { "Interface",            "interface", 0,            "0:theme,11:discord,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu" },
+    { "Mods",                 "mods",      TAB_MODS,     "7:*" },
+    { "Cheats",               "cheats",    TAB_CHEATS,   "10:*" },
+    { "Trophies",             "trophies",  TAB_TROPHIES, "9:*" },
+    { "Updates and About",    "update",    TAB_UPDATE,   "8:*,#About,11:*" },
 };
 enum { N_GROUPS = (int)(sizeof kGroups / sizeof kGroups[0]) };
 static bool grp_shown(int g) { return kGroups[g].page != TAB_CHEATS || vk_overlay_cheats_count() > 0; }
@@ -780,12 +787,31 @@ static const MGroup& grp(int t)
     for (int g = 0, k = 0; g < N_GROUPS; g++) if (grp_shown(g)) { if (k == t) return kGroups[g]; k++; }
     return kGroups[0];
 }
+/* One entry of a group's `rows`: a heading (page -1, id = its text) or a page's row id ("*": the rest). */
+struct GTok { int page; std::string id; };
+static std::vector<GTok> grp_tokens(const char* rows)
+{
+    std::vector<GTok> v;
+    for (const char* p = rows; p && *p;) {
+        const char* e = strchr(p, ',');
+        const std::string t(p, e ? (size_t)(e - p) : strlen(p));
+        const size_t c = t.find(':');
+        if (!t.empty() && t[0] == '#') v.push_back({ -1, t.substr(1) });
+        else if (c != std::string::npos) v.push_back({ atoi(t.c_str()), t.substr(c + 1) });
+        p = e ? e + 1 : NULL;
+    }
+    return v;
+}
 static int tab_page(int t) { return grp(t).page; }
-static bool grp_has_page(int t, int p) { return grp(t).page == p || grp(t).page2 == p; }
+static bool grp_has_page(int t, int p)
+{
+    for (const GTok& k : grp_tokens(grp(t).rows)) if (k.page == p) return true;
+    return false;
+}
 static int grp_of_page(int p)
 {
     for (int t = 0; t < tab_count(); t++) if (grp(t).page == p) return t;
-    for (int t = 0; t < tab_count(); t++) if (grp(t).page2 == p) return t;
+    for (int t = 0; t < tab_count(); t++) if (grp_has_page(t, p)) return t;
     return 0;
 }
 
@@ -799,11 +825,16 @@ static int tab_from_name(const char* e)
     if (!SDL_strcasecmp(e, "performance") || !SDL_strcasecmp(e, "perf")) return grp_of_page(4);
     if (!SDL_strcasecmp(e, "language") || !SDL_strcasecmp(e, "lang")) return grp_of_page(2);   /* Audio holds Language */
     if (!SDL_strcasecmp(e, "achievements")) return grp_of_page(TAB_TROPHIES);
+    /* the groups' names before [layout] (tests' scripts) */
+    if (!SDL_strcasecmp(e, "resolution") || !SDL_strcasecmp(e, "image")) return grp_of_page(1);
+    if (!SDL_strcasecmp(e, "detail")) { for (int t = 0; t < tab_count(); t++) if (!SDL_strcasecmp(grp(t).key, "world")) return t; }
+    if (!SDL_strcasecmp(e, "about") || !SDL_strcasecmp(e, "updates")) return grp_of_page(TAB_UPDATE);
     return -1;
 }
 
 static void lowend_preset(bool low);   /* (lowend) vk_overlay_lowend.inc */
 static void menu_script(const char* w);   /* [menu-e] the timed script's menu verbs (vk_overlay_menu.inc) */
+static void quality_preset_script(const char* level);   /* [preset] vk_overlay_menu.inc */
 /* PS3RECOMP_OVERLAY_MENU_AT="40:display,50:audio,60:close" (tests). */
 enum { SCRIPT_N = 16 };
 static struct { double t; char what[64]; bool done; } s_script[SCRIPT_N];
@@ -848,8 +879,9 @@ static void script_poll(double now)
         else if (!SDL_strncasecmp(w, "sub=", 4) || !SDL_strncasecmp(w, "focus=", 6) || !SDL_strncasecmp(w, "nav=", 4) ||
                  !SDL_strncasecmp(w, "split=", 6)) menu_script(w);            /* [menu-e] sub=remap|zip|notes|none, focus=<row id>, nav=<key>, split=<0..1> */
         else if (!SDL_strncasecmp(w, "trophy=", 7)) vk_overlay_trophy(atoi(w + 7));   /* [trophies] the popup of trophy <id>, a preview: nothing unlocks */
-        else if (!SDL_strcasecmp(w, "preset=low")) lowend_preset(true);       /* (lowend) the Graphics page's buttons */
+        else if (!SDL_strcasecmp(w, "preset=low")) lowend_preset(true);       /* (lowend) the old Low-end PC / Standard buttons' sets */
         else if (!SDL_strcasecmp(w, "preset=standard")) lowend_preset(false);
+        else if (!SDL_strncasecmp(w, "quality=", 8)) quality_preset_script(w + 8);   /* [preset] low|medium|high|ultra, as the row sets it */
         else { const int t = tab_from_name(w); if (t >= 0) s_tab_want = t; set_open(1); }
     }
 }
@@ -864,8 +896,8 @@ static void ev_push(const SDL_Event* e)
     if (s_ev_n >= 128) return;
     s_ev[s_ev_n] = *e;
     /* [menu-e] a key the window got without SDL's keyboard focus (posted to it, e.g. by a test driver
-     * or a launcher) has windowID 0, which imgui_impl_sdl2 drops: it is this window's */
-    if ((e->type == SDL_KEYDOWN || e->type == SDL_KEYUP) && !e->key.windowID && s_vk.sdl_window)
+     * or a launcher) has windowID 0, which imgui_impl_sdl3 drops: it is this window's */
+    if ((e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) && !e->key.windowID && s_vk.sdl_window)
         s_ev[s_ev_n].key.windowID = SDL_GetWindowID((SDL_Window*)s_vk.sdl_window);
     s_ev_n++;
 }
@@ -877,9 +909,9 @@ extern "C" int vk_overlay_event(const void* ev)
     if (!s_enabled || !ev) return 0;
     const SDL_Event* e = (const SDL_Event*)ev;
     switch (e->type) {
-    case SDL_KEYDOWN: case SDL_KEYUP: {
-        const SDL_Keycode k = e->key.keysym.sym;
-        const bool press = e->type == SDL_KEYDOWN && !e->key.repeat;
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
+        const SDL_Keycode k = e->key.key;
+        const bool press = e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat;
         /* [remap] a binding waits for a key: every key goes to it (F1, F2, Esc too: it says
          * whose they are, Esc cancels) */
         if (s_open && remap_capturing()) { ev_push(e); return 1; }
@@ -889,11 +921,11 @@ extern "C" int vk_overlay_event(const void* ev)
             static double t_down;
             static bool flipped;
             if (press) { flipped = lfx_compare_toggle(); t_down = now_s(); }
-            else if (e->type == SDL_KEYUP && flipped) { flipped = false; if (now_s() - t_down > 0.35) lfx_compare_toggle(); }
+            else if (e->type == SDL_EVENT_KEY_UP && flipped) { flipped = false; if (now_s() - t_down > 0.35) lfx_compare_toggle(); }
             return 1;
         }
         if (k == SDLK_F7) { if (press) vk_overlay_cheats_hotkey(); return 1; }   /* [spot] the Cheats page's quick key */
-        if (k == SDLK_F11 || (k == SDLK_RETURN && (e->key.keysym.mod & KMOD_ALT))) {
+        if (k == SDLK_F11 || (k == SDLK_RETURN && (e->key.mod & SDL_KMOD_ALT))) {
             if (press) toggle_fullscreen();
             return 1;
         }
@@ -905,15 +937,15 @@ extern "C" int vk_overlay_event(const void* ev)
         ev_push(e);
         return 1;
     }
-    case SDL_TEXTINPUT: case SDL_TEXTEDITING:
-    case SDL_MOUSEMOTION: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEWHEEL:
+    case SDL_EVENT_TEXT_INPUT: case SDL_EVENT_TEXT_EDITING:
+    case SDL_EVENT_MOUSE_MOTION: case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_WHEEL:
         if (!s_open) return 0;
         ev_push(e);
         return 1;
-    case SDL_WINDOWEVENT:
-        if (s_open) ev_push(e);      /* focus and leave events: the backend acts on them too */
-        return 0;
     default:
+        /* SDL3's window events are types of their own (SDL2: one SDL_WINDOWEVENT) */
+        if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST && s_open)
+            ev_push(e);              /* focus and leave events: the backend acts on them too */
         return 0;
     }
 }
@@ -922,6 +954,13 @@ extern "C" void vk_overlay_poll(void)
 {
     if (!s_enabled) return;
     const double now = now_s();
+    /* SDL3 sends typed text (SDL_EVENT_TEXT_INPUT: the save dialog's keyboard, the menu's fields) only while
+     * text input is started on the window; SDL2 had it on from the start. On while the menu is open, here on
+     * the thread that pumps the window's events. */
+    { SDL_Window* w = (SDL_Window*)s_vk.sdl_window;
+      static bool text_on;
+      if (w && s_open && !SDL_TextInputActive(w)) { SDL_StartTextInput(w); text_on = true; }
+      else if (w && !s_open && text_on) { SDL_StopTextInput(w); text_on = false; } }
     if (g_pad_layout_note == 1) {   /* once, for a player who knew Esc as this menu's key */
         g_pad_layout_note = 2;
         notice_for("Esc is Pause now (it was Enter). F2 opens this port's menu.", 12.0);
@@ -1260,6 +1299,63 @@ static bool file_exists(const char* p)
     return true;
 }
 
+/* [fonts] a font file there? (ImFileOpen: UTF-8 paths on Windows too) */
+static bool font_file_ok(const char* p)
+{
+    ImFileHandle f = ImFileOpen(p, "rb");
+    if (!f) return false;
+    ImFileClose(f);
+    return true;
+}
+
+/* [fonts] the port's assets/fonts folder (the open fonts it carries, assets/fonts/README.md): beside the program or
+ * up to four folders above it (the program is <port>/work/port/build/); PS3_FONTS_DIR wins. "" when there is none. */
+static const char* port_fonts_dir(void)
+{
+    static char dir[1024];
+    static bool done = false;
+    if (done) return dir;
+    done = true;
+    dir[0] = 0;
+    const char* e = getenv("PS3_FONTS_DIR");
+    if (e && *e) snprintf(dir, sizeof dir, "%s", e);
+    else {
+        const char* base = SDL_GetBasePath();   /* UTF-8, ends with the separator (SDL3: SDL's string) */
+        std::string b = base ? base : "";
+        for (int up = 0; up < 5 && !b.empty(); up++, b += "../") {
+            const std::string d = b + "assets/fonts";
+            if (font_file_ok((d + "/NotoSans/NotoSans-Regular.ttf").c_str())) { snprintf(dir, sizeof dir, "%s", d.c_str()); break; }
+        }
+    }
+    fprintf(stderr, "[overlay] fonts: %s\n", dir[0] ? dir : "the PC's own (no assets/fonts found)");
+    return dir;
+}
+
+/* [fonts] one menu face at 17 px: the port's file (<dir>/NotoSans/<file>) first, else the first of the PC's that is
+ * there (Windows: names in its Fonts folder; elsewhere: full paths). NULL when none is. */
+static ImFont* add_menu_font(ImGuiIO& io, const char* dir, const char* file, const char* const* sys)
+{
+    ImFont* f = NULL;
+    char p[1200];
+    if (dir && *dir) {
+        snprintf(p, sizeof p, "%s/NotoSans/%s", dir, file);
+        if (font_file_ok(p) && (f = io.Fonts->AddFontFromFileTTF(p, 17.0f)) != NULL) return f;
+    }
+#ifdef _WIN32
+    char win[MAX_PATH] = "C:\Windows";
+    GetWindowsDirectoryA(win, sizeof win);
+#endif
+    for (int i = 0; sys[i]; i++) {
+#ifdef _WIN32
+        snprintf(p, sizeof p, "%s\Fonts\%s", win, sys[i]);
+#else
+        snprintf(p, sizeof p, "%s", sys[i]);
+#endif
+        if (font_file_ok(p) && (f = io.Fonts->AddFontFromFileTTF(p, 17.0f)) != NULL) return f;
+    }
+    return NULL;
+}
+
 static bool imgui_setup(void)
 {
     IMGUI_CHECKVERSION();
@@ -1270,49 +1366,44 @@ static bool imgui_setup(void)
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     if (!s_open) io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;   /* the cursor is the game's */
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-    ImFont* font = NULL;
+    /* [fonts] the menu's faces: the open fonts the port carries first (assets/fonts: Noto Sans, SIL OFL), so the
+     * menu looks the same on every OS; else the PC's own (Segoe UI / Arial, DejaVu or Noto in the usual Linux
+     * folders); else ImGui's built-in one. No glyph ranges: ImGui 1.92 with the Vulkan backend
+     * (RendererHasTextures) bakes each glyph when it is first drawn, so all of the font's Latin, Latin Extended,
+     * Greek and Cyrillic is there. */
+    const char* fdir = port_fonts_dir();
+    static const char* const sysRegular[] = {
 #ifdef _WIN32
-    { char win[MAX_PATH] = "C:\\Windows";
-      GetWindowsDirectoryA(win, sizeof win);
-      static const char* const fonts[] = { "segoeui.ttf", "arial.ttf", "verdana.ttf" };
-      for (const char* f : fonts) {
-          char p[MAX_PATH + 32];
-          snprintf(p, sizeof p, "%s\\Fonts\\%s", win, f);
-          if (file_exists(p) && (font = io.Fonts->AddFontFromFileTTF(p, 17.0f)) != NULL) break;
-      } }
+        "segoeui.ttf", "arial.ttf", "verdana.ttf", NULL };
 #else
-    { static const char* const fonts[] = { "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                                           "/usr/share/fonts/TTF/DejaVuSans.ttf" };
-      for (const char* f : fonts) if (file_exists(f) && (font = io.Fonts->AddFontFromFileTTF(f, 17.0f)) != NULL) break; }
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", NULL };
 #endif
+    ImFont* font = add_menu_font(io, fdir, "NotoSans-Regular.ttf", sysRegular);
     if (!font) io.Fonts->AddFontDefaultVector();
-    /* the bold face for headings, titles and tabs (vk_overlay_theme): the PC's own, never a game asset */
-    { ImFont* bold = NULL;
+    /* the bold face for headings, titles and tabs (vk_overlay_theme): the port's or the PC's, never a game asset */
+    { static const char* const sysBold[] = {
 #ifdef _WIN32
-      char win[MAX_PATH] = "C:\\Windows";
-      GetWindowsDirectoryA(win, sizeof win);
-      static const char* const bolds[] = { "segoeuib.ttf", "arialbd.ttf" };
-      for (const char* f : bolds) {
-          char p[MAX_PATH + 32];
-          snprintf(p, sizeof p, "%s\\Fonts\\%s", win, f);
-          if (file_exists(p) && (bold = io.Fonts->AddFontFromFileTTF(p, 17.0f)) != NULL) break;
-      }
+        "segoeuib.ttf", "arialbd.ttf", NULL };
 #else
-      static const char* const bolds[] = { "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                                           "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf" };
-      for (const char* f : bolds) if (file_exists(f) && (bold = io.Fonts->AddFontFromFileTTF(f, 17.0f)) != NULL) break;
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf", "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", NULL };
 #endif
-      vk_ov_theme_set_bold(bold); }
-    /* [menu-e] the semibold face for the menu's values and chips (Segoe UI Semibold; else the bold one) */
-    { ImFont* semi = NULL;
+      vk_ov_theme_set_bold(add_menu_font(io, fdir, "NotoSans-Bold.ttf", sysBold)); }
+    /* [menu-e] the semibold face for the menu's values and chips (Noto Sans SemiBold / Segoe UI Semibold; else the
+     * bold one) */
+    { static const char* const sysSemi[] = {
 #ifdef _WIN32
-      char win[MAX_PATH] = "C:\\Windows";
-      GetWindowsDirectoryA(win, sizeof win);
-      char p[MAX_PATH + 32];
-      snprintf(p, sizeof p, "%s\\Fonts\\seguisb.ttf", win);
-      if (file_exists(p)) semi = io.Fonts->AddFontFromFileTTF(p, 17.0f);
+        "seguisb.ttf", NULL };
+#else
+        "/usr/share/fonts/noto/NotoSans-SemiBold.ttf", "/usr/share/fonts/google-noto/NotoSans-SemiBold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf", NULL };
 #endif
-      s_font_semi_load = semi; }
+      s_font_semi_load = add_menu_font(io, fdir, "NotoSans-SemiBold.ttf", sysSemi); }
 
     ImGuiStyle& st = ImGui::GetStyle();
     vk_ov_theme_style(st);
@@ -1341,10 +1432,10 @@ static void apply_scale(float h)
 static bool sdl_setup(void)
 {
     if (s_sdl_ready) return true;
-    if (!ImGui_ImplSDL2_InitForVulkan((SDL_Window*)s_vk.sdl_window)) return false;
+    if (!ImGui_ImplSDL3_InitForVulkan((SDL_Window*)s_vk.sdl_window)) return false;
     /* Controllers come from cellPad (g_pad_overlay_nav), with its mapping and
      * its port order; the backend's own gamepad reading stays off. */
-    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, NULL, 0);
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);
     s_sdl_ready = true;
     return true;
 }
@@ -1356,7 +1447,7 @@ static const char* const kPresent[] = { "fifo", "mailbox", "immediate" };
 static const char* const kScale[] = { "1", "1.5", "2", "3" };
 static const char* const kAniso[] = { "1", "2", "4", "8", "16" };
 /* [wide] PS3RECOMP_ASPECT (vk_postfx.c ps3_aspect_wanted, docs/WIDESCREEN.md) */
-static const char* const kAspect[] = { "16:9", "auto", "21:9", "32:9", "16:10" };
+static const char* const kAspect[] = { "16:9", "auto", "21:9", "32:9", "16:10", "4:3" };   /* 4:3: GitHub #164 */
 static const char* const kUp[] = { "fsr", "cas", "bilinear" };   /* VK_POSTFX_UP_* order */
 /* [up] PS3RECOMP_UPSCALE_MODE (vk_postfx.c): the share of the window's height the game is drawn at */
 static const char* const kUpMode[] = { "off", "100", "ultra", "quality", "balanced", "performance" };   /* [dlaa] "100": older builds read it too */
@@ -1369,6 +1460,9 @@ enum { kFovMin = 70, kFovMax = 130 };
 static const double kFovGameV = 0.9;   /* the free camera's vertical field of view in play, rad (NOTES.md) */
 /* [lod] PS3RECOMP_DETAIL_DISTANCE: how far the game's detailed models reach (the title's cheats.cpp; normal = the game's) */
 static const char* const kDetail[] = { "low", "normal", "high", "ultra" };
+static const int kDetailPct[] = { 70, 100, 150, 250 };   /* the names' multipliers (cheats.cpp kLodNames), in percent */
+enum { kDetailMin = 25, kDetailMax = 250 };              /* the slider (cheats.cpp kLodMin..kLodMax) */
+static const char* const kCrowdPct[4] = { "100", "75", "50", "25" };   /* [crowd] PS3_CROWD_DENSITY */
 /* (The rows' short names, as the menu shows them, are in vk_overlay_menu.inc [menu-e].) */
 
 struct Ui {
@@ -1383,8 +1477,9 @@ struct Ui {
     bool edge_blur;           /* the game's own edge blur (the same pass) */
     int fov;                  /* (dofov) PS3_FOV: percent of the game's field of view (kFovMin..kFovMax) */
     int shadow_lod;           /* (deck) 0 = the game's far shadow detail, 1 = reduced (PS3RECOMP_SHADOW_LOD=20) */
-    int detail;               /* [lod] index in kDetail; -1 = another value (a number: env / file) */
+    int detail;               /* [lod] percent of the game's LOD distances (kDetailMin..kDetailMax; 100 = the game's) */
     bool hdtex;               /* (hdtex) */
+    int crowd;                /* [crowd] index in kCrowdPct */
     int mesh_trim;            /* [trim]/[edgevp] 0 = the game's culling at the render resolution,
                                * 1 = off (whole meshes; the default: tools/spu_patches.txt), 2 = the PS3's 720p culling */
     int aspect;               /* [wide] index in kAspect; -1 = another value (env / file) */
@@ -1427,8 +1522,13 @@ static void ui_load(void)
       int f = e && *e ? atoi(e) : 100;
       s_ui.fov = f < kFovMin ? kFovMin : f > kFovMax ? kFovMax : f; }
     { const char* e = getenv(kVar[V_DETAIL]);   /* [lod] */
-      s_ui.detail = (!e || !*e) ? 1 : pick(e, kDetail, 4, -1); }
+      const int i = pick(e, kDetail, 4, -1);   /* a name (older settings.ini, the low-end preset) or a multiplier */
+      int d = (!e || !*e) ? 100 : i >= 0 ? kDetailPct[i] : (int)(atof(e) * 100.0 + 0.5);
+      if (d <= 0) d = 100;
+      s_ui.detail = d < kDetailMin ? kDetailMin : d > kDetailMax ? kDetailMax : d; }
     { const char* e = getenv(kVar[V_HDTEX]); s_ui.hdtex = e && e[0] && e[0] != '0'; }   /* (hdtex) */
+    { const char* e = getenv(kVar[V_CROWD]); const int c = e && *e ? atoi(e) : 100;   /* [crowd] the nearest step */
+      s_ui.crowd = c > 87 ? 0 : c > 62 ? 1 : c > 37 ? 2 : 3; }
     { const char* e = getenv(kVar[V_EDGE_BLUR]); s_ui.edge_blur = !(e && !strcmp(e, "0")); }
     { const char* e = getenv(kVar[V_SHADOW_LOD]); s_ui.shadow_lod = e && atof(e) > 1.0 ? 1 : 0; }   /* (deck) */
     { const int t = spu_patch_find("mesh_trim");   /* [trim] what the SPU code runs now */
@@ -1444,7 +1544,7 @@ static void ui_load(void)
     { const int v = vk_postfx_aniso();
       s_ui.aniso = v >= 16 ? 4 : v >= 8 ? 3 : v >= 4 ? 2 : v >= 2 ? 1 : 0; }
     { const char* e = getenv(kVar[V_ASPECT]);   /* [wide] what the next start reads */
-      s_ui.aspect = (!e || !*e) ? 0 : pick(e, kAspect, 5, -1); }
+      s_ui.aspect = (!e || !*e) ? 0 : pick(e, kAspect, 6, -1); }
     s_ui.volume = cellAudio_host_volume();
     s_ui.input_mode = cellPad_host_input_mode();
     s_ui.button_icons = ps3_button_icons_mode_setting();
@@ -1527,7 +1627,7 @@ static const char* const kHostOs = "system";
 /* The game's languages: the files' spelling (ppu_fs_lang.h), the PS3_LANG code
  * the menu writes for one (cellSysutil.c), the label, and a short name for
  * sentences ("no Italian dub"). Endonyms only in scripts the menu's font has
- * (Segoe UI: Latin and Cyrillic). */
+ * (Noto Sans, assets/fonts: Latin, Greek and Cyrillic; no CJK). */
 static const struct { const char* name; const char* code; const char* label; const char* brief; } kLang[] = {
     { "english",    "en",     "English (US)",                              "English" },
     { "british",    "en-gb",  "English (UK)",                              "UK English" },
@@ -2190,11 +2290,11 @@ static void draw_movie_ring(void)
     /* above the notices when they show (they sit in the same corner) */
     const float lift = (s_notice_until > now_s() && !(s_hud_corner == 3 && !s_open)) ? S(52.0f) : 0.0f;
     const ImVec2 c(io.DisplaySize.x - S(22.0f) - r, io.DisplaySize.y - S(22.0f) - r - lift);
-    { int mx = 0, my = 0;
+    { float mx = 0, my = 0;
       const uint32_t mb = SDL_GetMouseState(&mx, &my);
       SDL_Window* w = (SDL_Window*)s_vk.sdl_window;
       const bool focus = w && SDL_GetMouseFocus() == w;
-      const float dx = (float)mx - c.x, dy = (float)my - c.y;
+      const float dx = mx - c.x, dy = my - c.y;
       inf2_movie_skip_mouse(focus && (mb & SDL_BUTTON_LMASK) && dx * dx + dy * dy <= r * r * 2.25f); }
     if (alpha <= 0.01f) return;
     if (glyph < 0) {   /* before a press: the controller's CROSS when one is plugged in, else Enter */
@@ -2310,9 +2410,9 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
         p_vkGetPhysicalDeviceProperties(s_vk.phys, &pp);
         snprintf(s_gpu_name, sizeof s_gpu_name, "%s", pp.deviceName);
     }
-    { SDL_DisplayMode dm;
-      const int di = SDL_GetWindowDisplayIndex((SDL_Window*)s_vk.sdl_window);
-      if (di >= 0 && SDL_GetCurrentDisplayMode(di, &dm) == 0) s_refresh_hz = dm.refresh_rate; }
+    { const SDL_DisplayID di = s_vk.sdl_window ? SDL_GetDisplayForWindow((SDL_Window*)s_vk.sdl_window) : 0;
+      const SDL_DisplayMode* dm = di ? SDL_GetCurrentDisplayMode(di) : NULL;
+      if (dm) s_refresh_hz = (int)(dm->refresh_rate + 0.5f); }   /* SDL3: a float (59.94) */
 #ifdef _WIN32
     s_rsx_tid = GetCurrentThreadId();   /* the thread that presents */
     { const char* e = getenv("PS3_CPU_THREADS_LOG"); s_cpu_log = e ? atoi(e) : 0;
@@ -2431,12 +2531,12 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
         int n;
         { std::lock_guard<std::mutex> g(s_ev_lock); n = s_ev_n; memcpy(ev, s_ev, sizeof ev[0] * (size_t)n); s_ev_n = 0; }
         if (s_open && s_sdl_ready)
-            for (int i = 0; i < n; i++) if (!remap_event(&ev[i])) ImGui_ImplSDL2_ProcessEvent(&ev[i]);   /* [remap] a capture's press */
+            for (int i = 0; i < n; i++) if (!remap_event(&ev[i])) ImGui_ImplSDL3_ProcessEvent(&ev[i]);   /* [remap] a capture's press */
     }
 
     ImGui_ImplVulkan_NewFrame();
     if (s_open && s_sdl_ready) {
-        ImGui_ImplSDL2_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
     } else {
         int ww = 0, wh = 0;
         SDL_GetWindowSize((SDL_Window*)s_vk.sdl_window, &ww, &wh);
@@ -2501,7 +2601,7 @@ extern "C" void vk_overlay_shutdown(void)
     if (s_vk.device && p_vkDeviceWaitIdle) p_vkDeviceWaitIdle(s_vk.device);
     if (s_imgui_ready) {
         vk_backend_shutdown();
-        if (s_sdl_ready) { ImGui_ImplSDL2_Shutdown(); s_sdl_ready = false; }
+        if (s_sdl_ready) { ImGui_ImplSDL3_Shutdown(); s_sdl_ready = false; }
         ImGui::DestroyContext();
         s_imgui_ready = false;
         pics_shutdown();             /* [modsui] the renderer has destroyed their images */

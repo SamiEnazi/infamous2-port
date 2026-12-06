@@ -41,6 +41,13 @@ void rsx_pcr_native_skin_capture(u32 nidx);
 void rsx_pcr_native_report(u32 frame);
 
 int rsx_pcr_lists_on(void) { return (rsx_pcr_mask() & 4) != 0; }
+/* GitHub #157 / #162: the GPU vertex conversion (bit 32) really works on this device: the Vulkan backend sets this
+ * once it knows (dynamic vertex input loaded, every guest format read, no PS3_PC_RAW_FORMATS test mask). GPU
+ * skinning's default (edge_gskin_default) needs it: its owned meshes are skinned only by the raw draws' twins, and
+ * without them (PS3_PC_RENDER=12, Intel's default, a device without VK_EXT_vertex_input_dynamic_state) ~300 draws a
+ * frame went out unskinned (spiked geometry). 0 until set, so an unknown backend keeps the job's own skinning. */
+int g_pcr_raw_ready;
+int rsx_pcr_raw_on(void) { return (rsx_pcr_mask() & 32) && __atomic_load_n(&g_pcr_raw_ready, __ATOMIC_ACQUIRE) > 0; }
 
 /* ---- storage: one slot per id (mod LS_N); the draw thread takes a list once ------------------------------------ */
 typedef struct { u32 id, nwords, ndraws, pad; u32 w[]; } pcr_list;

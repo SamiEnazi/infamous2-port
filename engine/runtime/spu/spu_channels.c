@@ -3283,7 +3283,25 @@ static void ovl_summary_build(int n)
     __atomic_store_n(&s_ovl_summary_n, n, __ATOMIC_RELEASE);
 }
 static void ovl_summary_invalidate(void) { __atomic_store_n(&s_ovl_summary_n, -1, __ATOMIC_RELEASE); }
-static inline int ovl_cannot_match(uint32_t ea, const uint8_t* ls, uint32_t lsa, uint32_t size)
+/* (cpu-big-bites, 2026-12-04) PS3_SPU_OVL_JOBLIFT=0|1 (default 0): whether the native job runner's host SPUs (image
+ * 199, libs/spurs/wws_native.c) try the fixed-address lifts at every GET. Those lifts are raw-SPU / task images (LS
+ * 0x80..0x18570 and 0x3000..0xC350 cover most of local store), so every input GET of every job went through the
+ * candidates' head compares (ovl_try_source + note_get ~2-3% of the job pool's time at m08, ~1000 jobs a frame).
+ * A WWS job never branches into a raw-SPU image: its code is the job module the runner matches at dispatch
+ * (spu_overlay_match_sig) and the overlays it streams (address / signature sources, still tried). */
+static int s_ovl_joblift = -1;
+static inline int ovl_lifts_for(const spu_context* ctx)
+{
+    if (ctx->image_id != 199) return 1;
+    int v = __atomic_load_n(&s_ovl_joblift, __ATOMIC_RELAXED);
+    if (__builtin_expect(v < 0, 0)) {
+        const char* e = getenv("PS3_SPU_OVL_JOBLIFT");
+        v = (e && e[0] == '1') ? 1 : 0;
+        __atomic_store_n(&s_ovl_joblift, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+static inline int ovl_cannot_match(uint32_t ea, const uint8_t* ls, uint32_t lsa, uint32_t size, int lifts)
 {
     const int n = s_ovl_src_count;
     if (__atomic_load_n(&s_ovl_summary_n, __ATOMIC_ACQUIRE) != n) ovl_summary_rebuild(n);
@@ -3296,7 +3314,7 @@ static inline int ovl_cannot_match(uint32_t ea, const uint8_t* ls, uint32_t lsa,
     }
     const unsigned h = ovl_ea_hash(ea);
     if (s_ovl_ea_bits[h >> 6] & (1ull << (h & 63))) return 0; /* an address source could */
-    if (lsa < s_ovl_lift_hi && lsa + size > s_ovl_lift_lo) { /* a fixed lift could */
+    if (lifts && lsa < s_ovl_lift_hi && lsa + size > s_ovl_lift_lo) { /* a fixed lift could */
         if (!lean || !size) return 0;
         for (uint32_t pg = lsa >> 10; pg <= ((lsa + size - 1) >> 10) && pg < 256; pg++)
             if (s_ovl_lift_pages[pg >> 6] & (1ull << (pg & 63))) return 0;
@@ -3360,7 +3378,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
             const uint32_t end = base + ctx->resident_code[slot].size;
             if (lsa < end && lsa + size > base) { overlap = 1; break; }
         }
-        if (!overlap && ovl_cannot_match(ea, ls, lsa, size)) return;
+        if (!overlap && ovl_cannot_match(ea, ls, lsa, size, ovl_lifts_for(ctx))) return;
     }
     spu_overlay_note_get_full(ctx, ea, ls, size);
 }
@@ -3390,6 +3408,24 @@ static inline int ovl_index_on(void)
  * non-zero image word differs) is reclaimed for the new span: that code cannot
  * run from its slot any more anyway. PS3_SPU_SLOT_RECLAIM=0 = the old refusal. */
 static ps3_lim s_lim_slots   = PS3_LIM_INIT("spu_code_slots", SPU_RESIDENT_CODE_SLOTS);
+/* PS3_SPU_CODE_SLOTS=<n>: how many of the SPU_RESIDENT_CODE_SLOTS a context hands out (default all) */
+static int s_slot_cap = -1;
+static __attribute__((noinline, cold)) int spu_slot_cap_init(void)
+{
+    const char* e = getenv("PS3_SPU_CODE_SLOTS");
+    int n = e ? atoi(e) : SPU_RESIDENT_CODE_SLOTS;
+    if (n < 1 || n > SPU_RESIDENT_CODE_SLOTS) n = SPU_RESIDENT_CODE_SLOTS;
+    s_lim_slots.cap = n;
+    fprintf(stderr, "[spu] resident code slots: %d per SPU context (of %d; PS3_SPU_CODE_SLOTS=16 = before)\n",
+            n, SPU_RESIDENT_CODE_SLOTS);
+    __atomic_store_n(&s_slot_cap, n, __ATOMIC_RELAXED);
+    return n;
+}
+static inline unsigned spu_slot_cap(void)
+{
+    const int v = __atomic_load_n(&s_slot_cap, __ATOMIC_RELAXED);
+    return (unsigned)(__builtin_expect(v > 0, 1) ? v : spu_slot_cap_init());
+}
 static ps3_lim s_lim_reclaim = PS3_LIM_INIT("spu_slot_reclaims", 0);
 static int spu_slot_reclaim_on(void)
 {
@@ -3465,13 +3501,14 @@ static int ovl_try_source(spu_context* ctx, const spu_ovl_src* o, uint32_t ea, u
         if (o->span) {
             if (lsa + o->span > SPU_LS_SIZE) return 1;
             int use = -1, busy = 0;
+            const unsigned cap = spu_slot_cap();
             for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_SLOTS; ++slot) {
                 if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa)
                     { busy++; continue; }
-                if (use < 0) use = (int)slot;
+                if (use < 0 && slot < cap) use = (int)slot;
             }
             if (use < 0 && spu_slot_reclaim_on()) {
-                for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_SLOTS; ++slot)
+                for (unsigned slot = 0; slot < cap; ++slot)
                     if (spu_slot_dead(ctx, slot)) { use = (int)slot; busy--; break; }
                 if (use >= 0) ps3_lim_add(&s_lim_reclaim, 1);
             }
@@ -3551,7 +3588,8 @@ static void spu_overlay_note_get_full(spu_context* ctx, uint32_t ea, const uint8
             ctx->ib_gen++;
         }
     }
-    if (ovl_cannot_match(ea, ls, lsa, size)) return;
+    const int lifts = ovl_lifts_for(ctx);
+    if (ovl_cannot_match(ea, ls, lsa, size, lifts)) return;
     const int n_now = s_ovl_src_count;
     if (ovl_index_on() && __atomic_load_n(&s_ovl_summary_n, __ATOMIC_ACQUIRE) == n_now) {
         /* PS3_SPU_OVL_INDEX: only the sources the GET can hit (an index being
@@ -3564,7 +3602,7 @@ static void spu_overlay_note_get_full(spu_context* ctx, uint32_t ea, const uint8
             for (int i = s_ovl_ix_sig[ovl_ea_hash(w)]; i >= 0 && i < n_now && nc < SPU_OVL_SRC_MAX; i = s_ovl_ix_next[i])
                 cand[nc++] = (int16_t)i;
         }
-        for (int k = 0; k < s_ovl_ix_nlift && nc < SPU_OVL_SRC_MAX; k++) cand[nc++] = s_ovl_ix_lift[k];
+        for (int k = 0; lifts && k < s_ovl_ix_nlift && nc < SPU_OVL_SRC_MAX; k++) cand[nc++] = s_ovl_ix_lift[k];
         if (nc >= SPU_OVL_SRC_MAX || __atomic_load_n(&s_ovl_summary_n, __ATOMIC_ACQUIRE) != n_now)
             goto walk;                  /* changed under us: the walk is always right */
         for (int a = 1; a < nc; a++) {          /* table order: the walk's first hit */
@@ -3578,7 +3616,7 @@ static void spu_overlay_note_get_full(spu_context* ctx, uint32_t ea, const uint8
     }
 walk:
     for (int i = 0; i < s_ovl_src_count; i++)
-        if (ovl_try_source(ctx, &s_ovl_src[i], ea, lsa, ls, size)) return;
+        if ((lifts || !s_ovl_src[i].lift_lsa) && ovl_try_source(ctx, &s_ovl_src[i], ea, lsa, ls, size)) return;
 }
 
 /* Match a 16-byte module header against the registered content signatures.

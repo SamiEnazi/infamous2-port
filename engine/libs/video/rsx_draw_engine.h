@@ -503,7 +503,11 @@ typedef struct rsx_be_raw_attr { u8 slot, type, size, pad; u32 stride, offset; }
 /* The light pass's constants, as the backend's shader reads them. */
 /* (rsx5) 128 before: the city's light list reached 92 (limits audit) --
  * lights past the bound go unlit. The shader's array is VK_LIGHT_GLSL's l[]. */
-#define RSX_GPU_LIGHT_MAX 512
+/* (render spoons 5, 2026-12-05) 512 -> 1020: flight reached 465 and Ultra 483 (94%). 1020 lights x 64 B + the 80-byte
+ * header = 65,360 B, inside the 64 KB uniform range every desktop GPU gives (the backend sizes the block to the
+ * device's own range and cuts the count to fit); the tile mask's parts follow the count (8 up to 512, 16 above).
+ * PS3_PC_GPU_LIGHT_MAX=<n> (64..1020): the most the pass takes (512 = before). */
+#define RSX_GPU_LIGHT_MAX 1020
 typedef struct {
     float m[16];            /* depth -> camera-relative position: h = u*m[0..3] + v*m[4..7] + z*m[8..11] + m[12..15] */
     float scale;            /* colour multiplier (inFAMOUS 2: 1.6) */

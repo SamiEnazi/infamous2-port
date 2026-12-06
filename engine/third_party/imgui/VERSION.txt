@@ -4,8 +4,11 @@ sha256 of that archive: 21d8a0a565e85dce943e375db00812c2f3f0ab21f3f0f7964e364a63
 Vendored: the core, the Metal renderer backend (macOS in-game menu,
 libs/video/ps3_overlay.mm) and -- same tag, from
 https://raw.githubusercontent.com/ocornut/imgui/v1.92.9b/backends/ -- the
-Vulkan renderer and SDL2 platform backends (imgui_impl_vulkan.*,
-imgui_impl_sdl2.*) for the Vulkan overlay (libs/video/vk_overlay.cpp).
+Vulkan renderer and SDL3 platform backends (imgui_impl_vulkan.*,
+imgui_impl_sdl3.*) for the Vulkan overlay (libs/video/vk_overlay.cpp).
+imgui_impl_sdl3 (2026-12-05, the port's move from SDL2; imgui_impl_sdl2 before):
+  imgui_impl_sdl3.cpp sha256 306060dffa276b574f0541194e8e079c1685c29c1095602a3972de0bb23171e7
+  imgui_impl_sdl3.h   sha256 fa184f17d59d31e986df2e827ef964d7b3c28bcba7789643a4aaaed344cb868e
 imgui.h fetched from that tag is byte-identical to the one here.
 The Metal overlay feeds input itself, so imgui_impl_osx is not used.
 Upgrade by replacing these files from a newer release.

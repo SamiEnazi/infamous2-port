@@ -88,7 +88,7 @@ static void upd_watch(void)
                 if (!noticed && !strcmp(st.state, "available")) {
                     noticed = true;
                     char b[160];
-                    snprintf(b, sizeof b, "Update available: %s  -  F2 > Update", st.latest[0] ? st.latest : "a new version");
+                    snprintf(b, sizeof b, "Update available: %s  -  F2 > Updates and About", st.latest[0] ? st.latest : "a new version");
                     notice_for(b, 12.0);
                 }
             }

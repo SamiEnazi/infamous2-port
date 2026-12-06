@@ -1,6 +1,6 @@
 /* PS3_AUDIO_VOLUME's gain curve and PS3_AUDIO_DEVICE's name matching.
  * macOS: clang -std=gnu17 -I include -I /opt/homebrew/include
- *   libs/audio/tests/test_audio_settings.c -L /opt/homebrew/lib -lSDL2
+ *   libs/audio/tests/test_audio_settings.c -L /opt/homebrew/lib -lSDL3
  *   -Wl,-dead_strip -o /tmp/test_audio_settings && /tmp/test_audio_settings
  */
 #include "../cellAudio.c"

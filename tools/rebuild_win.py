@@ -26,9 +26,9 @@ v2 (SSE4.2, no AVX: Infamous2Game_v2.dll) on one without AVX2. The engine picks 
 Host: on Windows clang-cl + lld-link in the Visual Studio / portable MSVC environment.
 On Linux (step_compile_linux) clang/clang++ + lld with the same flags in GNU spelling
 (PORT_LIFT_OPT / PORT_SPU_ARCH then take GNU flags), the same PORT_PGO / PORT_LIFT_LTO;
-no vsenv, no resource compiler, no SDL2.dll. Linux-only inputs: PORT_SDL2_DIR (an SDL2
-CMake config folder; unset = the system's), PORT_SDL2_RUNTIME (the libSDL2-2.0.so.0 copied beside
-the engine; tools/setup.sh's downloaded one), PORT_GLSLANG_DIR (glslang's
+no vsenv, no resource compiler, no SDL3.dll. Linux-only inputs: PORT_SDL3_DIR (an SDL3
+CMake config folder, its lib/cmake/SDL3; unset = the system's), PORT_SDL3_RUNTIME (the libSDL3.so.0
+copied beside the engine; the one tools/setup.sh built or found), PORT_GLSLANG_DIR (glslang's
 lib/cmake/glslang; unset = deps/glslang-install-linux when present, else the system's).
 """
 import argparse
@@ -846,11 +846,12 @@ def engine_build_dir():
     return os.environ.get("PORT_ENGINE_BUILD") or os.path.join(PORT, "build")
 
 
-# (Linux: libSDL2-2.0.so.0 = the SDL2 setup downloaded, PORT_SDL2_RUNTIME, beside the engine: its RUNPATH is $ORIGIN)
+# (Linux: libSDL3.so.0 = the SDL3 setup built or found, PORT_SDL3_RUNTIME, beside the engine: its RUNPATH is $ORIGIN)
 # (nvngx_dlss.dll: NVIDIA's DLSS, copied beside the engine by step_engine when deps/dlss has it; the copy loop skips it when absent)
 # (amd_fidelityfx_*_vk.dll: AMD's FSR 3.1 / 4 upscaler, copied by step_engine when deps/fidelityfx-sdk-2.4.0 has them)
-ENGINE_FILES = ("Infamous2Recomp.exe", "Infamous2Recomp.pdb", "SDL2.dll", "nvngx_dlss.dll", "nvngx_dlss_LICENSE.txt",
-                "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll", "amd_fidelityfx_LICENSE.md") if IS_WIN else ("Infamous2Recomp", "libSDL2-2.0.so.0")
+ENGINE_FILES = ("Infamous2Recomp.exe", "Infamous2Recomp.pdb", "SDL3.dll", "nvngx_dlss.dll", "nvngx_dlss_LICENSE.txt",
+                "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll", "amd_fidelityfx_LICENSE.md") if IS_WIN else ("Infamous2Recomp", "libSDL3.so.0")
+SDL3_VER = "3.4.22"   # deps/SDL3-<ver> (Windows: the VC developer kit; tools/fetch_deps.ps1), tools/setup.sh's SDL3
 
 
 def step_compile():
@@ -993,7 +994,7 @@ def step_engine():
         link_rel += " /opt:lldltojobs=%s /lldltocache:%s /lldltocachepolicy:cache_size_bytes=8g" % (jobs, cache)
     # The C/C++ runtime inside the exe (/MT), so a PC without the Visual C++ 2015-2022 runtime starts the game
     # (MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll were needed and are not part of Windows). One runtime
-    # in the process either way: the game module links none (/NODEFAULTLIB, it calls the engine's) and SDL2.dll
+    # in the process either way: the game module links none (/NODEFAULTLIB, it calls the engine's) and SDL3.dll
     # has none. glslang must be built the same way (tools/build_deps.py -> deps/glslang-install-mt); a checkout
     # that only has the older /MD glslang keeps the DLL runtime, and says so (tools/make_slim_assets.py refuses
     # such an engine for a release).
@@ -1011,8 +1012,7 @@ def step_engine():
                  # M4: the Vulkan backend (shared draw engine) instead of D3D12
                  "-DPS3RECOMP_RSX_VULKAN=ON",
                  "-DPS3RECOMP_VULKAN_INCLUDE_DIR=" + os.path.join(DEPS, "Vulkan-Headers", "include"),
-                 "-DPS3RECOMP_SDL2_INCLUDE_PARENT=" + os.path.join(DEPS, "sdl2-inc"),
-                 "-DSDL2_DIR=" + os.path.join(DEPS, "SDL2-2.30.10", "cmake"),
+                 "-DSDL3_DIR=" + os.path.join(DEPS, "SDL3-" + SDL3_VER, "cmake"),
                  "-Dglslang_DIR=" + gl_dir,
                  # The lifted PPU + firmware TUs: -O2 and AVX2 (FMA3). At the old
                  # -O1/baseline every AltiVec vmaddfp lane was a software fmaf()
@@ -1045,8 +1045,8 @@ def step_engine():
             raise StepError(f"{cmd[1]} exited {p.returncode} (python -I tools/build_errors.py work/logs/compile.log)")
         if pgo.startswith("use:") and cmd[1] == "--build":
             pgo_mismatch_summary(logf, log0)
-    sdl = os.path.join(DEPS, "SDL2-2.30.10", "lib", "x64", "SDL2.dll")   # runtime DLL
-    dst = os.path.join(build, "SDL2.dll")
+    sdl = os.path.join(DEPS, "SDL3-" + SDL3_VER, "lib", "x64", "SDL3.dll")   # runtime DLL
+    dst = os.path.join(build, "SDL3.dll")
     try:
         shutil.copy2(sdl, build)
     except PermissionError:   # a running build (e.g. a check exe in this dir) holds it open
@@ -1155,12 +1155,12 @@ def linux_configure_cmd(build, tools, flags, port=None, tk=None, python=None):
            "-DCMAKE_BUILD_TYPE=Release", "-DPS3RECOMP_DIR=" + (tk or TK), "-DPython3_EXECUTABLE=" + (python or PY),
            "-DPS3RECOMP_RSX_VULKAN=ON",
            "-DPS3RECOMP_VULKAN_INCLUDE_DIR=" + os.path.join(DEPS, "Vulkan-Headers", "include")]
-    if os.environ.get("PORT_SDL2_DIR"):
-        cmd.append("-DSDL2_DIR=" + os.environ["PORT_SDL2_DIR"])
+    if os.environ.get("PORT_SDL3_DIR"):
+        cmd.append("-DSDL3_DIR=" + os.environ["PORT_SDL3_DIR"])
     gl = os.environ.get("PORT_GLSLANG_DIR") or os.path.join(DEPS, "glslang-install-linux", "lib", "cmake", "glslang")
     if os.path.isdir(gl):
         cmd.append("-Dglslang_DIR=" + gl)
-    # the libraries the engine links (SDL2: tools/setup.sh puts the one it downloaded beside the program) are looked
+    # the libraries the engine links (SDL3: tools/setup.sh puts the one it built or found beside the program) are looked
     # for in the program's own folder first, so the folder can be moved
     cmd.append("-DCMAKE_BUILD_RPATH=$ORIGIN")
     return cmd + ["-DPORT_LIFT_OPT=" + lift_opt, "-DPORT_SPU_ARCH=" + spu_arch,
@@ -1202,9 +1202,9 @@ def step_engine_linux():
         if pgo.startswith("use:") and cmd[1] == "--build":
             pgo_mismatch_summary(logf, log0)
     engine_fresh.after_build(build, digests)   # (GitHub #95) what this good build compiled
-    sdl = os.environ.get("PORT_SDL2_RUNTIME")   # tools/setup.sh: the SDL2 it downloaded (tools/buildenv.sh be_sdl2)
+    sdl = os.environ.get("PORT_SDL3_RUNTIME")   # tools/setup.sh: the SDL3 it built or found (tools/buildenv.sh be_sdl3)
     if sdl and os.path.isfile(sdl):
-        dst = os.path.join(build, "libSDL2-2.0.so.0")
+        dst = os.path.join(build, "libSDL3.so.0")
         if not (os.path.isfile(dst) and os.path.getsize(dst) == os.path.getsize(sdl) and open(dst, "rb").read() == open(sdl, "rb").read()):
             shutil.copy2(sdl, dst)
     print("  engine built:", os.path.join(build, "Infamous2Recomp"))

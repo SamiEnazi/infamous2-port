@@ -23,6 +23,7 @@ here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 cd "$here" || exit 1
 exe="$here/work/port/build/Infamous2Recomp"
 stamp="$here/work/setup-built-from"
+withf="$here/work/launcher-built-with.txt"   # --prepare: what the build was made from (recomplauncher.json prepare.done)
 current="$(cat "$here/port-version.txt" 2>/dev/null | tail -n 1)"
 
 prepare=0; dry=0   # --prepare: a launcher's setup step (see the top)
@@ -103,6 +104,7 @@ build() {
     fi
     mkdir -p "$here/work/logs" "$here/play"
     local failcode=1; [ $prepare = 1 ] && { failcode=79; args+=(--no-desktop); }
+    rm -f "$stamp" "$withf"   # a build cut short never looks finished (--prepare's "Already built")
     say "Building inFAMOUS 2 from your copy (once; 15-60 minutes). The log: work/logs/setup.log"
     if ! bash "$here/tools/setup.sh" "${args[@]}" 2>&1 | tee "$here/work/logs/setup.log"; then
         cp -f "$here/work/logs/setup.log" "$here/play/setup.log" 2>/dev/null   # a launcher's Logs button opens play/
@@ -112,32 +114,50 @@ build() {
     cp -f "$here/work/logs/setup.log" "$here/play/setup.log" 2>/dev/null
     [ -x "$exe" ] || { gui_msg "Setup finished without the game program. See $here/work/logs/setup.log"; exit $failcode; }
     printf '%s\n' "$current" > "$stamp"
+    [ -n "${built_with:-}" ] && printf '%s\n' "$built_with" > "$withf"
 }
 
 # Launchers start us the way they start Setup.exe on Windows (GitHub #44: "unknown option --prepare"):
-# --prepare anywhere on the line, --game for --disc, --dry-run, --pgo (as Setup.exe --prepare --pgo: the training opens
-# the game's window, so only when asked).
+# --prepare anywhere on the line, --game for --disc (also --game=<folder>, one argument: RecompLauncher's form for a copy
+# it may leave out), --dry-run, --pgo (as Setup.exe --prepare --pgo: the training opens the game's window, so only when
+# asked). --rap=/--disc-key= (Setup.exe's PSN license and disc key) are for Windows: this setup reads a disc folder.
+# No game given: the one this folder keeps (game/disc). Built already from this version, this copy and these options:
+# "progress 1 Already built" (a launcher runs this step again after every update and when an option changes).
 for a in "$@"; do [ "$a" = "--prepare" ] && prepare=1; done
 if [ $prepare = 1 ]; then
-    rest=()
+    rest=(); pgo=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --prepare) ;;
             --dry-run) dry=1 ;;
             --game) rest+=(--disc) ;;
+            --game=*|--disc=*) rest+=(--disc "${1#*=}") ;;
+            --rap=*|--disc-key=*) say "note: ${1%%=*} is for the Windows setup; this one reads a disc folder (ignored)" ;;
+            --pgo) pgo=1; rest+=("$1") ;;
             *) rest+=("$1") ;;
         esac
         shift
     done
     set -- ${rest[@]+"${rest[@]}"}
-    disc=""; prev=""
+    disc=""; prev=""; own=0
     for a in "$@"; do [ "$prev" = "--disc" ] && disc="${a%/}"; prev="$a"; done
-    if [ -z "$disc" ] && [ -f "$here/game/disc/PS3_GAME/PARAM.SFO" ]; then disc="$(readlink -f "$here/game/disc")"; set -- --disc "$disc" "$@"; fi
+    if [ -z "$disc" ] && [ -f "$here/game/disc/PS3_GAME/PARAM.SFO" ]; then disc="$(readlink -f "$here/game/disc")"; own=1; set -- --disc "$disc" "$@"; fi
     if [ -z "$disc" ] || [ ! -f "$disc/PS3_GAME/PARAM.SFO" ]; then
-        say "No PS3_GAME/PARAM.SFO in the game folder: ${disc:-(none given)}. Pick the folder that holds PS3_GAME."
+        why="No PS3_GAME/PARAM.SFO in the game folder: ${disc:-(none given)}. Pick the folder that holds PS3_GAME."
+        say "wrong-input game $why"   # RecompLauncher's Easy Setup goes back to the game's row
+        say "$why"
         exit 71
     fi
     if [ $dry = 1 ]; then say "Dry run: the game folder is $disc. Nothing was built."; exit 0; fi
+    src="$(readlink -f "$disc")"; [ $own = 1 ] && src=""
+    built_with="pgo=$pgo source=$src"
+    if [ -x "$exe" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$current" ] && [ -f "$withf" ]; then
+        had="$(cat "$withf")"
+        if [ "${had%% source=*}" = "pgo=$pgo" ] && { [ -z "$src" ] || [ "$had" = "$built_with" ]; }; then
+            say "progress 1 Already built"
+            exit 0
+        fi
+    fi
     build "$@"
     say "Done."
     exit 0

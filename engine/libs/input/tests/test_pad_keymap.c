@@ -3,7 +3,7 @@
  * buttons, wheel and capture setting follow it.
  *
  *   cc -std=gnu17 -I include -isystem /opt/homebrew/include \
- *      -isystem /opt/homebrew/include/SDL2 libs/input/tests/test_pad_keymap.c \
+ *      libs/input/tests/test_pad_keymap.c \
  *      -Wl,-dead_strip -o /tmp/test_pad_keymap && /tmp/test_pad_keymap
  * (SDL's headers only: -dead_strip drops the SDL backend, nothing links SDL.)
  */

@@ -961,6 +961,7 @@ static uint32_t g_gk_seq;
 static unsigned long long g_gk_made, g_gk_big;
 static _Thread_local pcr_skin* t_gk_pend;
 static _Thread_local uint32_t t_gk_pend_seq;
+int edge_gskin_default(void);   /* edge223_lists_native.c: PS3_PC_GPUSKIN unset -> 4 or 0 */
 int edge_gskin_on(void) { return g_gskin == 1 || g_gskin >= 3; }
 static _Thread_local int t_gk_noskin;   /* =3: the kernel converts the palette and keeps its bookkeeping, no skinning */
 /* the pending block of this thread's segment (0 = none), taken once */
@@ -1070,7 +1071,7 @@ static int edge_skin_core(u128* gpr, uint8_t* ls)
 {
     if (__builtin_expect(g_gskin < 0, 0)) {
         const char* e = getenv("PS3_PC_GPUSKIN");
-        const int v = e ? atoi(e) : 0;
+        const int v = e && *e ? atoi(e) : edge_gskin_default();   /* (npc-cost) unset = 4 where the lists carry it */
         fprintf(stderr, "[gpuskin] PS3_PC_GPUSKIN %d: %s\n", v, v == 2 ? "check: the GPU's skinning model against the kernel" :
                 v == 1 ? "Edge's skinning on the GPU (the job still skins too)" :
                 v == 3 ? "Edge's skinning on the GPU, the job does not skin (CPU fallback on the draw thread)" :

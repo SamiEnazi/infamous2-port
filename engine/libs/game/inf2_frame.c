@@ -1,0 +1,214 @@
+/*
+ * inf2_frame.c -- (spoons2) the frame's own clock (include/ps3emu/inf2_frame.h) and small-spoons item 5: the world
+ * loader's time slice sized for the PC (work/maps/small-spoons/PLAN-5-7-9-10.md, CENSUS.md H7).
+ * Title knowledge for the v1.04 EBOOT (PPU-41a7d047...).
+ *
+ * The game's slice (0x000B1388, called once a frame by the main loop 0x1EF000):
+ *     deadline = mftb + f * (timebase / 30)      f = [0x009A14A8] = 0.1 (or [0x009A14B0] = 0.9 while the float
+ *                                                [[0x009A14EC]] is 0.0, which never happened in any run)
+ *     0xB5274 (bucket flush); 0xB31B0 (one step of the five stream queues)
+ *     while mftb < deadline and a queue is not empty ([w+976], [w+984], [w+992]): yield, 0xB31B0
+ * so 3.33 ms a frame, a PS3 30 fps frame's tenth, at any frame rate. The loop leaves at once when the queues are
+ * empty, so a longer slice costs nothing while nothing is loading; while something is, it runs the queues' steps
+ * (the decompress and build work in 0xB26E8 / 0xB2FBC / 0xB2E68) and yields between them while a read is in
+ * flight (the file reads run on the game's file thread, ppu_fs.cpp). Only 0xB1388 reads [0x009A14A8] (fn map).
+ *
+ * The change: f is written before each call, from the frame:
+ *   PS3_LOAD_SLICE_PLAY=1 (default 0 = the game's 3.33 ms; see the verdict below): in play the slice is the frame's spare time,
+ *       target frame time (the cap, else the display's refresh) minus the game's own work (the frame's length less
+ *       the slice and the cap's beat waits; the max of the last 8 frames); floor 3.33 ms, ceiling half the target.
+ *   PS3_LOAD_SLICE_SCREEN=1 (default 0 = the game's): on a loading screen (no world frame for 250 ms: the light
+ *       list 0x1BA6C4 runs once a world frame) the slice is the whole target frame.
+ * Verdict of the 2026-12-06 batch (feat/spoons-2, 9 routes on and off): DEFAULT OFF. Loading screens are not slice-bound:
+ * 96-98% of the loading-screen calls leave with the queues empty well before the 3.33 ms deadline, and the time in
+ * loading-screen slices is the same 14.7-14.9 s in every run, off or on (the wait is outside the slice: the file reads
+ * and whatever the loader waits for between steps). In play at a 144 Hz target the frame has no spare time (work 5-10 ms
+ * against 6.94 ms), so the slice stays at the 3.33 ms floor; the play part only does something under a cap or on a
+ * slow display. Kept behind the switches for that case.
+ * Counters (one "[spoons2] loader" line every 30 s and at exit): frames in play whose slice ended with loads still
+ * queued, the longest slice, the time in slices on loading screens.
+ */
+#include "../../runtime/ppu/ppu_context.h"
+#include "../../include/ps3emu/ppu_hooks.h"
+#include "../../include/ps3emu/inf2_frame.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
+extern uint8_t* vm_base;
+void ppu_lean_st32(uint32_t ea, uint32_t v);
+extern volatile unsigned long long g_ps3_pace_wait_us;   /* cellPad.c / rsx_vulkan_backend.c: the cap's beat waits */
+
+typedef uint32_t __attribute__((aligned(1))) fr_u32u;
+static inline uint32_t R32(uint32_t ea) { return __builtin_bswap32(*(volatile const fr_u32u*)(vm_base + ea)); }
+
+static double now_ms(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER f;
+    LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+#else
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+#endif
+}
+
+/* ---- target frame time: the cap, else the display's refresh (as the OS reports it), re-read every 2 s ---------- */
+static volatile double s_target_ms = 1000.0 / 60.0;
+static double s_target_read_at = -1e9;
+static double read_target(void)
+{
+    const char* e = getenv("PS3RECOMP_FPS_CAP");   /* (the F2 menu's setting writes the variable) */
+    const double cap = e ? atof(e) : 0.0;
+    if (cap > 1.0) return 1000.0 / cap;
+    double hz = 0.0;
+#ifdef _WIN32
+    DEVMODEW dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+    if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = (double)dm.dmDisplayFrequency;
+#endif
+    if (hz < 24.0 || hz > 1000.0) hz = 60.0;
+    return 1000.0 / hz;
+}
+double inf2_frame_target_ms(void) { return s_target_ms; }
+
+/* ---- the frame's own work ----------------------------------------------------------------------------------------- */
+static double s_last_start, s_last_slice;          /* the last slice's start and length (ms) */
+static unsigned long long s_last_wait_us;
+static double s_work[8]; static int s_work_i, s_work_n;
+static volatile double s_work_max;                 /* max of the last 8 */
+static volatile double s_over_ema;                 /* smoothed (frame - waits) / target */
+double inf2_frame_work_ms(void) { return s_work_n ? s_work_max : 0.0; }
+int inf2_frame_over_target(void) { return s_work_n >= 8 && s_over_ema > 1.02; }
+
+static volatile double s_world_ms;                 /* the last world frame (0x1BA6C4) */
+int inf2_frame_loading(void) { const double w = s_world_ms; return w <= 0.0 || now_ms() - w > 250.0; }
+
+/* ---- the slice ------------------------------------------------------------------------------------------------------- */
+static int s_play_on, s_screen_on;
+static uint32_t s_f_orig;                          /* [0x009A14A8] as the game has it (0.1) */
+static volatile long long s_c_play, s_c_play_left, s_c_screen, s_c_screen_left;
+static volatile double s_c_max_ms, s_c_screen_ms, s_c_play_ms;
+static ppu_hook_fn s_prev_slice, s_prev_world;
+
+static inline int stream_pending(uint32_t w)
+{
+    for (uint32_t o = 976u; o < 1000u; o += 4u) if (R32(w + o)) return 1;
+    return 0;
+}
+
+static void hook_slice(ppu_context* c, ppu_hook_body b)
+{
+    const double t0 = now_ms();
+    static int checked;
+    if (!checked) {   /* the EBOOT's 0.1 must be there, or this is not the lift the addresses are for */
+        checked = 1;
+        if (R32(0x009A14A8u) != s_f_orig) {
+            fprintf(stderr, "[spoons2] loader slice: [0x009A14A8] is 0x%08X, not 0.1: slice left to the game\n", R32(0x009A14A8u));
+            s_f_orig = 0;
+        }
+    }
+    const unsigned long long wus = __atomic_load_n(&g_ps3_pace_wait_us, __ATOMIC_RELAXED);
+    if (t0 - s_target_read_at > 2000.0) { s_target_read_at = t0; s_target_ms = read_target(); }
+    const double target = s_target_ms;
+    /* the last frame: its length less the slice less the beat waits = the game's own work */
+    if (s_last_start > 0.0) {
+        const double T = t0 - s_last_start;
+        const double wait = (double)(wus - s_last_wait_us) / 1000.0;
+        double work = T - s_last_slice - wait;
+        if (work < 0.0) work = 0.0;
+        if (T < 250.0) {   /* (a longer gap is a load or a pause, not a frame) */
+            s_work[s_work_i] = work; s_work_i = (s_work_i + 1) & 7; if (s_work_n < 8) s_work_n++;
+            double m = 0.0; for (int i = 0; i < s_work_n; i++) if (s_work[i] > m) m = s_work[i];
+            s_work_max = m;
+            s_over_ema = s_over_ema * 0.9 + 0.1 * ((T - wait) / target);
+        }
+    }
+    s_last_wait_us = wus;
+    const int loading = inf2_frame_loading();
+    const uint32_t w = (uint32_t)c->gpr[3];
+    double slice = -1.0;   /* < 0 = the game's own */
+    if (loading) { if (s_screen_on) slice = target; }
+    else if (s_play_on) {
+        slice = s_work_n ? target - s_work_max : 10.0 / 3.0;
+        const double floor_ms = 10.0 / 3.0, ceil_ms = target * 0.5;
+        if (slice > ceil_ms) slice = ceil_ms;
+        if (slice < floor_ms) slice = floor_ms;
+    }
+    if (slice > 0.0 && s_f_orig) {
+        const float f = (float)(slice * 30.0 / 1000.0);   /* deadline = f * (timebase / 30) */
+        uint32_t u; memcpy(&u, &f, 4);
+        if (R32(0x009A14A8u) != u) ppu_lean_st32(0x009A14A8u, u);   /* (a guest store only when it changes) */
+    } else if (s_f_orig && R32(0x009A14A8u) != s_f_orig) {
+        ppu_lean_st32(0x009A14A8u, s_f_orig);
+    }
+    if (s_prev_slice) s_prev_slice(c, b); else ppu_hook_call(c, b);
+    const double t1 = now_ms(), d = t1 - t0;
+    s_last_start = t0; s_last_slice = d;
+    const int left = w >= 0x10000u && w < 0xC0000000u && stream_pending(w);
+    if (loading) { s_c_screen++; s_c_screen_ms += d; s_c_screen_left += left; }
+    else { s_c_play++; s_c_play_ms += d; s_c_play_left += left; if (d > s_c_max_ms) s_c_max_ms = d; }
+}
+
+static void hook_world(ppu_context* c, ppu_hook_body b)
+{
+    s_world_ms = now_ms();
+    if (s_prev_world) s_prev_world(c, b); else ppu_hook_call(c, b);
+}
+
+static void print_line(const char* when)
+{
+    fprintf(stderr, "[spoons2] loader %s: play frames %lld, left with loads queued %lld, %.0f ms in slices, longest %.1f ms; "
+            "loading-screen calls %lld (left queued %lld), %.0f ms; target %.2f ms, work %.2f ms\n",
+            when, s_c_play, s_c_play_left, s_c_play_ms, s_c_max_ms, s_c_screen, s_c_screen_left, s_c_screen_ms,
+            s_target_ms, inf2_frame_work_ms());
+}
+#ifdef _WIN32
+static DWORD WINAPI stats_main(LPVOID a) { (void)a; for (;;) { Sleep(30000); print_line("30s"); } return 0; }
+#else
+static void* stats_main(void* a) { (void)a; for (;;) { sleep(30); print_line("30s"); } return NULL; }
+#endif
+static void at_exit(void) { print_line("at exit"); }
+
+static int env_on(const char* n, int dflt)
+{
+    const char* e = getenv(n);
+    if (!e || !*e) return dflt;
+    return !(e[0] == '0' && e[1] == 0);
+}
+
+void inf2_frame_install(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    s_play_on = env_on("PS3_LOAD_SLICE_PLAY", 0);
+    s_screen_on = env_on("PS3_LOAD_SLICE_SCREEN", 0);
+    s_f_orig = 0x3DCCCCCDu;   /* 0.1f: the EBOOT's value at 0x009A14A8 (checked against memory at the first call) */
+    s_target_ms = read_target(); s_target_read_at = now_ms();
+    /* the frame clock is needed by the other spoons2 parts (item 10's governor) even with both slices off */
+    s_prev_slice = ppu_hook_get(0x000B1388u);
+    ppu_hook_set(0x000B1388u, hook_slice);
+    s_prev_world = ppu_hook_get(0x001BA6C4u);
+    ppu_hook_set(0x001BA6C4u, hook_world);
+    atexit(at_exit);
+#ifdef _WIN32
+    CreateThread(NULL, 1u << 16, stats_main, NULL, 0, NULL);
+#else
+    { pthread_t t; if (pthread_create(&t, NULL, stats_main, NULL) == 0) pthread_detach(t); }
+#endif
+    fprintf(stderr, "[spoons2] loader slice: in play %s, loading screens %s (PS3_LOAD_SLICE_PLAY / _SCREEN); target %.2f ms%s\n",
+            s_play_on ? "the frame's spare time (3.33 ms .. half a frame)" : "the game's 3.33 ms",
+            s_screen_on ? "the whole frame" : "the game's 3.33 ms", s_target_ms,
+            ppu_hook_exists(0x000B1388u) ? "" : " -- NOT applied: this lift has no hook slot 0x000B1388");
+}

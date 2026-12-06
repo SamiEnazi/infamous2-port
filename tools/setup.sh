@@ -38,7 +38,7 @@
 #                PORT_PGO_KEEP_TRAIN=1 keeps the training build, PORT_PGO_TRAIN=<runs> picks the runs (tools/pgo_train.py:
 #                opening, save, street, plaza; default: see pgo_runs below), PORT_PGO_ENGINE=0 trains the module only.
 # Steps:
-#   1. check this PC and the game; Python      6. Vulkan headers, SDL2, glslang -> deps/, tools-cache/sdl2
+#   1. check this PC and the game; Python      6. Vulkan headers, SDL3, glslang -> deps/, tools-cache/sdl3
 #      -> tools-cache/python                    7. translate and compile the game (15-60 min)
 #   2. the build tools -> tools-cache/             -> work/port/build/Infamous2Recomp
 #      (LLVM 22.1.8, the sysroot, CMake, Ninja)  8. a desktop launcher (~/.local/share/applications)
@@ -50,8 +50,8 @@
 # The same on every x86-64 distribution (SteamOS, Bazzite, Ubuntu, Fedora, Arch, ...), with nothing to install and no
 # root: everything the build needs is downloaded into tools-cache/, pinned and SHA-256 checked (tools/buildenv.sh):
 # Python 3.14 (python-build-standalone), the C/C++ headers and libraries (a sysroot of Ubuntu 22.04's glibc 2.35 and
-# GCC 12 packages: clang --sysroot, libstdc++ and libgcc linked statically), LLVM, CMake, Ninja, SDL2 (Valve's Steam
-# Runtime build, put beside the game program), the Vulkan headers and glslang. This PC needs: a 64-bit x86 CPU with
+# GCC 12 packages: clang --sysroot, libstdc++ and libgcc linked statically), LLVM, CMake, Ninja, SDL3 (built here from
+# its official source and put beside the game program; or the system's), the Vulkan headers and glslang. This PC needs: a 64-bit x86 CPU with
 # AVX2, glibc 2.35 or newer, a Vulkan driver, about 20 GB of free space, curl and tar. When the sysroot cannot be had
 # or its compiler check fails here, setup builds the way it did before (the system's own headers and libraries; on
 # SteamOS its own glibc, linux-api-headers and gcc packages: tools/libc_headers.sh, GitHub #81).
@@ -135,7 +135,7 @@ esac
 cache="$root/tools-cache"; deps="$root/deps"; dl="$cache/dl"
 mkdir -p "$cache" "$deps" "$dl"
 . "$root/tools/libc_headers.sh"   # lh_*: downloads with a SHA-256, the compiler self-test, the old way's SteamOS headers
-. "$root/tools/buildenv.sh"       # be_*: the build environment of every distribution (Python, the sysroot, SDL2)
+. "$root/tools/buildenv.sh"       # be_*: the build environment of every distribution (Python, the sysroot, SDL3)
 ldlist() { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true; }
 
 # download <url> <file> <sha256 or ""> <what>: retried once, checked when a SHA-256 is given
@@ -555,7 +555,7 @@ rpcs3_libpkg() {
     case "$1" in
         libOpenGL.so.0) echo libopengl0 ;; libEGL.so.1) echo libegl1 ;; libGLX.so.0) echo libglx0 ;;
         libGL.so.1) echo libgl1 ;; libxcb-cursor.so.0) echo libxcb-cursor0 ;; libxkbcommon.so.0) echo libxkbcommon0 ;;
-        libxkbcommon-x11.so.0) echo libxkbcommon-x11-0 ;; libfuse.so.2) echo libfuse2 ;; libSDL2-2.0.so.0) echo libsdl2-2.0-0 ;;
+        libxkbcommon-x11.so.0) echo libxkbcommon-x11-0 ;; libfuse.so.2) echo libfuse2 ;; libSDL2-2.0.so.0) echo libsdl2-2.0-0 ;; libSDL3.so.0) echo libsdl3-0 ;;
         libasound.so.2) echo libasound2 ;; libpulse.so.0) echo libpulse0 ;; libfontconfig.so.1) echo libfontconfig1 ;;
         libwayland-client.so.0) echo libwayland-client0 ;; libwayland-egl.so.1) echo libwayland-egl1 ;;
         *) echo "" ;;
@@ -651,7 +651,7 @@ step 5 "Python tools (work/venv)"
 echo "  ready (made in step 2)"
 
 # ------------------------------------------------------------------------------------------------
-step 6 "Vulkan headers, SDL2 headers and glslang (download, then build glslang: a few minutes)"
+step 6 "Vulkan headers, SDL3 and glslang (download, then build SDL3 and glslang: a few minutes)"
 repo_tgz() {   # repo_tgz <owner/repo> <tag> <dir>: a GitHub tag's source, without the top folder
     if [ -f "$3/.source" ] && [ "$(cat "$3/.source")" = "$1 $2" ]; then echo "  $(basename "$3"): already there"; return; fi
     download "https://codeload.github.com/$1/tar.gz/refs/tags/$2" "$dl/$(basename "$3")-$2.tar.gz" "" "$1 $2"
@@ -660,37 +660,66 @@ repo_tgz() {   # repo_tgz <owner/repo> <tag> <dir>: a GitHub tag's source, witho
 }
 repo_tgz KhronosGroup/Vulkan-Headers v1.3.296 "$deps/Vulkan-Headers"
 repo_tgz KhronosGroup/glslang 15.1.0 "$deps/glslang-src"
-if [ ! -f "$deps/sdl2-inc/SDL2/SDL.h" ]; then
-    download https://github.com/libsdl-org/SDL/releases/download/release-2.30.10/SDL2-2.30.10.tar.gz "$dl/SDL2-2.30.10.tar.gz" \
-        f59adf36a0fcf4c94198e7d3d776c1b3824211ab7aeebeb31fe19836661196aa "SDL2 2.30.10 (headers)"
-    rm -rf "$deps/sdl2-inc" && mkdir -p "$deps/sdl2-inc/SDL2"
-    tar -xzf "$dl/SDL2-2.30.10.tar.gz" -C "$deps/sdl2-inc/SDL2" --strip-components 2 SDL2-2.30.10/include
+# SDL3 (the game's window, sound and controllers; SDL2 until 2026-12-05): SDL's official 3.4.22 source, the same
+# release as the Windows build's SDL3.dll. Its headers are what the engine compiles against; the library is built here
+# from it (tools/buildenv.sh be_sdl3: every video / sound driver SDL finds headers for, each loaded at run time) and put
+# beside the game program (work/port/build/libSDL3.so.0, found through the program's RUNPATH $ORIGIN). The headers of
+# PulseAudio, PipeWire, ALSA, X11 and its extensions, D-Bus and udev come with it (Ubuntu 22.04's -dev packages, 2.3 MB,
+# pinned: be_sdl3_dev), so no -dev package has to be installed (SteamOS, Bazzite); Wayland's are this PC's own when it
+# has them. A PC where SDL3 cannot be built at all uses the system's libSDL3.so.0 instead.
+# (Another SDL3 for one session: SDL_DYNAMIC_API=/path/to/libSDL3.so.0 tools/play.sh, the same version or newer)
+sdlver=3.4.22
+if [ ! -f "$deps/sdl3-src/include/SDL3/SDL.h" ] || [ "$(cat "$deps/sdl3-src/.source" 2>/dev/null)" != "SDL3 $sdlver" ]; then
+    download https://github.com/libsdl-org/SDL/releases/download/release-$sdlver/SDL3-$sdlver.tar.gz "$dl/SDL3-$sdlver.tar.gz" \
+        60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427 "SDL3 $sdlver (source)"
+    rm -rf "$deps/sdl3-src" && mkdir -p "$deps/sdl3-src"
+    tar -xzf "$dl/SDL3-$sdlver.tar.gz" -C "$deps/sdl3-src" --strip-components 1
+    echo "SDL3 $sdlver" > "$deps/sdl3-src/.source"
 fi
-# SDL2 for CMake: the 2.30.10 headers (as the Windows build) over Valve's SDL 2.32.10 library (tools/buildenv.sh be_sdl2),
-# which the build puts beside the game program (work/port/build/libSDL2-2.0.so.0, found through the program's RUNPATH
-# $ORIGIN): the game needs no SDL2 from the system. When Valve's package cannot be had (its repository keeps only the
-# newest build), the system's libSDL2-2.0.so.0 as before; the few entry points newer than an older library are looked
-# up at run time. (Another SDL2 for one session: SDL_DYNAMIC_API=/path/to/libSDL2-2.0.so.0 tools/play.sh)
-unset PORT_SDL2_RUNTIME
-if be_sdl2 "$cache" "$dl"; then sdllib="$PORT_SDL2_RUNTIME"
+# the system's SDL3 and the package that has it (named when neither SDL3 can be had)
+sdl3pkg() {
+    if command -v apt-get >/dev/null 2>&1; then echo "libsdl3-0 (Debian 13, Ubuntu 25.04 and newer; or, to build it: libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libpulse-dev libasound2-dev libudev-dev)"
+    elif command -v dnf >/dev/null 2>&1; then echo "SDL3"
+    elif command -v pacman >/dev/null 2>&1; then echo "sdl3"
+    elif command -v zypper >/dev/null 2>&1; then echo "libSDL3-0"
+    else echo "SDL3 (libSDL3.so.0)"; fi
+}
+unset PORT_SDL3_RUNTIME
+BE_SDL3_HAS=""
+syssdl=$(ldlist | awk '/libSDL3\.so\.0 .*x86-64/{print $NF}' | head -1)
+tick_start "building SDL3 $sdlver (a minute)"
+if be_sdl3 "$cache" "$deps/sdl3-src"; then
+    tick_stop
+    sdllib="$PORT_SDL3_RUNTIME"
+    case " $BE_SDL3_HAS " in
+        *" pulseaudio "*|*" pipewire "*|*" alsa "*) ;;
+        *) if [ -n "$syssdl" ]; then
+               echo "  note: the SDL3 built here has no sound driver (no PulseAudio / PipeWire / ALSA library on this PC, or their development files could not be downloaded): the game uses this system's ($syssdl)"
+               unset PORT_SDL3_RUNTIME; sdllib="$syssdl"
+           else
+               echo "  WARNING: the game will have NO SOUND: SDL3 was built without a sound driver (no PulseAudio, PipeWire or ALSA library on this PC, or their development files could not be downloaded)"
+               echo "           and the system has no libSDL3.so.0. Install $(sdl3pkg) and run setup again."
+           fi ;;
+    esac
 else
-    sdllib=$(ldlist | awk '/libSDL2-2.0.so.0 .*x86-64/{print $NF}' | head -1)
-    [ -n "$sdllib" ] || fail "SDL2 (the game's window, sound and controllers) could not be downloaded: $BE_WHY. Check the internet connection and run setup again"
-    echo "  note: SDL2 could not be downloaded ($BE_WHY): the game uses this system's ($sdllib)"
+    tick_stop
+    [ -n "$syssdl" ] || fail "SDL3 (the game's window, sound and controllers): $BE_WHY, and this system has no libSDL3.so.0. Install $(sdl3pkg) and run setup again"
+    echo "  note: SDL3 could not be built here ($BE_WHY): the game uses this system's ($syssdl)"
+    sdllib="$syssdl"
 fi
-mkdir -p "$deps/sdl2-cmake"
-cat > "$deps/sdl2-cmake/sdl2-config.cmake" <<EOF
-set(SDL2_FOUND TRUE)
-set(SDL2_INCLUDE_DIRS "$deps/sdl2-inc;$deps/sdl2-inc/SDL2")
-set(SDL2_LIBRARIES "$sdllib")
-if(NOT TARGET SDL2::SDL2)
-  add_library(SDL2::SDL2 SHARED IMPORTED)
-  set_target_properties(SDL2::SDL2 PROPERTIES IMPORTED_LOCATION "$sdllib"
-    INTERFACE_INCLUDE_DIRECTORIES "$deps/sdl2-inc;$deps/sdl2-inc/SDL2")
+mkdir -p "$deps/sdl3-cmake"
+cat > "$deps/sdl3-cmake/sdl3-config.cmake" <<EOF
+set(SDL3_FOUND TRUE)
+set(SDL3_INCLUDE_DIRS "$deps/sdl3-src/include")
+set(SDL3_LIBRARIES "$sdllib")
+if(NOT TARGET SDL3::SDL3)
+  add_library(SDL3::SDL3 SHARED IMPORTED)
+  set_target_properties(SDL3::SDL3 PROPERTIES IMPORTED_LOCATION "$sdllib"
+    INTERFACE_INCLUDE_DIRECTORIES "$deps/sdl3-src/include")
 endif()
 EOF
-printf 'set(PACKAGE_VERSION "2.30.10")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n' > "$deps/sdl2-cmake/sdl2-config-version.cmake"
-export PORT_SDL2_DIR="$deps/sdl2-cmake"
+printf 'set(PACKAGE_VERSION "%s")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n' "$sdlver" > "$deps/sdl3-cmake/sdl3-config-version.cmake"
+export PORT_SDL3_DIR="$deps/sdl3-cmake"
 # (built again when the compiler set changed since: its static libraries were compiled against the other one's headers)
 if [ ! -f "$deps/glslang-install-linux/lib/cmake/glslang/glslang-config.cmake" ] || [ "$(cat "$deps/glslang-install-linux/.toolchain" 2>/dev/null)" != "$tcid" ]; then
     rm -rf "$deps/glslang-build-linux" "$deps/glslang-install-linux"   # (a failed try leaves CMake's compiler checks cached)
@@ -861,8 +890,10 @@ else
 fi
 [ -x "$exe" ] || fail "no $exe after the build"
 hasmod "$root/work/port/build" || fail "no game module (work/port/build/libInfamous2Game*.so) after the build"
-if [ -n "${PORT_SDL2_RUNTIME:-}" ] && [ ! -f "$root/work/port/build/libSDL2-2.0.so.0" ]; then cp -f "$PORT_SDL2_RUNTIME" "$root/work/port/build/"; fi
-# what the game program needs at run time (with tools-cache/sysroot: glibc 2.35 or newer, SDL2 beside it, no C++ library)
+if [ -n "${PORT_SDL3_RUNTIME:-}" ] && [ ! -f "$root/work/port/build/libSDL3.so.0" ]; then cp -f "$PORT_SDL3_RUNTIME" "$root/work/port/build/"; fi
+# (a system SDL3: no copy beside the program, an older build's one would shadow it)
+if [ -z "${PORT_SDL3_RUNTIME:-}" ]; then rm -f "$root/work/port/build/libSDL3.so.0"; fi
+# what the game program needs at run time (with tools-cache/sysroot: glibc 2.35 or newer, SDL3 beside it, no C++ library)
 chk=(); [ "$toolchain" = sysroot ] && chk=(--max-glibc "$BE_GLIBC_MIN" --not-needed libstdc++.so.6,libgcc_s.so.1)
 if needs=$("$PORT_PY" -I "$root/tools/buildenv.py" elf "$exe" ${chk[@]+"${chk[@]}"} 2>&1); then
     echo "  the game program needs: $(printf '%s\n' "$needs" | sed -n 's/^needs: //p') (glibc $(printf '%s\n' "$needs" | sed -n 's/^glibc: //p') or newer)"

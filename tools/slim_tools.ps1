@@ -1,5 +1,5 @@
 # The slim Setup's own tools (v0.6.0), instead of 1.4 GB of build tools: the prebuilt engine (Infamous2Recomp.exe +
-# SDL2.dll: no game code in it), the official clang + lld (only what a module build needs), python.org's embeddable
+# SDL3.dll: no game code in it), the official clang + lld (only what a module build needs), python.org's embeddable
 # Python and PyPI's pycryptodome (tools\ps3tool.py is fast with it). About 110 MB, listed with their sizes and SHA-256
 # in tools\slim_assets.json (made by tools\make_slim_assets.py) and attached to the GitHub release it names.
 # Dot-sourced by tools\setup_build.ps1:
@@ -195,7 +195,7 @@ function Install-SlimTools {
 }
 
 # Before v0.6.0 Setup downloaded full build tools into tools-cache\ (Python, CMake, Ninja, LLVM, MSVC, the Windows SDK:
-# about 2 GB) and built SDL2/glslang into deps\. The prebuilt engine needs none of it: deleted, with work\venv and the
+# about 2 GB) and built SDL2 (now SDL3)/glslang into deps\. The prebuilt engine needs none of it: deleted, with work\venv and the
 # engine's old CMake build files in work\port\build (the lifted game in work\port stays: an update reuses it).
 function Remove-OldBuildTools {
     $root = Split-Path -Parent $PSScriptRoot

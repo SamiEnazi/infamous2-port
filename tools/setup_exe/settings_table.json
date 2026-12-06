@@ -1,0 +1,2454 @@
+{
+ "generated_by": "tools/check_settings_parity.py",
+ "source": "engine/libs/video/vk_overlay_menu.inc + vk_overlay.cpp (kGroups)",
+ "defaults_note": "default = what the row shows with no line in settings.ini when started by tools/play.ps1 (its PS3_OVERLAY_DEFAULTS win over the engine's own); null = nothing written",
+ "pages": [
+  {
+   "name": "Display",
+   "key": "display",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "fps",
+      "present",
+      "full",
+      "aspect",
+      "fov"
+     ]
+    },
+    {
+     "heading": "Advanced",
+     "rows": [
+      "capture"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Quality",
+   "key": "quality",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "preset",
+      "res",
+      "uptech",
+      "upmode",
+      "aa",
+      "aniso",
+      "sharpen",
+      "hdtex"
+     ]
+    },
+    {
+     "heading": "Advanced",
+     "rows": [
+      "up",
+      "thin"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "World",
+   "key": "world",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "detail",
+      "shlod",
+      "crowd"
+     ]
+    },
+    {
+     "heading": "Advanced",
+     "rows": [
+      "trim"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Lighting and effects",
+   "key": "lighting",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "shadowres",
+      "soft",
+      "ao",
+      "glow",
+      "dof"
+     ]
+    },
+    {
+     "heading": "Advanced",
+     "rows": [
+      "fxres",
+      "dofres",
+      "edge",
+      "dither",
+      "aoS",
+      "tsh",
+      "tmid",
+      "thi",
+      "clar",
+      "ps3look",
+      "ps3reset"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Controls",
+   "key": "controls",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "input",
+      "icons",
+      "rumble",
+      "rumbleS",
+      "mouse",
+      "sens",
+      "invy",
+      "aim",
+      "remap"
+     ]
+    },
+    {
+     "heading": "Advanced",
+     "rows": [
+      "mapspd",
+      "mapkey",
+      "mapalt",
+      "mapmouse"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Audio and language",
+   "key": "audio",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "vol",
+      "lang",
+      "voice",
+      "text"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Interface",
+   "key": "interface",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "theme",
+      "discord"
+     ]
+    },
+    {
+     "heading": "Performance HUD",
+     "rows": [
+      "hud",
+      "corner",
+      "hudop",
+      "graph",
+      "cpu"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Mods",
+   "key": "mods",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "mods",
+      "restart",
+      "folder",
+      "scan",
+      "zip",
+      "hdtex",
+      "pack",
+      "reload",
+      "dump",
+      "(the mods' own rows)"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Cheats",
+   "key": "cheats",
+   "game_only": true,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "remember",
+      "(the title's cheats)"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Trophies",
+   "key": "trophies",
+   "game_only": true,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "none",
+      "progress",
+      "grades",
+      "show",
+      "reveal",
+      "got:none",
+      "locked:none",
+      "(the trophy list)"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Updates and About",
+   "key": "update",
+   "game_only": false,
+   "sections": [
+    {
+     "heading": null,
+     "rows": [
+      "check",
+      "updquit",
+      "updnow",
+      "notes",
+      "auto"
+     ]
+    },
+    {
+     "heading": "About",
+     "rows": [
+      "port",
+      "by",
+      "dlss",
+      "fsr",
+      "page",
+      "support",
+      "(the supporters)"
+     ]
+    }
+   ]
+  }
+ ],
+ "rows": [
+  {
+   "key": "fps",
+   "page": "Display",
+   "section": null,
+   "advanced": false,
+   "label": "Frame rate cap",
+   "kind": "choice",
+   "hint": "60 is the target. Higher caps suit 120 Hz+ screens.",
+   "ini": "PS3RECOMP_FPS_CAP",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "30",
+     "writes": {
+      "PS3RECOMP_FPS_CAP": "30"
+     }
+    },
+    {
+     "label": "60",
+     "writes": {
+      "PS3RECOMP_FPS_CAP": "60"
+     }
+    },
+    {
+     "label": "72",
+     "writes": {
+      "PS3RECOMP_FPS_CAP": "72"
+     }
+    },
+    {
+     "label": "120",
+     "writes": {
+      "PS3RECOMP_FPS_CAP": "120"
+     }
+    },
+    {
+     "label": "144",
+     "writes": {
+      "PS3RECOMP_FPS_CAP": "144"
+     }
+    },
+    {
+     "label": "Unlimited",
+     "writes": {
+      "PS3RECOMP_FPS_CAP": "0"
+     }
+    }
+   ],
+   "default": "60"
+  },
+  {
+   "key": "present",
+   "page": "Display",
+   "section": null,
+   "advanced": false,
+   "label": "V-Sync",
+   "kind": "choice",
+   "hint": "Fast: low input lag, no tearing. Off may tear.",
+   "ini": "PS3RECOMP_VK_PRESENT",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "On",
+     "writes": {
+      "PS3RECOMP_VK_PRESENT": "fifo"
+     }
+    },
+    {
+     "label": "Fast (Mailbox)",
+     "writes": {
+      "PS3RECOMP_VK_PRESENT": "mailbox"
+     }
+    },
+    {
+     "label": "Off (Immediate)",
+     "writes": {
+      "PS3RECOMP_VK_PRESENT": "immediate"
+     }
+    }
+   ],
+   "default": "mailbox"
+  },
+  {
+   "key": "full",
+   "page": "Display",
+   "section": null,
+   "advanced": false,
+   "label": "Fullscreen",
+   "kind": "toggle",
+   "hint": "Borderless. Also Alt+Enter or F11.",
+   "ini": "PS3RECOMP_VK_FULLSCREEN",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3RECOMP_VK_FULLSCREEN": "1"
+   },
+   "off": {
+    "PS3RECOMP_VK_FULLSCREEN": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "aspect",
+   "page": "Display",
+   "section": null,
+   "advanced": false,
+   "label": "Aspect ratio",
+   "kind": "choice",
+   "hint": "Auto follows your screen. Ultrawide shows more of the city.",
+   "ini": "PS3RECOMP_ASPECT",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "16:9",
+     "writes": {
+      "PS3RECOMP_ASPECT": "16:9"
+     }
+    },
+    {
+     "label": "Auto",
+     "writes": {
+      "PS3RECOMP_ASPECT": "auto"
+     }
+    },
+    {
+     "label": "21:9",
+     "writes": {
+      "PS3RECOMP_ASPECT": "21:9"
+     }
+    },
+    {
+     "label": "32:9",
+     "writes": {
+      "PS3RECOMP_ASPECT": "32:9"
+     }
+    },
+    {
+     "label": "16:10",
+     "writes": {
+      "PS3RECOMP_ASPECT": "16:10"
+     }
+    },
+    {
+     "label": "4:3",
+     "writes": {
+      "PS3RECOMP_ASPECT": "4:3"
+     }
+    }
+   ],
+   "default": "16:9"
+  },
+  {
+   "key": "fov",
+   "page": "Display",
+   "section": null,
+   "advanced": false,
+   "label": "Field of view",
+   "kind": "slider",
+   "hint": "100% is the game's own camera.",
+   "ini": "PS3_FOV",
+   "game_only": false,
+   "preset": false,
+   "min": 70,
+   "max": 130,
+   "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "100"
+  },
+  {
+   "key": "capture",
+   "page": "Display",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Capture-friendly window",
+   "kind": "toggle",
+   "hint": "Lets Lossless Scaling and OBS grab the game.",
+   "ini": "PS3RECOMP_VK_CAPTURE_FRIENDLY",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3RECOMP_VK_CAPTURE_FRIENDLY": "1"
+   },
+   "off": {
+    "PS3RECOMP_VK_CAPTURE_FRIENDLY": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "preset",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Quality preset",
+   "kind": "choice",
+   "hint": "Sets resolution, anti-aliasing, texture filtering, detail, crowd, shadows, AO and effects together. Change one of them: Custom.",
+   "ini": "PS3_QUALITY_PRESET",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Low",
+     "writes": {
+      "PS3_QUALITY_PRESET": "low"
+     }
+    },
+    {
+     "label": "Medium",
+     "writes": {
+      "PS3_QUALITY_PRESET": "medium"
+     }
+    },
+    {
+     "label": "High",
+     "writes": {
+      "PS3_QUALITY_PRESET": "high"
+     }
+    },
+    {
+     "label": "Ultra",
+     "writes": {
+      "PS3_QUALITY_PRESET": "ultra"
+     }
+    },
+    {
+     "label": "Custom",
+     "writes": {
+      "PS3_QUALITY_PRESET": "custom"
+     }
+    }
+   ],
+   "default": null
+  },
+  {
+   "key": "res",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Internal resolution",
+   "kind": "choice",
+   "hint": "The game's resolution: what it is drawn at. Lower = faster, higher = sharper.",
+   "ini": "PS3RECOMP_RENDER_SCALE",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "720p",
+     "writes": {
+      "PS3RECOMP_RENDER_SCALE": "1"
+     }
+    },
+    {
+     "label": "1080p",
+     "writes": {
+      "PS3RECOMP_RENDER_SCALE": "1.5"
+     }
+    },
+    {
+     "label": "1440p",
+     "writes": {
+      "PS3RECOMP_RENDER_SCALE": "2"
+     }
+    },
+    {
+     "label": "4K",
+     "writes": {
+      "PS3RECOMP_RENDER_SCALE": "3"
+     }
+    }
+   ],
+   "default": "1.5"
+  },
+  {
+   "key": "uptech",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Upscaler",
+   "kind": "choice",
+   "hint": "How the smaller picture is enlarged. Auto (default): DLSS on NVIDIA RTX cards, else FSR. FSR 1: steady, any GPU. FSR and DLSS (DLSS on NVIDIA RTX): sharper when the view is still, but the game has no motion data for people and effects, so those can look rougher or trail a little while they move. None of them adds fps when the CPU is the limit. At DLAA / native (100%), FSR and DLSS (then DLAA) only smooth jagged edges; FSR 1 does nothing there.",
+   "ini": "PS3RECOMP_UPSCALER",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "Auto",
+     "writes": {
+      "PS3RECOMP_UPSCALER": "auto"
+     }
+    },
+    {
+     "label": "FSR 1",
+     "writes": {
+      "PS3RECOMP_UPSCALER": "fsr1"
+     }
+    },
+    {
+     "label": "FSR",
+     "writes": {
+      "PS3RECOMP_UPSCALER": "fsr3"
+     }
+    },
+    {
+     "label": "DLSS",
+     "writes": {
+      "PS3RECOMP_UPSCALER": "dlss"
+     }
+    }
+   ],
+   "default": "auto"
+  },
+  {
+   "key": "upmode",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Upscaler quality",
+   "kind": "choice",
+   "hint": "Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.",
+   "ini": "PS3RECOMP_UPSCALE_MODE",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "Off",
+     "writes": {
+      "PS3RECOMP_UPSCALE_MODE": "off"
+     }
+    },
+    {
+     "label": "DLAA / native (100%)",
+     "writes": {
+      "PS3RECOMP_UPSCALE_MODE": "100"
+     }
+    },
+    {
+     "label": "Ultra Quality",
+     "writes": {
+      "PS3RECOMP_UPSCALE_MODE": "ultra"
+     }
+    },
+    {
+     "label": "Quality",
+     "writes": {
+      "PS3RECOMP_UPSCALE_MODE": "quality"
+     }
+    },
+    {
+     "label": "Balanced",
+     "writes": {
+      "PS3RECOMP_UPSCALE_MODE": "balanced"
+     }
+    },
+    {
+     "label": "Performance",
+     "writes": {
+      "PS3RECOMP_UPSCALE_MODE": "performance"
+     }
+    }
+   ],
+   "default": "off"
+  },
+  {
+   "key": "aa",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Anti-aliasing",
+   "kind": "choice",
+   "hint": "MSAA smooths thin lines and edges; costs GPU time, needs a restart.",
+   "ini": [
+    "PS3RECOMP_AA",
+    "PS3RECOMP_MSAA"
+   ],
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "Off",
+     "writes": {
+      "PS3RECOMP_AA": "off",
+      "PS3RECOMP_MSAA": "off"
+     }
+    },
+    {
+     "label": "FXAA (fast)",
+     "writes": {
+      "PS3RECOMP_AA": "fxaa",
+      "PS3RECOMP_MSAA": "off"
+     }
+    },
+    {
+     "label": "SMAA (sharper)",
+     "writes": {
+      "PS3RECOMP_AA": "smaa",
+      "PS3RECOMP_MSAA": "off"
+     }
+    },
+    {
+     "label": "SMAA + MSAA 2x",
+     "writes": {
+      "PS3RECOMP_AA": "smaa",
+      "PS3RECOMP_MSAA": "2"
+     }
+    },
+    {
+     "label": "SMAA + MSAA 4x",
+     "writes": {
+      "PS3RECOMP_AA": "smaa",
+      "PS3RECOMP_MSAA": "4"
+     }
+    }
+   ],
+   "default": {
+    "PS3RECOMP_AA": "smaa",
+    "PS3RECOMP_MSAA": "off"
+   }
+  },
+  {
+   "key": "aniso",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Texture filtering",
+   "kind": "choice",
+   "hint": "Keeps floors and streets sharp into the distance.",
+   "ini": "PS3RECOMP_ANISO",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "Off",
+     "writes": {
+      "PS3RECOMP_ANISO": "1"
+     }
+    },
+    {
+     "label": "2x",
+     "writes": {
+      "PS3RECOMP_ANISO": "2"
+     }
+    },
+    {
+     "label": "4x",
+     "writes": {
+      "PS3RECOMP_ANISO": "4"
+     }
+    },
+    {
+     "label": "8x",
+     "writes": {
+      "PS3RECOMP_ANISO": "8"
+     }
+    },
+    {
+     "label": "16x",
+     "writes": {
+      "PS3RECOMP_ANISO": "16"
+     }
+    }
+   ],
+   "default": "16"
+  },
+  {
+   "key": "sharpen",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Sharpening",
+   "kind": "slider",
+   "hint": "Crisper textures after scaling.",
+   "ini": "PS3RECOMP_SHARPEN",
+   "game_only": false,
+   "preset": false,
+   "min": 0,
+   "max": 100,
+   "step": 5,
+   "scale": 0.01,
+   "format": "%.2f",
+   "default": "0.10"
+  },
+  {
+   "key": "hdtex",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "HD texture pack",
+   "kind": "toggle",
+   "hint": "Sharper, more detailed textures from the HD pack (a separate download into the hdtex folder).",
+   "ini": "PS3_HDTEX",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_HDTEX": "1"
+   },
+   "off": {
+    "PS3_HDTEX": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "up",
+   "page": "Quality",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Upscaling",
+   "kind": "choice",
+   "hint": "Used when the window is bigger than the game image.",
+   "ini": "PS3RECOMP_UPSCALE",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "FSR 1",
+     "writes": {
+      "PS3RECOMP_UPSCALE": "fsr"
+     }
+    },
+    {
+     "label": "CAS",
+     "writes": {
+      "PS3RECOMP_UPSCALE": "cas"
+     }
+    },
+    {
+     "label": "Bilinear",
+     "writes": {
+      "PS3RECOMP_UPSCALE": "bilinear"
+     }
+    }
+   ],
+   "default": "fsr"
+  },
+  {
+   "key": "thin",
+   "page": "Quality",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Thin lines",
+   "kind": "toggle",
+   "hint": "Keeps ropes, wires and fences whole at a distance (restart).",
+   "ini": "PS3RECOMP_ALPHA_AA",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3RECOMP_ALPHA_AA": "on"
+   },
+   "off": {
+    "PS3RECOMP_ALPHA_AA": "off"
+   },
+   "default": "off"
+  },
+  {
+   "key": "detail",
+   "page": "World",
+   "section": null,
+   "advanced": false,
+   "label": "Detail distance",
+   "kind": "slider",
+   "hint": "How far detailed models reach. 100% = Normal; 70% ~ Low; 150% ~ High; 250% ~ Ultra. Drag for your compromise.",
+   "ini": "PS3RECOMP_DETAIL_DISTANCE",
+   "game_only": false,
+   "preset": true,
+   "min": 25,
+   "max": 250,
+   "step": 5,
+   "scale": 0.01,
+   "format": "%.2f",
+   "default": "1.00"
+  },
+  {
+   "key": "shlod",
+   "page": "World",
+   "section": null,
+   "advanced": false,
+   "label": "Far shadow detail",
+   "kind": "choice",
+   "hint": "Reduced: small far objects cast no distant shadow (graphics thread ~12% lighter).",
+   "ini": "PS3RECOMP_SHADOW_LOD",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "Full",
+     "writes": {
+      "PS3RECOMP_SHADOW_LOD": "1"
+     }
+    },
+    {
+     "label": "Reduced",
+     "writes": {
+      "PS3RECOMP_SHADOW_LOD": "20"
+     }
+    }
+   ],
+   "default": "1"
+  },
+  {
+   "key": "crowd",
+   "page": "World",
+   "section": null,
+   "advanced": false,
+   "label": "Crowd density",
+   "kind": "choice",
+   "hint": "How many people walk the streets. Fewer = lighter on the CPU (more FPS on 4-6 core CPUs).",
+   "ini": "PS3_CROWD_DENSITY",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "100%",
+     "writes": {
+      "PS3_CROWD_DENSITY": "100"
+     }
+    },
+    {
+     "label": "75%",
+     "writes": {
+      "PS3_CROWD_DENSITY": "75"
+     }
+    },
+    {
+     "label": "50%",
+     "writes": {
+      "PS3_CROWD_DENSITY": "50"
+     }
+    },
+    {
+     "label": "25%",
+     "writes": {
+      "PS3_CROWD_DENSITY": "25"
+     }
+    }
+   ],
+   "default": "100"
+  },
+  {
+   "key": "trim",
+   "page": "World",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Mesh trimming",
+   "kind": "choice",
+   "hint": "Skips triangles too small to see.",
+   "ini": [
+    "PS3RECOMP_MESH_TRIM",
+    "PS3RECOMP_EDGE_VP"
+   ],
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Render res",
+     "writes": {
+      "PS3RECOMP_MESH_TRIM": "1",
+      "PS3RECOMP_EDGE_VP": "1"
+     }
+    },
+    {
+     "label": "Off",
+     "writes": {
+      "PS3RECOMP_MESH_TRIM": "0",
+      "PS3RECOMP_EDGE_VP": "1"
+     }
+    },
+    {
+     "label": "PS3 720p",
+     "writes": {
+      "PS3RECOMP_MESH_TRIM": "1",
+      "PS3RECOMP_EDGE_VP": "0"
+     }
+    }
+   ],
+   "default": {
+    "PS3RECOMP_MESH_TRIM": "0",
+    "PS3RECOMP_EDGE_VP": "1"
+   }
+  },
+  {
+   "key": "shadowres",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Shadow quality",
+   "kind": "choice",
+   "hint": "Sharper sun shadows from a larger shadow map. Small GPU cost.",
+   "ini": "PS3RECOMP_SHADOW_RES",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "PS3 (1024)",
+     "writes": {
+      "PS3RECOMP_SHADOW_RES": "1"
+     }
+    },
+    {
+     "label": "High (2048)",
+     "writes": {
+      "PS3RECOMP_SHADOW_RES": "2"
+     }
+    },
+    {
+     "label": "Ultra (4096)",
+     "writes": {
+      "PS3RECOMP_SHADOW_RES": "4"
+     }
+    }
+   ],
+   "default": "2"
+  },
+  {
+   "key": "soft",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Shadow softness",
+   "kind": "choice",
+   "hint": "Softer shadow edges.",
+   "ini": "PS3RECOMP_SOFT_SHADOWS",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "PS3",
+     "writes": {
+      "PS3RECOMP_SOFT_SHADOWS": "0"
+     }
+    },
+    {
+     "label": "Soft",
+     "writes": {
+      "PS3RECOMP_SOFT_SHADOWS": "1"
+     }
+    },
+    {
+     "label": "Softer",
+     "writes": {
+      "PS3RECOMP_SOFT_SHADOWS": "2"
+     }
+    },
+    {
+     "label": "Softest",
+     "writes": {
+      "PS3RECOMP_SOFT_SHADOWS": "3"
+     }
+    }
+   ],
+   "default": "2"
+  },
+  {
+   "key": "ao",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Ambient occlusion",
+   "kind": "choice",
+   "hint": "Soft darkening in corners and under objects.",
+   "ini": "PS3RECOMP_SSAO",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "PS3",
+     "writes": {
+      "PS3RECOMP_SSAO": "0"
+     }
+    },
+    {
+     "label": "Full",
+     "writes": {
+      "PS3RECOMP_SSAO": "1"
+     }
+    },
+    {
+     "label": "Full, high",
+     "writes": {
+      "PS3RECOMP_SSAO": "2"
+     }
+    }
+   ],
+   "default": "2"
+  },
+  {
+   "key": "glow",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Glow and blur",
+   "kind": "choice",
+   "hint": "Bloom around lights and powers.",
+   "ini": "PS3RECOMP_FX_GLOW",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "PS3 smooth",
+     "writes": {
+      "PS3RECOMP_FX_GLOW": "1"
+     }
+    },
+    {
+     "label": "PS3",
+     "writes": {
+      "PS3RECOMP_FX_GLOW": "2"
+     }
+    },
+    {
+     "label": "Render res",
+     "writes": {
+      "PS3RECOMP_FX_GLOW": "0"
+     }
+    }
+   ],
+   "default": "1"
+  },
+  {
+   "key": "dof",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Depth of field",
+   "kind": "choice",
+   "hint": "The game's background blur.",
+   "ini": "PS3RECOMP_DOF",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "On",
+     "writes": {
+      "PS3RECOMP_DOF": "1"
+     }
+    },
+    {
+     "label": "Cutscenes",
+     "writes": {
+      "PS3RECOMP_DOF": "play"
+     }
+    },
+    {
+     "label": "Off",
+     "writes": {
+      "PS3RECOMP_DOF": "0"
+     }
+    }
+   ],
+   "default": "1"
+  },
+  {
+   "key": "fxres",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Effects resolution",
+   "kind": "choice",
+   "hint": "Fire, smoke and particles.",
+   "ini": "PS3RECOMP_FX_RES",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "As game",
+     "writes": {
+      "PS3RECOMP_FX_RES": "1"
+     }
+    },
+    {
+     "label": "High",
+     "writes": {
+      "PS3RECOMP_FX_RES": "2"
+     }
+    },
+    {
+     "label": "Full",
+     "writes": {
+      "PS3RECOMP_FX_RES": "full"
+     }
+    }
+   ],
+   "default": "full"
+  },
+  {
+   "key": "dofres",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Depth of field resolution",
+   "kind": "choice",
+   "hint": "The background blur's own pictures. Render res: smooth, not blocky.",
+   "ini": "PS3RECOMP_DOF_RES",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "PS3",
+     "writes": {
+      "PS3RECOMP_DOF_RES": "0"
+     }
+    },
+    {
+     "label": "Render res",
+     "writes": {
+      "PS3RECOMP_DOF_RES": "1"
+     }
+    }
+   ],
+   "default": "0"
+  },
+  {
+   "key": "edge",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Edge blur",
+   "kind": "toggle",
+   "hint": "The game's soft screen edges.",
+   "ini": "PS3RECOMP_EDGE_BLUR",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3RECOMP_EDGE_BLUR": "1"
+   },
+   "off": {
+    "PS3RECOMP_EDGE_BLUR": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "dither",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Smooth light gradients",
+   "kind": "toggle",
+   "hint": "Removes banding in skies and light.",
+   "ini": "PS3RECOMP_LIGHT_DITHER",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3RECOMP_LIGHT_DITHER": "1"
+   },
+   "off": {
+    "PS3RECOMP_LIGHT_DITHER": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "aoS",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "AO strength",
+   "kind": "slider",
+   "hint": "100% is the game's.",
+   "ini": "PS3RECOMP_SSAO_STRENGTH",
+   "game_only": false,
+   "preset": false,
+   "min": 0,
+   "max": 300,
+   "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "125"
+  },
+  {
+   "key": "tsh",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Shadows",
+   "kind": "slider",
+   "hint": "Lift or lower the darks.",
+   "ini": "PS3RECOMP_TONE_SHADOWS",
+   "game_only": false,
+   "preset": false,
+   "min": -100,
+   "max": 100,
+   "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "0"
+  },
+  {
+   "key": "tmid",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Midtones",
+   "kind": "slider",
+   "hint": "Lift or lower the middle.",
+   "ini": "PS3RECOMP_TONE_MIDTONES",
+   "game_only": false,
+   "preset": false,
+   "min": -100,
+   "max": 100,
+   "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "0"
+  },
+  {
+   "key": "thi",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Highlights",
+   "kind": "slider",
+   "hint": "Lift or lower the brights.",
+   "ini": "PS3RECOMP_TONE_HIGHLIGHTS",
+   "game_only": false,
+   "preset": false,
+   "min": -100,
+   "max": 100,
+   "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "0"
+  },
+  {
+   "key": "clar",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Clarity",
+   "kind": "slider",
+   "hint": "Local contrast, more depth.",
+   "ini": "PS3RECOMP_CLARITY",
+   "game_only": false,
+   "preset": false,
+   "min": -100,
+   "max": 100,
+   "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "0"
+  },
+  {
+   "key": "ps3look",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "PS3 look (F3)",
+   "kind": "action",
+   "hint": "Flips lighting and effects to the PS3 look. Hold F3 to peek.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "ps3reset",
+   "page": "Lighting and effects",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Reset to the PS3 look",
+   "kind": "action",
+   "hint": "Every lighting option back to the game's own.",
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "writes": {
+    "PS3RECOMP_SOFT_SHADOWS": "0",
+    "PS3RECOMP_SSAO": "0",
+    "PS3RECOMP_SSAO_STRENGTH": "100",
+    "PS3RECOMP_LIGHT_DITHER": "0",
+    "PS3RECOMP_TONE_SHADOWS": "0",
+    "PS3RECOMP_TONE_MIDTONES": "0",
+    "PS3RECOMP_TONE_HIGHLIGHTS": "0",
+    "PS3RECOMP_CLARITY": "0",
+    "PS3RECOMP_SHADOW_RES": "1"
+   },
+   "default": null
+  },
+  {
+   "key": "input",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Input",
+   "kind": "choice",
+   "hint": "Play with a controller, keyboard and mouse, or both.",
+   "ini": "PS3_INPUT_MODE",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Both",
+     "writes": {
+      "PS3_INPUT_MODE": "both"
+     }
+    },
+    {
+     "label": "Controller",
+     "writes": {
+      "PS3_INPUT_MODE": "controller"
+     }
+    },
+    {
+     "label": "Keyboard",
+     "writes": {
+      "PS3_INPUT_MODE": "keyboard"
+     }
+    }
+   ],
+   "default": "both"
+  },
+  {
+   "key": "icons",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Button icons",
+   "kind": "choice",
+   "hint": "Which button pictures the game shows.",
+   "ini": "PS3_BUTTON_ICONS",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Auto",
+     "writes": {
+      "PS3_BUTTON_ICONS": "auto"
+     }
+    },
+    {
+     "label": "PlayStation",
+     "writes": {
+      "PS3_BUTTON_ICONS": "playstation"
+     }
+    },
+    {
+     "label": "Xbox",
+     "writes": {
+      "PS3_BUTTON_ICONS": "xbox"
+     }
+    },
+    {
+     "label": "Keyboard",
+     "writes": {
+      "PS3_BUTTON_ICONS": "keyboard"
+     }
+    }
+   ],
+   "default": "auto"
+  },
+  {
+   "key": "rumble",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Vibration",
+   "kind": "toggle",
+   "hint": "Controller rumble.",
+   "ini": "PS3_RUMBLE",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_RUMBLE": "1"
+   },
+   "off": {
+    "PS3_RUMBLE": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "rumbleS",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Vibration strength",
+   "kind": "slider",
+   "hint": "100% is the game's.",
+   "ini": "PS3_RUMBLE_STRENGTH",
+   "game_only": false,
+   "preset": false,
+   "min": 10,
+   "max": 200,
+   "step": 10,
+   "scale": 1,
+   "format": "%d",
+   "default": "100"
+  },
+  {
+   "key": "mouse",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Mouse camera",
+   "kind": "choice",
+   "hint": "Direct turns the camera by how far the mouse moves.",
+   "ini": "PS3_MOUSE_MODE",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Like a stick",
+     "writes": {
+      "PS3_MOUSE_MODE": "stick"
+     }
+    },
+    {
+     "label": "Direct",
+     "writes": {
+      "PS3_MOUSE_MODE": "direct"
+     }
+    }
+   ],
+   "default": "stick"
+  },
+  {
+   "key": "sens",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Mouse sensitivity",
+   "kind": "slider",
+   "hint": "Camera speed.",
+   "ini": "PS3_MOUSE_SENS",
+   "game_only": false,
+   "preset": false,
+   "min": 10,
+   "max": 500,
+   "step": 10,
+   "scale": 0.01,
+   "format": "%.2f",
+   "default": "1.00"
+  },
+  {
+   "key": "invy",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Invert mouse up / down",
+   "kind": "toggle",
+   "hint": "Moving the mouse up looks down.",
+   "ini": "PS3_MOUSE_INVERT_Y",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_MOUSE_INVERT_Y": "1"
+   },
+   "off": {
+    "PS3_MOUSE_INVERT_Y": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "aim",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Aiming sensitivity",
+   "kind": "slider",
+   "hint": "Camera speed while aiming (Direct).",
+   "ini": "PS3_MOUSE_AIM_SENS",
+   "game_only": false,
+   "preset": false,
+   "min": 10,
+   "max": 500,
+   "step": 10,
+   "scale": 0.01,
+   "format": "%.2f",
+   "default": "1.00"
+  },
+  {
+   "key": "remap",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Buttons and keys",
+   "kind": "action",
+   "hint": "Change any button or key.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "note": "Writes input.toml (PS3_INPUT_MAP), not settings.ini.",
+   "default": null
+  },
+  {
+   "key": "mapspd",
+   "page": "Controls",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Map speed (controller)",
+   "kind": "slider",
+   "hint": "How fast the World Map pans with a controller's stick. 100% is the game's.",
+   "ini": "PS3_MAP_SPEED",
+   "game_only": false,
+   "preset": false,
+   "min": 5,
+   "max": 400,
+   "step": 5,
+   "scale": 0.01,
+   "format": "%.2f",
+   "default": "1.00"
+  },
+  {
+   "key": "mapkey",
+   "page": "Controls",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Map speed (WASD)",
+   "kind": "slider",
+   "hint": "How fast the World Map pans with the movement keys. Hold Shift for double speed.",
+   "ini": "PS3_MAP_KEY_SPEED",
+   "game_only": false,
+   "preset": false,
+   "min": 5,
+   "max": 400,
+   "step": 5,
+   "scale": 0.01,
+   "format": "%.2f",
+   "default": "1.00"
+  },
+  {
+   "key": "mapalt",
+   "page": "Controls",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Alternate Mouse & Keyboard Map Panning",
+   "kind": "toggle",
+   "hint": "On the World Map: the mouse and WASD pan, the scroll wheel zooms.",
+   "ini": "PS3_MAP_ALT_MK",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_MAP_ALT_MK": "1"
+   },
+   "off": {
+    "PS3_MAP_ALT_MK": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "mapmouse",
+   "page": "Controls",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Map speed (mouse)",
+   "kind": "slider",
+   "hint": "How fast the World Map pans with the mouse (alternate panning).",
+   "ini": "PS3_MAP_MOUSE_SPEED",
+   "game_only": false,
+   "preset": false,
+   "min": 5,
+   "max": 400,
+   "step": 5,
+   "scale": 0.01,
+   "format": "%.2f",
+   "default": "1.00"
+  },
+  {
+   "key": "vol",
+   "page": "Audio and language",
+   "section": null,
+   "advanced": false,
+   "label": "Master volume",
+   "kind": "slider",
+   "hint": "All game sound.",
+   "ini": "PS3_AUDIO_VOLUME",
+   "game_only": false,
+   "preset": false,
+   "min": 0,
+   "max": 100,
+   "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "100"
+  },
+  {
+   "key": "lang",
+   "page": "Audio and language",
+   "section": null,
+   "advanced": false,
+   "label": "Game language",
+   "kind": "choice",
+   "hint": "Menus, subtitles and dub follow it.",
+   "ini": "PS3_LANG",
+   "game_only": false,
+   "preset": false,
+   "dynamic": "auto, then the kLang codes of the languages on this disc",
+   "default": "auto"
+  },
+  {
+   "key": "voice",
+   "page": "Audio and language",
+   "section": null,
+   "advanced": false,
+   "label": "Voice",
+   "kind": "choice",
+   "hint": "Dialogue and movie voices. Only dubs on your disc.",
+   "ini": "PS3_VOICE_LANG",
+   "game_only": false,
+   "preset": false,
+   "dynamic": "same, then the kLang names of the dubs on this disc",
+   "default": "same"
+  },
+  {
+   "key": "text",
+   "page": "Audio and language",
+   "section": null,
+   "advanced": false,
+   "label": "Text",
+   "kind": "choice",
+   "hint": "Menus, HUD and subtitles.",
+   "ini": "PS3_TEXT_LANG",
+   "game_only": false,
+   "preset": false,
+   "dynamic": "same, then the kLang names of the text languages on this disc",
+   "default": "same"
+  },
+  {
+   "key": "theme",
+   "page": "Interface",
+   "section": null,
+   "advanced": false,
+   "label": "Menu theme",
+   "kind": "choice",
+   "hint": "Blue or red menu colours.",
+   "ini": "PS3_OVERLAY_THEME",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Hero",
+     "writes": {
+      "PS3_OVERLAY_THEME": "hero"
+     }
+    },
+    {
+     "label": "Infamous",
+     "writes": {
+      "PS3_OVERLAY_THEME": "infamous"
+     }
+    }
+   ],
+   "default": "hero"
+  },
+  {
+   "key": "discord",
+   "page": "Interface",
+   "section": null,
+   "advanced": false,
+   "label": "Show on Discord",
+   "kind": "toggle",
+   "hint": "Your Discord friends see the game, your karma and the time played.",
+   "ini": "PS3_DISCORD",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_DISCORD": "1"
+   },
+   "off": {
+    "PS3_DISCORD": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "hud",
+   "page": "Interface",
+   "section": "Performance HUD",
+   "advanced": false,
+   "label": "Performance HUD (F1)",
+   "kind": "toggle",
+   "hint": "FPS and frame times while you play.",
+   "ini": "PS3_OVERLAY_HUD",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_OVERLAY_HUD": "1"
+   },
+   "off": {
+    "PS3_OVERLAY_HUD": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "corner",
+   "page": "Interface",
+   "section": "Performance HUD",
+   "advanced": false,
+   "label": "Corner",
+   "kind": "choice",
+   "hint": "Where the HUD sits.",
+   "ini": "PS3_OVERLAY_HUD_CORNER",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Top left",
+     "writes": {
+      "PS3_OVERLAY_HUD_CORNER": "0"
+     }
+    },
+    {
+     "label": "Top right",
+     "writes": {
+      "PS3_OVERLAY_HUD_CORNER": "1"
+     }
+    },
+    {
+     "label": "Bottom left",
+     "writes": {
+      "PS3_OVERLAY_HUD_CORNER": "2"
+     }
+    },
+    {
+     "label": "Bottom right",
+     "writes": {
+      "PS3_OVERLAY_HUD_CORNER": "3"
+     }
+    }
+   ],
+   "default": "0"
+  },
+  {
+   "key": "hudop",
+   "page": "Interface",
+   "section": "Performance HUD",
+   "advanced": false,
+   "label": "Background opacity",
+   "kind": "slider",
+   "hint": "How solid the HUD panel is.",
+   "ini": "PS3_OVERLAY_HUD_OPACITY",
+   "game_only": false,
+   "preset": false,
+   "min": 0,
+   "max": 100,
+   "step": 5,
+   "scale": 0.01,
+   "format": "%.2f",
+   "default": "0.55"
+  },
+  {
+   "key": "graph",
+   "page": "Interface",
+   "section": "Performance HUD",
+   "advanced": false,
+   "label": "Frame time graph",
+   "kind": "toggle",
+   "hint": "A line that shows hitches.",
+   "ini": "PS3_OVERLAY_HUD_GRAPH",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_OVERLAY_HUD_GRAPH": "1"
+   },
+   "off": {
+    "PS3_OVERLAY_HUD_GRAPH": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "cpu",
+   "page": "Interface",
+   "section": "Performance HUD",
+   "advanced": false,
+   "label": "CPU use",
+   "kind": "toggle",
+   "hint": "Per-thread load.",
+   "ini": "PS3_OVERLAY_HUD_CPU",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_OVERLAY_HUD_CPU": "1"
+   },
+   "off": {
+    "PS3_OVERLAY_HUD_CPU": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "mods",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Use mods",
+   "kind": "toggle",
+   "hint": "Turn all game mods on or off.",
+   "ini": "PS3_GAME_MODS",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_GAME_MODS": "1"
+   },
+   "off": {
+    "PS3_GAME_MODS": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "restart",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Restart to apply",
+   "kind": "action",
+   "hint": "Starts the game again with the mods as set (back at the title screen).",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "folder",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Mods folder",
+   "kind": "action",
+   "hint": "Drop mods here, one folder each.",
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "scan",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Look for new mods",
+   "kind": "action",
+   "hint": "Reads the mods folder again.",
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "zip",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Install from a zip",
+   "kind": "action",
+   "hint": "Mod zips in Downloads and the mods folder. Only mod files are taken out.",
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "hdtex",
+   "page": "Mods",
+   "section": null,
+   "also_on": "Quality"
+  },
+  {
+   "key": "pack",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Texture mod pack",
+   "kind": "choice",
+   "hint": "Texture mods: replacement textures from the packs folder. Not the HD texture pack (the row above).",
+   "ini": "PS3_MODS",
+   "game_only": false,
+   "preset": false,
+   "dynamic": "empty = none, then the texture pack folders in the mods folder",
+   "default": ""
+  },
+  {
+   "key": "reload",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Reload pack files",
+   "kind": "action",
+   "hint": "Picks up files you changed or added.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "dump",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Dump textures",
+   "kind": "toggle",
+   "hint": "Saves the game's textures to make a pack. Slows the game; off at the next start.",
+   "ini": "PS3_MODS_DUMP",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_MODS_DUMP": "1"
+   },
+   "off": {
+    "PS3_MODS_DUMP": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "remember",
+   "page": "Cheats",
+   "section": null,
+   "advanced": false,
+   "label": "Remember cheats",
+   "kind": "toggle",
+   "hint": "Keep cheats on after a restart.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "none",
+   "page": "Trophies",
+   "section": null,
+   "advanced": false,
+   "label": "No trophies yet",
+   "kind": "info",
+   "hint": "The trophy list shows once the game has started.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "progress",
+   "page": "Trophies",
+   "section": null,
+   "advanced": false,
+   "label": null,
+   "kind": "info",
+   "hint": null,
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "grades",
+   "page": "Trophies",
+   "section": null,
+   "advanced": false,
+   "label": "",
+   "kind": "info",
+   "hint": "Unlocked of each grade.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "show",
+   "page": "Trophies",
+   "section": null,
+   "advanced": false,
+   "label": "Show",
+   "kind": "choice",
+   "hint": "Which trophies the list shows.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "note": "Not saved.",
+   "choices": [
+    {
+     "label": "All",
+     "writes": {
+      "null": "all"
+     }
+    },
+    {
+     "label": "Unlocked",
+     "writes": {
+      "null": "unlocked"
+     }
+    },
+    {
+     "label": "Locked",
+     "writes": {
+      "null": "locked"
+     }
+    }
+   ],
+   "default": "all"
+  },
+  {
+   "key": "reveal",
+   "page": "Trophies",
+   "section": null,
+   "advanced": false,
+   "label": "Show secret trophies",
+   "kind": "toggle",
+   "hint": "Secret trophies can spoil the story.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "note": "Not saved.",
+   "on": "1",
+   "off": "0",
+   "default": "0"
+  },
+  {
+   "key": "got:none",
+   "page": "Trophies",
+   "section": null,
+   "advanced": false,
+   "label": "None yet",
+   "kind": "info",
+   "hint": "Your trophies show here as you earn them.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "locked:none",
+   "page": "Trophies",
+   "section": null,
+   "advanced": false,
+   "label": "Every trophy is yours",
+   "kind": "info",
+   "hint": "Well done.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "check",
+   "page": "Updates and About",
+   "section": null,
+   "advanced": false,
+   "label": "Updates",
+   "kind": "action",
+   "hint": null,
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "updquit",
+   "page": "Updates and About",
+   "section": null,
+   "advanced": false,
+   "label": "Update when I quit",
+   "kind": "toggle",
+   "hint": "Setup updates the game after you quit. Saves, settings and mods stay.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "updnow",
+   "page": "Updates and About",
+   "section": null,
+   "advanced": false,
+   "label": "Quit and update now",
+   "kind": "action",
+   "hint": "Quits now; Setup updates in its own window (a few minutes).",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "notes",
+   "page": "Updates and About",
+   "section": null,
+   "advanced": false,
+   "label": null,
+   "kind": "action",
+   "hint": null,
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "auto",
+   "page": "Updates and About",
+   "section": null,
+   "advanced": false,
+   "label": "Check automatically",
+   "kind": "toggle",
+   "hint": "Looks for a new version at start (at most every 6 hours).",
+   "ini": "PS3_UPDATE_CHECK",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_UPDATE_CHECK": "1"
+   },
+   "off": {
+    "PS3_UPDATE_CHECK": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "port",
+   "page": "Updates and About",
+   "section": "About",
+   "advanced": false,
+   "label": "inFAMOUS 2 PC port",
+   "kind": "info",
+   "hint": null,
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "by",
+   "page": "Updates and About",
+   "section": "About",
+   "advanced": false,
+   "label": "by Sami Enazi",
+   "kind": "info",
+   "hint": null,
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "dlss",
+   "page": "Updates and About",
+   "section": "About",
+   "advanced": false,
+   "label": "Uses NVIDIA DLSS",
+   "kind": "info",
+   "hint": null,
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "fsr",
+   "page": "Updates and About",
+   "section": "About",
+   "advanced": false,
+   "label": "Uses AMD FidelityFX FSR",
+   "kind": "info",
+   "hint": null,
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "page",
+   "page": "Updates and About",
+   "section": "About",
+   "advanced": false,
+   "label": "Project page",
+   "kind": "action",
+   "hint": "Opens in your browser.",
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "support",
+   "page": "Updates and About",
+   "section": "About",
+   "advanced": false,
+   "label": "Support the developer",
+   "kind": "action",
+   "hint": "Opens in your browser.",
+   "ini": null,
+   "game_only": false,
+   "preset": false,
+   "default": null
+  }
+ ],
+ "preset": {
+  "ini": "PS3_QUALITY_PRESET",
+  "levels": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "custom": "custom",
+  "rule": "Shows the level saved while every [P] row has that level's value; Custom once one differs or the player changes one of them by hand (that saves custom). Nothing saved: the level the rows match, else Custom.",
+  "rows": {
+   "res": {
+    "low": {
+     "PS3RECOMP_RENDER_SCALE": "1",
+     "label": "720p"
+    },
+    "medium": {
+     "PS3RECOMP_RENDER_SCALE": "1.5",
+     "label": "1080p"
+    },
+    "high": {
+     "PS3RECOMP_RENDER_SCALE": "1.5",
+     "label": "1080p"
+    },
+    "ultra": {
+     "PS3RECOMP_RENDER_SCALE": "2",
+     "label": "1440p"
+    }
+   },
+   "uptech": {
+    "low": {
+     "PS3RECOMP_UPSCALER": "auto",
+     "label": "Auto"
+    },
+    "medium": {
+     "PS3RECOMP_UPSCALER": "auto",
+     "label": "Auto"
+    },
+    "high": {
+     "PS3RECOMP_UPSCALER": "auto",
+     "label": "Auto"
+    },
+    "ultra": {
+     "PS3RECOMP_UPSCALER": "auto",
+     "label": "Auto"
+    }
+   },
+   "upmode": {
+    "low": {
+     "PS3RECOMP_UPSCALE_MODE": "off",
+     "label": "Off"
+    },
+    "medium": {
+     "PS3RECOMP_UPSCALE_MODE": "off",
+     "label": "Off"
+    },
+    "high": {
+     "PS3RECOMP_UPSCALE_MODE": "off",
+     "label": "Off"
+    },
+    "ultra": {
+     "PS3RECOMP_UPSCALE_MODE": "off",
+     "label": "Off"
+    }
+   },
+   "aa": {
+    "low": {
+     "PS3RECOMP_AA": "fxaa",
+     "PS3RECOMP_MSAA": "off",
+     "label": "FXAA (fast)"
+    },
+    "medium": {
+     "PS3RECOMP_AA": "smaa",
+     "PS3RECOMP_MSAA": "off",
+     "label": "SMAA (sharper)"
+    },
+    "high": {
+     "PS3RECOMP_AA": "smaa",
+     "PS3RECOMP_MSAA": "off",
+     "label": "SMAA (sharper)"
+    },
+    "ultra": {
+     "PS3RECOMP_AA": "smaa",
+     "PS3RECOMP_MSAA": "2",
+     "label": "SMAA + MSAA 2x"
+    }
+   },
+   "aniso": {
+    "low": {
+     "PS3RECOMP_ANISO": "4",
+     "label": "4x"
+    },
+    "medium": {
+     "PS3RECOMP_ANISO": "8",
+     "label": "8x"
+    },
+    "high": {
+     "PS3RECOMP_ANISO": "16",
+     "label": "16x"
+    },
+    "ultra": {
+     "PS3RECOMP_ANISO": "16",
+     "label": "16x"
+    }
+   },
+   "detail": {
+    "low": {
+     "PS3RECOMP_DETAIL_DISTANCE": "0.70"
+    },
+    "medium": {
+     "PS3RECOMP_DETAIL_DISTANCE": "1.00"
+    },
+    "high": {
+     "PS3RECOMP_DETAIL_DISTANCE": "1.00"
+    },
+    "ultra": {
+     "PS3RECOMP_DETAIL_DISTANCE": "1.50"
+    }
+   },
+   "shlod": {
+    "low": {
+     "PS3RECOMP_SHADOW_LOD": "20",
+     "label": "Reduced"
+    },
+    "medium": {
+     "PS3RECOMP_SHADOW_LOD": "1",
+     "label": "Full"
+    },
+    "high": {
+     "PS3RECOMP_SHADOW_LOD": "1",
+     "label": "Full"
+    },
+    "ultra": {
+     "PS3RECOMP_SHADOW_LOD": "1",
+     "label": "Full"
+    }
+   },
+   "crowd": {
+    "low": {
+     "PS3_CROWD_DENSITY": "50",
+     "label": "50%"
+    },
+    "medium": {
+     "PS3_CROWD_DENSITY": "75",
+     "label": "75%"
+    },
+    "high": {
+     "PS3_CROWD_DENSITY": "100",
+     "label": "100%"
+    },
+    "ultra": {
+     "PS3_CROWD_DENSITY": "100",
+     "label": "100%"
+    }
+   },
+   "shadowres": {
+    "low": {
+     "PS3RECOMP_SHADOW_RES": "1",
+     "label": "PS3 (1024)"
+    },
+    "medium": {
+     "PS3RECOMP_SHADOW_RES": "2",
+     "label": "High (2048)"
+    },
+    "high": {
+     "PS3RECOMP_SHADOW_RES": "2",
+     "label": "High (2048)"
+    },
+    "ultra": {
+     "PS3RECOMP_SHADOW_RES": "4",
+     "label": "Ultra (4096)"
+    }
+   },
+   "ao": {
+    "low": {
+     "PS3RECOMP_SSAO": "0",
+     "label": "PS3"
+    },
+    "medium": {
+     "PS3RECOMP_SSAO": "1",
+     "label": "Full"
+    },
+    "high": {
+     "PS3RECOMP_SSAO": "2",
+     "label": "Full, high"
+    },
+    "ultra": {
+     "PS3RECOMP_SSAO": "2",
+     "label": "Full, high"
+    }
+   },
+   "fxres": {
+    "low": {
+     "PS3RECOMP_FX_RES": "1",
+     "label": "As game"
+    },
+    "medium": {
+     "PS3RECOMP_FX_RES": "2",
+     "label": "High"
+    },
+    "high": {
+     "PS3RECOMP_FX_RES": "full",
+     "label": "Full"
+    },
+    "ultra": {
+     "PS3RECOMP_FX_RES": "full",
+     "label": "Full"
+    }
+   }
+  }
+ }
+}

@@ -15,7 +15,7 @@
  *                          between runs (PS3RECOMP_VK_SHADER_CACHE)
  *   vtable guest programs  the same path running the decompilers' HLSL, with
  *                          whole mip chains and per-unit samplers
- *   optional window        SDL2 + swapchain; a present blits the frame into it
+ *   optional window        SDL3 + swapchain; a present blits the frame into it
  *   draw engine backend    rsx_draw_backend: targets, clears, present and
  *                          readback (E1), pipelines and draws (E2), textures,
  *                          surface views and samplers (E3), depth snapshots
@@ -72,10 +72,10 @@
 #include "vk_overlay.h"                          /* [overlay] HUD + settings menu (vk_overlay.cpp) */
 #include "rsx_image_io.h"                        /* [fx] texture-pack PNGs */
 
-/* SDL2 is already required off Windows (cellPad, cellAudio); here it only
+/* SDL3 is already required off Windows (cellPad, cellAudio); here it only
  * opens the optional window. Same include style as those two. */
-#include <SDL2/SDL.h>
-#include <SDL2/SDL_vulkan.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 
 #include <dlfcn.h>
 #include <stddef.h>
@@ -179,6 +179,10 @@ static _Thread_local int t_vk_other_line;   /* (night 2026-12-01) the call site 
 /* (morning 12-01) s_gp_verts: indices / vertices drawn since the last GPU-profiler stamp (PS3RECOMP_VK_GPU_PROF_DUMP's
  * "vtx="): whether a pass costs by its draw count or by its geometry */
 static u64 s_gp_verts;
+/* (drawmerge) with PS3RECOMP_VK_MERGE_STATS: the draws since the last stamp that could join the draw before them,
+ * by tier: [0] as is, [1] + vertex constants by draw (fragment window the same), [2] + all constants by draw,
+ * [3] + textures by draw, [4] any tier and the same mesh again (instancing). GPU_PROF=3 prints them per pass. */
+static u32 s_gp_mj[8];   /* [5..7]: pipeline, set, buffer binds (filled at the stamp) */
 #define pvkCmdDrawIndexed(cb_, n_, ...)   (t_vk_cmd_seq++, s_gp_ops[7]++, s_gp_verts += (n_), pvkCmdDrawIndexed(cb_, n_, __VA_ARGS__))
 #define pvkCmdDraw(cb_, n_, ...)          (t_vk_cmd_seq++, t_vk_other++, t_vk_other_line = __LINE__, s_gp_ops[7]++, s_gp_verts += (n_), pvkCmdDraw(cb_, n_, __VA_ARGS__))
 #define pvkCmdBeginRenderPass(...)        (t_vk_cmd_seq++, pvkCmdBeginRenderPass(__VA_ARGS__))
@@ -588,6 +592,7 @@ static struct {
     vk_image dh;               /* the depth for draws after it (w x h)           */
     u32      dsrc;             /* ... a copy of this depth target                */
     int      dh_ok, dblit;     /* dh holds this frame's copy; the format blits   */
+    int      hudz;             /* (#158) no blit: dh copied (same size) or cleared, not the scratch */
     u32      n_comp, n_fin, n_fx, n_wpos, n_dclr;
 } s_up;
 static u32 vk_up_px(u32 v)   { return (u32)(((u64)v * s_up.h + s_res.gh / 2u) / s_res.gh); }
@@ -708,6 +713,8 @@ static VkImageAspectFlags s_vk_ds_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
  * that brings in hundreds of textures evicts as many. PS3RECOMP_VK_DEAD_IMG=<n>
  * (16..1024) runs with fewer (256 = the old size). */
 #define VK_BATCH_DEAD_IMG 1024u
+#define VK_DEAD_AR 12u
+typedef struct { vk_buffer b[VK_DEAD_AR]; u32 n; } vk_dead_arenas;
 static struct {
     int          on;                     /* -1 unread, 0 off, 1 on            */
     int          recording;              /* s_vk.cmd holds batched work       */
@@ -722,6 +729,7 @@ static struct {
     u32          n_dead_img;
     u32*         dead_vb;                /* likewise persistent vertex/index buffers (handles) */
     u32          n_dead_vb, cap_dead_vb;
+    vk_dead_arenas dead_ar;              /* (render spoons 2) arenas replaced mid-frame, freed when the batch completes */
     int          zrgba_pending;          /* depth-as-RGBA8 passes recorded (their set ring's next slot) */
     int          light_pending;          /* the GPU light pass is recorded     */
     int          ssao_pending;           /* the GPU SSAO passes are recorded   */
@@ -783,6 +791,7 @@ static struct {
     u32              n_dead_img;
     u32*             dead_vb;
     u32              n_dead_vb, cap_dead_vb;
+    vk_dead_arenas   dead_ar;               /* (render spoons 2) */
 } s_fif_bs[VK_FIF_MAX];                         /* a parked slot's batch resources */
 static int vk_fif_on(void)
 {
@@ -1187,6 +1196,26 @@ static void vk_destroy_image_real(vk_image* im)
     memset(im, 0, sizeof *im);
 }
 
+/* (drawmerge) PS3_PC_BARMEM (default 1; 0 = off): the persistent mesh vertex / index chunks in device-local,
+ * host-visible memory (the PCIe BAR window, ~256 MB without resizable BAR) instead of system memory the GPU reads
+ * across PCIe at every draw. Flight at 1.5x 1080p, RTX 2070S: GPU 6.4 -> 4.7 ms/frame, 157 -> 181 fps (lows
+ * 125 -> 136); 720p +1.6%. The chunks are written only when a mesh streams in (~0.03 MB/frame). The per-frame
+ * arenas there (tried as bits 2 / 4) lost fps: the CPU writes them across PCIe every draw. A chunk that does not
+ * fit (the room rule below) stays in system memory. */
+static int s_barmem = -1, s_barmem_log;   /* s_barmem_log: the switch was set (the upload report) */
+static int s_host_local;   /* the next vk_create_host_buffer tries device-local host-visible memory first */
+static unsigned long long s_barmem_mb, s_barmem_miss;
+static u64 s_barmem_up[3];   /* mesh uploads since the last report: count, bytes, TSC ticks in the copy */
+static int vk_barmem_heap_left(u32 heap, VkDeviceSize* left);   /* after vk_vram.inc */
+static int vk_barmem_on(void)
+{
+    if (__builtin_expect(s_barmem < 0, 0)) {
+        const char* e = getenv("PS3_PC_BARMEM");
+        s_barmem = e && *e ? atoi(e) : 1; s_barmem_log = e && *e;
+        fprintf(stderr, "[barmem] PS3_PC_BARMEM=%d (1: mesh chunks in GPU memory)\n", s_barmem);
+    }
+    return s_barmem;
+}
 static int vk_create_host_buffer(vk_buffer* b, VkDeviceSize size, VkBufferUsageFlags usage)
 {
     VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -1198,6 +1227,50 @@ static int vk_create_host_buffer(vk_buffer* b, VkDeviceSize size, VkBufferUsageF
     u32 type;
     const VkMemoryPropertyFlags vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     const VkMemoryPropertyFlags coh = vis | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    if (s_host_local) {   /* (drawmerge) PS3_PC_BARMEM */
+        s_host_local = 0;
+        /* Room rule: the heap is shared with the driver and everything else placed there (without resizable BAR
+         * ~256 MB), so leave max(64 MB, a quarter of the heap) free after this buffer; without the driver's
+         * budget numbers, take at most half the heap. PS3_PC_BARMEM_FAIL=1: as if it never fits (the fallback test).
+         * UMA / integrated GPUs and resizable BAR: the type is the big main heap and the rule always passes. */
+        static int force_fail = -1;
+        if (force_fail < 0) { const char* e = getenv("PS3_PC_BARMEM_FAIL"); force_fail = e && *e == '1'; }
+        const char* why = "no device-local host-visible memory type";
+        if (force_fail) why = "PS3_PC_BARMEM_FAIL=1";
+        else if (vk_find_memory_type(req.memoryTypeBits, coh | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &type) == 0) {
+            const u32 heap = s_vk.memprops.memoryTypes[type].heapIndex;
+            const VkDeviceSize hsz = s_vk.memprops.memoryHeaps[heap].size;
+            const VkDeviceSize reserve = hsz / 4u > (64ull << 20) ? hsz / 4u : (64ull << 20);
+            VkDeviceSize left = 0;
+            const int known = vk_barmem_heap_left(heap, &left);
+            const int room = known ? left >= req.size + reserve : ((VkDeviceSize)s_barmem_mb << 20) + req.size <= hsz / 2u;
+            why = "not enough room left in that heap";
+            VkMemoryAllocateInfo lai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                         .allocationSize = req.size, .memoryTypeIndex = type };
+            if (room && pvkAllocateMemory(s_vk.device, &lai, NULL, &b->mem) == VK_SUCCESS) {
+                if (pvkBindBufferMemory(s_vk.device, b->buf, b->mem, 0) == VK_SUCCESS &&
+                    pvkMapMemory(s_vk.device, b->mem, 0, VK_WHOLE_SIZE, 0, &b->ptr) == VK_SUCCESS) {
+                    b->coherent = 1; b->size = size;
+                    s_barmem_mb += req.size >> 20;
+                    VkDeviceSize after = 0;
+                    const int k2 = vk_barmem_heap_left(heap, &after);
+                    VK_LOG("[barmem] %llu MB buffer in GPU memory (heap %u, %llu MB: ours %llu MB, left %s%llu MB)\n",
+                           (unsigned long long)(req.size >> 20), heap, (unsigned long long)(hsz >> 20), s_barmem_mb,
+                           k2 ? "" : "~", (unsigned long long)((k2 ? after : hsz - ((VkDeviceSize)s_barmem_mb << 20)) >> 20));
+                    return 0;
+                }
+                pvkFreeMemory(s_vk.device, b->mem, NULL); b->mem = VK_NULL_HANDLE;
+                why = "the allocation failed";
+            } else if (room) why = "the allocation failed";
+            if (!room)
+                VK_LOG("[barmem] heap %u (%llu MB): %s%llu MB left, %llu MB kept free\n", heap, (unsigned long long)(hsz >> 20),
+                       known ? "" : "~", (unsigned long long)((known ? left : hsz / 2u - ((VkDeviceSize)s_barmem_mb << 20)) >> 20),
+                       (unsigned long long)(reserve >> 20));
+        }
+        s_barmem_miss++;
+        VK_LOG("[barmem] a %llu MB buffer stays in system memory: %s (%llu so far)\n",
+               (unsigned long long)(req.size >> 20), why, s_barmem_miss);
+    }
     if (vk_find_memory_type(req.memoryTypeBits, coh, &type) == 0) b->coherent = 1;
     else if (vk_find_memory_type(req.memoryTypeBits, vis, &type) == 0) b->coherent = 0;
     else { VK_LOG("no host-visible memory for a buffer\n"); return -1; }
@@ -1242,6 +1315,15 @@ static void vk_destroy_buffer(vk_buffer* b)
     if (b->mem) pvkFreeMemory(s_vk.device, b->mem, NULL);
     memset(b, 0, sizeof *b);
 }
+/* (render spoons 2) a buffer nothing pending reads any more (its batch completed, or never used): freed without
+ * vk_destroy_buffer's flush and wait for the other frame slot */
+static void vk_buffer_free_idle(vk_buffer* b)
+{
+    if (b->ptr) pvkUnmapMemory(s_vk.device, b->mem);
+    if (b->buf) { pvkDestroyBuffer(s_vk.device, b->buf, NULL); if (b->r5ref) { s_vkill++; s_r5kn[2]++; } else s_r5kn[3]++; }
+    if (b->mem) pvkFreeMemory(s_vk.device, b->mem, NULL);
+    memset(b, 0, sizeof *b);
+}
 
 /* Host writes to non-coherent memory need a flush; there is no
  * vkFlushMappedMemoryRanges loaded, so writes only ever go to coherent
@@ -1276,9 +1358,11 @@ static struct {
         u32         label[VK_GPROF_N];
         u32         ops[VK_GPROF_N][8];  /* commands recorded in each interval */
         u64         verts[VK_GPROF_N];   /* (morning 12-01) indices / vertices drawn in each interval */
+        u32         mj[VK_GPROF_N][8];   /* (drawmerge) s_gp_mj of each interval */
     } sl[VK_FIF_MAX];                    /* one per frame-in-flight slot */
     double       ns_per_tick;
     u32          klab[512]; double kms[512]; unsigned long long kcnt[512]; u32 nk;
+    unsigned long long kdr[512], kvx[512], kmj[512][8];   /* (drawmerge) draws, indices, joins per label */
     double       total_ms; unsigned long long batches, frames, dropped;
     uint64_t     t_print;
 } s_gp = { .on = -1 };
@@ -1306,6 +1390,10 @@ static void vk_gprof_stamp(u32 kind, u32 w, u32 h)
     pvkCmdWriteTimestamp(s_vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, GPS.pool, GPS.n);
     memcpy(GPS.ops[GPS.n], s_gp_ops, sizeof s_gp_ops); memset(s_gp_ops, 0, sizeof s_gp_ops);
     GPS.verts[GPS.n] = s_gp_verts; s_gp_verts = 0;
+    { static u64 l0, l1, l2;   /* (drawmerge) [5..7]: pipeline, set, vertex / index buffer binds in the interval */
+      s_gp_mj[5] = (u32)(s_vcs[0] - l0); s_gp_mj[6] = (u32)(s_vcs[1] - l1); s_gp_mj[7] = (u32)(s_vcs[2] + s_vcs[3] - l2);
+      l0 = s_vcs[0]; l1 = s_vcs[1]; l2 = s_vcs[2] + s_vcs[3]; }
+    memcpy(GPS.mj[GPS.n], s_gp_mj, sizeof s_gp_mj); memset(s_gp_mj, 0, sizeof s_gp_mj);
     GPS.label[GPS.n++] = (kind << 28) | ((w >> 2) & 0x3FFFu) << 14 | ((h >> 2) & 0x3FFFu);
 }
 /* a new command buffer: reset the pool and stamp its start */
@@ -1349,6 +1437,8 @@ static void vk_gprof_collect(void)
         for (; k < s_gp.nk && s_gp.klab[k] != lab; k++) {}
         if (k == s_gp.nk) { if (s_gp.nk == 512) continue; s_gp.klab[s_gp.nk++] = lab; }
         s_gp.kms[k] += ms; s_gp.kcnt[k]++;
+        s_gp.kdr[k] += GPS.ops[i][7]; s_gp.kvx[k] += GPS.verts[i];
+        for (int j = 0; j < 8; j++) s_gp.kmj[k][j] += GPS.mj[i][j];
     }
     s_gp.total_ms += (double)(ts[n - 1] - ts[0]) * s_gp.ns_per_tick / 1e6;
     g_ps3_liveab_gpu_ns += (unsigned long long)((double)(ts[n - 1] - ts[0]) * s_gp.ns_per_tick);   /* (ft1) PS3_LIVEAB */
@@ -1364,13 +1454,25 @@ static void vk_gprof_collect(void)
         for (u32 k = 0; k < s_gp.nk; k++) if (s_gp.kcnt[k] && (best < 0 || s_gp.kms[k] > s_gp.kms[best])) best = (int)k;
         if (best < 0) break;
         const u32 lab = s_gp.klab[best];
+        if (s_gp.kdr[best]) {   /* (drawmerge) draws per frame, indices per draw, Vulkan draws left per merge tier */
+            const double dr = (double)s_gp.kdr[best];
+            fprintf(stderr, "[gpu-prof]   %6.3f ms/frame  %5.1f x  %-5s %4ux%-4u  draws %6.0f  idx/draw %4.0f  ns/draw %4.0f"
+                            "  merged: plain %.0f vsc %.0f const %.0f tex %.0f samemesh %.0f  binds: pipe %.0f set %.0f buf %.0f\n", s_gp.kms[best] / F,
+                    (double)s_gp.kcnt[best] / F, gp_kind[lab >> 28], ((lab >> 14) & 0x3FFFu) << 2, (lab & 0x3FFFu) << 2,
+                    dr / F, (double)s_gp.kvx[best] / dr, s_gp.kms[best] * 1e6 / dr,
+                    (dr - (double)s_gp.kmj[best][0]) / F, (dr - (double)s_gp.kmj[best][1]) / F,
+                    (dr - (double)s_gp.kmj[best][2]) / F, (dr - (double)s_gp.kmj[best][3]) / F,
+                    (double)s_gp.kmj[best][4] / F, (double)s_gp.kmj[best][5] / F, (double)s_gp.kmj[best][6] / F,
+                    (double)s_gp.kmj[best][7] / F);
+        } else
         fprintf(stderr, "[gpu-prof]   %6.3f ms/frame  %5.1f x  %-5s %4ux%-4u\n", s_gp.kms[best] / F,
                 (double)s_gp.kcnt[best] / F, gp_kind[lab >> 28], ((lab >> 14) & 0x3FFFu) << 2, (lab & 0x3FFFu) << 2);
         s_gp.kcnt[best] = 0;
     }
     /* [light] the per-interval sums too: a label slot reused after nk = 0 kept
      * adding to the old window's ms (intervals summed to more than the total) */
-    for (u32 k = 0; k < s_gp.nk; k++) { s_gp.kms[k] = 0.0; s_gp.kcnt[k] = 0; }
+    for (u32 k = 0; k < s_gp.nk; k++) { s_gp.kms[k] = 0.0; s_gp.kcnt[k] = 0; s_gp.kdr[k] = 0; s_gp.kvx[k] = 0;
+                                        memset(s_gp.kmj[k], 0, sizeof s_gp.kmj[k]); }
     s_gp.nk = 0; s_gp.total_ms = 0; s_gp.batches = 0; s_gp.frames = 0; s_gp.dropped = 0;
     s_gp.t_print = now;
 }
@@ -1419,6 +1521,7 @@ static struct {
     int aniso;
     VkPipeline pipe; VkRenderPass rp; VkFramebuffer fb; VkDescriptorSet set; VkBuffer ubuf;
     VkViewport vp; VkRect2D sc;
+    u32 tidx, vidx; VkPipeline dm_pipe;   /* (drawmerge) the token's variant; its draw twin while bound */
 } s_fdt;
 extern u64 g_eng_fd_be[10];   /* the engine's [fastdraw] counters (rsx_draw_fast.inc) */
 extern u64 g_eng_fd2[8];      /* ... and round 2's (the set memo; [4]/[5] VERIFY=2's dry fast records) */
@@ -1546,6 +1649,8 @@ static void vk_batch_completed(void)
         for (u32 k = 0; k < s_batch.n_dead_vb; k++)
             vk_vb_free_now(s_batch.dead_vb[k]);
         s_batch.n_dead_vb = 0;
+        for (u32 k = 0; k < s_batch.dead_ar.n; k++) vk_buffer_free_idle(&s_batch.dead_ar.b[k]);   /* (render spoons 2) */
+        s_batch.dead_ar.n = 0;
         /* (r8) R5: with the sets kept across frames the pool is reset only when it fills up (its kept table goes
          * with it); every set in it belongs to this slot, whose submission just completed */
         if (s_batch.dpool && s_batch.dsets && s_r5_mode > 0 && s_batch.dsets < VK_R5_RESET) s_r5n[4]++;
@@ -1642,6 +1747,8 @@ static int vk_batch_arena_grow(vk_buffer* b, VkDeviceSize request, int overflowe
  * (644 textures, 64-72 MB of uploads in one batch) filled it, and a full arena
  * mid-batch is a submit-and-wait: 94-152 ms on top of that frame. 128 MB holds
  * it. PS3RECOMP_VK_STAGE_MB=64: the old size (16..1024). */
+static int s_arena_spoon;   /* (render spoons 2) PS3_PC_ARENA_SPOON, defined with the batch arenas' sizes below */
+static void vk_arena_sizes(void);
 static VkDeviceSize vk_stage_floor(void)
 {
     static VkDeviceSize v;
@@ -1668,7 +1775,8 @@ static int64_t vk_batch_stage(VkDeviceSize bytes)
         }
         if (pass) break;
         const int was_recording = s_batch.recording;   /* a full arena mid-batch, not a first use */
-        vk_batch_flush();
+        if (s_arena_spoon < 0) vk_arena_sizes();
+        if (s_batch.sarena.buf || s_arena_spoon == 0) vk_batch_flush();   /* (render spoons 2) a first one: no wait */
         if (vk_batch_arena_grow(&s_batch.sarena, bytes, was_recording, 1024ull << 20, vk_stage_floor(),
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "staging"))
             return -1;
@@ -4261,7 +4369,7 @@ static void vk_cb_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
 /* ---------------------------------------------------------------------------
  * Optional window: PS3RECOMP_VK_WINDOW=1
  *
- * An SDL2 window with a Vulkan swapchain. Rendering still targets the
+ * An SDL3 window with a Vulkan swapchain. Rendering still targets the
  * offscreen image, so readback and every test are unchanged; a present then
  * also blits that image into the next swapchain image. Any failure on this
  * path drops back to headless with a message instead of failing the run.
@@ -4318,16 +4426,16 @@ static void vk_window_borderless(int on)
             SDL_GetWindowSize(s_vk.window, &s_cap_win_w, &s_cap_win_h);
         }
         SDL_Rect r;
-        int di = SDL_GetWindowDisplayIndex(s_vk.window);
-        if (di < 0) di = 0;
-        if (SDL_GetDisplayBounds(di, &r) != 0) return;
-        SDL_SetWindowFullscreen(s_vk.window, 0);
-        SDL_SetWindowBordered(s_vk.window, SDL_FALSE);
+        SDL_DisplayID di = SDL_GetDisplayForWindow(s_vk.window);
+        if (!di) di = SDL_GetPrimaryDisplay();
+        if (!SDL_GetDisplayBounds(di, &r)) return;
+        SDL_SetWindowFullscreen(s_vk.window, false);
+        SDL_SetWindowBordered(s_vk.window, false);
         SDL_SetWindowPosition(s_vk.window, r.x, r.y);
         SDL_SetWindowSize(s_vk.window, r.w, r.h > 1 ? r.h - 1 : r.h);
         s_borderless_full = 1;
     } else if (s_borderless_full) {
-        SDL_SetWindowBordered(s_vk.window, SDL_TRUE);
+        SDL_SetWindowBordered(s_vk.window, true);
         if (s_cap_win_w > 0 && s_cap_win_h > 0) SDL_SetWindowSize(s_vk.window, s_cap_win_w, s_cap_win_h);
         SDL_SetWindowPosition(s_vk.window, s_cap_win_x, s_cap_win_y);
         s_borderless_full = 0;
@@ -4337,19 +4445,21 @@ static void vk_window_borderless(int on)
 static void vk_window_open(const char* title)
 {
     if (!vk_env_on("PS3RECOMP_VK_WINDOW")) return;
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         VK_LOG("window disabled, continuing headless: SDL video init failed: %s\n", SDL_GetError());
         return;
     }
     /* RESIZABLE: a window that can be dragged to any size (GitHub #51: stuck at the guest's size); the
      * swapchain follows (vk_swapchain_lost on out-of-date), the picture is fitted by its own shape. */
-    Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;   /* (SDL3: shown unless SDL_WINDOW_HIDDEN) */
     const int cap_full = vk_env_on("PS3RECOMP_VK_FULLSCREEN") && vk_env_on("PS3RECOMP_VK_CAPTURE_FRIENDLY");
-    if (vk_env_on("PS3RECOMP_VK_FULLSCREEN") && !cap_full) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    /* SDL3's fullscreen with no display mode chosen is the desktop's (SDL2's FULLSCREEN_DESKTOP) */
+    if (vk_env_on("PS3RECOMP_VK_FULLSCREEN") && !cap_full) flags |= SDL_WINDOW_FULLSCREEN;
     /* [wide] PS3RECOMP_VK_WINDOW_SIZE=<w>x<h>: the window's size (unset: the
      * guest's, as before); with a wide picture and no size, the picture's
      * shape at the guest's height, shrunk to fit the screen */
     int win_w = (int)s_vk.width, win_h = (int)s_vk.height;
+    const SDL_DisplayMode* dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
     { const char* ws = getenv("PS3RECOMP_VK_WINDOW_SIZE");
       unsigned a = 0, b = 0;
       char* e = NULL;
@@ -4358,17 +4468,34 @@ static void vk_window_open(const char* title)
           if (e && (*e == 'x' || *e == 'X')) b = (unsigned)strtoul(e + 1, &e, 10);
           if (a >= 64u && b >= 64u && a <= 16384u && b <= 16384u && e && !*e) { win_w = (int)a; win_h = (int)b; }
           else VK_LOG("PS3RECOMP_VK_WINDOW_SIZE=%s: expected <w>x<h>; %ux%u\n", ws, s_vk.width, s_vk.height);
-      } else if (s_wide.on) {
-          win_w = (int)s_wide.cw;
-          SDL_DisplayMode dm;
-          if (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0 && win_w > dm.w * 9 / 10) {
-              win_h = (int)((double)win_h * (dm.w * 9 / 10) / win_w + 0.5);
-              win_w = dm.w * 9 / 10;
+      } else {
+          if (s_wide.on) win_w = (int)s_wide.cw;
+#ifdef _WIN32
+          /* SDL3 makes the process per-monitor DPI aware (SDL2 left it unaware, and Windows stretched the
+           * window): sizes are pixels now. The default window keeps the size on screen it had at 125-300 %
+           * display scaling, now sharp. (SDL_WINDOWS_DPI_AWARENESS=unaware: SDL2's way.) */
+          const float cs = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+          if (cs > 1.01f && cs <= 4.0f) { win_w = (int)(win_w * cs + 0.5f); win_h = (int)(win_h * cs + 0.5f); }
+#endif
+          /* a window wider or taller than 90 % of the screen (a wide picture, a scaled one) is shrunk to fit */
+          if (dm && dm->w > 0 && dm->h > 0 && win_w > dm->w * 9 / 10) {
+              win_h = (int)((double)win_h * (dm->w * 9 / 10) / win_w + 0.5);
+              win_w = dm->w * 9 / 10;
+          }
+          if (dm && dm->w > 0 && dm->h > 0 && win_h > dm->h * 9 / 10) {
+              win_w = (int)((double)win_w * (dm->h * 9 / 10) / win_h + 0.5);
+              win_h = dm->h * 9 / 10;
           }
       } }
-    s_vk.window = SDL_CreateWindow(title && title[0] ? title : "ps3recomp",
-                                   SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                   win_w, win_h, flags);
+    { SDL_PropertiesID props = SDL_CreateProperties();   /* SDL3: a centred window needs the position said */
+      SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title && title[0] ? title : "ps3recomp");
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED);
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, win_w);
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, win_h);
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
+      s_vk.window = props ? SDL_CreateWindowWithProperties(props) : NULL;
+      SDL_DestroyProperties(props); }
     s_vk.windowed = 1;          /* so vk_window_drop also shuts SDL video down */
     if (!s_vk.window) {
         char why[256];
@@ -4388,14 +4515,15 @@ static void vk_window_open(const char* title)
       if (!ka || ka[0] != '0')
           SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED); }
 #endif
-    unsigned n = 0;
-    if (!SDL_Vulkan_GetInstanceExtensions(s_vk.window, &n, NULL) || n == 0 || n > 16 ||
-        !SDL_Vulkan_GetInstanceExtensions(s_vk.window, &n, s_vk.inst_exts)) {
+    Uint32 n = 0;
+    const char* const* exts = SDL_Vulkan_GetInstanceExtensions(&n);   /* SDL's own strings, while video is up */
+    if (!exts || n == 0 || n > 16) {
         char why[256];
         snprintf(why, sizeof why, "no Vulkan surface extensions (%s)", SDL_GetError());
         vk_window_drop(why);
         return;
     }
+    for (Uint32 i = 0; i < n; i++) s_vk.inst_exts[i] = exts[i];
     s_vk.inst_ext_count = n;
     const char* hold = getenv("PS3RECOMP_VK_HOLD");
     s_vk.hold_seconds = hold ? atof(hold) : 0.0;
@@ -4572,6 +4700,7 @@ static unsigned long long vk_shot_ms(void)
 #endif
 }
 typedef struct { char out[600]; unsigned char* px; u32 w, h; } vk_shot_job;
+static volatile int s_shot_enc;          /* (freeze-events) PNG encoders running */
 #ifdef _WIN32
 static DWORD WINAPI vk_shot_encode(LPVOID p)
 #else
@@ -4579,6 +4708,22 @@ static void* vk_shot_encode(void* p)
 #endif
 {
     vk_shot_job* j = (vk_shot_job*)p;
+    /* (freeze-events) PS3RECOMP_SHOT_ENC (default 1): the encoders take turns, one at a time -- a 16-frame clip
+     * started 16 PNG encoders (stb, ~40-100 ms of CPU each) in two seconds, on the same cores as the game's main and
+     * pool threads. 0 = as before (each at once). =2: one at a time at the lowest priority -- NOT the default: on the
+     * suite's 6-CPU mask main then sat 50-220 ms off-CPU outside every timed wait during clips (frz2 fly; an encoder
+     * preempted while holding a lock main needs, the process heap's most likely: stb mallocs all the time). */
+    static int serial = -1;
+    if (serial < 0) { const char* e = getenv("PS3RECOMP_SHOT_ENC"); serial = !(e && e[0] == '0') ? (e && e[0] == '2' ? 2 : 1) : 0; }
+#ifdef _WIN32
+    static SRWLOCK enc_lock = SRWLOCK_INIT;
+    if (serial == 2) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    if (serial) AcquireSRWLockExclusive(&enc_lock);
+#else
+    static pthread_mutex_t enc_lock = PTHREAD_MUTEX_INITIALIZER;
+    if (serial) pthread_mutex_lock(&enc_lock);
+#endif
+    __atomic_add_fetch(&s_shot_enc, 1, __ATOMIC_RELAXED);
     char tmp[620];
     snprintf(tmp, sizeof tmp, "%s.tmp", j->out);
     remove(tmp);
@@ -4587,6 +4732,12 @@ static void* vk_shot_encode(void* p)
     if (ok) ok = MoveFileExA(tmp, j->out, MOVEFILE_REPLACE_EXISTING) != 0;
 #else
     if (ok) ok = rename(tmp, j->out) == 0;
+#endif
+    __atomic_sub_fetch(&s_shot_enc, 1, __ATOMIC_RELAXED);
+#ifdef _WIN32
+    if (serial) ReleaseSRWLockExclusive(&enc_lock);
+#else
+    if (serial) pthread_mutex_unlock(&enc_lock);
 #endif
     vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] [shot] %s %ux%u%s\n", j->out, j->w, j->h, ok ? "" : " FAILED");
     free(j->px); free(j);
@@ -4930,7 +5081,7 @@ static int vk_create_swapchain(void)
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == 0xFFFFFFFFu) {
         int w = 0, hh = 0;
-        SDL_Vulkan_GetDrawableSize(s_vk.window, &w, &hh);
+        SDL_GetWindowSizeInPixels(s_vk.window, &w, &hh);
         ext.width = (u32)w; ext.height = (u32)hh;
         if (ext.width  < caps.minImageExtent.width)  ext.width  = caps.minImageExtent.width;
         if (ext.height < caps.minImageExtent.height) ext.height = caps.minImageExtent.height;
@@ -5065,11 +5216,12 @@ static int vk_set_fullscreen(const char* v)
     if (!s_vk.window) return 0;
     const int on = v && v[0] && v[0] != '0';
     if (vk_env_on("PS3RECOMP_VK_CAPTURE_FRIENDLY")) {      /* a composed borderless window (GitHub #51) */
-        if (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN) SDL_SetWindowFullscreen(s_vk.window, 0);
+        if (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN) SDL_SetWindowFullscreen(s_vk.window, false);
         vk_window_borderless(on);
     } else {
         if (s_borderless_full) vk_window_borderless(0);    /* the mode was switched off while borderless */
-        if (SDL_SetWindowFullscreen(s_vk.window, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0) return 0;
+        /* (no display mode set on the window: SDL3's fullscreen is the desktop's, SDL2's FULLSCREEN_DESKTOP) */
+        if (!SDL_SetWindowFullscreen(s_vk.window, on != 0)) return 0;
     }
     s_present_dirty = 1;
     return 1;
@@ -5081,8 +5233,8 @@ static int vk_set_capture_friendly(const char* v)
     const int cap = v && v[0] && v[0] != '0';
     const int full = s_borderless_full || (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN);
     if (full) {
-        if (cap) { SDL_SetWindowFullscreen(s_vk.window, 0); vk_window_borderless(1); }
-        else { vk_window_borderless(0); SDL_SetWindowFullscreen(s_vk.window, SDL_WINDOW_FULLSCREEN_DESKTOP); }
+        if (cap) { SDL_SetWindowFullscreen(s_vk.window, false); vk_window_borderless(1); }
+        else { vk_window_borderless(0); SDL_SetWindowFullscreen(s_vk.window, true); }
         s_present_dirty = 1;
     }
     return 1;
@@ -5149,6 +5301,11 @@ static void vk_frame_limit(void)
     QueryPerformanceCounter(&now);
     if (!next || now.QuadPart - next > per) next = now.QuadPart;   /* first frame, or late: new beat */
     else next += per;
+    {   /* (spoons2) the beat's wait, summed with the pad read's (cellPad.c g_ps3_pace_wait_us; inf2_frame.c) */
+        extern volatile unsigned long long g_ps3_pace_wait_us;
+        if (next > now.QuadPart)
+            __atomic_add_fetch(&g_ps3_pace_wait_us, (unsigned long long)((next - now.QuadPart) * 1000000 / freq.QuadPart), __ATOMIC_RELAXED);
+    }
     for (;;) {
         QueryPerformanceCounter(&now);
         const LONGLONG left = next - now.QuadPart;
@@ -5171,6 +5328,10 @@ static void vk_frame_limit(void)
     long long t = (long long)next.tv_sec * 1000000000ll + next.tv_nsec;
     if (!t || n - t > per) t = n; else t += per;
     next.tv_sec = t / 1000000000ll; next.tv_nsec = t % 1000000000ll;
+    {   /* (spoons2) see the Windows branch */
+        extern volatile unsigned long long g_ps3_pace_wait_us;
+        if (t > n) __atomic_add_fetch(&g_ps3_pace_wait_us, (unsigned long long)((t - n) / 1000), __ATOMIC_RELAXED);
+    }
     if (t > n) clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
 #endif
 }
@@ -5564,6 +5725,7 @@ static void vk_ms_split(void) {}
  * RenderDoc brackets it): with threaded recording, drain the worker and record
  * directly until it is done. */
 static void vk_mg_frame(void);   /* PS3RECOMP_VK_MERGE_STATS */
+static void vk_dmg_frame(void);  /* (drawmerge) vk_dmerge.inc */
 static void vk_dm_frame(void);   /* (draw-merge) PS3RECOMP_VK_SET_REUSE_STATS */
 /* (deck) PS3_DBG_PRESENT_DELAY_US: a busy wait per present (gcm_dbg_spin); (ft1) PS3_LIVEAB's value when it sets one.
  * Its own function: vk_present_window keeps its PGO profile. */
@@ -5580,6 +5742,7 @@ static void vk_present_window(void)
     vk_dbg_present_delay();                     /* (deck) causal test, cellGcmSys.c */
     vk_mg_frame();
     vk_dm_frame();   /* (draw-merge) PS3RECOMP_VK_SET_REUSE_STATS */
+    vk_dmg_frame();  /* (drawmerge) PS3_PC_DMERGE */
     vk_vram_frame();                            /* (lowend) PS3RECOMP_VRAM_LOG */
 #ifndef VK_TQ_NO_ASYNC_PRESENT
     if (vk_present_async_ok()) { vk_present_async(); return; }
@@ -6913,11 +7076,11 @@ static void vk_rtd_frame(u32 presented)
         s_rtd.on = (d && *d) ? 1 : 0;
         if (s_rtd.on) snprintf(s_rtd.dir, sizeof s_rtd.dir, "%s", d);
         s_rtd.at = a ? atof(a) : 30.0;
-        s_rtd.t0 = SDL_GetTicks64();
+        s_rtd.t0 = SDL_GetTicks();
     }
     if (!s_rtd.on || s_rtd.phase == 2) return;
     if (s_rtd.phase == 0) {
-        if ((double)(SDL_GetTicks64() - s_rtd.t0) >= s_rtd.at * 1000.0) { s_rtd.phase = 1; s_rtd.n = s_rtd.seq = 0; }
+        if ((double)(SDL_GetTicks() - s_rtd.t0) >= s_rtd.at * 1000.0) { s_rtd.phase = 1; s_rtd.n = s_rtd.seq = 0; }
         return;
     }
     s_rtd.phase = 2;
@@ -7602,6 +7765,13 @@ typedef struct vk_eng_pipe {
     u8                  fbf_in;
     /* (m4) PS3_PC_GPUSKIN: the vertex program is a skinning twin (rsx_vp_apply_skin): set 1 = s_skb's buffers */
     u8                  skin;
+    /* (drawmerge) PS3_PC_DMERGE (vk_dmerge.inc): the vertex program's text (kept only with the switch on), its
+     * twin's module (constants by instance), the twin pipelines; dm_state -1: no twin for this pipeline */
+    char*               dm_text;
+    VkShaderModule      dm_vs;
+    VkPipeline          variant_dm[VK_ENG_TOPOLOGIES][8];
+    s8                  dm_state;
+    u8                  dm_fail[VK_ENG_TOPOLOGIES];
     /* (stutter) vk_pipe_async.inc. key[]: the shader cache's keys of vs, fs and
      * fs_neg (bit i of key_ok: key[i] is one), what a recorded recipe names.
      * pa_xl: translations a pipeline worker still owes (bit i: key[i]'s stage,
@@ -7636,6 +7806,10 @@ static u32 vk_eng_decl_mask(const char* hlsl, const char* kind)
 }
 
 static vk_eng_pipe s_epipe[VK_ENG_MAX_PIPE];
+static int vk_dmg_on(void);                      /* (drawmerge) vk_dmerge.inc */
+static void vk_dmg_release(vk_eng_pipe* P);
+static void vk_dmg_frame(void);
+static VkPipelineLayout vk_dmg_layout(void);
 /* (stutter) vk_pipe_async.inc, included after vk_eng_variant_ex */
 static int  vk_pa_xlate_on(void);
 static void vk_pa_queue(vk_eng_pipe* P);
@@ -8021,6 +8195,7 @@ static u32 vk_eng_pipeline_create_body(void* user, const char* vs_hlsl, const ch
     P->cube_mask = vk_eng_decl_mask(ps_hlsl, "TextureCube");
     P->vol_mask  = vk_eng_decl_mask(ps_hlsl, "Texture3D");
     P->used = 1;
+    if (vk_dmg_on() & 1) { const size_t n = strlen(vs_hlsl) + 1; if ((P->dm_text = (char*)malloc(n)) != NULL) memcpy(P->dm_text, vs_hlsl, n); }
     if (P->pa_xl) vk_pa_queue(P);                  /* (stutter) the deferred translations */
     return slot + 1u;
 }
@@ -8292,6 +8467,7 @@ static void vk_eng_pipeline_release(void* user, u32 pipeline)
     if (P->vs) pvkDestroyShaderModule(s_vk.device, P->vs, NULL);
     if (P->fs) pvkDestroyShaderModule(s_vk.device, P->fs, NULL);
     if (P->fs_neg) pvkDestroyShaderModule(s_vk.device, P->fs_neg, NULL);
+    vk_dmg_release(P);                      /* (drawmerge) */
     memset(P, 0, sizeof *P);
     if (s_e2.pipeline == pipeline) s_e2.pipeline = 0;
     s_vk_bind_epoch++;   /* (fastdraw) a token may name it */
@@ -8313,6 +8489,7 @@ typedef struct {
     u32 nslots, stride, rt_count, sblend, fbf_in, topo_idx, vk_idx, neg;
     u32 vi_dyn;                          /* (pcr) dynamic vertex input (draw_raw's twins) */
     u32 skin;                            /* (m4) the skinning layout (set 1: s_skb) */
+    u32 dm;                              /* (drawmerge) the draw twin's layout (set 1: the uniform arena) */
 } vk_ev_in;
 static int vk_mrt_mode(void)
 {
@@ -8469,7 +8646,7 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
         .stageCount = 2, .pStages = st, .pVertexInputState = in->vi_dyn ? NULL : &vi, .pInputAssemblyState = &ia,
         .pViewportState = &vps, .pRasterizationState = &ras, .pMultisampleState = &ms,
         .pDepthStencilState = &ds, .pColorBlendState = &cb, .pDynamicState = &dy,
-        .layout = in->skin ? s_skb.pl : (in->fbf_in && s_ropt.pl) ? s_ropt.pl : s_g.pipe_layout,   /* [res] set 1: input attachments; (m4) skin */
+        .layout = in->dm ? vk_dmg_layout() : in->skin ? s_skb.pl : (in->fbf_in && s_ropt.pl) ? s_ropt.pl : s_g.pipe_layout,   /* [res] set 1: input attachments; (m4) skin */
         .renderPass = rp, .subpass = 0 };
     const VkResult r = bg ? vk_pa_create_bg(&gci, out) : vk_sc_create_pipeline(&gci, out, 0);
     if (r != VK_SUCCESS) *out = VK_NULL_HANDLE;
@@ -8530,6 +8707,7 @@ static void vk_ev_from(const vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, int neg, 
     in->sblend = P->sblend; in->fbf_in = P->fbf_in; in->skin = P->skin;
     in->topo_idx = topo_idx; in->vk_idx = vk_idx; in->neg = neg ? 1u : 0u;
     in->vi_dyn = 0;
+    in->dm = 0;
 }
 
 /* The variant built here and now, the way every draw did before
@@ -8563,6 +8741,8 @@ static VkPipeline vk_eng_variant_ex(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, in
 }
 
 #include "vk_pipe_async.inc"    /* (stutter) PS3RECOMP_VK_PIPE_ASYNC / _PREWARM */
+#include "vk_dmerge.inc"        /* (drawmerge) PS3_PC_DMERGE */
+static VkPipelineLayout vk_dmg_layout(void) { return s_dmg.pl; }
 
 
 static void vk_eng_bind_pipeline(void* user, u32 pipeline) { (void)user; VK_FD_BUMP(pipeline != s_e2.pipeline); s_e2.pipeline = pipeline; }
@@ -9593,6 +9773,84 @@ static VkDescriptorSet vk_eng_batch_set(VkBuffer ubuf)
     return set;
 }
 
+/* ---- (render spoons 2, 2026-12-05) PS3_PC_ARENA_SPOON (default 1; 0 = before) ---------------------------------------
+ * The per-frame arenas started at 32 / 8 / 64 MB (vertex / index / uniform) on every PC: the index arena filled up
+ * mid-frame on 3 of 7 census routes (8 -> 16 MB), the uniform arena reached 58 of 64 MB at Ultra, and a full arena
+ * was a submit-and-wait in the middle of the frame (2-4 a run, plus the start's). Now:
+ *  - start sizes from the card: a frame slot's three arenas share 1/32 of its memory (at least 112 MB, at most 256 MB,
+ *    at most 1/64 of RAM; an integrated GPU the least), split 2 : 1 : 4, each at least 32 / 16 / 64 MB;
+ *  - an arena that fills up mid-frame is REPLACED by one twice the size, and recording goes on: the full one joins
+ *    the slot's dead list and is freed when the slot's batch completes (no GPU wait). The flush-and-grow stays as the
+ *    fallback (the descriptor-set cap, a refused allocation, a full dead list).
+ * PS3_PC_SIZE_VRAM_MB=<mb> / PS3_PC_SIZE_RAM_MB=<mb>: size as if the card / PC had that much (the small side's test). */
+static u32 vk_vram_device_local_mb(void);   /* vk_vram.inc */
+static int s_arena_spoon = -1;
+static VkDeviceSize s_arena_floor[3] = { 32ull << 20, 8ull << 20, 64ull << 20 };
+static unsigned long long s_arena_chains[3], s_arena_waits;
+static u64 vk_ram_mb(void)
+{
+    const char* e = getenv("PS3_PC_SIZE_RAM_MB");
+    if (e && atoi(e) > 0) return (u64)atoi(e);
+#ifdef _WIN32
+    MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
+    if (GlobalMemoryStatusEx(&ms)) return (u64)(ms.ullTotalPhys >> 20);
+#else
+    const long pg = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
+    if (pg > 0 && ps > 0) return (u64)pg * (u64)ps >> 20;
+#endif
+    return 8192;
+}
+static VkDeviceSize vk_pow2_mb_floor(VkDeviceSize mb, VkDeviceSize lo)
+{
+    VkDeviceSize r = lo;
+    while (r * 2u <= mb) r *= 2u;
+    return r << 20;
+}
+static void vk_arena_sizes(void)
+{
+    if (s_arena_spoon >= 0) return;
+    const char* e = getenv("PS3_PC_ARENA_SPOON"); s_arena_spoon = !(e && *e == '0');
+    u32 vram = vk_vram_device_local_mb();
+    const char* fv = getenv("PS3_PC_SIZE_VRAM_MB"); if (fv && atoi(fv) > 0) vram = (u32)atoi(fv);
+    const u64 ram = vk_ram_mb();
+    VkPhysicalDeviceProperties pp; pvkGetPhysicalDeviceProperties(s_vk.phys, &pp);
+    const int igpu = pp.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && !(fv && atoi(fv) > 0);
+    VkDeviceSize t = 0;
+    if (s_arena_spoon) {
+        t = igpu ? 112u : vram / 32u;
+        if (t > ram / 64u) t = ram / 64u;
+        if (t > 256u) t = 256u;
+        if (t < 112u) t = 112u;
+        s_arena_floor[0] = vk_pow2_mb_floor(t * 2u / 7u, 32u);
+        s_arena_floor[1] = vk_pow2_mb_floor(t / 7u, 16u);
+        s_arena_floor[2] = vk_pow2_mb_floor(t * 4u / 7u, 64u);
+    }
+    fprintf(stderr, "[spoonfix] batch arenas (PS3_PC_ARENA_SPOON=%d): vertex %llu, index %llu, uniform %llu MB a frame slot "
+            "(card %u MB%s, RAM %llu MB); full mid-frame: %s\n", s_arena_spoon,
+            (unsigned long long)(s_arena_floor[0] >> 20), (unsigned long long)(s_arena_floor[1] >> 20),
+            (unsigned long long)(s_arena_floor[2] >> 20), vram, igpu ? ", integrated" : "", (unsigned long long)ram,
+            s_arena_spoon ? "a new block twice the size, no GPU wait" : "wait for the GPU, then grow");
+}
+/* (render spoons 2) one arena full mid-frame: a new one twice the size (up to cap) takes its place now; the full one is
+ * freed when this slot's batch completes. 0 = done. */
+static int vk_arena_chain(vk_buffer* b, VkDeviceSize* cur, VkDeviceSize need, VkDeviceSize cap,
+                          VkBufferUsageFlags usage, int which, const char* what)
+{
+    if (s_batch.dead_ar.n >= VK_DEAD_AR || !b->buf) return -1;
+    VkDeviceSize size = b->size * 2u;
+    while (size < need) size *= 2u;
+    if (size > cap) { if (need > cap) return -1; size = cap; }
+    vk_buffer nb; memset(&nb, 0, sizeof nb);
+    if (vk_create_host_buffer(&nb, size, usage) || !nb.coherent) { vk_buffer_free_idle(&nb); return -1; }
+    s_batch.dead_ar.b[s_batch.dead_ar.n++] = *b;
+    *b = nb; *cur = 0;
+    s_arena_chains[which]++;
+    { static int n = 0; if (n++ < 16)
+        VK_LOG("[spoonfix] the %s arena filled up mid-frame: a new %llu MB block, no wait (%llu + %llu + %llu so far)\n", what,
+               (unsigned long long)(size >> 20), s_arena_chains[0], s_arena_chains[1], s_arena_chains[2]); }
+    return 0;
+}
+
 /* Room in all three arenas for one draw: offsets out, cursors advanced. A
  * batch that cannot take the draw is flushed first (then the arenas are free
  * and may grow). */
@@ -9625,13 +9883,28 @@ static int vk_batch_reserve(VkDeviceSize vb, VkDeviceSize ib, VkDeviceSize ub,
         if (ov_v) rsx_lim_event(RSX_LIM_VK_ARENA_V, 0, "vertex arena full mid-frame: wait, then it grows");
         if (ov_i) rsx_lim_event(RSX_LIM_VK_ARENA_I, 0, "index arena full mid-frame: wait, then it grows");
         if (ov_u) rsx_lim_event(RSX_LIM_VK_ARENA_U, 0, "uniform arena full mid-frame: wait, then it grows");
-        vk_batch_flush();                       /* idle from here: arenas may grow */
-        if (vk_batch_arena_grow(&s_batch.varena, vb, ov_v, 512ull << 20, 32u << 20,
+        if (__builtin_expect(s_arena_spoon < 0, 0)) vk_arena_sizes();
+        /* (render spoons 2) full arenas replaced mid-frame, recording goes on (no flush, no GPU wait) */
+        if (rec && s_arena_spoon > 0 && (ov_v || ov_i || ov_u) && s_batch.dsets < VK_BATCH_SETS && vk_arena_grow_on() &&
+            (!ov_v || !vk_arena_chain(&s_batch.varena, &s_batch.vcur, vb, 512ull << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0, "vertex")) &&
+            (!ov_i || !vk_arena_chain(&s_batch.iarena, &s_batch.icur, ib ? ib : 4u, 256ull << 20, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 1, "index")) &&
+            (!ov_u || !vk_arena_chain(&s_batch.uarena, &s_batch.ucur, ub, 1024ull << 20,
+                                      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, 2, "uniform"))) {
+            s_dset_gen++;                       /* as a flush: memos, constant windows and fast-draw tokens of the old blocks end */
+            s_dmg.r_open = 0;                   /* (drawmerge) an open run's commands live in the old uniform block */
+            continue;
+        }
+        if (rec && (ov_v || ov_i || ov_u)) s_arena_waits++;
+        /* (render spoons 2) nothing full, only an arena not made yet (the first frames of each slot): made without
+         * waiting -- no recorded command can name a buffer that does not exist */
+        if (!(s_arena_spoon > 0 && !ov_v && !ov_i && !ov_u && s_batch.dsets < VK_BATCH_SETS))
+            vk_batch_flush();                   /* idle from here: arenas may grow */
+        if (vk_batch_arena_grow(&s_batch.varena, vb, ov_v, 512ull << 20, s_arena_floor[0],
                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, "vertex") ||
-            vk_batch_arena_grow(&s_batch.iarena, ib ? ib : 4u, ov_i, 256ull << 20, 8u << 20,
+            vk_batch_arena_grow(&s_batch.iarena, ib ? ib : 4u, ov_i, 256ull << 20, s_arena_floor[1],
                                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT, "index") ||
-            vk_batch_arena_grow(&s_batch.uarena, ub, ov_u, 1024ull << 20, 64u << 20,
-                                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, "uniform"))
+            vk_batch_arena_grow(&s_batch.uarena, ub, ov_u, 1024ull << 20, s_arena_floor[2],
+                                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, "uniform"))   /* (drawmerge) set 1 of the draw twins */
             return -1;
     }
     VK_LOG("batching: a single draw does not fit the arenas\n");
@@ -9762,6 +10035,7 @@ static u32 vk_eng_vbuf_create_body(void* user, const void* data, u32 bytes)
         const VkDeviceSize sz = vk_vb_class_size(c);
         if (!s_vb.nchunks || s_vb.bump + sz > VK_VB_CHUNK) {
             vk_buffer* nb = &s_vb.chunk[s_vb.nchunks];
+            if (s_vb.nchunks < VK_VB_CHUNKS) s_host_local = (vk_barmem_on() & 1) != 0;   /* (drawmerge) PS3_PC_BARMEM */
             if (s_vb.nchunks == VK_VB_CHUNKS ||
                 vk_create_host_buffer(nb, VK_VB_CHUNK, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT) ||
                 !nb->coherent) {
@@ -9777,7 +10051,9 @@ static u32 vk_eng_vbuf_create_body(void* user, const void* data, u32 bytes)
         chunk = s_vb.nchunks - 1u; off = (u32)s_vb.bump;
         s_vb.bump += sz;
     }
-    memcpy((u8*)s_vb.chunk[chunk].ptr + off, data, bytes);
+    { const u64 t0 = vk_fd_tsc();   /* (drawmerge) PS3_PC_BARMEM's cost: what the mesh uploads write, and how long */
+      memcpy((u8*)s_vb.chunk[chunk].ptr + off, data, bytes);
+      s_barmem_up[0]++; s_barmem_up[1] += bytes; s_barmem_up[2] += vk_fd_tsc() - t0; }
     s_vb.ent[h] = (vk_vb_ent){ chunk, off, c, 1u };
     s_vb.live++; s_vb.live_bytes += vk_vb_class_size(c);
     if (s_vb.live > g_rsx_lim[RSX_LIM_VK_VB].peak) { rsx_lim_cap(RSX_LIM_VK_VB, VK_VB_HANDLES - 1u); rsx_lim_use(RSX_LIM_VK_VB, s_vb.live); }
@@ -9956,6 +10232,7 @@ typedef struct {
     VkDescriptorSet set;
     VkBuffer     vb, ib;
     VkDeviceSize vo;
+    VkDeviceSize io; u32 ic;                 /* (drawmerge) the mesh: index window and count */
 } vk_mg_draw;
 static struct {
     int on;                                  /* -1: not read yet */
@@ -10011,6 +10288,10 @@ static void vk_mg_note(const vk_mg_draw* d, int cont, int special, int persisten
     else if (d->vb != p->vb || d->idx != p->idx || (d->idx && d->ib != p->ib)) why = 3;
     if (why < 0) lvl = d->set != p->set ? 3 : (d->d0 != p->d0 || d->d1 != p->d1) ? 2 : 1;
     else if (s_mg.have) s_mg.brk[why]++;
+    if (lvl) {   /* (drawmerge) per GPU-profiler interval */
+        s_gp_mj[0] += lvl == 1; s_gp_mj[1] += lvl == 1 || (lvl == 2 && d->d1 == p->d1); s_gp_mj[2] += lvl <= 2; s_gp_mj[3]++;
+        s_gp_mj[4] += d->vo == p->vo && d->io == p->io && d->ic == p->ic;
+    }
     for (int t = 0; t < 3; t++) {
         if (lvl && lvl <= t + 1) s_mg.run[t]++;
         else { vk_mg_close(t); s_mg.run[t] = 1; }
@@ -10527,6 +10808,12 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
                                       .renderPass = rp, .framebuffer = fb,
                                       .renderArea = { { 0, 0 }, { w, h } } };
         vk_gprof_stamp(GP_GAP, w, h);
+        if (__builtin_expect(s_gp.on == 3, 0) && s_gp.frames % 600u == 300u) {   /* (drawmerge) name the passes */
+            VK_LOG("[gpu-pass] pass %ux%u: %u target(s) fmt %d %d %d %d, depth fmt %d%s, msaa %u\n", s_gp_pass_ord * 4u, h, n,
+                   n > 0 ? (int)s_eobj[s_eng_bound.rt[0]].im.fmt : -1, n > 1 ? (int)s_eobj[s_eng_bound.rt[1]].im.fmt : -1,
+                   n > 2 ? (int)s_eobj[s_eng_bound.rt[2]].im.fmt : -1, n > 3 ? (int)s_eobj[s_eng_bound.rt[3]].im.fmt : -1,
+                   zfit ? (int)zfit->im.fmt : -1, zfit ? "" : " (scratch)", msn);
+        }
         pvkCmdBeginRenderPass(s_vk.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
         if (batched) { s_batch.rp_open = 1; s_batch.rp_fb = fb; s_batch.rp_rp = rp; s_batch.rp_w = w; s_batch.rp_h = h; }
         if (batched && (indep || s_hz_other_ref + 1u == t_vk_other)) hz_mark_ref();   /* its own pass begin is not other work */
@@ -10703,6 +10990,7 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
             s_fdt.sref = sref; s_fdt.aniso = vk_postfx_aniso();
             s_fdt.pipe = pipe; s_fdt.rp = rp; s_fdt.fb = fb; s_fdt.set = set; s_fdt.ubuf = s_batch.uarena.buf;
             s_fdt.vp = vp; s_fdt.sc = sc;
+            s_fdt.tidx = (u32)topology - 1u; s_fdt.vidx = vk_idx; s_fdt.dm_pipe = VK_NULL_HANDLE;
             s_fdt.valid = 1;
         }
     }
@@ -10711,7 +10999,8 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
         const vk_mg_draw md = { .pipe = pipe, .vp = vp, .sc = sc, .sref = sref,
                                 .d0 = (u32)ubase, .d1 = (u32)ps_dyn, .stride = stride,
                                 .bias = use_bias, .idx = has_idx, .bc = bias_c, .bs = bias_s,
-                                .set = set, .vb = vbuf, .ib = has_idx ? ibuf : VK_NULL_HANDLE, .vo = voff };
+                                .set = set, .vb = vbuf, .ib = has_idx ? ibuf : VK_NULL_HANDLE, .vo = voff,
+                                .io = has_idx ? ioff : 0, .ic = has_idx ? index_count : vertex_count };
         vk_mg_note(&md, cont, !batched || P->sblend || P->fbf_in || P->skin, !vertices);
     }
     if (batched) {
@@ -10791,6 +11080,15 @@ static int vk_raw_expand(const rsx_be_raw_attr* attrs, u32 nattr, const u8* data
     }
     return 1;
 }
+/* GitHub #157 / #162: every attribute's format is one the device reads (and PS3_PC_RAW_FORMATS keeps) */
+static int vk_raw_fmts_ok(const rsx_be_raw_attr* attrs, u32 nattr)
+{
+    for (u32 i = 0; i < nattr; i++) {
+        const u32 t = attrs[i].type, z = attrs[i].size;
+        if (t > 7u || z < 1u || z > 4u || !(s_raw_fmts & (1u << (t * 4u + z - 1u)))) return 0;
+    }
+    return 1;
+}
 static void vk_eng_draw_raw(void* user, rsx_topology topology, const rsx_be_raw_attr* attrs, u32 nattr,
                             const void* data, u32 bytes, u32 vertex_count, const u32* indices, u32 index_count)
 {
@@ -10800,7 +11098,7 @@ static void vk_eng_draw_raw(void* user, rsx_topology topology, const rsx_be_raw_
     if (!P || !P->used || !P->stride) return;
     const u32 stride = P->stride;
     int why = 0;   /* 0 raw; 1 no device support; 2 the pipeline's kind; 3 not batched; 4 shape */
-    if (!s_vk_setvi || !s_raw_fmts) why = 1;
+    if (!s_vk_setvi || !s_raw_fmts || !vk_raw_fmts_ok(attrs, nattr)) why = 1;
     else if (P->sblend || P->fbf_in || P->fbf_mask) why = 2;
     else if (!(vk_batch_on() && vk_batch_shadow())) why = 3;
     else if (P->nslots != nattr || stride != nattr * 16u) why = 4;
@@ -10827,7 +11125,7 @@ static void vk_eng_draw_raw_ib(void* user, rsx_topology topology, const rsx_be_r
     if (!data || !vertex_count || !nattr || !index_count) return;
     const vk_eng_pipe* P = (s_e2.pipeline && s_e2.pipeline <= VK_ENG_MAX_PIPE) ? &s_epipe[s_e2.pipeline - 1] : NULL;
     if (!P || !P->used || !P->stride || !s_vk_setvi || !s_raw_fmts || P->sblend || P->fbf_in || P->fbf_mask ||
-        !(vk_batch_on() && vk_batch_shadow()) || P->nslots != nattr || P->stride != nattr * 16u) return;
+        !(vk_batch_on() && vk_batch_shadow()) || P->nslots != nattr || P->stride != nattr * 16u || !vk_raw_fmts_ok(attrs, nattr)) return;
     VkBuffer ibb; VkDeviceSize io;
     if (!vk_vb_get(ib, (VkDeviceSize)index_count * 4u, &ibb, &io)) return;
     s_rawd.on = 1; s_rawd.fail = 0; s_rawd.a = attrs; s_rawd.n = nattr; s_rawd.bytes = bytes;
@@ -10874,7 +11172,7 @@ static int vk_fd_check(rsx_topology topology, u32 stride, VkDeviceSize* ub_out, 
         *tex_out = 1;
     }
     if (!s_batch.recording || !s_batch.rp_open || s_batch.rp_fb != s_fdt.fb || s_batch.rp_rp != s_fdt.rp ||
-        !s_ecs.valid || s_ecs.pipe != s_fdt.pipe) return 3;            /* the pass ended */
+        !s_ecs.valid || (s_ecs.pipe != s_fdt.pipe && (!s_fdt.dm_pipe || s_ecs.pipe != s_fdt.dm_pipe))) return 3;            /* the pass ended */
     if (s_dset_gen != s_fdt.dset_gen || s_eobj_gen != s_fdt.eobj_gen || s_batch.uarena.buf != s_fdt.ubuf) return 4;
     if ((u32)topology != s_fdt.topology || stride != s_fdt.stride || !s_e2.vs_ranged ||
         s_e2.vs_bytes != s_fdt.vs_bytes || s_e2.ps_bytes != s_fdt.ps_bytes || s_rtd.phase == 1 ||
@@ -10930,6 +11228,38 @@ static void vk_fd_record(u32 vb, u32 vertex_count, u32 stride, u32 ib, u32 index
     vk_hz_stamp_samples();                                                /* (small spoons 6) */
     s_batch.merged++;                                                     /* the pass continued */
     const u64 mg_t0 = s_mg.on > 0 ? vk_mg_tsc() : 0;
+    /* (drawmerge) PS3_PC_DMERGE bit 1: the token pipeline's draw twin reads the vertex window by instance index */
+    VkPipeline tw = VK_NULL_HANDLE; VkDescriptorSet s1 = VK_NULL_HANDLE;
+    if (__builtin_expect(s_dmg.on != 0, 0) && (vk_dmg_on() & 1) && s_fdt.pid && s_fdt.pid <= VK_ENG_MAX_PIPE &&
+        !s_fdb.verify && !(ubase & 15u)) {
+        vk_eng_pipe* P = &s_epipe[s_fdt.pid - 1u];
+        if (s_fdt.tidx < VK_ENG_TOPOLOGIES && s_fdt.vidx < 8u && s_fdt.pipe == P->variant[s_fdt.tidx][s_fdt.vidx] &&
+            (tw = vk_dmg_twin(P, s_fdt.tidx, s_fdt.vidx)) != VK_NULL_HANDLE && !(s1 = vk_dmg_set1())) tw = VK_NULL_HANDLE;
+    }
+    if (tw) {
+        if (s_ecs.pipe != tw) { pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tw); s_ecs.pipe = tw; s_fdt.dm_pipe = tw; }
+        if (!(s_dmg.b_valid && s_dmg.b_cmd == s_vk.cmd && s_dmg.b_set == s_fdt.set && s_dmg.b_d1 == (u32)ps_dyn &&
+              s_dmg.b_set1 == s1 && s_dmg.b_dsb == s_vk_dsb_seq && s_dmg.b_dgen == s_dset_gen)) {
+            const VkDescriptorSet two[2] = { s_fdt.set, s1 };
+            const u32 dyn[2] = { (u32)ubase, (u32)ps_dyn };
+            pvkCmdBindDescriptorSets(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_dmg.pl, 0, 2, two, 2, dyn);
+            s_dmg.b_valid = 1; s_dmg.b_cmd = s_vk.cmd; s_dmg.b_set = s_fdt.set; s_dmg.b_d1 = (u32)ps_dyn;
+            s_dmg.b_set1 = s1; s_dmg.b_dsb = s_vk_dsb_seq; s_dmg.b_dgen = s_dset_gen;
+            s_dmg.n_bind++;
+        } else s_dmg.n_skip++;
+        s_dm.valid = 0;                                                   /* the set-reuse memo: another bind */
+        const u32 vcs_b = (u32)(s_vcs[2] + s_vcs[3]);
+        const int32_t dvofs = vk_bind_vb_at(b, o, stride, 1);
+        const u32 difirst = vk_bind_ib_at(ibb, io, 1);
+        vk_dmg_draw(tw, index_count, difirst, dvofs, (u32)(ubase >> 4), (u32)(s_vcs[2] + s_vcs[3]) != vcs_b);
+        s_dmg.n_draw++;
+        VK_BST(6);
+        s_batch.draws++;
+        return;
+    }
+    if (s_ecs.pipe != s_fdt.pipe) {   /* (drawmerge) the twin was bound: the token's own pipeline again */
+        pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_fdt.pipe); s_ecs.pipe = s_fdt.pipe;
+    }
     { const u32 dyn[2] = { (u32)ubase, (u32)ps_dyn };
       if (!vk_dm_same(dyn))   /* (draw-merge) PS3RECOMP_VK_SET_REUSE: not when this set is bound with these offsets */
           pvkCmdBindDescriptorSets(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_g.pipe_layout, 0, 1, &s_fdt.set, 2, dyn);
@@ -10946,7 +11276,7 @@ static void vk_fd_record(u32 vb, u32 vertex_count, u32 stride, u32 ib, u32 index
                                 .d0 = (u32)ubase, .d1 = (u32)ps_dyn, .stride = stride,
                                 .bias = s_e2.bias_const != 0.0f || s_e2.bias_slope != 0.0f, .idx = 1,
                                 .bc = s_e2.bias_const, .bs = s_e2.bias_slope,
-                                .set = s_fdt.set, .vb = b, .ib = ibb, .vo = o };
+                                .set = s_fdt.set, .vb = b, .ib = ibb, .vo = o, .io = io, .ic = index_count };
         vk_mg_note(&md, 1, 0, 1);
     }
     s_batch.draws++;                                                      /* the pass stays open */
@@ -11317,6 +11647,16 @@ static u32 vk_pass_ring(void)
     }
     return n;
 }
+/* (render spoons 5) the light block's bytes: the whole struct (1020 lights), or the device's uniform range in whole
+ * lights when that is smaller (the pass then cuts the count to what fits: vk_eng_light_pass) */
+static VkDeviceSize vk_light_ubo_bytes(void)
+{
+    VkDeviceSize n = sizeof(rsx_gpu_light_params);
+    const VkDeviceSize h = offsetof(rsx_gpu_light_params, light), r = sizeof(((rsx_gpu_light_params*)0)->light[0]);
+    if (s_g.max_ubo_range && s_g.max_ubo_range < n)
+        n = s_g.max_ubo_range < h + r ? h + r : h + (s_g.max_ubo_range - h) / r * r;
+    return n;
+}
 /* What every pass shares: the vertex stage, one set layout (binding 0 the
  * constants, 1..3 the textures, all fragment-stage), its pipeline layout, a
  * set per pass, and the two constant buffers. Tried once. */
@@ -11362,7 +11702,7 @@ static int vk_pass_init(void)
                                           .pSetLayouts = zl };
       if (pvkAllocateDescriptorSets(s_vk.device, &zai, s_lp.zset) != VK_SUCCESS) return -1; }
     /* Coherent, as every host-written buffer here (vk_invalidate's note). */
-    if (vk_create_host_buffer(&s_lp.light_ubo, sizeof(rsx_gpu_light_params),
+    if (vk_create_host_buffer(&s_lp.light_ubo, vk_light_ubo_bytes(),
                               VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) || !s_lp.light_ubo.coherent ||
         vk_create_host_buffer(&s_lp.ssao_ubo, VK_SSAO_UBO_BYTES,
                               VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) || !s_lp.ssao_ubo.coherent ||
@@ -11378,7 +11718,7 @@ static int vk_pass_init(void)
                                          .descriptorPool = s_lp.pool, .descriptorSetCount = VK_ZRGBA_SETS,
                                          .pSetLayouts = zl };
       if (pvkAllocateDescriptorSets(s_vk.device, &z2, s_lp_park[o].zset) != VK_SUCCESS) return -1;
-      if (vk_create_host_buffer(&s_lp_park[o].light_ubo, sizeof(rsx_gpu_light_params),
+      if (vk_create_host_buffer(&s_lp_park[o].light_ubo, vk_light_ubo_bytes(),
                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) || !s_lp_park[o].light_ubo.coherent ||
           vk_create_host_buffer(&s_lp_park[o].ssao_ubo, VK_SSAO_UBO_BYTES,
                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) || !s_lp_park[o].ssao_ubo.coherent ||
@@ -11390,11 +11730,11 @@ static int vk_pass_init(void)
           VkDescriptorSetAllocateInfo x1 = dai; x1.pSetLayouts = layouts;
           if (pvkAllocateDescriptorSets(s_vk.device, &x1, s_lp.xset[r]) != VK_SUCCESS ||
               pvkAllocateDescriptorSets(s_vk.device, &x1, s_lp_park[o].xset[r]) != VK_SUCCESS) return -1;
-          if (vk_create_host_buffer(&s_lp.xlight_ubo[r], sizeof(rsx_gpu_light_params), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
+          if (vk_create_host_buffer(&s_lp.xlight_ubo[r], vk_light_ubo_bytes(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
               !s_lp.xlight_ubo[r].coherent ||
               vk_create_host_buffer(&s_lp.xssao_ubo[r], VK_SSAO_UBO_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
               !s_lp.xssao_ubo[r].coherent ||
-              vk_create_host_buffer(&s_lp_park[o].xlight_ubo[r], sizeof(rsx_gpu_light_params), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
+              vk_create_host_buffer(&s_lp_park[o].xlight_ubo[r], vk_light_ubo_bytes(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
               !s_lp_park[o].xlight_ubo[r].coherent ||
               vk_create_host_buffer(&s_lp_park[o].xssao_ubo[r], VK_SSAO_UBO_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
               !s_lp_park[o].xssao_ubo[r].coherent)
@@ -11565,7 +11905,7 @@ static void vk_fif_advance(void)
 #define FIF_SW(f) s_fif_bs[out].f = s_batch.f; s_batch.f = s_fif_bs[in].f;
     FIF_SW(varena) FIF_SW(iarena) FIF_SW(uarena) FIF_SW(sarena) FIF_SW(garena)
     FIF_SW(dpool) FIF_SW(dsets) FIF_SW(n_dead_fb) FIF_SW(n_dead_img)
-    FIF_SW(dead_vb) FIF_SW(n_dead_vb) FIF_SW(cap_dead_vb)
+    FIF_SW(dead_vb) FIF_SW(n_dead_vb) FIF_SW(cap_dead_vb) FIF_SW(dead_ar)
 #undef FIF_SW
     memcpy(s_fif_bs[out].dead_fb, s_batch.dead_fb, sizeof s_batch.dead_fb);
     memcpy(s_batch.dead_fb, s_fif_bs[in].dead_fb, sizeof s_batch.dead_fb);
@@ -11806,7 +12146,9 @@ static int vk_pass_out_live(u32 handle)
 /* (gpu2) the light tiles' mask target and the 4x4 boxes (VK_LIGHT_GLSL): kept, remade with the size */
 /* (2026-11-29 flight) texels per tile in the mask, 64 lights each: 8 = 512 = RSX_GPU_LIGHT_MAX (was 4 = 256: the
  * city in flight has 265-414 lights, and those frames fell back to the original shader, ~8 ms at 1080p) */
-#define VK_LT_PARTS 8u
+/* (render spoons 5) 16 = 1024 >= RSX_GPU_LIGHT_MAX (1020). The mask is made 16 parts wide; the shaders use 8 parts a tile
+ * while the frame has 512 lights or fewer (the texels past them stay 0 and are never read: the same work as before) */
+#define VK_LT_PARTS 16u
 static struct { vk_image img, bmin, bmax; VkFramebuffer fb, fbb; u32 w, h, bw, bh; } s_lt;
 /* (gpu2) PS3RECOMP_VK_LIGHT_CULL: 1 (default, Windows too since 2026-11-29) the tiled light pass, 0 the original, 2 check */
 static __attribute__((noinline)) int vk_light_cull_mode(void)   /* (ft1) noinline: vk_eng_light_pass keeps its PGO profile */
@@ -11897,7 +12239,8 @@ static void vk_light_cull_check(VkRenderPass rp, VkPipeline orig, VkDescriptorSe
             u32 hist[9] = {0}; unsigned long long sum = 0; u32 mx = 0;
             for (u32 t = 0; t < nt; t++) {
                 const u32 tx = t % (mw / VK_LT_PARTS), ty = t / (mw / VK_LT_PARTS); u32 c = 0;
-                for (u32 i = 0; i < 2u * VK_LT_PARTS; i++) c += (u32)__builtin_popcount(m[(size_t)ty * mw * 2u + tx * 2u * VK_LT_PARTS + i]);
+                const u32 pt = nlights > 512 ? VK_LT_PARTS : 8u;   /* (render spoons 5) the parts the shaders used */
+                for (u32 i = 0; i < 2u * pt; i++) c += (u32)__builtin_popcount(m[(size_t)ty * mw * 2u + tx * 2u * pt + i]);
                 cnt[t] = c; sum += c; if (c > mx) mx = c;
                 hist[c == 0 ? 0 : c <= 4 ? 1 : c <= 8 ? 2 : c <= 16 ? 3 : c <= 32 ? 4 : c <= 64 ? 5 : c <= 128 ? 6 : c <= 256 ? 7 : 8]++;
             }
@@ -11982,6 +12325,11 @@ static u32 vk_eng_light_pass(void* user, u32 normals, u32 depth, u32 w, u32 h,
     const size_t cap = (size_t)lubo->size;
     memset(lubo->ptr, 0, cap);
     memcpy(lubo->ptr, params, param_bytes < cap ? param_bytes : cap);
+    if (cap >= offsetof(rsx_gpu_light_params, light)) {   /* (render spoons 5) a block cut to the device's range: the lights that fit */
+        rsx_gpu_light_params* gp = (rsx_gpu_light_params*)lubo->ptr;
+        const float fit = (float)((cap - offsetof(rsx_gpu_light_params, light)) / sizeof gp->light[0]);
+        if (gp->count > fit) gp->count = fit;
+    }
     /* [res] u, v = px / size: the scaled size (Metal's eng_light_pass) */
     if (lsc && param_bytes >= offsetof(rsx_gpu_light_params, height) + sizeof(float) &&
         cap >= offsetof(rsx_gpu_light_params, height) + sizeof(float)) {
@@ -12668,6 +13016,22 @@ static void vk_wide_decide(void)
 }
 
 #include "vk_vram.inc"                     /* (lowend) video memory: accounting, budget, [vram] */
+/* (drawmerge) PS3_PC_BARMEM: what the driver says is left in `heap` (VK_EXT_memory_budget); 0 = no numbers */
+static int vk_barmem_heap_left(u32 heap, VkDeviceSize* left)
+{
+    if (!s_vram.budget_ok || !s_vram.props2 || heap >= VK_MAX_MEMORY_HEAPS) return 0;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b;
+    memset(&b, 0, sizeof b);
+    b.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 p;
+    memset(&p, 0, sizeof p);
+    p.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    p.pNext = &b;
+    s_vram.props2(s_vk.phys, &p);
+    if (!b.heapBudget[heap]) return 0;
+    *left = b.heapBudget[heap] > b.heapUsage[heap] ? b.heapBudget[heap] - b.heapUsage[heap] : 0;
+    return 1;
+}
 
 /* ---------------------------------------------------------------------------
  * Public entry points
@@ -12837,7 +13201,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     if (s_vk.windowed) {
         if (vk_load_wsi_instance_functions()) {
             vk_window_drop("the driver has no surface functions");
-        } else if (!SDL_Vulkan_CreateSurface(s_vk.window, s_vk.instance, &s_vk.surface)) {
+        } else if (!SDL_Vulkan_CreateSurface(s_vk.window, s_vk.instance, NULL, &s_vk.surface)) {
             char why[256];
             snprintf(why, sizeof why, "SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
             vk_window_drop(why);
@@ -12936,8 +13300,24 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     u32 vid_at = 0, n_vid = 0;
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT vid_f = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, .vertexInputDynamicState = VK_TRUE };
+    /* GitHub #157 / #162: on Intel Arc B580 (Xe2) and Arc B390 the sun and the main lighting were gone with v0.6.4
+     * (only the sky and the windows lit); PS3_PC_RENDER=12, i.e. bit 32 off, brought it back on both, while an
+     * Intel UHD 770 (Xe-LP) draws it right. So on Intel GPUs (vendorID 0x8086) the GPU vertex conversion is off by
+     * default: those draws take the CPU float4 fetch, as with PS3_PC_RENDER=12, and every other bit stays.
+     * PS3_PC_RAW_INTEL=1 turns it back on there. PS3_PC_RAW_FORMATS=<hex> (test switch, unset = all): only the
+     * guest formats in this mask go to the GPU (bit type*4+size-1, the [pcr-raw] formats line; a draw with any
+     * other format takes the CPU fetch), to find the one format a driver reads wrong (0x0F0FFFFF: no SCALED
+     * formats, types 5 S32K and 7 UB256). */
+    int raw_vendor_off = 0;
+    { const char* e = getenv("PS3_PC_RAW_INTEL");
+      VkPhysicalDeviceProperties rp; pvkGetPhysicalDeviceProperties(s_vk.phys, &rp);
+      if (rp.vendorID == 0x8086u && !(e && *e && *e != '0')) raw_vendor_off = 1;
+      if (rp.vendorID == 0x8086u)
+          VK_LOG("[pcr-raw] Intel GPU: GPU vertex conversion %s (PS3_PC_RAW_INTEL%s; GitHub #157 #162)\n",
+                 raw_vendor_off ? "off" : "on", (e && *e) ? " set" : " unset: off on Intel"); }
     { extern int rsx_pcr_mask(void);
-      if ((rsx_pcr_mask() & 32) && vk_has_device_extension(s_vk.phys, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME)) {
+      if (raw_vendor_off) { /* logged above */ }
+      else if ((rsx_pcr_mask() & 32) && vk_has_device_extension(s_vk.phys, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME)) {
           vid_at = ndext; dev_exts[ndext++] = VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME; n_vid = 1;
       } else if (rsx_pcr_mask() & 32) VK_LOG("[pcr-raw] the device has no VK_EXT_vertex_input_dynamic_state: GPU vertex conversion off\n"); }
     /* (amdnan) PS3RECOMP_VK_NAN_PRESERVE: the guest programs declare
@@ -12986,6 +13366,11 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     /* (lowend) VK_EXT_memory_budget: the heap's use and budget (vk_vram.inc) */
     s_vram.budget_ok = s_vram.props2 && vk_has_device_extension(s_vk.phys, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (s_vram.budget_ok) dev_exts[ndext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    /* (drawmerge) PS3_PC_DMERGE bit 2: runs of draw-twin draws as one indirect-count draw */
+    int dmg_dic = 0;
+    if ((vk_dmg_on() & 3) == 3 && vk_has_device_extension(s_vk.phys, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)) {
+        dev_exts[ndext++] = VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME; dmg_dic = 1;
+    }
     /* DXT (BC1-3) is how PS3 titles ship most textures; Vulkan gates it
      * behind a feature, enabled only when the device reports it. */
     VkPhysicalDeviceFeatures have, want;
@@ -13001,6 +13386,10 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     /* NV4097_SET_ZMIN_MAX_CONTROL: a draw the RSX clamps at the near/far
      * planes instead of clipping (eng_apply_depth_clip). */
     want.depthClamp = have.depthClamp;
+    if (dmg_dic) {   /* (drawmerge) */
+        if (have.multiDrawIndirect && have.drawIndirectFirstInstance) { want.multiDrawIndirect = VK_TRUE; want.drawIndirectFirstInstance = VK_TRUE; }
+        else dmg_dic = 0;
+    }
     vk_postfx_device_features(&have, &want);   /* [postfx] samplerAnisotropy */
     s_vk_depth_clamp_ok = have.depthClamp ? 1 : 0;
     { const char* e = getenv("PS3_PC_DEPTH_BOUNDS"); const int use = !(e && e[0] == '0');
@@ -13126,6 +13515,10 @@ static int vk_init_all(u32 width, u32 height, const char* title)
 #endif
     }
     ilp_set_present_wait(s_ilp_wait_fn != NULL);
+    if (dmg_dic) {   /* (drawmerge) */
+        s_vk_diic = (PFN_vkCmdDrawIndexedIndirectCountKHR)pvkGetDeviceProcAddr(s_vk.device, "vkCmdDrawIndexedIndirectCountKHR");
+        VK_LOG("[dmerge] indirect-count runs: vkCmdDrawIndexedIndirectCountKHR %s\n", s_vk_diic ? "loaded" : "MISSING");
+    } else if ((vk_dmg_on() & 3) == 3) VK_LOG("[dmerge] no VK_KHR_draw_indirect_count / multiDrawIndirect: draws one by one\n");
     if (n_vid) {   /* (pcr) draw_raw: vkCmdSetVertexInputEXT, and which guest formats the device reads as vertex input */
         s_vk_setvi = (PFN_vkCmdSetVertexInputEXT)pvkGetDeviceProcAddr(s_vk.device, "vkCmdSetVertexInputEXT");
         s_raw_fmts = 0;
@@ -13138,9 +13531,15 @@ static int vk_init_all(u32 width, u32 height, const char* title)
                     pvkGetPhysicalDeviceFormatProperties(s_vk.phys, f, &fp);
                     if (fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) s_raw_fmts |= 1u << (t * 4u + z - 1u);
                 }
+        { const char* fm = getenv("PS3_PC_RAW_FORMATS");   /* GitHub #157 / #162 test switch (see above) */
+          if (fm && *fm) { const u32 keep = (u32)strtoul(fm, NULL, 16); s_raw_fmts &= keep;
+                           VK_LOG("[pcr-raw] PS3_PC_RAW_FORMATS=0x%08X: only these guest formats go to the GPU\n", keep); } }
         VK_LOG("[pcr-raw] dynamic vertex input on: vkCmdSetVertexInputEXT %s, formats 0x%08X\n",
                s_vk_setvi ? "loaded" : "MISSING", s_raw_fmts);
         if (!s_vk_setvi) s_raw_fmts = 0;
+        { extern int g_pcr_raw_ready;   /* GitHub #157 / #162: GPU skinning's default needs the full raw path */
+          const char* fm = getenv("PS3_PC_RAW_FORMATS");
+          __atomic_store_n(&g_pcr_raw_ready, (s_vk_setvi && s_raw_fmts && !(fm && *fm)) ? 1 : 0, __ATOMIC_RELEASE); }
     }
     if (ilp_on()) VK_LOG("[inprobe] present wait: %s\n", s_ilp_wait_fn ? "VK_KHR_present_wait (shown = on the display)"
                                                                        : "none (stages end at the submit)");
@@ -13364,9 +13763,9 @@ void rsx_vulkan_backend_shutdown(void)
     if (s_vk.windowed && s_vk.swapchain && s_vk.presented && s_vk.hold_seconds > 0.0) {
         VK_LOG("holding the last frame on screen for %.1f s "
                "(Esc or closing the window ends it early)\n", s_vk.hold_seconds);
-        const Uint32 end = SDL_GetTicks() + (Uint32)(s_vk.hold_seconds * 1000.0);
+        const Uint64 end = SDL_GetTicks() + (Uint64)(s_vk.hold_seconds * 1000.0);
         s_vk_holding = 1;
-        while (s_vk.windowed && !SDL_TICKS_PASSED(SDL_GetTicks(), end)) {
+        while (s_vk.windowed && SDL_GetTicks() < end) {
             if (rsx_vulkan_backend_pump_messages() != 0) break;
             vk_present_window();         /* FIFO: paced by the display */
         }
@@ -13426,6 +13825,8 @@ static struct {
     double hitch_s;                     /* PS3RECOMP_PLAYLOG_HITCH_MS (default 50) */
     int    lim_pending;                 /* (rsx5) a limit event this second: one LIMIT line */
 } s_pl;
+/* (freeze-events) the play log's own cost (vk_playlog_frame, below) */
+static struct { u64 ns, frames, rehash, t_first; double clk_ns; u64 last_ns, last_frames, last_rehash, last_t; } s_plc;
 /* (rsx5, round 3) The RSX thread builds each frame's lines here and hands
  * them to the log writer (vk_aio): it never writes the file itself -- with
  * PS3RECOMP_LOG_ASYNC=0 it does, as before (the time it takes: io=). */
@@ -13531,6 +13932,7 @@ static void vk_playlog_attr(int write, double ms)
           pf = l_pf ? (unsigned long long)(pm.PageFaultCount - l_pf) : 0; l_pf = pm.PageFaultCount;
           priv_mb = (unsigned long long)(pm.PrivateUsage >> 20); } }
 #endif
+    s_plc.rehash += h.rehash_n;             /* (freeze-events) the re-hash timers' count, every frame */
     if (!write) {   /* (rsx5) a frame that was not slow: its limit events go on the second's LIMIT line */
         char lim0[256];
         if (rsx_lim_take_frame(lim0, sizeof lim0)[0]) s_pl.lim_pending = 1;
@@ -13562,7 +13964,42 @@ static void vk_playlog_attr(int write, double ms)
             h.rehash_n, h.rehash_full, h.rehash_bytes / 1048576.0, h.rehash_ns / 1e6, pf, priv_mb);
     (void)ms;
 }
+/* (freeze-events) the play log's own cost, measured in the run: the time vk_playlog_frame takes on the presenting
+ * thread, plus the re-hash timers it turns on (g_rsx_hattr_on: two clock reads per re-hashed texture, priced once at
+ * the open). A [playlog] cost line every 60 s and at exit: us per frame and the share of the mean frame. */
+static void vk_playlog_cost_line(const char* when, double now_s)
+{
+    const u64 f = s_plc.frames - s_plc.last_frames;
+    const double span = now_s - (double)s_plc.last_t / 1e9;
+    if (!f || span <= 0.0) return;
+    const double own = (double)(s_plc.ns - s_plc.last_ns) / 1e3 / (double)f;
+    const double tim = (double)(s_plc.rehash - s_plc.last_rehash) * 2.0 * s_plc.clk_ns / 1e3 / (double)f;
+    const double frame_us = span * 1e6 / (double)f;
+    plb_printf("COST\t%.2f\t%.2f\t%.2f\t%.1f\n", now_s - s_pl.t0, own, tim, frame_us);
+    char line[256];
+    const int k = snprintf(line, sizeof line, "[playlog] cost (%s): %.2f us/frame in the log + %.2f us/frame of re-hash timers = %.3f%%"
+                           " of the mean frame (%.0f us, %llu frames)\n", when, own, tim, 100.0 * (own + tim) / frame_us, frame_us,
+                           (unsigned long long)f);
+    if (k > 0) vk_aio_write(VK_AIO_ERR, line, (size_t)k, 1);
+    s_plc.last_ns = s_plc.ns; s_plc.last_frames = s_plc.frames; s_plc.last_rehash = s_plc.rehash; s_plc.last_t = (u64)(now_s * 1e9);
+}
+static void vk_playlog_frame_(void);
 static void vk_playlog_frame(void)
+{
+    const u64 t0 = ps3_ft_now();
+    vk_playlog_frame_();
+    if (s_pl.state != 1) return;
+    const u64 t1 = ps3_ft_now();
+    s_plc.ns += t1 - t0; s_plc.frames++;
+    if (!s_plc.t_first) {                    /* price one clock read (what the re-hash timers pay) */
+        s_plc.t_first = t1; s_plc.last_t = t1;
+        const u64 a = ps3_ft_now();
+        for (int i = 0; i < 1000; i++) (void)ps3_ft_now();
+        s_plc.clk_ns = (double)(ps3_ft_now() - a) / 1001.0;
+    }
+    if ((double)(t1 - s_plc.last_t) >= 60e9) vk_playlog_cost_line("60 s", (double)t1 / 1e9);
+}
+static void vk_playlog_frame_(void)
 {
     if (s_pl.state == 0) {
         const char* path = getenv("PS3RECOMP_PLAYLOG");
@@ -13632,13 +14069,31 @@ static void vk_playlog_frame(void)
     s_pl.sec_start = now;
 }
 
+/* (freeze-events) PS3_SLOWFRAME (include/ps3emu/ps3_slowframe.h): main's slow-frame line goes out through the log
+ * writer like every line here -- stderr, and the play log as "SLOW	<t>	<ms>	..." when it is on. */
+void rsx_vk_log_lines(const char* err_line, unsigned err_n, const char* pl_line, unsigned pl_n)
+{
+    if (err_n) vk_aio_write(VK_AIO_ERR, err_line, err_n, 1);
+    if (pl_n && s_pl.state == 1) vk_aio_write(VK_AIO_PL, pl_line, pl_n, 0);
+}
+double rsx_vk_playlog_t0(void) { return s_pl.state == 1 ? s_pl.t0 : 0.0; }
+/* a test screenshot in progress: its state (1 asked, 2 armed, 3 copied, 4 encoding), clip frames left << 4,
+ * PNG encoders running << 12 */
+int rsx_vk_shot_state(void)
+{
+    const int st = __atomic_load_n(&s_shot.state, __ATOMIC_RELAXED);
+    const int cl = s_clip.left > 255 ? 255 : s_clip.left;
+    const int en = __atomic_load_n(&s_shot_enc, __ATOMIC_RELAXED);
+    return st | (cl << 4) | ((en > 15 ? 15 : en) << 12);
+}
+
 /* ---- window events and the mouse (cellPad.c owns the decisions) -----------
  * Esc does not quit and does not open the in-game menu (F2 does): it is the
  * game's START (the pause menu) unless the player's [keyboard] leaves it
  * unbound, and then it only releases the captured mouse
  * (cellPad_host_window_event). The mouse is also free while the F2 menu is
  * open and when the window loses the focus (Alt+Tab).
- * Quit = closing the window or Alt+F4 (SDL turns both into SDL_QUIT).
+ * Quit = closing the window or Alt+F4 (SDL turns both into SDL_EVENT_QUIT).
  * PS3_ESC=quit restores Esc = quit; while the last frame is held on screen
  * after the game ended (PS3RECOMP_VK_HOLD) Esc still ends it.
  * The mouse is captured (cursor hidden, kept in the window) only after a
@@ -13709,12 +14164,12 @@ static int vk_lnx_mouse_counts(void)
 static int vk_lnx_input(const SDL_Event* e)
 {
     switch (e->type) {
-    case SDL_KEYDOWN:
-    case SDL_KEYUP: {
-        const int k = vk_lnx_mac_key((int)e->key.keysym.scancode);
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+        const int k = vk_lnx_mac_key((int)e->key.scancode);
         if (k >= 0 && k < 128) {
             const uint32_t bit = 1u << (k & 31);
-            if (e->type == SDL_KEYUP)
+            if (e->type == SDL_EVENT_KEY_UP)
                 __atomic_and_fetch(&g_pad_host_keys[k >> 5], ~bit, __ATOMIC_RELAXED);
             /* (a repeat sets nothing: a key held since a menu was open stays the menu's) */
             else if (!e->key.repeat && ps3_pad_kbm_on() && !cellPad_host_overlay_open())
@@ -13722,27 +14177,36 @@ static int vk_lnx_input(const SDL_Event* e)
         }
         return 0;                            /* Esc and F9 still reach the pump's branches */
     }
-    case SDL_MOUSEMOTION:
+    case SDL_EVENT_MOUSE_MOTION:
+        /* SDL3's motion is in fractions of a pixel: 1/16 px kept, the rest carried to the next event */
         if (vk_lnx_mouse_counts()) {
-            if (e->motion.xrel) __atomic_add_fetch(&g_pad_mouse_dx, (int32_t)e->motion.xrel * 16, __ATOMIC_RELAXED);
-            if (e->motion.yrel) __atomic_add_fetch(&g_pad_mouse_dy, (int32_t)e->motion.yrel * 16, __ATOMIC_RELAXED);
+            static float cx, cy;
+            cx += e->motion.xrel * 16.0f; cy += e->motion.yrel * 16.0f;
+            const int32_t dx = (int32_t)cx, dy = (int32_t)cy;
+            cx -= (float)dx; cy -= (float)dy;
+            if (dx) __atomic_add_fetch(&g_pad_mouse_dx, dx, __ATOMIC_RELAXED);
+            if (dy) __atomic_add_fetch(&g_pad_mouse_dy, dy, __ATOMIC_RELAXED);
         }
         return 1;
-    case SDL_MOUSEBUTTONDOWN:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (!cellPad_host_window_event(1) && vk_lnx_mouse_counts())
             __atomic_or_fetch(&g_pad_mouse_buttons, prm_mouse_from_sdl(e->button.button), __ATOMIC_RELAXED);
         return 1;
-    case SDL_MOUSEBUTTONUP:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
         __atomic_and_fetch(&g_pad_mouse_buttons, ~prm_mouse_from_sdl(e->button.button), __ATOMIC_RELAXED);
         return 1;
-    case SDL_MOUSEWHEEL:
+    case SDL_EVENT_MOUSE_WHEEL:
+        /* whole notches, as SDL2 gave them: SDL3's fractions of a notch (smooth wheels) add up first */
         if (vk_lnx_mouse_counts()) {
-            const int y = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y;
+            static float acc;
+            acc += e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y;
+            const int y = (int)acc;
+            acc -= (float)y;
             if (y) __atomic_add_fetch(&g_pad_mouse_wheel, (int32_t)y * 16, __ATOMIC_RELAXED);
         }
         return 1;
-    case SDL_WINDOWEVENT:
-        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) vk_lnx_keys_release();
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        vk_lnx_keys_release();
         return 0;
     default:
         return 0;
@@ -13758,21 +14222,21 @@ static void vk_mouse_capture_sync(void)
     const int want = cellPad_host_capture_wanted_now();
     if (want == s_cap_state) return;
     if (want == 2) {
-        SDL_SetWindowGrab(s_vk.window, SDL_TRUE);   /* SDL re-clips/unclips it on focus changes */
-        SDL_ShowCursor(SDL_DISABLE);
+        SDL_SetWindowMouseGrab(s_vk.window, true);   /* SDL re-clips/unclips it on focus changes */
+        SDL_HideCursor();
 #ifdef VK_LNX_INPUT
-        SDL_SetRelativeMouseMode(SDL_TRUE);         /* unbounded motion (XInput2 raw / Wayland relative) */
+        SDL_SetWindowRelativeMouseMode(s_vk.window, true);   /* unbounded motion (XInput2 raw / Wayland relative) */
 #endif
     } else if (s_cap_state == 2) {
 #ifdef VK_LNX_INPUT
-        SDL_SetRelativeMouseMode(SDL_FALSE);
+        SDL_SetWindowRelativeMouseMode(s_vk.window, false);
 #endif
-        SDL_SetWindowGrab(s_vk.window, SDL_FALSE);
-        SDL_ShowCursor(SDL_ENABLE);
+        SDL_SetWindowMouseGrab(s_vk.window, false);
+        SDL_ShowCursor();
         if (focused) {                               /* give the cursor back in the middle */
             int w = 0, h = 0;
             SDL_GetWindowSize(s_vk.window, &w, &h);
-            SDL_WarpMouseInWindow(s_vk.window, w / 2, h / 2);
+            SDL_WarpMouseInWindow(s_vk.window, (float)(w / 2), (float)(h / 2));
         }
     }
     s_cap_state = want;
@@ -13780,14 +14244,16 @@ static void vk_mouse_capture_sync(void)
 }
 
 /* SDL's queue is taken out under cellPad's lock and the events are handled after it is
- * released: sdl2-compat (SteamOS's SDL2) rebuilds its joystick list, which has no lock, for
+ * released. Kept with SDL3 (the port links SDL3 itself now, and SDL3 locks its own joystick
+ * list), so the pump, cellPad's controller thread and cellAudio's init still never run SDL at
+ * once. The history: sdl2-compat (SteamOS's SDL2) rebuilds its joystick list, which has no lock, for
  * every joystick / gamepad ADDED or REMOVED event a poll converts, and cellPadInit's
  * SDL_InitSubSystem on a game thread queues those while this pump runs (a double free in
  * that list: "malloc(): unaligned tcache chunk detected", 2026-11-18), as does cellPad's
  * controller thread, whose passes call SDL_NumJoysticks and run SDL's device detection
  * (cellPad.c, cellPad_host_sdl_trylock: the lock of SDL's joystick list). A pass that finds
- * the lock held is skipped. Windows has the real SDL2 (and cellPad's SDL on its own thread
- * there): no lock. */
+ * the lock held is skipped. Windows: no lock (cellPad's SDL runs on its own thread there, as
+ * it did with SDL2). */
 #if !defined(_WIN32)
 int  cellPad_host_sdl_trylock(void);
 void cellPad_host_sdl_unlock(void);
@@ -13819,19 +14285,19 @@ int rsx_vulkan_backend_pump_messages(void)
 #ifdef VK_LNX_INPUT
         if (vk_lnx_input(&e)) continue;      /* Linux: the keys and the mouse into cellPad's state */
 #endif
-        if (e.type == SDL_QUIT) quit = 1;
-        else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) {
+        if (e.type == SDL_EVENT_QUIT) quit = 1;
+        else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) {
             if (s_vk_holding || vk_esc_quits()) quit = 1;
             /* Esc is the game's (START by default, read by cellPad); bound to no
              * control it releases the captured mouse. The PC menu is F2 [overlay]. */
             else if (!e.key.repeat) cellPad_host_window_event(2);
         }
-        else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_F9 && !e.key.repeat) {
+        else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F9 && !e.key.repeat) {
             s_pl.mark = 1;
             /* (minimap) PS3RECOMP_ENG_HUDLOG_KEY=1: this frame's HUD draws too */
             __atomic_store_n(&g_rsx_hudlog_key, 1, __ATOMIC_RELEASE);
         }
-        else if (e.type == SDL_MOUSEBUTTONDOWN) cellPad_host_window_event(1);
+        else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) cellPad_host_window_event(1);
     }
 #ifdef VK_LNX_INPUT
     if (cellPad_host_overlay_open()) vk_lnx_keys_release();   /* the menu took the key-ups */

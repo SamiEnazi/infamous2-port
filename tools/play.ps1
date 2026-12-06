@@ -41,7 +41,9 @@
 #                 each frame over 80 ms, sampled every 1 ms (tools\hitch_stacks.py names it)
 #   summary.txt   written when the game exits (tools\playlog_report.py)
 #   stdout.log / stderr.log
-# -NoLog turns the frame and thread records off.
+# -NoLog turns the heavier records off (threads.tsv, the hitch catcher); playlog.tsv stays on: it costs about
+# 3 us a frame (0.05% at 160 fps, its own COST line says), and its SLOW lines name what a frozen frame was doing.
+# Old session folders are pruned at start: the newest 40 are kept, and older ones go while play\ is over 500 MB.
 #
 # Steam, Playnite and other launchers (GitHub #29) can start work\port\build\Infamous2Recomp.exe itself, with no
 # arguments: the game then runs this script hidden as -Attach <its pid> -EnvFile <file>. Everything below runs as
@@ -182,6 +184,18 @@ if (Test-Path -LiteralPath (Join-Path $discLink "PS3_GAME")) {
     }
 }
 $out = Join-Path $root ("play\" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+# Prune old session folders (only play\<yyyyMMdd-HHmmss>\ ones; anything else in play\ is left alone).
+try {
+    $sess = @(Get-ChildItem -LiteralPath (Join-Path $root "play") -Directory -ErrorAction Stop |
+        Where-Object { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object Name -Descending)
+    $sizes = @{}; $total = 0
+    foreach ($d in $sess) { $n = (Get-ChildItem -LiteralPath $d.FullName -File -Recurse -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum; $sizes[$d.Name] = [double]$n; $total += [double]$n }
+    for ($i = $sess.Count - 1; $i -ge 0; $i--) {
+        if ($i -lt 40 -and $total -le 500MB) { break }
+        Remove-Item -LiteralPath $sess[$i].FullName -Recurse -Force -ErrorAction SilentlyContinue
+        $total -= $sizes[$sess[$i].Name]
+    }
+} catch {}
 New-Item -ItemType Directory -Force $out, "$game\gamedata" | Out-Null
 
 # --- saves ----------------------------------------------------------------------------
@@ -359,7 +373,8 @@ if ($PSBoundParameters.ContainsKey('Volume')) { $vars["PS3_AUDIO_VOLUME"] = [str
 if ($NoHud) { $vars["PS3_OVERLAY_HUD"] = "0" }
 if ($NoKbm) { $vars["PS3_KBM"] = "0" }
 if ($Trace) { $vars["PS3_PAD_TRACE"] = "1" }
-if (-not $NoLog) { $vars["PS3RECOMP_PLAYLOG"] = "$out\playlog.tsv" }
+$vars["PS3RECOMP_PLAYLOG"] = "$out\playlog.tsv"
+if ($NoLog -and $null -eq $env:PS3RECOMP_HITCHCATCH) { $vars["PS3RECOMP_HITCHCATCH"] = "0" }
 # --- updates (tools\update_check.ps1) -----------------------------------------------------
 # A copy Setup.exe installed (port-version.txt) asks GitHub for a newer version in the background while
 # the game starts (at most every 6 hours; the game never waits, offline it just starts). The game shows
@@ -373,7 +388,7 @@ if (-not $NoLog) { $vars["PS3RECOMP_PLAYLOG"] = "$out\playlog.tsv" }
 $updDir = Join-Path $root "work\update"
 if (Test-Path -LiteralPath (Join-Path $root "supporters.json")) { $vars["PS3_SUPPORTERS_FILE"] = Join-Path $root "supporters.json" }
 $updBy = if ($RecordRoute) { "test" }
-         elseif ($env:PS3_PORT_LAUNCHER -or $env:RECOMPLAUNCHER_VERSION) { "recomplauncher" }
+         elseif ($env:PS3_PORT_LAUNCHER -or $env:RECOMPLAUNCHER_VERSION -or $env:RECOMPLAUNCHER -eq "1") { "recomplauncher" }
          elseif (Test-Path -LiteralPath (Join-Path $root ".git")) { "git" }
          elseif (-not (Test-Path -LiteralPath (Join-Path $root "port-version.txt"))) { "none" }
          else { "" }
@@ -466,7 +481,7 @@ if ($PSBoundParameters.ContainsKey('Fps')) { $given += "cap $(if ($Fps) { "$Fps 
 if ($Fullscreen) { $given += "fullscreen" }
 if ($SpuLighting) { $given += "SPU lighting" }
 "Starting inFAMOUS 2$(if ($given) { ' (' + ($given -join ', ') + ')' })... F1 = FPS counter, F2 = settings."
-if (-not $NoLog) { "Press F9 in the game window whenever something feels slow or stutters. Session folder: $out" }
+"Press F9 in the game window whenever something feels slow or stutters. Session folder: $out"
 # Stream the logs to disk while it runs (they are too big to hold in memory).
 $so = $null; $se = $null
 if (-not $Attach) {   # an attached game writes its own
@@ -515,9 +530,9 @@ do {
         "Restarting inFAMOUS 2 for the new mods (restart $($run - 1)): it comes back at the title screen -- choose Continue to go on from your last save."
         $mark = "=== {0:HH:mm:ss} restart {1} (F2 > Mods: Restart to apply) ===" -f (Get-Date), ($run - 1)
         $so.WriteLine($mark); $so.Flush(); $se.WriteLine($mark); $se.Flush()
-        if (-not $NoLog -and (Test-Path -LiteralPath "$out\playlog.tsv")) { Move-Item -Force -LiteralPath "$out\playlog.tsv" -Destination "$out\playlog.$($run - 1).tsv" }
+        if (Test-Path -LiteralPath "$out\playlog.tsv") { Move-Item -Force -LiteralPath "$out\playlog.tsv" -Destination "$out\playlog.$($run - 1).tsv" }
         # the hitch catcher's stacks of that run's frozen frames (same clock as its playlog)
-        if (-not $NoLog -and (Test-Path -LiteralPath "$out\hitches.tsv")) { Move-Item -Force -LiteralPath "$out\hitches.tsv" -Destination "$out\hitches.$($run - 1).tsv" }
+        if (Test-Path -LiteralPath "$out\hitches.tsv") { Move-Item -Force -LiteralPath "$out\hitches.tsv" -Destination "$out\hitches.$($run - 1).tsv" }
     }
     if ($Attach) {
         # The game waits for this file (main.cpp bare_start): written whole, then renamed into place.
@@ -579,7 +594,7 @@ Remove-Item -LiteralPath $myTicket -ErrorAction SilentlyContinue
 if ($p.ExitCode -eq 0x55504454 -and $vars["PS3_UPDATE_DIR"]) {
     try { & (Join-Path $PSScriptRoot "update_check.ps1") -Root $realRoot -StartUpdate } catch { "Could not start the update: $_ (run Setup.exe in $realRoot)" }
 }
-if (-not $NoLog -and (Test-Path -LiteralPath "$out\playlog.tsv")) {
+if (Test-Path -LiteralPath "$out\playlog.tsv") {
     # the cap the session ended at: the menu can change it while playing
     $cap = 60
     $capLine = Select-String -LiteralPath "$out\stderr.log" -Pattern 'frame cap (off|[\d.]+)' -ErrorAction SilentlyContinue | Select-Object -Last 1

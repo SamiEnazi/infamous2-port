@@ -33,7 +33,9 @@
  * Switches (environment / settings.ini):
  *   PS3_NATIVE_JOBS=0|1|<modules>   0 = off: every job goes to SPURS as before; unset = 1 (the default since the
  *                                   combined native/integ build, 2026-11-16; the native jobs run only with it on)
- *   PS3_NATIVE_JOBS_THREADS=<n>     pool threads (default: physical cores - 2, 2..8)
+ *   PS3_NATIVE_JOBS_THREADS=<n>     pool threads (default: physical cores - 2, with SMT at least SMT_MIN; 2..8)
+ *   PS3_NATIVE_JOBS_SMT=0|1         (cpu-big-bites) count the cores' second hardware threads for the pool (default 1
+ *                                   on Windows): see cfg_init
  *   PS3_NATIVE_JOBS_WAIT=0|1        the wait hooks (default 1)
  *   PS3_NATIVE_JOBS_STATS=1|<s>     a line per 10 s (or every <s> s, 2..60): jobs, per module, pool busy time,
  *                                   waits, claim->start latency, and a health line (queues, stalls, warnings)
@@ -70,6 +72,7 @@
 #endif
 #include "wws_native.h"
 #include "wws_njob.h"
+#include "wws_sf.h"            /* (freeze-events) PS3_SLOWFRAME */
 #include "../../runtime/spu/spu_context.h"
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../runtime/platform/win32_compat.h"
@@ -77,10 +80,12 @@
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/ps3_hitchcatch.h"   /* (mainperf) pool threads in the hitch catcher */
 #include "../../include/ps3emu/ps3_ftrace.h"   /* (sz1) kinds 20, 21, 24, 25 (diag build); (mainperf) 26 and 29 in every build */
+#include "../../include/ps3emu/crit_probe.h"   /* (critprobe) PS3_CRIT_PROBE: work/maps/critical-jobs */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #if defined(__linux__)
 #include <pthread.h>
 #endif
@@ -96,6 +101,26 @@ extern uint8_t* vm_base;
 extern int spu_overlay_match_sig(const uint8_t hdr[16]);
 void wws_native_verify_stats(uint64_t* verified, uint64_t* bad);   /* wws_native.c */
 extern void spurs_kernel_notify(uint32_t ea);
+
+/* (critprobe) PS3_CRIT_PROBE=1: the critical-jobs probes (include/ps3emu/crit_probe.h). Off = one cached flag tested. */
+int g_crit_probe;
+cp_wait_t g_cp_wait;
+cp_jobs_t g_cp_jobs;
+cp_phys_t g_cp_phys;
+cp_anim_t g_cp_anim;
+cp_pass_t g_cp_pass[CP_PASSES];
+volatile uint64_t g_cp_walk0;
+volatile int g_cp_npass;
+volatile uint32_t g_cp_qlr[CP_QLR];
+volatile uint64_t g_cp_q_n[CP_QLR], g_cp_q_run[CP_QLR], g_cp_q_queue[CP_QLR], g_cp_q_band_run[4], g_cp_q_band_n[4];
+static inline uint64_t cp_tsc(void)
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    return __rdtsc();
+#else
+    LARGE_INTEGER c; QueryPerformanceCounter(&c); return (uint64_t)c.QuadPart;
+#endif
+}
 
 /* ---- guest memory, big-endian -------------------------------------------------------------- */
 static inline uint32_t G32(uint32_t ea)
@@ -137,6 +162,8 @@ static int s_prio;
 static uint64_t s_prio_age_ns = 8000000, s_prio_long_ns = 250000;
 static unsigned char s_prio_lowmod[256];   /* mode 2 (bench): the low class by module, PS3_NATIVE_JOBS_PRIO_LOW */
 
+#define SMT_KEEP 4   /* (cpu-big-bites) with SMT the pool leaves this many logical CPUs to main, RSX and the rest */
+#define SMT_MIN 4    /* (cpu-big-bites) and takes them up to this many pool threads (see cfg_init) */
 static int env_int(const char* n, int dflt) { const char* e = getenv(n); return e && *e ? atoi(e) : dflt; }
 
 /* (ft1) PS3_JOBDELAY=<module>:<us>[:all|main|pool][:mwait|spin] (bench only, default off): a causal test -- every job of
@@ -265,6 +292,78 @@ static SPU_THREAD_LOCAL uint32_t t_ft_who = 0xFFFFFFFFu, t_ft_src, t_ft_hook, t_
 static inline int ft_kind_on(int k) { return __builtin_expect(PS3_FT_ON(), 0) && ((g_ps3_ft.kinds >> k) & 1u); }
 #endif
 
+/* ---- (critcuts) the main thread's job waits, cut (work/maps/critical-jobs: RESULTS.md, renderpass.md, physics.md,
+ * animation.md). All four are scheduling or a job the game would have run with no effect; none changes what a job
+ * computes, the order its results are applied in, or the words the game's waits read.
+ *   PS3_CRIT_RPASS=0|1  the render passes: the jobs of the view managers (any manager that has carried a 210 / 208 /
+ *                       204 job: the culls and the render-list builders 0xCDE2C waits for at the end of the frame) take
+ *                       the critical ring, which every pool thread empties before rings 0 and 1. ~90% of that wait was
+ *                       queue time. A claim that pushed a 201 job goes there too (main waits on 201 soon after; behind
+ *                       the promoted passes it starved and main ran it itself).
+ *   PS3_CRIT_ANIM=0|1   the anim / physics manager (first job module 218: jobs 218, 213, 220, 201) takes the critical
+ *                       ring while the main thread runs the world tick's entity loop (inf2_dlogic.c tick_list sets
+ *                       g_wws_crit_window bit 1): its 218 jobs waited 300-690 us to start and main ran 5-6 a frame itself.
+ *   PS3_CRIT_PHYS=0|1   the same manager takes the critical ring inside 0x4B902C (window bit 2), and a pool thread that
+ *                       takes a job of that manager takes its queued 213 job with the longest predicted run first (the
+ *                       body's last measured job time; its shape count before that). 0x4B902C kicks its bodies sorted
+ *                       with the expensive ones last, so the job that ended the call started 110-300 us after its kick.
+ *                       Any order of claimed jobs is a legal SPURS order; the finished prefix is still published in
+ *                       index order, the game applies the outputs in its own record order: results are the same.
+ *   PS3_CRIT_E204=0|1   a render-list builder (job 204) with nothing to draw is finished without staging the job
+ *                       (wws_njob.c wws_njob_204_empty: the same decision the job makes first, read from the same
+ *                       inputs at the same point, and the job's one guest write, its 32-byte record, made the same way).
+ * Defaults (critcuts measurement, 2026-12-05, all off vs all on, 6C/6T and 4C/8T, m04 and m08): RPASS, PHYS and
+ * E204 on (0xCDE2C wait -0.17 to -0.22 ms, 213 wait -0.10 ms, exact); ANIM off (its wait did not move). */
+static int s_cut_rpass, s_cut_anim, s_cut_phys, s_cut_e204;
+volatile int g_wws_crit_window;        /* the game side (main thread): 1 = the world tick's entity loop, 2 = in 0x4B902C */
+static volatile uint64_t s_cut_e204_n, s_cut_pick_n, s_cut_crit_n;
+void wws_critcuts_counters(uint64_t out[3]) { out[0] = s_cut_e204_n; out[1] = s_cut_pick_n; out[2] = s_cut_crit_n; }
+static void critcuts_cfg(void)
+{
+    s_cut_rpass = env_int("PS3_CRIT_RPASS", 1);
+    s_cut_anim = env_int("PS3_CRIT_ANIM", 0);
+    s_cut_phys = env_int("PS3_CRIT_PHYS", 1);
+    s_cut_e204 = env_int("PS3_CRIT_E204", 1);
+    fprintf(stderr, "[critcuts] render passes first %d (PS3_CRIT_RPASS), anim jobs first in the tick %d (PS3_CRIT_ANIM),"
+            " physics first + longest 213 first %d (PS3_CRIT_PHYS), empty 204 jobs skipped %d (PS3_CRIT_E204)\n",
+            s_cut_rpass, s_cut_anim, s_cut_phys, s_cut_e204);
+}
+/* (critcuts) PS3_CRIT_PHYS: a 213 job's predicted run time = its body's last measured one (keyed by the body; racy
+ * stores are fine: a prediction only orders the pool's picks) */
+#define PHYS_COST_CAP 4096u
+static volatile uint32_t s_pc_body[PHYS_COST_CAP], s_pc_ns[PHYS_COST_CAP];
+static inline int pc_gptr(uint32_t ea) { return ea >= 0x10000u && ea < 0xF0000000u; }
+static uint32_t phys_body_of(uint32_t desc)
+{
+    const uint32_t param = G32(desc + 132);           /* the parameter block (RESULTS.md: descriptor +132) */
+    if (!pc_gptr(param) || (param & 15u)) return 0;
+    const uint32_t body = G32(param + 64);
+    return pc_gptr(body) ? body : 0;
+}
+static uint32_t phys_cost(uint32_t desc)
+{
+    const uint32_t body = phys_body_of(desc);
+    if (!body) return 0;
+    uint32_t sl = (body * 2654435761u) & (PHYS_COST_CAP - 1);
+    for (int i = 0; i < 16; i++, sl = (sl + 1) & (PHYS_COST_CAP - 1)) {
+        const uint32_t b = s_pc_body[sl];
+        if (b == body) return s_pc_ns[sl] | 1u;
+        if (!b) break;
+    }
+    const uint32_t ns = G32(G32(desc + 132) + 100);   /* no measurement yet: ~4 us a shape */
+    return (ns > 256 ? 256 : ns) * 4000u;
+}
+static void phys_cost_note(uint32_t desc, uint64_t ns)
+{
+    const uint32_t body = phys_body_of(desc);
+    if (!body) return;
+    uint32_t sl = (body * 2654435761u) & (PHYS_COST_CAP - 1);
+    for (int i = 0; i < 16; i++, sl = (sl + 1) & (PHYS_COST_CAP - 1)) {
+        const uint32_t b = s_pc_body[sl];
+        if (b == body || !b) { s_pc_body[sl] = body; s_pc_ns[sl] = ns > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)ns; return; }
+    }
+}
+
 static void cfg_init(void)
 {
     const char* e = getenv("PS3_NATIVE_JOBS");
@@ -283,7 +382,30 @@ static void cfg_init(void)
     /* physical cores - 2 (main, RSX), at most 8: on the i5-13600K (14 cores, 6 of them P-cores) 12 threads
      * burned 7.2 cores for the frame rate 8 threads gave with 5.7 and 6 with 4.5 (more E-core and SMT
      * sharing per job); 8 was the fastest of 6/8/12 in the city */
-    if (s_threads <= 0) { s_threads = ps3_host_cores() - 2; if (s_threads > 8) s_threads = 8; }
+    if (s_threads <= 0) {
+        s_threads = ps3_host_cores() - 2;
+        /* (cpu-big-bites, 2026-12-04) PS3_NATIVE_JOBS_SMT=0|1 (default 1 on Windows, 0 elsewhere until measured there):
+         * on a CPU with two hardware threads per core the pool gets at least SMT_MIN threads, taken from the cores'
+         * second hardware threads (logical CPUs - SMT_KEEP at most). The PS3 had six SPUs for this work; on 4 cores /
+         * 8 threads "physical - 2" left TWO pool threads for ~1,000 jobs a frame: pool busy 103%, a job waited 1 ms
+         * on average to start, the main thread waited ~40% of the frame on jobs (m08, 13600K cut to 4C/8T with
+         * PS3_HOST_AFFINITY=FF + the SSE4.1 module: 64 fps; 3 threads 76, 4 threads 80, 5 80 (worse p99), 6 74; lows
+         * +29% at 4). Only up to SMT_MIN: on 6C/12T (FFF, AVX2 module) 4 threads ran 139 fps and 7 threads 114 -- pool
+         * threads on the second hardware threads slow main and RSX down when the pool is not short of threads. The
+         * cap of 8 stays (13600K: 8 was the fastest of 6/8/12), so a big CPU keeps its count. */
+        const char* se = getenv("PS3_NATIVE_JOBS_SMT");
+#ifdef _WIN32
+        const int smt = !(se && se[0] == '0');
+#else
+        const int smt = se && se[0] == '1';
+#endif
+        const int lg = ps3_host_cpus(), ph = ps3_host_cores();
+        if (smt && lg > ph && s_threads < SMT_MIN) {
+            const int want = lg - SMT_KEEP < SMT_MIN ? lg - SMT_KEEP : SMT_MIN;
+            if (want > s_threads) s_threads = want;
+        }
+        if (s_threads > 8) s_threads = 8;
+    }
     if (s_threads < 2) s_threads = 2;
     if (s_threads > 32) s_threads = 32;
     s_wait = env_int("PS3_NATIVE_JOBS_WAIT", 1);
@@ -331,6 +453,7 @@ static void cfg_init(void)
     }
     jd_cfg();                         /* (ft1) PS3_JOBDELAY */
     kd_cfg();                         /* (sz1) PS3_KICKDELAY */
+    critcuts_cfg();                   /* (critcuts) PS3_CRIT_RPASS / ANIM / PHYS / E204 */
 }
 
 /* ---- managers ------------------------------------------------------------------------------- */
@@ -338,13 +461,18 @@ static void cfg_init(void)
 #define SLOT_MAX 2048                  /* entries per array (the game's arrays hold a few hundred) */
 #define MQ_CAP   2048                  /* queued jobs per manager */
 
-typedef struct qjob { uint32_t slot, index, hi, lo; int module; uint64_t t_push; } qjob;
+typedef struct qjob { uint32_t slot, index, hi, lo; int module; uint64_t t_push, t_q; uint32_t cost; } qjob;   /* t_q: (critprobe) TSC at the claim;
+                                                                                                         cost: (critcuts) a 213 job's predicted ns */
 
 typedef struct slot_state {
     uint32_t seq;                      /* the array's sequence byte this state belongs to (0x100 = none) */
     uint32_t claimed;                  /* entries [0, claimed) claimed */
     uint32_t k;                        /* entries [0, k) finished and published */
     uint8_t  done[SLOT_MAX];
+    /* (critprobe, PS3_CRIT_PROBE only) per entry: job module, 1 queued / 2 running, the PPU side's tag and word */
+    uint8_t  cp_mod[SLOT_MAX], cp_st[SLOT_MAX];
+    uint16_t cp_tag[SLOT_MAX];
+    uint32_t cp_aux[SLOT_MAX];
 } slot_state;
 
 typedef struct mgr_state {
@@ -368,6 +496,8 @@ typedef struct mgr_state {
     volatile int main_flush;           /* (s1) its last flush came from the main PPU thread (PS3_NATIVE_JOBS_PRIO's class) */
     volatile uint64_t job_ns;          /* (s1) the mean run time of its jobs (measured while PRIO 1 / 4 needs it) */
     volatile uint64_t job_sum, job_cnt;
+    volatile int rp_crit;              /* (critcuts) it has carried a render-pass job (204/210/208): a view's
+                                          manager starts with other modules, so its first job doesn't tell */
 } mgr_state;
 
 static mgr_state* s_mgr[MAX_MGRS];
@@ -472,12 +602,13 @@ static mgr_state* mgr_get(uint32_t ea)
  * by module (PS3_NATIVE_JOBS_PRIO_LOW, default "221" = Edge), 3 = no classes but the manager the main thread is
  * waiting on right now goes first, 4 = 1 + 3, 5 = by the flushing thread alone (every other thread's manager low). */
 #define RING_CAP (1u << 16)
-static mgr_state* s_ready[2][RING_CAP];
+static mgr_state* s_ready[3][RING_CAP];       /* (critcuts) ring 2: the critical ring, taken before 0 and 1 */
 static uint64_t s_ready_t[RING_CAP];          /* ring 1: when each ticket was added (the aging) */
-static volatile uint32_t s_rh[2], s_rt[2];
+static volatile uint32_t s_rh[3], s_rt[3];
 static SRWLOCK s_rlock = SRWLOCK_INIT;
 static CONDITION_VARIABLE s_rcv = CONDITION_VARIABLE_INIT;
 static volatile long s_rsleepers, s_rspinners;
+static volatile uint32_t s_sf_ring_max;       /* (freeze-events) PS3_SLOWFRAME: the ready ring's deepest point */
 static uint64_t now_ns(void);
 static volatile uint64_t s_prio_low_n, s_prio_aged_n, s_prio_wait_max, s_prio_yield_n, s_prio_await_n;
 
@@ -497,10 +628,24 @@ static inline int prio_ring(const mgr_state* m, int mode)
     if (mode == 5) return !m->main_flush;
     return 0;
 }
+static inline int crit_empty(void)
+{
+    return __atomic_load_n(&s_rh[2], __ATOMIC_ACQUIRE) == __atomic_load_n(&s_rt[2], __ATOMIC_ACQUIRE);
+}
 static inline int ready_empty(void)
 {
     return __atomic_load_n(&s_rh[0], __ATOMIC_ACQUIRE) == __atomic_load_n(&s_rt[0], __ATOMIC_ACQUIRE)
-        && __atomic_load_n(&s_rh[1], __ATOMIC_ACQUIRE) == __atomic_load_n(&s_rt[1], __ATOMIC_ACQUIRE);
+        && __atomic_load_n(&s_rh[1], __ATOMIC_ACQUIRE) == __atomic_load_n(&s_rt[1], __ATOMIC_ACQUIRE) && crit_empty();
+}
+/* (critcuts) m's tickets go to the critical ring now (see "the main thread's job waits, cut" above) */
+static inline int crit_ring(const mgr_state* m)
+{
+    const int md = m->module;
+    if (md == 218) {
+        const int w = __atomic_load_n(&g_wws_crit_window, __ATOMIC_RELAXED);
+        return ((w & 1) && s_cut_anim) || ((w & 2) && s_cut_phys);
+    }
+    return s_cut_rpass && (md == 204 || md == 210 || md == 208 || m->rp_crit);
 }
 /* ring 1's oldest ticket waited longer than the age limit (no lock: a slot is rewritten only after the ring wraps) */
 static int prio_low_aged(void)
@@ -522,16 +667,22 @@ static int prio_low_aged(void)
 #define WAKE1_NS 200000u
 static uint64_t s_wake_t;
 static volatile uint64_t s_wk_n[3];
-static void ready_add_n(mgr_state* m, uint32_t n)   /* caller holds m->lock: n tickets for jobs just queued */
+static void ready_add_n(mgr_state* m, uint32_t n, int crit)   /* caller holds m->lock: n tickets for jobs just queued;
+                                                                crit: (critcuts) the claim pushed a job main waits on next */
 {
     if (!n) return;
-    const int r = prio_ring(m, prio_mode());
-    const uint64_t t = (r || s_wake1) ? now_ns() : 0;
+    const int r = (crit || crit_ring(m)) ? 2 : prio_ring(m, prio_mode());
+    if (r == 2) __atomic_add_fetch(&s_cut_crit_n, n, __ATOMIC_RELAXED);
+    const uint64_t t = (r == 1 || s_wake1) ? now_ns() : 0;
     AcquireSRWLockExclusive(&s_rlock);
     if (s_rt[r] - s_rh[r] + n > RING_CAP) { fprintf(stderr, "[jobs] FATAL: ready ring full\n"); fflush(stderr); abort(); }
     for (uint32_t i = 0; i < n; i++) s_ready[r][(s_rt[r] + i) % RING_CAP] = m;
-    if (r) for (uint32_t i = 0; i < n; i++) s_ready_t[(s_rt[1] + i) % RING_CAP] = t;
+    if (r == 1) for (uint32_t i = 0; i < n; i++) s_ready_t[(s_rt[1] + i) % RING_CAP] = t;
     __atomic_store_n(&s_rt[r], s_rt[r] + n, __ATOMIC_RELEASE);
+    {   /* (freeze-events) PS3_SLOWFRAME: the ring's deepest point (all rings) */
+        const uint32_t dep = (s_rt[0] - s_rh[0]) + (s_rt[1] - s_rh[1]) + (s_rt[2] - s_rh[2]);
+        if (dep > s_sf_ring_max) s_sf_ring_max = dep;
+    }
     const long sl = s_rsleepers;
     int wake = sl && !__atomic_load_n(&s_rspinners, __ATOMIC_ACQUIRE);
     int left = 0;
@@ -557,6 +708,42 @@ static volatile int s_pool_mod[64], s_pool_zero[64];
 static SPU_THREAD_LOCAL int t_cur_job_mod = -1;
 int wws_cur_job_module(void) { return t_cur_job_mod; }   /* (m2, 2026-11-28) the job module this thread runs, -1 = none */
 static volatile uint32_t s_pool_pc0[64];
+/* (freeze-events) PS3_SLOWFRAME (include/ps3emu/ps3_slowframe.h, wws_sf.h): main's job waits and the jobs it ran
+ * itself, per frame; each pool thread's jobs, busy and asleep time and wakes, as running totals. TSC reads only on
+ * main's waits / jobs and around a pool thread's sleep and job: no lock, no kernel call. */
+static SPU_THREAD_LOCAL int t_sf_main;          /* guest thread 1's host thread (ps3_slowframe.c marks it) */
+static SPU_THREAD_LOCAL uint32_t t_sf_lr;       /* main's current wait hook's guest lr */
+static wws_sf_pool s_sfp[WWS_SF_POOL_MAX] __attribute__((aligned(64)));
+static struct { wws_sf_frame f; uint64_t mod_t[256]; uint32_t mod_n[256]; } s_sfm;   /* main only */
+static inline uint64_t sf_tsc(void) { return cp_tsc(); }
+void wws_sf_mark_main(void) { t_sf_main = 1; }
+void wws_sf_take(wws_sf_frame* out)
+{
+    wws_sf_frame* f = &s_sfm.f;
+    for (int k = 0; k < WWS_SF_TOPMOD; k++) { f->top_mod[k] = -1; f->top_n[k] = 0; f->top_t[k] = 0; }
+    if (f->ran_n)
+        for (int m = 0; m < 256; m++) {
+            if (!s_sfm.mod_n[m]) continue;
+            const uint64_t t = s_sfm.mod_t[m];
+            int k = WWS_SF_TOPMOD;
+            while (k > 0 && t > f->top_t[k - 1]) k--;
+            if (k < WWS_SF_TOPMOD) {
+                for (int j = WWS_SF_TOPMOD - 1; j > k; j--) { f->top_mod[j] = f->top_mod[j - 1]; f->top_n[j] = f->top_n[j - 1]; f->top_t[j] = f->top_t[j - 1]; }
+                f->top_mod[k] = m; f->top_n[k] = s_sfm.mod_n[m]; f->top_t[k] = t;
+            }
+            s_sfm.mod_n[m] = 0; s_sfm.mod_t[m] = 0;
+        }
+    f->ring_max = __atomic_exchange_n(&s_sf_ring_max, 0u, __ATOMIC_RELAXED);
+    f->threads = s_threads < WWS_SF_POOL_MAX ? s_threads : WWS_SF_POOL_MAX;
+    f->pool = s_sfp;
+    *out = *f;
+    memset(f, 0, sizeof *f);
+}
+static __attribute__((noinline)) void sf_main_job(int module, uint64_t dt)
+{
+    s_sfm.f.ran_n++; s_sfm.f.ran_t += dt;
+    s_sfm.mod_n[module & 255]++; s_sfm.mod_t[module & 255] += dt;
+}
 /* (mes) PS3_NATIVE_JOBS_HOT=<n>[,<us>]: the first n pool threads keep spinning for a ticket up to <us> microseconds
  * (default 2000) after their last job before they sleep; the others spin as before (3000 pauses, ~0.1 ms). A claim
  * wakes a sleeper only when nobody spins (ready_add_n), and the main thread's ~400 flushes a frame paid that wake
@@ -582,25 +769,34 @@ static mgr_state* ready_pop(void)
     }
     AcquireSRWLockExclusive(&s_rlock);
     __atomic_sub_fetch(&s_rspinners, 1, __ATOMIC_ACQ_REL);
-    while (s_rh[0] == s_rt[0] && s_rh[1] == s_rt[1]) {
+    while (s_rh[0] == s_rt[0] && s_rh[1] == s_rt[1] && s_rh[2] == s_rt[2]) {
         s_rsleepers++;
 #ifdef SZ1_DIAG
         const uint64_t fts = ft_kind_on(FT_POOL_SLEEP) ? ps3_ft_now() : 0;
 #endif
+        wws_sf_pool* const sfp = t_pool_idx < WWS_SF_POOL_MAX ? &s_sfp[t_pool_idx] : NULL;   /* (freeze-events) */
+        const uint64_t sfs = sfp ? sf_tsc() : 0;
+        if (sfp) sfp->state = -2;
         SleepConditionVariableSRW(&s_rcv, &s_rlock, INFINITE, 0);
+        if (sfp) { sfp->sleep += sf_tsc() - sfs; sfp->sleeps++; sfp->state = -1; }
 #ifdef SZ1_DIAG
         if (fts) ps3_ft_span(FT_POOL_SLEEP, t_ft_who, 0, 0, fts, ps3_ft_now());
 #endif
         s_rsleepers--;
         s_wake_t = 0;                      /* (jw) WAKE1: the wake in flight is taken up (before the look for "more") */
     }
-    /* ring 0 first; ring 1 when ring 0 is empty or its oldest ticket is past the age limit */
-    int r = s_rh[0] == s_rt[0], aged = 0;
-    if (!r && s_rh[1] != s_rt[1] && prio_low_aged()) r = aged = 1;
+    /* (critcuts) the critical ring first; then ring 0; ring 1 when ring 0 is empty or its oldest ticket is past the
+     * age limit */
+    int r, aged = 0;
+    if (s_rh[2] != s_rt[2]) r = 2;
+    else {
+        r = s_rh[0] == s_rt[0];
+        if (!r && s_rh[1] != s_rt[1] && prio_low_aged()) r = aged = 1;
+    }
     mgr_state* m = s_ready[r][s_rh[r] % RING_CAP];
-    if (r) prio_took_low(s_ready_t[s_rh[1] % RING_CAP], aged);
+    if (r == 1) prio_took_low(s_ready_t[s_rh[1] % RING_CAP], aged);
     __atomic_store_n(&s_rh[r], s_rh[r] + 1, __ATOMIC_RELEASE);
-    const int more = (s_rh[0] != s_rt[0] || s_rh[1] != s_rt[1]) && s_rsleepers;
+    const int more = (s_rh[0] != s_rt[0] || s_rh[1] != s_rt[1] || s_rh[2] != s_rt[2]) && s_rsleepers;
     if (more && s_wake1) s_wake_t = now_ns();   /* (jw) the chain's wake is the one in flight now */
     ReleaseSRWLockExclusive(&s_rlock);
     if (more && s_waitstat) __atomic_add_fetch(&s_wk_n[2], 1, __ATOMIC_RELAXED);
@@ -627,8 +823,25 @@ static int mq_pop_locked(mgr_state* m, qjob* out)
  * waits for all of them). Any order of the queued jobs is a legal SPURS order (they are claimed, their dependencies
  * met); the finished prefix is still published in index order (done[]). Waiters that help keep taking the head
  * (the lowest index, the one they wait for). */
+static __attribute__((noinline)) void phys_pick_locked(mgr_state* m)
+{
+    /* (critcuts) PS3_CRIT_PHYS: the queued 213 job with the longest predicted run moves to the head (the others keep
+     * their order behind it). Any order of the queued jobs is a legal SPURS order (see LIFO below). */
+    const uint32_t qh = m->qh, n = m->qt - qh < 128u ? m->qt - qh : 128u;
+    uint32_t best = 0, bc = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const qjob* q = &m->q[(qh + i) % MQ_CAP];
+        if (q->module == 213 && q->cost > bc) { bc = q->cost; best = i; }
+    }
+    if (!best || bc <= m->q[qh % MQ_CAP].cost) return;
+    const qjob b = m->q[(qh + best) % MQ_CAP];
+    for (uint32_t i = best; i > 0; i--) m->q[(qh + i) % MQ_CAP] = m->q[(qh + i - 1) % MQ_CAP];
+    m->q[qh % MQ_CAP] = b;
+    s_cut_pick_n++;
+}
 static int mq_pop_pool_locked(mgr_state* m, qjob* out)
 {
+    if (s_cut_phys && m->module == 218 && m->qt - m->qh >= 2) phys_pick_locked(m);
     if (s_lifo_any && m->qt - m->qh >= 2) {
         const qjob* t = &m->q[(m->qt - 1) % MQ_CAP];
         if (t->module >= 0 && t->module < 256 && s_lifo[t->module]) { *out = *t; m->qt--; return 1; }
@@ -731,6 +944,7 @@ static int slot_check_locked(mgr_state* m, uint32_t s, int force)
     ss->claimed = 0;
     ss->k = 0;
     memset(ss->done, 0, sizeof ss->done);
+    if (g_crit_probe) { memset(ss->cp_st, 0, sizeof ss->cp_st); memset(ss->cp_tag, 0, sizeof ss->cp_tag); }
     {   /* The game's reset leaves the word at 0. Should it ever not be: the entries below it are finished for
          * the game and are not run again, and the check above holds from here on (no reset per claim). */
         uint32_t w = G16(m->ea + MGR_QUAD + 16 * s + 2);
@@ -780,6 +994,7 @@ static int reinit_check_locked(mgr_state* m, int force)
     for (int s = 0; s < 2; s++) {
         m->s[s].seq = 0x100; m->s[s].claimed = 0; m->s[s].k = 0;
         memset(m->s[s].done, 0, sizeof m->s[s].done);
+        if (g_crit_probe) { memset(m->s[s].cp_st, 0, sizeof m->s[s].cp_st); memset(m->s[s].cp_tag, 0, sizeof m->s[s].cp_tag); }
     }
     return 1;
 }
@@ -789,6 +1004,7 @@ static void claim_locked(mgr_state* m)
 {
     reinit_check_locked(m, 0);
     uint32_t pushed = 0;
+    int crit = 0;
     for (int guard = 0; guard < 4; guard++) {
         const uint32_t s = m->active;
         slot_check_locked(m, s, 0);
@@ -828,8 +1044,15 @@ static void claim_locked(mgr_state* m)
 #ifdef SZ1_DIAG
                 qjob j = { s, i, hi, lo, module_of_desc(lo, (hi >> 16) & 511), now_ns() };
 #else
-                qjob j = { s, i, hi, lo, module_of_desc(lo, (hi >> 16) & 511), s_stats ? now_ns() : 0 };
+                qjob j = { s, i, hi, lo, module_of_desc(lo, (hi >> 16) & 511), s_stats ? now_ns() : 0, 0 };
 #endif
+                if (g_crit_probe) { j.t_q = cp_tsc(); ss->cp_mod[i] = (uint8_t)j.module; ss->cp_st[i] = 1; ss->cp_tag[i] = 0; }
+                if (s_cut_phys && j.module == 213) j.cost = phys_cost(lo);   /* (critcuts) */
+                if (s_cut_rpass && !m->rp_crit && (j.module == 204 || j.module == 210 || j.module == 208)) m->rp_crit = 1;
+                /* (critcuts) 201 shares the anim/physics manager and main waits on it soon after its kick (the probe's
+                 * TOKOTHER): with the render passes promoted it starved (main ran it, 0.35-0.46 ms a frame), so its
+                 * claim's tickets go ahead too */
+                if (s_cut_rpass && j.module == 201) crit = 1;
                 __atomic_add_fetch(&m->running, 1, __ATOMIC_ACQ_REL);
                 mq_push_locked(m, &j);
                 pushed++;
@@ -850,7 +1073,7 @@ static void claim_locked(mgr_state* m)
                     (f->index & 0xFFFF) | ((l->index & 0xFFFF) << 16), now, now);
     }
 #endif
-    ready_add_n(m, pushed);
+    ready_add_n(m, pushed, crit);
 }
 static void claim(mgr_state* m)
 {
@@ -884,6 +1107,267 @@ static void cell_opened(uint32_t cell, mgr_state* from)
             fprintf(stderr, "[jobs] WARN #%ld %s: cell %08X reached 0 (wid byte %02X, wake %02X); from manager %08X\n",
                     s_warn_n[W_CELL], s_warn_name[W_CELL], cell, G8(cell + 2), G8(cell + 3), from ? from->ea : 0);
     }
+}
+
+static mgr_state* owned(uint32_t ea);
+static int token_slot(uint32_t mgr, uint32_t tok);
+static uint32_t words_min(uint32_t mgr, uint32_t s);
+/* ---- (critprobe) PS3_CRIT_PROBE: the job side (include/ps3emu/crit_probe.h; work/maps/critical-jobs) ------------
+ * The wait classification: while the main thread waits on a runner-owned manager, the time goes, in small steps
+ * (every spin of wait_until, every polled test), to the state of the waited array's FIRST UNFINISHED entry k (the
+ * prefix rule: a token reads "done" only when every entry before it is done): queued / running / not claimed / held
+ * by a barrier / run by the waiter itself, its module, and whether k is the waited entry itself (own) or an older
+ * one. Per job: claim->start, run time, who ran it; joins with the tags the PPU side puts on kicked tokens. */
+volatile uint64_t g_cp_frames;
+volatile uint64_t g_cp_fe[8], g_cp_fe_sum[8], g_cp_fe_n[8];
+static SPU_THREAD_LOCAL int t_cp_site = -1;      /* the main thread's current wait site (the wait hooks set it) */
+static SPU_THREAD_LOCAL int t_cp_help_mod = -1;  /* help_one: the module of the job this waiter just ran */
+static SPU_THREAD_LOCAL uint32_t t_cp_helped;    /* jobs run by this thread as a waiter */
+static SPU_THREAD_LOCAL int t_cp_in_cde2c, t_cp_in_drain;
+static SPU_THREAD_LOCAL uint64_t t_cp_pt;        /* polled sites: the open interval's start (a not-done test) */
+static SPU_THREAD_LOCAL int t_cp_pcls = -1, t_cp_pown, t_cp_psite;
+static SPU_THREAD_LOCAL uint32_t t_cp_tt_mgr, t_cp_tt_tok;   /* the token test's arguments */
+static SPU_THREAD_LOCAL uint64_t t_cp_anim[2][CPST_N][CPM_N], t_cp_anim_own, t_cp_anim_sum;   /* this pass's anim polls */
+static SRWLOCK s_cp_lock = SRWLOCK_INIT;
+static uint64_t s_cp_q0, s_cp_t0;
+double wws_crit_tsc_per_us(void)
+{
+    LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
+    const double us = (double)(c.QuadPart - (int64_t)s_cp_q0) * 1e6 / (double)f.QuadPart;
+    return us > 1000.0 ? (double)(cp_tsc() - s_cp_t0) / us : 3000.0;
+}
+static double s_cp_tus = 3000.0;   /* ticks per us, refreshed by the log thread */
+
+/* the module of entry i read from the guest (an entry not claimed yet): >0 a job's module, <0 = -1 - its type */
+static int cp_entry_mod_guest(mgr_state* m, uint32_t s, uint32_t i)
+{
+    const uint32_t base = G32(arr_hdr(m->ea, s) + ARR_BASE);
+    const uint32_t hi = G32(base + 8 * i), lo = G32(base + 8 * i + 4);
+    if ((hi & 0xFFFF) != 1) return -1 - (int)(hi & 0xFFFF);
+    return module_of_desc(lo, (hi >> 16) & 511);
+}
+/* -1 = done; else (older << 8) | (state << 4) | module group */
+static int cp_classify(mgr_state* m, uint32_t s, uint32_t t, int token, int* owndone)
+{
+    slot_state* ss = &m->s[s & 1];
+    const uint32_t k = __atomic_load_n(&ss->k, __ATOMIC_ACQUIRE), cl = __atomic_load_n(&ss->claimed, __ATOMIC_ACQUIRE);
+    *owndone = 0;
+    if ((token && k >= t) || k >= SLOT_MAX) return -1;
+    int state, mod;
+    if (k >= cl) {
+        const int em = cp_entry_mod_guest(m, s & 1, k);
+        state = (em == -3 || m->blocked_cell) ? CPST_BARRIER : CPST_UNCLAIMED;
+        mod = em > 0 ? em : 0;
+    } else {
+        state = ss->cp_st[k] == 2 ? CPST_RUNNING : CPST_QUEUED;
+        mod = ss->cp_mod[k];
+    }
+    if (token && t >= 1 && t - 1 < SLOT_MAX) *owndone = ss->done[t - 1];
+    return ((token && k + 1 != t) << 8) | (state << 4) | cp_modg(mod);
+}
+static inline int cp_helped_cls(int cls) { return (cls & 0x100) | (CPST_HELPED << 4) | cp_modg(t_cp_help_mod); }
+static inline void cp_add(int site, int cls, int owndone, uint64_t dt)
+{
+    if (cls < 0 || site < 0) return;
+    __atomic_add_fetch(&g_cp_wait.t[site][(cls >> 8) & 1][(cls >> 4) & 15][cls & 15], dt, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_cp_wait.total[site], dt, __ATOMIC_RELAXED);
+    if (owndone) __atomic_add_fetch(&g_cp_wait.owndone[site], dt, __ATOMIC_RELAXED);
+}
+static void cp_event(mgr_state* m, uint32_t s, uint32_t t, int token, int site)
+{
+    __atomic_add_fetch(&g_cp_wait.events[site], 1, __ATOMIC_RELAXED);
+    if (!token || !t || t - 1 >= SLOT_MAX) return;
+    slot_state* ss = &m->s[s & 1];
+    const int mod = t - 1 < __atomic_load_n(&ss->claimed, __ATOMIC_ACQUIRE) ? ss->cp_mod[t - 1] : cp_entry_mod_guest(m, s & 1, t - 1);
+    __atomic_add_fetch(&g_cp_wait.own_mod[site][cp_modg(mod > 0 ? mod : 0)], 1, __ATOMIC_RELAXED);
+}
+
+/* the polled sites (anim polls, the drain): an interval from a not-done test to the next test is waiting */
+static inline void cp_poll_close(uint64_t now)
+{
+    if (t_cp_pcls < 0) return;
+    const uint64_t dt = now - t_cp_pt;
+    const int cls = t_cp_pcls;
+    if (t_cp_psite == CPS_ANIM) {
+        t_cp_anim[(cls >> 8) & 1][(cls >> 4) & 15][cls & 15] += dt;
+        t_cp_anim_sum += dt;
+        if (t_cp_pown) t_cp_anim_own += dt;
+    } else cp_add(t_cp_psite, cls, t_cp_pown, dt);
+    t_cp_pcls = -1;
+}
+void wws_crit_anim_pass(int idle)
+{
+    if (!g_crit_probe) return;
+    const uint64_t now = cp_tsc();
+    if (t_cp_psite == CPS_ANIM) cp_poll_close(now);
+    if (idle) {
+        for (int r = 0; r < 2; r++) for (int st = 0; st < CPST_N; st++) for (int g = 0; g < CPM_N; g++)
+            if (t_cp_anim[r][st][g]) cp_add(CPS_ANIM, (r << 8) | (st << 4) | g, 0, t_cp_anim[r][st][g]);
+        g_cp_wait.owndone[CPS_ANIM] += t_cp_anim_own;
+        if (t_cp_anim_sum) g_cp_wait.events[CPS_ANIM]++;
+    } else g_cp_wait.anim_productive += t_cp_anim_sum;
+    memset(t_cp_anim, 0, sizeof t_cp_anim);
+    t_cp_anim_own = t_cp_anim_sum = 0;
+}
+void wws_crit_cde2c(int in) { t_cp_in_cde2c = in; }
+
+/* tokens of the PPU side: the manager from the token's pool slot byte (the game's table at 0x0099F698, 384 bytes a
+ * manager: how 0x32F24 finds an anim token's manager); the entry = the token's index - 1 */
+static mgr_state* cp_tok_mgr(uint32_t tok, int* s, uint32_t* t)
+{
+    const int8_t slot = (int8_t)G8(tok);
+    if (slot < 0) return NULL;
+    mgr_state* m = owned((uint32_t)(384 * (int32_t)slot) + G32(0x0099F698u));
+    if (!m) return NULL;
+    *s = token_slot(m->ea, tok);
+    *t = G16(tok + 2);
+    return m;
+}
+static volatile uint64_t s_cp_tag_bad, s_cp_tag_ok;
+void wws_crit_tag_token(uint32_t tok, uint16_t tag, uint32_t aux)
+{
+    int s; uint32_t t;
+    mgr_state* m = cp_tok_mgr(tok, &s, &t);
+    if (!m || s < 0 || !t || t - 1 >= SLOT_MAX) { s_cp_tag_bad++; return; }
+    s_cp_tag_ok++;
+    m->s[s].cp_aux[t - 1] = aux;
+    __atomic_store_n(&m->s[s].cp_tag[t - 1], tag, __ATOMIC_RELEASE);
+}
+int wws_crit_token_state(uint32_t tok)
+{
+    int s; uint32_t t;
+    mgr_state* m = cp_tok_mgr(tok, &s, &t);
+    if (!m) return -1;
+    if (s < 0 || words_min(m->ea, (uint32_t)s) >= t) return 0;
+    if (!t || t - 1 >= SLOT_MAX) return -1;
+    slot_state* ss = &m->s[s];
+    if (ss->done[t - 1]) return 0;
+    if (t - 1 >= __atomic_load_n(&ss->claimed, __ATOMIC_ACQUIRE)) return 3;
+    return ss->cp_st[t - 1] == 2 ? 2 : 1;
+}
+
+/* B3 / B5: the 0x4B902C call scope; the latest-ending 213 job of the open call */
+static int s_cp_call = -1;
+static uint64_t s_cp_max_end[2];
+static uint32_t s_cp_crit_pos, s_cp_crit_shapes, s_cp_crit_chg; static uint64_t s_cp_crit_dur;
+void wws_crit_phys_call(int call, int open)
+{
+    AcquireSRWLockExclusive(&s_cp_lock);
+    if (open) { s_cp_call = call; s_cp_max_end[call & 1] = 0; s_cp_crit_dur = 0; }
+    else {
+        if (s_cp_max_end[call & 1] && s_cp_crit_dur) {
+            const uint32_t d = s_cp_crit_pos / 7 > 9 ? 9 : s_cp_crit_pos / 7;
+            g_cp_phys.crit_pos_hist[d]++; g_cp_phys.crit_n++; g_cp_phys.crit_chg += s_cp_crit_chg;
+            g_cp_phys.crit_dur += s_cp_crit_dur; g_cp_phys.crit_shapes += s_cp_crit_shapes;
+        }
+        s_cp_call = -1;
+    }
+    ReleaseSRWLockExclusive(&s_cp_lock);
+}
+uint64_t wws_crit_call_max_end(int call) { return s_cp_max_end[call & 1]; }
+static volatile int s_cp_want_poll; static volatile uint64_t s_cp_first_poll;
+void wws_crit_want_anim_poll(void) { s_cp_first_poll = 0; s_cp_want_poll = 1; }
+uint64_t wws_crit_first_anim_poll(void) { return s_cp_first_poll; }
+
+#define CP_BODY_CAP 4096u
+static struct { uint32_t body; float ldur; } s_cp_body[CP_BODY_CAP];
+static void cp_job213(const qjob* q, uint16_t tag, uint32_t aux, uint64_t t0, uint64_t t1, uint64_t ql)
+{
+    cp_phys_t* P = &g_cp_phys;
+    uint32_t param = aux;
+    const uint32_t k132 = G32(q->lo + 132);
+    int untagged = 0, mism = 0;
+    if (!(tag & 0x8000)) { untagged = 1; param = k132; } else if (k132 != aux) mism = 1;
+    const uint32_t out = param ? G32(param + 116) : 0;
+    const uint32_t body = param ? G32(param + 64) : 0, nsh = param ? G32(param + 100) : 0;
+    const uint32_t sig_new = out ? G32(out + 4) : 0, ovf = out ? G8(out + 8) : 0, nc = out ? G16(out + 10) : 0;
+    const uint32_t sig_old = body ? G32(body + 96) : 0;
+    const int chg = out && sig_new != sig_old;
+    const uint64_t d = t1 - t0;
+    const double us = (double)d / s_cp_tus;
+    const int hb = us < 10 ? 0 : us < 30 ? 1 : us < 60 ? 2 : us < 120 ? 3 : 4;
+    const uint32_t pos = tag & 63, callno = (tag >> 6) & 1, hashed = (tag >> 7) & 1, same = (tag >> 8) & 1;
+    AcquireSRWLockExclusive(&s_cp_lock);
+    P->j_n++; P->j_hist[hb]++; P->j_untagged += untagged; P->j_key_mismatch += mism; P->j_overflow += ovf != 0; P->j_contacts += nc;
+    if (chg) { P->j_chg_n++; P->j_chg_t += d; } else { P->j_nochg_n++; P->j_nochg_t += d; }
+    if (!untagged && hashed && same) { P->j_same_n++; P->j_same_t += d; P->j_same_chg += chg; }
+    if (!untagged) {
+        const uint32_t dec = pos / 7 > 9 ? 9 : pos / 7;
+        P->q_dec_t[dec] += ql; P->q_dec_n[dec]++; P->r_dec_t[dec] += d;
+        P->j_n_c[callno]++; P->j_chg_c[callno] += chg; P->j_t_c[callno] += d;
+        if (s_cp_call == (int)callno && t1 > s_cp_max_end[callno]) {
+            s_cp_max_end[callno] = t1; s_cp_crit_pos = pos; s_cp_crit_dur = d; s_cp_crit_shapes = nsh; s_cp_crit_chg = chg;
+        }
+    }
+    if (body) {
+        const float ly = (float)log(us + 1.0);
+        uint32_t sl = (body * 2654435761u) & (CP_BODY_CAP - 1);
+        for (int i = 0; i < 64 && s_cp_body[sl].body && s_cp_body[sl].body != body; i++) sl = (sl + 1) & (CP_BODY_CAP - 1);
+        if (s_cp_body[sl].body == body) {
+            const double x = s_cp_body[sl].ldur, y = ly;
+            P->cor_n++; P->cor_x += x; P->cor_y += y; P->cor_xx += x * x; P->cor_yy += y * y; P->cor_xy += x * y;
+        }
+        if (!s_cp_body[sl].body || s_cp_body[sl].body == body) { s_cp_body[sl].body = body; s_cp_body[sl].ldur = ly; }
+        const double x = (double)nsh, y = ly;
+        P->cs_n++; P->cs_x += x; P->cs_y += y; P->cs_xx += x * x; P->cs_yy += y * y; P->cs_xy += x * y;
+    }
+    ReleaseSRWLockExclusive(&s_cp_lock);
+}
+static inline void cp_min(volatile uint64_t* p, uint64_t v) { uint64_t o = *p; while (v < o && !__atomic_compare_exchange_n(p, &o, v, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {} }
+static inline void cp_max(volatile uint64_t* p, uint64_t v) { uint64_t o = *p; while (v > o && !__atomic_compare_exchange_n(p, &o, v, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {} }
+static int cp_pass_of(uint32_t mgr)
+{
+    const int n = g_cp_npass;
+    for (int i = 0; i < n && i < CP_PASSES; i++) if (g_cp_pass[i].mgr == mgr) return i;
+    return -1;
+}
+static void cp_pass_job(int pi, const qjob* q, uint64_t t0, uint64_t t1, uint64_t ql)
+{
+    cp_pass_t* P = &g_cp_pass[pi];
+    const uint64_t w0 = g_cp_walk0, s0 = t0 > w0 ? t0 - w0 : 0, e0 = t1 > w0 ? t1 - w0 : 0, d = t1 - t0;
+    const int mod = q->module;
+    if (mod == 210 || mod == 208) {
+        __atomic_add_fetch(&P->cull_n, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&P->cull_run, d, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&P->cull_q, ql, __ATOMIC_RELAXED);
+        cp_min(&P->f_cull_first, s0); cp_max(&P->f_cull_last, e0);
+    } else if (mod == 204) {
+        __atomic_add_fetch(&P->b_n, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&P->b_run, d, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&P->b_q, ql, __ATOMIC_RELAXED);
+        cp_min(&P->f_b_first, s0); cp_max(&P->f_b_last, e0);
+        /* the job's 64-byte entry (view+0x780 array): a word of its descriptor that points into the array */
+        const uint32_t view = P->view, base = G32(view + 0x780), n = G32(view + 0x784), len = (q->hi >> 16) & 511;
+        uint32_t ent = 0;
+        if (base && n && n < 4096)
+            for (uint32_t o = 0; o + 4 <= len; o += 4) { const uint32_t w = G32(q->lo + o); if (w >= base && w < base + 64 * n) { ent = base + ((w - base) & ~63u); break; } }
+        if (!ent) __atomic_add_fetch(&P->b_unknown, 1, __ATOMIC_RELAXED);
+        else if (G32(ent + 0x18) == 0) { __atomic_add_fetch(&P->b_empty_n, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&P->b_empty_run, d, __ATOMIC_RELAXED); }
+    }
+}
+static void cp_job_end(mgr_state* m, const qjob* q, uint64_t t0, uint64_t t1)
+{
+    const int mod = q->module & 255;
+    const uint64_t d = t1 - t0, ql = q->t_q && t0 > q->t_q ? t0 - q->t_q : 0;
+    __atomic_add_fetch(&g_cp_jobs.n[mod], 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_cp_jobs.run[mod], d, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_cp_jobs.queue[mod], ql, __ATOMIC_RELAXED);
+    if (ql > g_cp_jobs.qmax[mod]) g_cp_jobs.qmax[mod] = ql;
+    if (!t_jd_pool) { __atomic_add_fetch(&g_cp_jobs.main_n[mod], 1, __ATOMIC_RELAXED); __atomic_add_fetch(&g_cp_jobs.main_run[mod], d, __ATOMIC_RELAXED); }
+    slot_state* ss = &m->s[q->slot & 1];
+    const uint16_t tag = __atomic_load_n(&ss->cp_tag[q->index], __ATOMIC_ACQUIRE);
+    const uint32_t aux = ss->cp_aux[q->index];
+    if (mod == 213) cp_job213(q, tag, aux, t0, t1, ql);
+    else if (mod == 220 && (tag & 0x8000)) {
+        const int f = tag & 15, b = (tag >> 4) & 3;
+        __atomic_add_fetch(&g_cp_q_n[f], 1, __ATOMIC_RELAXED); __atomic_add_fetch(&g_cp_q_run[f], d, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_cp_q_queue[f], ql, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_cp_q_band_n[b], 1, __ATOMIC_RELAXED); __atomic_add_fetch(&g_cp_q_band_run[b], d, __ATOMIC_RELAXED);
+    } else if (mod == 218 && (tag & 0x8000)) {
+        const int b = tag & 3, v = (tag >> 2) & 3;
+        __atomic_add_fetch(&g_cp_anim.job_band_n[b], 1, __ATOMIC_RELAXED); __atomic_add_fetch(&g_cp_anim.job_band_run[b], d, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_cp_anim.job_vis_n[v], 1, __ATOMIC_RELAXED); __atomic_add_fetch(&g_cp_anim.job_vis_run[v], d, __ATOMIC_RELAXED);
+    }
+    const int pi = g_cp_npass ? cp_pass_of(m->ea) : -1;
+    if (pi >= 0) cp_pass_job(pi, q, t0, t1, ql);
 }
 
 /* ---- running a job ----------------------------------------------------------------------------- */
@@ -920,6 +1404,13 @@ static void run_one(wws_worker* w, uint32_t own_spu, mgr_state* m, const qjob* q
     const uint64_t fj0 = PS3_FT_ON() ? ps3_ft_now() : 0;   /* (mainperf) PS3_FT_POOL_JOB */
     if (t_jd_pool && t_pool_idx < 64) s_pool_mod[t_pool_idx] = q->module;
     t_cur_job_mod = q->module;          /* (m2) wws_cur_job_module: who writes what an SPU PUT carries */
+    uint64_t cpt0 = 0;
+    if (g_crit_probe) { m->s[q->slot & 1].cp_st[q->index] = 2; cpt0 = cp_tsc(); }
+    /* (freeze-events) PS3_SLOWFRAME: who runs this job, and for how long */
+    wws_sf_pool* const sfp = (t_jd_pool && t_pool_idx < WWS_SF_POOL_MAX) ? &s_sfp[t_pool_idx] : NULL;
+    if (sfp) sfp->state = q->module & 255;
+    else if (t_sf_main && __atomic_load_n(&s_rsleepers, __ATOMIC_RELAXED) && !ready_empty()) s_sfm.f.hs++;
+    const uint64_t sf0 = (sfp || t_sf_main) ? sf_tsc() : 0;
     if (s_stats && q->t_push) {
         const uint64_t l = t0 - q->t_push;
         __atomic_add_fetch(&s_lat_ns, l, __ATOMIC_RELAXED); __atomic_add_fetch(&s_lat_n, 1, __ATOMIC_RELAXED);
@@ -928,10 +1419,20 @@ static void run_one(wws_worker* w, uint32_t own_spu, mgr_state* m, const qjob* q
     wws_result r;
     /* Track B2: a native job module (wws_njob.c, PS3_NATIVE_CULL) instead of the lifted job; 0 = declined */
     const uint64_t tp = prio_job_t0(m);   /* (s1) PS3_NATIVE_JOBS_PRIO 1: the job's length (a call) */
-    const int nat = wws_njob_try(w, &j, q->module, &r);
+    const uint64_t tc0 = (s_cut_phys && q->module == 213) ? now_ns() : 0;   /* (critcuts) PS3_CRIT_PHYS's prediction */
+    int nat = 0;
+    if (s_cut_e204 && q->module == 204 && wws_njob_204_empty(&j, &r)) { nat = 1; __atomic_add_fetch(&s_cut_e204_n, 1, __ATOMIC_RELAXED); }
+    if (!nat) nat = wws_njob_try(w, &j, q->module, &r);
     if (!nat) wws_native_run(w, &j, &r);
+    if (tc0) phys_cost_note(q->lo, now_ns() - tc0);
     jd_after(r.module);               /* (ft1) PS3_JOBDELAY (a call, no branch here: run_one keeps its PGO profile) */
     prio_job_t1(m, tp);
+    if (cpt0) cp_job_end(m, q, cpt0, cp_tsc());
+    if (sf0) {
+        const uint64_t sfd = sf_tsc() - sf0;
+        if (sfp) { sfp->busy += sfd; sfp->jobs++; sfp->state = -1; }
+        else sf_main_job(q->module, sfd);
+    }
     if (tok != 0xFF) token_give(tok);
     if (t_jd_pool && t_pool_idx < 64) s_pool_mod[t_pool_idx] = -1;
     t_cur_job_mod = -1;
@@ -1039,6 +1540,7 @@ static DWORD WINAPI pool_main(LPVOID arg)
 #endif
     t_jd_pool = 1;                    /* (ft1) PS3_JOBDELAY's `pool` */
     t_pool_idx = idx;
+    if (idx < WWS_SF_POOL_MAX) s_sfp[idx].state = -1;   /* (freeze-events) PS3_SLOWFRAME */
     if (idx < 64) {   /* (mainperf) the hitch catcher samples pool threads too, tagged with the running job module */
         s_pool_mod[idx] = -1;
         static ps3_hc_spu_view v[64];
@@ -1060,7 +1562,7 @@ static DWORD WINAPI pool_main(LPVOID arg)
         int got = 0;
         const int pm = prio_mode();    /* (s1) PS3_NATIVE_JOBS_PRIO (default 0) */
         if (pm == 3 || pm == 4) got = prio_awaited_pop(&m, &q);
-        if (!got && last && s_sticky && (!pm || prio_sticky_ok(last, pm))) {
+        if (!got && last && s_sticky && (!pm || prio_sticky_ok(last, pm)) && (crit_empty() || crit_ring(last))) {
             AcquireSRWLockExclusive(&last->lock);
             got = mq_pop_pool_locked(last, &q);
             ReleaseSRWLockExclusive(&last->lock);
@@ -1123,6 +1625,7 @@ static int help_one(mgr_state* m, uint32_t slot, uint32_t below)
 #ifdef SZ1_DIAG
     t_ft_src = t_ft_hook == 4 ? 2u : 1u;
 #endif
+    if (g_crit_probe) { t_cp_help_mod = q.module; t_cp_helped++; }
     run_one(t_helper, 5, m, &q);
     if (s_stats) __atomic_add_fetch(&s_help_ns, now_ns() - t0, __ATOMIC_RELAXED);
     __atomic_add_fetch(&s_help_jobs, 1, __ATOMIC_RELAXED);
@@ -1213,7 +1716,7 @@ static int heal(mgr_state* m, const char* where, uint32_t a, uint32_t b, uint64_
         if (n) advance_locked(m, s);
         lost += n;
     }
-    if (lost) { what |= 4; ready_add_n(m, m->qt - qt0); }
+    if (lost) { what |= 4; ready_add_n(m, m->qt - qt0, 0); }
     claim_locked(m);
     const int moved = what || m->qt != qt0 || m->s[0].k != k0 || m->s[1].k != k1 || m->s[0].claimed != c0 || m->s[1].claimed != c1;
     const uint32_t queued = m->qt - qt0;
@@ -1252,6 +1755,7 @@ static uint32_t ft_wait_state(mgr_state* m, uint32_t s, uint32_t below)
 static void wait_until(mgr_state* m, wait_pred p, uint32_t a, uint32_t b)
 {
     if (p(m, a, b)) return;
+    const uint64_t sfw0 = t_sf_main ? sf_tsc() : 0, sfr0 = s_sfm.f.ran_t;   /* (freeze-events) PS3_SLOWFRAME */
     const uint64_t t0 = s_stats ? now_ns() : 0;
     const uint64_t w0 = GetTickCount64();
     uint64_t next_warn = 2000, next_heal = 1000;
@@ -1262,12 +1766,20 @@ static void wait_until(mgr_state* m, wait_pred p, uint32_t a, uint32_t b)
 #endif
     prio_await(m, 1);                          /* (s1) PS3_NATIVE_JOBS_PRIO 3 / 4 (bench): a call, no branch here */
     claim(m);                                  /* entries kicked but not flushed yet */
+    /* (critprobe) the main thread's waits: time by the state of the first unfinished entry */
+    const int cps = g_crit_probe ? t_cp_site : -1, cptok = p == pred_token;
+    uint64_t cpt = 0; int cpc = -1, cpo = 0;
+    if (cps >= 0) { cp_event(m, a, b, cptok, cps); cpt = cp_tsc(); cpc = cp_classify(m, a, b, cptok, &cpo); }
 #ifdef SZ1_DIAG
     const uint32_t below = p == pred_token ? b : 0xFFFFFFFFu;
     const uint32_t fst = ft ? ft_wait_state(m, a & 1, below) : 0;
 #endif
     for (unsigned spin = 0; !p(m, a, b); spin++) {
-        if (help_one(m, a, p == pred_token ? b : 0xFFFFFFFFu)) { spin = 0; continue; }
+        if (help_one(m, a, p == pred_token ? b : 0xFFFFFFFFu)) {
+            if (cps >= 0) { const uint64_t n = cp_tsc(); cp_add(cps, cp_helped_cls(cpc < 0 ? 0 : cpc), 0, n - cpt); cpt = n; cpc = cp_classify(m, a, b, cptok, &cpo); }
+            spin = 0; continue;
+        }
+        if (cps >= 0) { const uint64_t n = cp_tsc(); cp_add(cps, cpc, cpo, n - cpt); cpt = n; cpc = cp_classify(m, a, b, cptok, &cpo); }
         if (spin < 4000) CPU_PAUSE();
         else if (spin < 4200) SwitchToThread();
         else {
@@ -1287,6 +1799,12 @@ static void wait_until(mgr_state* m, wait_pred p, uint32_t a, uint32_t b)
         }
     }
     prio_await(m, 0);
+    if (sfw0) {
+        const uint64_t all = sf_tsc() - sfw0, ran = s_sfm.f.ran_t - sfr0, d = all > ran ? all - ran : 0;
+        s_sfm.f.wait_n++; s_sfm.f.wait_t += d;
+        if (d > s_sfm.f.wait_max) { s_sfm.f.wait_max = d; s_sfm.f.wait_mod = m->module; s_sfm.f.wait_lr = t_sf_lr; }
+    }
+    if (cps >= 0) cp_add(cps, cpc, cpo, cp_tsc() - cpt);
     if (s_stats) { __atomic_add_fetch(&s_wait_ns, now_ns() - t0, __ATOMIC_RELAXED); __atomic_add_fetch(&s_waits, 1, __ATOMIC_RELAXED); }
 #ifdef SZ1_DIAG
     if (ft) ps3_ft_span(FT_JOB_WAIT, t_ft_who, t_ft_hook | ((a & 1) << 4) | fst,
@@ -1357,6 +1875,14 @@ static void hook_flush(ppu_context* ctx, ppu_hook_body body)
         if (++t_defer_k < t_defer_n) { __atomic_add_fetch(&s_defer_n, 1, __ATOMIC_RELAXED); ctx->gpr[3] = 0; return; }
         t_defer_k = 0; t_defer_mgr = 0;
     }
+    if (g_crit_probe && g_cp_npass) {   /* (critprobe) P3: a render pass manager's flush */
+        const int pi = cp_pass_of(m->ea);
+        if (pi >= 0) {
+            const uint64_t t = cp_tsc(), w0 = g_cp_walk0;
+            g_cp_pass[pi].f_flush = t > w0 ? t - w0 : 0; g_cp_pass[pi].flush_n++;
+            if ((uint32_t)ctx->lr >= 0x000CD6BCu && (uint32_t)ctx->lr < 0x000CDC40u) g_cp_pass[pi].flush_cd++;
+        }
+    }
     kd_flush(m->module, 0);            /* (sz1) PS3_KICKDELAY `before` (bench only, default off) */
     prio_note_flush(m, ctx->thread_id);   /* (s1) PS3_NATIVE_JOBS_PRIO's class: before the claim queues its tickets */
     const uint64_t wf0 = (s_waitstat && ctx->thread_id == 1) ? now_ns() : 0;
@@ -1376,10 +1902,16 @@ static void hook_token_wait(ppu_context* ctx, ppu_hook_body body)
     mgr_state* m = owned(ea);
     if (!m) { ppu_hook_call(ctx, body); return; }
     const int s = token_slot(ea, tok);
+    t_sf_lr = (uint32_t)ctx->lr;       /* (freeze-events) */
 #ifdef SZ1_DIAG
     t_ft_who = (uint32_t)ctx->thread_id; t_ft_hook = 0;
 #endif
+    if (g_crit_probe && ctx->thread_id == 1) {   /* (critprobe) the wait's site */
+        const uint32_t lr = (uint32_t)ctx->lr;
+        t_cp_site = lr == 0x004B96B8u ? CPS_PHYS213 : lr == 0x004825ECu ? CPS_LIGHTS : CPS_TOKEN_OTHER;
+    }
     if (s >= 0) { wait_until(m, pred_token, (uint32_t)s, G16(tok + 2)); ctx->gpr[3] = 1; }
+    t_cp_site = -1;
     vm_base[tok] = 0xFF;
 }
 
@@ -1388,9 +1920,18 @@ static void hook_array_wait(ppu_context* ctx, ppu_hook_body body)
 {
     mgr_state* m = owned((uint32_t)ctx->gpr[3]);
     if (!m) { ppu_hook_call(ctx, body); return; }
+    t_sf_lr = (uint32_t)ctx->lr;       /* (freeze-events) */
 #ifdef SZ1_DIAG
     t_ft_who = (uint32_t)ctx->thread_id; t_ft_hook = 1;
 #endif
+    if (g_crit_probe && ctx->thread_id == 1) {   /* (critprobe) P2: 0xCDE2C's waits, per render pass */
+        t_cp_site = t_cp_in_cde2c ? CPS_CDE2C : CPS_ARRAY_OTHER;
+        const int pi = t_cp_in_cde2c ? cp_pass_of(m->ea) : -1;
+        const uint64_t t0 = cp_tsc(); const uint32_t h0 = t_cp_helped;
+        wait_until(m, pred_drained, (uint32_t)ctx->gpr[4] & 1, 0);
+        if (pi >= 0) { g_cp_pass[pi].wait_t += cp_tsc() - t0; g_cp_pass[pi].helped += t_cp_helped - h0; }
+        t_cp_site = -1;
+    } else
     wait_until(m, pred_drained, (uint32_t)ctx->gpr[4] & 1, 0);
     ctx->gpr[3] = 1;
 }
@@ -1403,9 +1944,11 @@ static void hook_arena_wait(ppu_context* ctx, ppu_hook_body body)
     mgr_state* m = owned(ea);
     if (!m) { ppu_hook_call(ctx, body); return; }
     const int s = token_slot(ea, tok);
+    t_sf_lr = (uint32_t)ctx->lr;       /* (freeze-events) */
 #ifdef SZ1_DIAG
     t_ft_who = (uint32_t)ctx->thread_id; t_ft_hook = 2;
 #endif
+    if (g_crit_probe && ctx->thread_id == 1) t_cp_site = CPS_ARENA;
     if (s >= 0) {
         wait_until(m, pred_token, (uint32_t)s, G16(tok + 2));
 #ifdef SZ1_DIAG
@@ -1413,6 +1956,7 @@ static void hook_arena_wait(ppu_context* ctx, ppu_hook_body body)
 #endif
         if (G8(tok + 1) == G8(ea + MGR_SEQ)) wait_until(m, pred_drained, (uint32_t)(s ^ 1), 0);
     }
+    t_cp_site = -1;
     vm_base[tok] = 0xFF;
     ctx->gpr[3] = 1;
 }
@@ -1478,7 +2022,40 @@ static void tt_notyet(mgr_state* m, uint32_t ea, uint32_t tok, uint32_t s, uint3
             (long)__atomic_load_n(&m->running, __ATOMIC_RELAXED), lr);
     fflush(stderr);
 }
+static void hook_token_test_inner(ppu_context* ctx, ppu_hook_body body);
+/* (critprobe) the main thread's polls: anim (lr 0x32FFC) and the drain (inside 0x29A8EC) are timed as intervals */
+static void hook_token_test_cp(ppu_context* ctx, ppu_hook_body body)
+{
+    if (ctx->thread_id != 1) { hook_token_test_inner(ctx, body); return; }
+    const uint32_t lr = (uint32_t)ctx->lr;
+    const int site = lr == 0x00032FFCu ? CPS_ANIM : t_cp_in_drain ? CPS_DRAIN : CPS_TEST_OTHER;
+    const uint64_t now = cp_tsc();
+    if (t_cp_pcls >= 0) { if (t_cp_psite == site) cp_poll_close(now); else t_cp_pcls = -1; }
+    if (site == CPS_ANIM && s_cp_want_poll) { s_cp_first_poll = now; s_cp_want_poll = 0; }
+    const uint32_t h0 = t_cp_helped;
+    hook_token_test_inner(ctx, body);
+    if ((uint32_t)ctx->gpr[3] != 0 || site == CPS_TEST_OTHER) {
+        if (site == CPS_TEST_OTHER && !(uint32_t)ctx->gpr[3]) g_cp_wait.events[CPS_TEST_OTHER]++;
+        return;
+    }
+    /* not done: classify by the waited token (r3 now holds the answer: the arguments were kept) */
+    mgr_state* m = owned(t_cp_tt_mgr);
+    if (!m) return;
+    const int s = token_slot(m->ea, t_cp_tt_tok);
+    if (s < 0) return;
+    int own = 0;
+    int cls = cp_classify(m, (uint32_t)s, G16(t_cp_tt_tok + 2), 1, &own);
+    if (t_cp_helped != h0) cls = cp_helped_cls(cls < 0 ? 0 : cls);
+    if (cls < 0) return;
+    if (site == CPS_ANIM) { g_cp_anim.polls_notdone++; g_cp_anim.polls_owndone += own; }
+    t_cp_pcls = cls; t_cp_pown = own; t_cp_pt = now; t_cp_psite = site;
+}
 static void hook_token_test(ppu_context* ctx, ppu_hook_body body)
+{
+    if (g_crit_probe) { t_cp_tt_mgr = (uint32_t)ctx->gpr[3]; t_cp_tt_tok = (uint32_t)ctx->gpr[4]; hook_token_test_cp(ctx, body); return; }
+    hook_token_test_inner(ctx, body);
+}
+static void hook_token_test_inner(ppu_context* ctx, ppu_hook_body body)
 {
     const uint32_t ea = (uint32_t)ctx->gpr[3], tok = (uint32_t)ctx->gpr[4];
     mgr_state* m = owned(ea);
@@ -1512,6 +2089,7 @@ static void hook_token_test(ppu_context* ctx, ppu_hook_body body)
     else for (int i = 0; i < 64; i++) CPU_PAUSE();
     const int done = words_min(ea, (uint32_t)s) >= t;
     ctx->gpr[3] = done ? 1 : 0;
+    if (!done && t_sf_main) { s_sfm.f.tests_notyet++; s_sfm.f.test_lr = (uint32_t)ctx->lr; s_sfm.f.test_mod = m->module; }   /* (freeze-events) */
     if (done) tt_done(tok); else tt_notyet(m, ea, tok, (uint32_t)s, t, (uint32_t)ctx->lr);
     prio_await(m, !done);              /* (s1) PS3_NATIVE_JOBS_PRIO 3 / 4 (bench) */
 #ifdef SZ1_DIAG
@@ -1550,6 +2128,14 @@ static void dlogic_help(uint32_t ea, uint32_t tok)
     { extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;   /* the world tick's PPU thread (the main thread) */
       t_ft_src = 3; if (g_active_ctx) t_ft_who = (uint32_t)g_active_ctx->thread_id; }
 #endif
+    if (g_crit_probe) {   /* (critprobe) the anim poll's interval: the main thread runs a job */
+        t_cp_help_mod = q.module; t_cp_helped++;
+        if (t_cp_pcls >= 0) t_cp_pcls = cp_helped_cls(t_cp_pcls);
+        const uint64_t c0 = cp_tsc();
+        run_one(t_helper, 5, m, &q);
+        const int g = cp_modg(q.module);
+        g_cp_anim.help_n[g]++; g_cp_anim.help_t[g] += cp_tsc() - c0;
+    } else
     run_one(t_helper, 5, m, &q);
     inf2_dlogic_help_ns += now_ns() - t0;
     inf2_dlogic_help_jobs++;
@@ -1764,6 +2350,7 @@ static void hook_light_wait(ppu_context* ctx, ppu_hook_body body)
 {
     if (s_lwdefer < 0) s_lwdefer = env_int("PS3_PC_LIGHTWAIT_DEFER", 0);
     if (s_lwdefer && (uint32_t)ctx->lr == 0x001EF2A0u) { __atomic_add_fetch(&s_lwd_skips, 1, __ATOMIC_RELAXED); return; }
+    if (g_crit_probe && ctx->thread_id == 1 && (uint32_t)ctx->lr == 0x001EF2A0u) cp_fe_stamp(2, cp_tsc());
     if (s_waitstat) { s_lw_obj = (uint32_t)ctx->gpr[3]; s_lw_t = now_ns(); uint32_t st = G32(s_lw_obj + 792); if (st > 4) st = 4;
                       __atomic_add_fetch(&s_lw_entry_state[st], 1, __ATOMIC_RELAXED); }
     if (s_kwake && G32((uint32_t)ctx->gpr[3] + 792) != 4) {
@@ -1862,12 +2449,77 @@ static DWORD WINAPI ws_main(LPVOID arg)
     }
     return 0;
 }
+/* (critprobe) the query drain 0x29A8EC (r3 phys): B6 pending states at entry, B7 the broadphase dirty count around
+ * it, the polled waiting inside it (site CPS_DRAIN, see hook_token_test_cp) */
+static void cp_drain(ppu_context* c, ppu_hook_body b)
+{
+    if (c->thread_id != 1) { ppu_hook_call(c, b); return; }
+    const uint32_t phys = (uint32_t)c->gpr[3], lr = (uint32_t)c->lr;
+    const int g = (lr >= 0x0029C23Cu && lr < 0x0029C600u) ? 0 : 1;
+    const uint64_t t0 = cp_tsc();
+    if (g == 1) cp_fe_stamp(3, t0);
+    uint32_t rec = G32(phys + 262468);
+    for (int n = 0; rec && n < 512; n++) {
+        const int st = wws_crit_token_state(rec + 24);
+        g_cp_phys.d_pend[st < 0 ? 3 : st]++;
+        rec = G32(rec + 32);
+    }
+    g_cp_phys.d_pend_calls++;
+    const uint32_t dirty0 = G32(phys + 212);
+    t_cp_in_drain = 1; t_cp_pcls = -1;
+    ppu_hook_call(c, b);
+    t_cp_in_drain = 0; t_cp_pcls = -1;
+    g_cp_phys.d_calls[g]++; g_cp_phys.d_t[g] += cp_tsc() - t0;
+    if (g == 0) { g_cp_phys.d_dirty_calls++; if (G32(phys + 212) > dirty0) g_cp_phys.d_dirty_grew++; }
+}
+/* (critprobe) the job side's log: cumulative values, one [critw] and one [critj] line a second (tools: work/maps/
+ * critical-jobs/cp_agg.py takes the difference over a window). Times in us. */
+static DWORD WINAPI cp_log_main(LPVOID arg)
+{
+    (void)arg;
+    static const char* const site[CPS_N] = { "PHYS213", "DRAIN", "ANIM", "CDE2C", "LIGHTS", "TOKOTHER", "ARROTHER", "ARENA", "TESTOTHER" };
+    static const char st[CPST_N] = { 'Q', 'R', 'U', 'B', 'H' };
+    static const char* const mg[CPM_N] = { "213", "218", "220", "201", "200", "204", "210", "208", "216", "223", "oth" };
+    static char line[16384];
+    const uint64_t q0 = GetTickCount64();
+    for (;;) {
+        Sleep(1000);
+        s_cp_tus = wws_crit_tsc_per_us();
+        const double tu = s_cp_tus;
+        int o = snprintf(line, sizeof line, "[critw] t=%llu tus=%.1f f=%llu", (unsigned long long)(GetTickCount64() - q0), tu,
+                         (unsigned long long)g_cp_frames);
+        for (int k = 0; k < CPS_N && o < (int)sizeof line - 512; k++) {
+            o += snprintf(line + o, sizeof line - o, " %s=%.0f,%llu,%.0f,%.0f", site[k], g_cp_wait.total[k] / tu,
+                          (unsigned long long)g_cp_wait.events[k], g_cp_wait.owndone[k] / tu,
+                          k == CPS_ANIM ? g_cp_wait.anim_productive / tu : 0.0);
+            for (int r = 0; r < 2; r++) for (int x = 0; x < CPST_N; x++) for (int gg = 0; gg < CPM_N; gg++) {
+                const uint64_t v = g_cp_wait.t[k][r][x][gg];
+                if (v && o < (int)sizeof line - 64) o += snprintf(line + o, sizeof line - o, " %s.%c%c%s=%.0f", site[k], r ? 'x' : 'o', st[x], mg[gg], v / tu);
+            }
+            for (int gg = 0; gg < CPM_N; gg++) if (g_cp_wait.own_mod[k][gg] && o < (int)sizeof line - 64)
+                o += snprintf(line + o, sizeof line - o, " %s.wm%s=%llu", site[k], mg[gg], (unsigned long long)g_cp_wait.own_mod[k][gg]);
+        }
+        for (int k = 0; k < WS_N && o < (int)sizeof line - 64; k++)
+            o += snprintf(line + o, sizeof line - o, " ws%d=%.0f,%llu", k, s_ws_ns[k] / 1e3, (unsigned long long)s_ws_n[k]);
+        o += snprintf(line + o, sizeof line - o, " tagok=%llu tagbad=%llu", (unsigned long long)s_cp_tag_ok, (unsigned long long)s_cp_tag_bad);
+        fprintf(stderr, "%s\n", line);
+        o = snprintf(line, sizeof line, "[critj] t=%llu f=%llu", (unsigned long long)(GetTickCount64() - q0), (unsigned long long)g_cp_frames);
+        for (int md = 0; md < 256 && o < (int)sizeof line - 128; md++) {
+            if (!g_cp_jobs.n[md]) continue;
+            o += snprintf(line + o, sizeof line - o, " m%d=%llu,%.0f,%.0f,%llu,%.0f,%.0f", md, (unsigned long long)g_cp_jobs.n[md],
+                          g_cp_jobs.run[md] / tu, g_cp_jobs.queue[md] / tu, (unsigned long long)g_cp_jobs.main_n[md],
+                          g_cp_jobs.main_run[md] / tu, g_cp_jobs.qmax[md] / tu);
+        }
+        fprintf(stderr, "%s\n", line);
+    }
+    return 0;
+}
 static void waitstat_install(void)
 {
     s_ws_inner[WS_TOKEN] = (s_on && s_wait) ? hook_token_wait : ws_pass;
     s_ws_inner[WS_ARRAY] = (s_on && s_wait) ? hook_array_wait : ws_pass;
     s_ws_inner[WS_ARENA] = (s_on && s_wait) ? hook_arena_wait : ws_pass;
-    s_ws_inner[WS_DRAIN] = ws_pass;
+    s_ws_inner[WS_DRAIN] = g_crit_probe ? cp_drain : ws_pass;
     s_ws_inner[WS_LIGHT] = hook_light_wait;
     s_ws_inner[WS_RSXREF] = ws_pass;
     s_ws_inner[WS_STREAM] = ws_pass;
@@ -1911,6 +2563,13 @@ void wws_runner_link(void) {}
 __attribute__((constructor)) static void wws_runner_ctor(void)
 {
     cfg_init();
+    g_crit_probe = env_int("PS3_CRIT_PROBE", 0);
+    if (g_crit_probe) {   /* (critprobe) implies WAITSTAT (the drain hook, the frame-end waits' totals) */
+        s_waitstat = 1;
+        LARGE_INTEGER c; QueryPerformanceCounter(&c); s_cp_q0 = (uint64_t)c.QuadPart; s_cp_t0 = cp_tsc();
+        CreateThread(NULL, 1u << 16, cp_log_main, NULL, 0, NULL);
+        fprintf(stderr, "[critw] PS3_CRIT_PROBE=%d: the critical-jobs probes are on (work/maps/critical-jobs)\n", g_crit_probe);
+    }
     kick_install();
     if (!s_on) { if (s_waitstat) waitstat_install(); return; }
     ppu_hook_set(HOOK_FLUSH, hook_flush);

@@ -18,8 +18,8 @@
  * own choice, a variable or a line in the file, is kept). It is not part of
  * the presets' buttons.
  *
- * The Graphics page's "Low-end PC" / "Standard" buttons set all of them at
- * once, as the player's choice (live where the module takes it, saved). */
+ * lowend_preset sets all of them at once, as the player's choice (live where
+ * the module takes it, saved): the timed script's preset=low|standard. */
 
 #define LOWEND_VRAM_MB 4608u                  /* 4.5 GB: a 4 GB card reports 4096 (some 3840..4095) */
 
@@ -115,23 +115,13 @@ static void lowend_attach(void)
     char b[200], what[40];
     if (vk_postfx_render_scale() <= 1.01f) snprintf(what, sizeof what, "lighter settings, 720p picture");
     else snprintf(what, sizeof what, "lighter settings");
-    if (s_le_integrated) snprintf(b, sizeof b, "Integrated graphics: %s (F2 > Graphics to change)", what);
-    else snprintf(b, sizeof b, "%.1f GB graphics card: %s (F2 > Graphics to change)", (double)s_le_mb / 1024.0, what);
+    if (s_le_integrated) snprintf(b, sizeof b, "Integrated graphics: %s (F2 > Quality to change)", what);
+    else snprintf(b, sizeof b, "%.1f GB graphics card: %s (F2 > Quality to change)", (double)s_le_mb / 1024.0, what);
     notice_for(b, 10.0);
 }
 
-/* 1 = every setting has the low-end value, 2 = the standard one, 0 = neither */
-static int lowend_state(void)
-{
-    bool lo = true, st = true;
-    for (int i = 0; i < LOWEND_N; i++) {
-        const char* now = le_now(i);
-        lo = lo && le_same(i, now, kLowEnd[i].low);
-        st = st && le_same(i, now, le_std(i));
-    }
-    return lo ? 1 : st ? 2 : 0;
-}
-
+/* The old Low-end PC / Standard buttons' sets (the timed script's preset=low|standard); the menu's
+ * Quality preset row (vk_overlay_menu.inc [preset]) took the buttons' place. */
 static void lowend_preset(bool low)
 {
     for (int i = 0; i < LOWEND_N; i++) {

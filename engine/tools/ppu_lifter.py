@@ -486,6 +486,19 @@ static inline double ppu_fadd(double a, double b) { return ppu_fp_bin(a, b, a + 
 static inline double ppu_fsub(double a, double b) { return ppu_fp_bin(a, b, a - b); }
 static inline double ppu_fmul(double a, double b) { return ppu_fp_bin(a, b, a * b); }
 static inline double ppu_fdiv(double a, double b) { return ppu_fp_bin(a, b, a / b); }
+/* (cpu-big-bites, 2026-12-04) fma(a, c, b) on a module built without FMA3 (the x86-64-v2 module, no-AVX2 PCs):
+ * fma() is a SOFTWARE routine there (~17% of the main thread at m08 with the v2 module). When FRA and FRC both
+ * hold values a float holds exactly (every single-precision operand: 24-bit significands, float exponents) their
+ * product is EXACT in double (48 <= 53 bits, no overflow or underflow), so a*c + b has the one rounding fma has:
+ * the same bits for every input (NaN / inf included: the same IEEE operations). Anything else keeps fma().
+ * -DPPU_FMA_SOFT (the module's compile flags): always fma(), the old code. The x86-64-v3 module (FMA3) is unchanged. */
+static inline double ppu_fma3(double a, double c, double b)
+{
+#if !defined(__FMA__) && !defined(PPU_FMA_SOFT)
+    if ((double)(float)a == a && (double)(float)c == c) return a * c + b;
+#endif
+    return fma(a, c, b);
+}
 /* FRT = (neg_res ? - : +)([FRA*FRC] + (neg_b ? -FRB : FRB)), fused.
  * NaN priority: FRA, FRB, FRC (negations never apply to propagated NaNs). */
 static inline double ppu_fmadd_core(double a, double c, double b, int neg_b, int neg_res)
@@ -493,7 +506,7 @@ static inline double ppu_fmadd_core(double a, double c, double b, int neg_b, int
     if (a != a) return ppu_fp_quiet(a);
     if (b != b) return ppu_fp_quiet(b);
     if (c != c) return ppu_fp_quiet(c);
-    double r = fma(a, c, neg_b ? -b : b);
+    double r = ppu_fma3(a, c, neg_b ? -b : b);
     if (r != r) return ppu_fp_default_qnan();
     return neg_res ? -r : r;
 }

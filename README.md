@@ -18,7 +18,7 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 [![Visitors](https://komarev.com/ghpvc/?username=SamiEnazi-infamous2-port&label=visitors&color=3fa9ff&style=flat)](https://github.com/SamiEnazi/infamous2-port)
 
 <a href="../../releases/latest"><img alt="Download Setup.exe" src="https://img.shields.io/badge/Download-Setup.exe-f2b200?style=for-the-badge&logo=windows&logoColor=black" height="48"></a>
-<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+<a href="https://recomplauncher.com/game/infamous2-port"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 <a href="https://paypal.me/samiEnazi"><img alt="Support the port on PayPal" src="https://img.shields.io/badge/Support%20the%20port-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" height="48"></a>
 
 </div>
@@ -35,8 +35,11 @@ Pick **Auto** and the game chooses the best one for your card.
 
 ### HD Texture Pack support
 Turn on the HD texture pack for sharper, more detailed surfaces everywhere. The pack is a separate download
-([HD texture pack, 894 MB](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing)): unzip it into the port's folder (the one with `Play inFAMOUS 2.cmd`), then turn on
-F2 → Graphics → *HD texture pack*.
+([HD texture pack, 894 MB](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing)). The easy way: run
+`Setup.exe`, click *add its zip* under *Use the HD texture pack* (or drop the zip on Setup's window), and it puts the
+pack where the game reads it and turns it on. By hand: unzip it into the port's folder (the one with
+`Play inFAMOUS 2.cmd`), then turn on F2 → Image quality → *HD texture pack* (also in F2 → Mods). The grey text under
+it names the folder the game reads. (*Texture mod pack* in Mods is for texture mods, not this pack.)
 
 ### Older CPUs are welcome
 **No AVX2 needed any more.** Sandy Bridge, Ivy Bridge, AMD FX and other older processors now run the game: Setup
@@ -178,18 +181,19 @@ slower. 1000-1200 MHz were about the same.
 <summary>The full list (new, faster, fixed)</summary>
 
 **New**
-- **Upscalers** (F2 → Graphics): *Upscaler* **Auto** (the default: DLSS on NVIDIA RTX cards, else FSR), **FSR 1**,
+- **Upscalers** (F2 → Resolution): *Upscaler* **Auto** (the default: DLSS on NVIDIA RTX cards, else FSR), **FSR 1**,
   **FSR** (AMD FSR 3.1, or FSR 4 on AMD cards that have it) and **DLSS**; *Upscaler quality*: Off, **DLAA / native
   (100%)**, Ultra Quality, Quality, Balanced, Performance. DLAA draws the game at your window's size and uses DLSS or
   FSR only to smooth the edges ([#147](../../issues/147), [#26](../../issues/26)). The game has no motion data for
   people and effects, so those can look a little rougher while they move.
 - **Resolution and upscaler change in the running game,** no restart.
-- **HD texture pack support** (F2 → Graphics → *HD texture pack*, or Setup's checkbox): sharper textures from the HD
+- **HD texture pack support** (F2 → Image quality → *HD texture pack*, or Setup's checkbox and *add its zip*): sharper textures from the HD
   pack, a [separate download](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing) into the port's `hdtex` folder. Smaller graphics cards load each texture at a lower size.
 - **Trophies:** a popup with the trophy's icon, grade, name and description when one unlocks, and an F2 → Trophies
   page.
-- **Detail distance** (F2 → Graphics): Low / Normal / High / Ultra moves the game's level-of-detail distances out, so
-  buildings keep their detailed models farther away ([#42](../../issues/42), [#149](../../issues/149)).
+- **Detail distance** (F2 → World detail): a slider from 25% to 250% of the game's level-of-detail distances
+  (100% = the game's, 70% ~ Low, 150% ~ High, 250% ~ Ultra), so buildings keep their detailed models farther away
+  ([#42](../../issues/42), [#149](../../issues/149)); the slider was OutlawsProductions' ([EddyGameDev](https://github.com/EddyGameDev)) idea.
 - **Skip cutscene movies:** hold START or ✕ (or Enter, Esc, Space) for half a second; a ring fills while you hold.
 - **Depth of field at the render resolution** (F2 → Effects, off by default): the background blur in cutscenes is
   smooth instead of blocky ([#136](../../issues/136), by legentus, [#138](../../pull/138)).
@@ -412,7 +416,7 @@ Story videos and cutscenes run at 30 fps in both, as on the PS3.
 
 ## What you get
 
-- **Native 1080p and up:** F2 → Graphics → *Internal resolution*: 720p / 1080p / 1440p / 4K, with SMAA, FXAA or
+- **Native 1080p and up:** F2 → Resolution → *Internal resolution*: 720p / 1080p / 1440p / 4K, with SMAA, FXAA or
   MSAA, NVIDIA DLSS and DLAA, AMD FSR, and sharpening; resolution and upscaler change in the running game.
 - **HD texture pack support:** sharper textures with the HD pack ([a separate download](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing)).
 - **Any controller, plug and play:** Xbox, DualShock 4, DualSense, Switch Pro, 8BitDo and every pad in the
@@ -507,7 +511,7 @@ cd infamous2-port
   port's `tools-cache/` (each file pinned to a version and SHA-256 checked; about 2 GB, nothing outside the folder):
   LLVM 22.1.8, CMake, Ninja, a portable Python 3.14, the C/C++ headers and libraries (a sysroot made of Ubuntu
   22.04's glibc 2.35 and GCC 12 packages, so the game builds the same everywhere and runs on any glibc 2.35 or newer,
-  with the C++ library linked in), SDL2 (Valve's Steam Runtime build, put beside the game) and the Vulkan headers.
+  with the C++ library linked in), SDL3 (built from its official source and put beside the game, or the system's) and the Vulkan headers.
   It checks only what cannot be downloaded: an x86-64 CPU (AVX2, or SSE4.2 for the older-processor build), glibc 2.35 or newer, a Vulkan driver and free
   space. Unlike Windows, it builds the engine itself: there are no prebuilt Linux tools yet.
 - **Fedora, openSUSE** and other `lib64` distributions work since v0.6.0 ([#64](../../pull/64)).
@@ -538,7 +542,9 @@ cd infamous2-port
 
 ## Playing
 
-Start with `Play inFAMOUS 2.cmd` or the desktop shortcut. For Steam, Playnite and other launchers, add
+Start with `Play inFAMOUS 2.cmd` or the desktop shortcut. The shortcut opens the launcher (`Setup.exe --launcher`):
+comic art taken from your own game, the main settings (fullscreen, resolution, upscaler, detail distance, frame rate
+cap, HD textures, lightning colour, Discord, update check) and a big PLAY button; *Repair / update* opens Setup. For Steam, Playnite and other launchers, add
 `work\port\build\Infamous2Recomp.exe` from the port's folder; Steam Input and the Steam overlay work.
 
 | Key | Action |
@@ -732,14 +738,15 @@ This port stands on other people's work:
 - **tiffsomniac**: the **inFAMOUS Mod Manager** and its mod format (whole files, texture and xpps patches,
   options). The port reads these mods as they are (F2 → Mods); its own code, written from the format.
 - **Yahfz**: the RPCS3 community patch "Disable Mesh Trimming" (one instruction word in the game's Edge
-  geometry SPU program), which first showed why faces get holes above 720p. F2 → Graphics → *Mesh trimming*:
+  geometry SPU program), which first showed why faces get holes above 720p. F2 → World detail → *Mesh trimming*:
   *Off: whole meshes* (the default since v0.6.0) is Yahfz's patch; *At the render resolution* keeps the game's
   culling but at the real picture size, so no holes and a little faster; *The PS3's 720p culling* is the original.
+- **OutlawsProductions** ([EddyGameDev](https://github.com/EddyGameDev)): the idea of making Detail distance a slider (F2 → World detail) instead of four steps, and the three CPU settings (RSX split, main / RSX thread priority, high QoS) that are now on by default on Windows PCs with fewer than 8 cores.
 - **[RPCS3](https://github.com/RPCS3/rpcs3)** and its team. Until v0.6.0, RPCS3 decrypted the game and
   firmware for Setup. It was also our reference while building the port: we compared our output against it, and its research and
   wiki taught us much of what we know about the PS3. **No RPCS3 code is included** here (RPCS3 is GPL).
 - Third-party libraries used by the build, each under its own license:
-  - [SDL2](https://libsdl.org) (zlib)
+  - [SDL3](https://libsdl.org) (zlib)
   - [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) (Apache-2.0)
   - [glslang](https://github.com/KhronosGroup/glslang) (BSD-3 and others)
   - [Dear ImGui](https://github.com/ocornut/imgui) (MIT)
@@ -756,6 +763,11 @@ This port stands on other people's work:
     games, not MIT; it bundles rcheevos and cJSON, both MIT)
 
   Their license files are in `engine/third_party/`.
+
+- Fonts, each under the [SIL Open Font License 1.1](https://openfontlicense.org) (`assets/fonts/`, with their
+  license files and sources in `assets/fonts/README.md`): [Comic Neue](https://github.com/crozynski/comicneue),
+  [Anton](https://github.com/googlefonts/AntonFont) and [Barlow Condensed](https://github.com/jpt/barlow) in Setup and
+  the launcher, [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic) in the F2 menu.
 
 ## Code signing policy
 
@@ -796,5 +808,6 @@ from your own copy on your own PC. Do not share builds of the game, or files tak
 The code in this repository is MIT-licensed (see `LICENSE`). The engine (`engine/`, from sp00nznet's ps3recomp)
 and the port base (`base/`, Erik Martins' infamous2-recomp) keep their own MIT licenses and copyright notices
 (`engine/LICENSE`, `base/LICENSE`). The libraries in `engine/third_party/` keep theirs;
-`engine/third_party/rl_achievements` is under the Recomp Achievements License 1.0, not MIT. The third-party
+`engine/third_party/rl_achievements` is under the Recomp Achievements License 1.0, not MIT. The fonts in `assets/fonts/`
+are under the SIL Open Font License 1.1. The third-party
 libraries the build downloads keep their own licenses.

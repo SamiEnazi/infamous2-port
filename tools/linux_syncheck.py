@@ -96,15 +96,16 @@ def toolchain_file(out, cc, cxx, sysroot):
     return path
 
 
-def sdl2_config(out):
-    """An SDL2 CMake config over the pinned headers (deps/sdl2-inc): the sysroot has none."""
-    d = os.path.join(out, "sdl2cfg")
+def sdl3_config(out):
+    """An SDL3 CMake config over the pinned headers (deps/SDL3-<ver>/include, the same on every OS): the sysroot
+    has none."""
+    d = os.path.join(out, "sdl3cfg")
     os.makedirs(d, exist_ok=True)
-    inc = fwd(os.path.join(BASE, "deps", "sdl2-inc"))
-    with open(os.path.join(d, "sdl2-config.cmake"), "w", encoding="utf-8") as f:
-        f.write(f'set(SDL2_FOUND TRUE)\nset(SDL2_INCLUDE_DIRS "{inc};{inc}/SDL2")\nset(SDL2_LIBRARIES SDL2)\n'
-                "if(NOT TARGET SDL2::SDL2)\n  add_library(SDL2::SDL2 INTERFACE IMPORTED)\n"
-                '  set_target_properties(SDL2::SDL2 PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${SDL2_INCLUDE_DIRS}")\n'
+    inc = fwd(os.path.join(BASE, "deps", "SDL3-" + rebuild_win.SDL3_VER, "include"))
+    with open(os.path.join(d, "sdl3-config.cmake"), "w", encoding="utf-8") as f:
+        f.write(f'set(SDL3_FOUND TRUE)\nset(SDL3_INCLUDE_DIRS "{inc}")\nset(SDL3_LIBRARIES SDL3)\n'
+                "if(NOT TARGET SDL3::SDL3)\n  add_library(SDL3::SDL3 INTERFACE IMPORTED)\n"
+                '  set_target_properties(SDL3::SDL3 PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${SDL3_INCLUDE_DIRS}")\n'
                 "endif()\n")
     return d
 
@@ -250,14 +251,14 @@ def main():
                                             lift_opt=rebuild_win.LINUX_LIFT_OPT, spu_arch=rebuild_win.LINUX_SPU_ARCH)
     extra = ["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
     if tc:
-        extra += ["-DCMAKE_TOOLCHAIN_FILE=" + fwd(tc), "-DSDL2_DIR=" + fwd(sdl2_config(out)),
+        extra += ["-DCMAKE_TOOLCHAIN_FILE=" + fwd(tc), "-DSDL3_DIR=" + fwd(sdl3_config(out)),
                   "-Dglslang_DIR=" + fwd(os.environ.get("PORT_GLSLANG_DIR") or
                                          os.path.join(BASE, "deps", "glslang-install", "lib", "cmake", "glslang"))]
     applied = []
     if game:
         src, applied = port_overlay(out, port, os.path.abspath(a.patches), a.cheats and os.path.abspath(a.cheats))
         cmd = rebuild_win.linux_configure_cmd(build, tools, flags, port=src, tk=tk, python=sys.executable)
-        cmd = [c for c in cmd if not (tc and c.startswith(("-DSDL2_DIR=", "-Dglslang_DIR=")))] + extra
+        cmd = [c for c in cmd if not (tc and c.startswith(("-DSDL3_DIR=", "-Dglslang_DIR=")))] + extra
     else:
         src = None
         cmd = [tools["cmake"], "-S", tk, "-B", build, "-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" + tools["ninja"],

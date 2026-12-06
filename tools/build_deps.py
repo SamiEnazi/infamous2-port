@@ -1,6 +1,6 @@
 """Build the third-party pieces the Vulkan backend needs (into deps/; tools/fetch_deps.ps1 downloads them).
   deps/Vulkan-Headers   KhronosGroup/Vulkan-Headers v1.3.296 (headers only)
-  deps/SDL2-2.30.10     libsdl-org SDL2-devel-2.30.10-VC.zip (+ deps/sdl2-inc/SDL2/*.h)
+  deps/SDL3-3.4.22      libsdl-org SDL3-devel-3.4.22-VC.zip (used as it is: CMake config + include/SDL3)
   deps/glslang-src      KhronosGroup/glslang 15.1.0 -> deps/glslang-install-mt (static, HLSL on, no optimizer)
 glslang is built with the static C/C++ runtime (/MT), as the engine is (tools/rebuild_win.py): the engine exe then
 needs no Visual C++ runtime DLLs (MSVCP140, VCRUNTIME140, VCRUNTIME140_1) on the player's PC. A deps/glslang-install

@@ -9,6 +9,17 @@
     python -I tools/buildenv.py elf <program or library> [--max-glibc 2.35] [--not-needed libstdc++.so.6,...]
         prints what an ELF file needs at run time ("needs: <libraries>" and "glibc: <the newest version it asks
         for>"); with the options, exit 1 and a "why:" line when it needs a newer glibc or one of those libraries
+    python -I tools/buildenv.py devroot <folder> <package.deb>...
+        unpacks -dev packages (headers, pkg-config files) for SDL3's build (tools/buildenv.sh be_sdl3_dev): no
+        static libraries; each lib*.so development link points at this system's own library of that name
+        (SDL only takes the name it loads at run time from it), and a package whose library this system does
+        not have loses its .so link and .pc file (SDL then leaves that driver out)
+    python -I tools/buildenv.py pkgconfig [pkg-config options] <module>...
+        a small pkg-config over the .pc files of PORT_PKG_ROOT (a devroot folder) only, for CMake's
+        FindPkgConfig: --version, --exists / "<module> >= <version>", --modversion, --variable=,
+        --cflags[-only-I|-only-other], --libs[-only-l|-only-L|-only-other], --static (ignored); -I and -L
+        paths get the folder in front, as pkg-config's sysroot does. A query for a module that is not
+        there goes to this system's pkg-config, when it has one
 
 Only Python's standard library (3.14 reads the zstd packages Ubuntu makes; xz and gzip ones work everywhere).
 """
@@ -155,6 +166,170 @@ def vkey(v):
     return tuple(int(x) for x in v.split(".") if x.isdigit())
 
 
+LIBDIRS = ("/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64", "/usr/lib", "/lib")
+DEV_LIB = "usr/lib/x86_64-linux-gnu"
+PC_DIRS = (DEV_LIB + "/pkgconfig", "usr/share/pkgconfig")
+
+
+def devroot(dest, debs):
+    """-dev packages for SDL3's build: headers and .pc files; lib*.so -> the system's library (else dropped)."""
+    global KEEP
+    KEEP = KEEP + ("usr/share/pkgconfig/",)
+    for deb in debs:
+        unpack_deb(dest, deb)
+    lib = os.path.join(dest, DEV_LIB)
+    have, missing = [], []
+    for name in sorted(os.listdir(lib)) if os.path.isdir(lib) else []:
+        p = os.path.join(lib, name)
+        if name.endswith(".a"):
+            os.remove(p)
+            continue
+        if not (name.endswith(".so") and os.path.islink(p)):
+            continue
+        soname = re.sub(r"(\.so\.[0-9]+).*$", r"\1", os.path.basename(os.readlink(p)))
+        found = next((os.path.join(d, soname) for d in LIBDIRS if os.path.isfile(os.path.join(d, soname))), None)
+        os.remove(p)
+        if found:
+            os.symlink(found, p)
+            have.append(soname)
+        else:
+            missing.append(name[3:-3])
+    gone = []
+    for d in PC_DIRS:
+        d = os.path.join(dest, d)
+        for pc in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            libs = pc_read(os.path.join(d, pc))[1].get("Libs", "")
+            if any(t[2:] in missing for t in libs.split() if t.startswith("-l")):
+                os.remove(os.path.join(d, pc))
+                gone.append(pc[:-3])
+    print("  libraries found here: " + (" ".join(have) or "none"))
+    if gone:
+        print("  left out (this system has no such library): " + " ".join(gone))
+    return 0
+
+
+def pc_read(path):
+    """(variables, fields) of a .pc file, ${var} expanded."""
+    var, fld = {}, {}
+
+    def expand(s):
+        for _ in range(10):
+            s2 = re.sub(r"\$\{([A-Za-z0-9_.]+)\}", lambda m: var.get(m.group(1), ""), s)
+            if s2 == s:
+                break
+            s = s2
+        return s
+    for line in open(path, encoding="utf-8", errors="replace"):
+        line = line.split("#", 1)[0].strip()
+        m = re.match(r"^([A-Za-z0-9_.]+)\s*=\s*(.*)$", line)
+        if m:
+            var[m.group(1)] = expand(m.group(2))
+            continue
+        m = re.match(r"^([A-Za-z0-9_.]+)\s*:\s*(.*)$", line)
+        if m:
+            fld[m.group(1)] = expand(m.group(2))
+    return var, fld
+
+
+def pkgconfig(args):
+    root = os.environ.get("PORT_PKG_ROOT", "")
+    if "--version" in args:
+        print("0.29.2")
+        return 0
+    if "--help" in args:
+        print("pkg-config (tools/buildenv.py pkgconfig)")
+        return 0
+    opts = [a for a in args if a.startswith("--")]
+    words = " ".join(a for a in args if not a.startswith("--"))
+    reqs = []   # (name, op, version)
+    toks = re.findall(r"[^\s,]+", words)
+    i = 0
+    while i < len(toks):
+        if i + 2 < len(toks) and toks[i + 1] in (">=", "<=", "=", ">", "<", "!="):
+            reqs.append((toks[i], toks[i + 1], toks[i + 2]))
+            i += 3
+        else:
+            reqs.append((toks[i], "", ""))
+            i += 1
+
+    def find(name):
+        for d in PC_DIRS:
+            p = os.path.join(root, d, name + ".pc")
+            if os.path.isfile(p):
+                return pc_read(p)
+        return None
+
+    def closure(name, seen):
+        if name in seen:
+            return True
+        pc = find(name)
+        if pc is None:
+            return False
+        seen[name] = pc
+        for r in re.findall(r"[A-Za-z0-9_.+-]+(?:\s*[<>=!]+\s*[^\s,]+)?", pc[1].get("Requires", "")):
+            if not closure(re.split(r"\s*[<>=!]", r)[0].strip(), seen):
+                return False
+        return True
+
+    if any(find(n) is None for n, _, _ in reqs):
+        # not one of the -dev packages' (Wayland, xkbcommon, EGL, ...): this system's own pkg-config answers
+        import shutil
+        sysp = shutil.which("pkg-config") or shutil.which("pkgconf")
+        if sysp:
+            os.execv(sysp, [sysp] + args)
+    mods = {}
+    for name, op, ver in reqs:
+        pc = find(name)
+        if pc is None or not closure(name, mods):
+            sys.stderr.write(f"Package '{name}' was not found\n")
+            return 1
+        have = pc[1].get("Version", "0")
+        ok = {"": True, ">=": vkey(have) >= vkey(ver), "<=": vkey(have) <= vkey(ver), "=": vkey(have) == vkey(ver),
+              ">": vkey(have) > vkey(ver), "<": vkey(have) < vkey(ver), "!=": vkey(have) != vkey(ver)}[op]
+        if not ok:
+            sys.stderr.write(f"Requested '{name} {op} {ver}' but version of {name} is {have}\n")
+            return 1
+    first = find(reqs[0][0]) if reqs else None
+    sysinc = os.path.join(root, "usr/include")
+
+    def flags(field):
+        out = []
+        for _, pc in mods.items():
+            for t in pc[1].get(field, "").split():
+                if t[:2] in ("-I", "-L") and t[2:].startswith("/"):
+                    t = t[:2] + root + t[2:]
+                    if t[2:] in (sysinc, os.path.join(root, DEV_LIB)):
+                        continue   # the system's own folders: pkg-config leaves them out too
+                if t not in out:
+                    out.append(t)
+        return out
+    o = [x for x in opts if x not in ("--print-errors", "--short-errors", "--exists", "--static", "--silence-errors")]
+    if not o:
+        return 0
+    res = []
+    for a in o:
+        if a.startswith("--variable="):
+            v = first[0].get(a.split("=", 1)[1], "") if first else ""
+            res.append(root + v if v.startswith("/") else v)
+        elif a == "--modversion":
+            res += [mods[n][1].get("Version", "") for n, _, _ in reqs]
+        elif a.startswith("--cflags"):
+            f = flags("Cflags")
+            res += [t for t in f if a == "--cflags" or (a == "--cflags-only-I") == t.startswith("-I")]
+        elif a.startswith("--libs"):
+            f = flags("Libs")
+            if a == "--libs":
+                res += f
+            elif a == "--libs-only-l":
+                res += [t for t in f if t.startswith("-l")]
+            elif a == "--libs-only-L":
+                res += [t for t in f if t.startswith("-L")]
+            else:
+                res += [t for t in f if not t.startswith(("-l", "-L"))]
+    print(" ".join(res))
+    return 0
+
+
 def main():
     if len(sys.argv) >= 4 and sys.argv[1] == "deb":
         dest = sys.argv[2]
@@ -174,6 +349,11 @@ def main():
                     n += 1
         print(f"  {os.path.basename(arc)}: {n} files")
         return 0 if n else 1
+    if len(sys.argv) >= 4 and sys.argv[1] == "devroot":
+        os.makedirs(sys.argv[2], exist_ok=True)
+        return devroot(sys.argv[2], sys.argv[3:])
+    if len(sys.argv) >= 2 and sys.argv[1] == "pkgconfig":
+        return pkgconfig(sys.argv[2:])
     if len(sys.argv) >= 3 and sys.argv[1] == "elf":
         path, args = sys.argv[2], sys.argv[3:]
         if not os.path.isfile(path):

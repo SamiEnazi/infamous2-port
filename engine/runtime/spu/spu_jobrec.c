@@ -88,6 +88,9 @@ typedef struct jr_ev {
 /* The runtime context a job starts from / ends with (everything of
  * spu_context that dispatch, the MFC engine or the job can read, except the
  * register file and local store, which are stored beside it). */
+/* The recordings' own slot count: SPU_RESIDENT_CODE_SLOTS grew to 32 (io-spoons), the file format kept 16
+ * (a replay restores 16 and clears the rest; a job recorded with a slot past 16 loses that slot). */
+#define JR_CODE_SLOTS 16
 typedef struct jr_state {
     uint32_t pc, status, stop_code, spu_id, spu_group_id;
     int32_t  image_id, resident_ovl, resident_task, module_img_a00, policy_mode, park_on_empty_inmbox;
@@ -96,7 +99,7 @@ typedef struct jr_state {
     uint32_t code_base, host_depth, sn_defer, drain_ret_pc, irq_frame_set, ls_is_store;
     uint64_t steps, resv_word;
     uint8_t  resv_line[128];
-    struct { uint32_t lsa, size, source_ea; int32_t image_id; uint32_t reloc; } resident_code[SPU_RESIDENT_CODE_SLOTS];
+    struct { uint32_t lsa, size, source_ea; int32_t image_id; uint32_t reloc; } resident_code[JR_CODE_SLOTS];
     uint32_t list_stall_mask, list_stall_stat;
     uint32_t list_stall_elem_lsa[32], list_stall_remaining[32], list_stall_dest_lsa[32], list_stall_cmd[32];
     uint64_t list_stall_ea_base[32];
@@ -306,7 +309,7 @@ static void jr_capture(spu_context* c, jr_state* s)
     s->ls_is_store = c->ls == c->ls_store;
     s->steps = c->steps; s->resv_word = SPU_RESV_LOAD(c);
     memcpy(s->resv_line, c->resv_line, 128);
-    for (int i = 0; i < SPU_RESIDENT_CODE_SLOTS; i++) {
+    for (int i = 0; i < JR_CODE_SLOTS; i++) {
         s->resident_code[i].lsa = c->resident_code[i].lsa;
         s->resident_code[i].size = c->resident_code[i].size;
         s->resident_code[i].source_ea = c->resident_code[i].source_ea;
@@ -344,7 +347,8 @@ static void jr_restore(spu_context* c, const jr_state* s)
     c->drain_ret_pc = s->drain_ret_pc; c->irq_frame = NULL;
     c->steps = s->steps; c->resv_word = s->resv_word;
     memcpy(c->resv_line, s->resv_line, 128);
-    for (int i = 0; i < SPU_RESIDENT_CODE_SLOTS; i++) {
+    memset(c->resident_code, 0, sizeof c->resident_code);
+    for (int i = 0; i < JR_CODE_SLOTS; i++) {
         c->resident_code[i].lsa = s->resident_code[i].lsa;
         c->resident_code[i].size = s->resident_code[i].size;
         c->resident_code[i].source_ea = s->resident_code[i].source_ea;

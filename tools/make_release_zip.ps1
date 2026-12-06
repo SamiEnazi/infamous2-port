@@ -57,7 +57,8 @@ if ([System.Text.Encoding]::Unicode.GetString($exeBytes).IndexOf("--prepare") -l
     [System.Text.Encoding]::Unicode.GetString($exeBytes, 1, $exeBytes.Length - 1).IndexOf("--prepare") -lt 0) { throw "$SetupExe has no --prepare: build it from this commit (tools\setup_exe\build.cmd)" }
 # its version information (Explorer > Properties > Details) should name this release
 $fv = (Get-Item -LiteralPath (Resolve-Path $SetupExe).Path).VersionInfo.FileVersion
-if ($fv -ne "$Version.0" -and $fv -ne $Version) { Write-Warning "Setup.exe says version $fv, not $($Version): set AssemblyVersion/FileVersion/InformationalVersion at the top of tools\setup_exe\SetupWizard.cs (and setup.manifest) and build it again" }
+# (a refresh of a release counts up the fourth number: 0.6.4.7 = v0.6.4's refresh 7)
+if ($fv -ne $Version -and $fv -notmatch ('^' + [regex]::Escape($Version) + '\.\d+$')) { Write-Warning "Setup.exe says version $fv, not $($Version): set AssemblyVersion/FileVersion/InformationalVersion at the top of tools\setup_exe\SetupWizard.cs (and setup.manifest) and build it again" }
 # the zip carries the same Setup.exe as the release (not code-signed)
 $sig = Get-AuthenticodeSignature -LiteralPath (Resolve-Path $SetupExe).Path
 if ($sig.Status -eq "Valid") { $signedBy = "  Setup.exe signed by $($sig.SignerCertificate.Subject)" }
@@ -100,6 +101,11 @@ $json = Get-Content -LiteralPath (Join-Path $stage "recomplauncher.json") -Raw |
 foreach ($p in @($json.start.program) + @($json.prepare.program)) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage $p))) { throw "recomplauncher.json starts $p, which is not in the zip" }
 }
+# its settings are the F2 menu's (the table Setup.exe's launcher is built from): tools\make_rl_settings.py makes them
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    & python -I (Join-Path $stage "tools\make_rl_settings.py") --check --root $stage
+    if ($LASTEXITCODE) { throw "recomplauncher.json's settings are not the F2 table's: run python -I tools\make_rl_settings.py and commit" }
+} else { Write-Warning "no python here: recomplauncher.json's settings were not checked against the F2 table" }
 
 $zip = Join-Path $Out "$name.zip"
 Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue

@@ -20,6 +20,7 @@
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
 #include "ps3emu/nid.h"   /* ps3_nid_table, ps3_nid_entry */
 #include "ps3emu/milestone.h" /* ps3_msf -- boot milestone log */
+#include "ps3emu/ps3_slowframe.h"   /* (freeze-events) PS3_SLOWFRAME */
 #include <stdlib.h>       /* getenv */
 #include <stdint.h>
 #include <stdio.h>
@@ -391,7 +392,9 @@ static void ps3_hle_call_body(uint32_t nid, ppu_context* ctx)
             g_last_hle_name = g_ctx[i].name;
             { unsigned t = (unsigned)ctx->thread_id;
               if (t < PS3_HLE_INFLIGHT_MAX) g_hle_inflight[t] = g_ctx[i].name; }
+            const uint64_t sf0 = ps3_sf_main() ? ps3_sf_tsc() : 0;   /* (freeze-events) PS3_SLOWFRAME */
             g_ctx[i].fn(ctx);
+            if (sf0) ps3_sf_hle(g_ctx[i].name, ps3_sf_tsc() - sf0);
             { unsigned t = (unsigned)ctx->thread_id;
               if (t < PS3_HLE_INFLIGHT_MAX) g_hle_inflight[t] = nullptr; }
             return;
@@ -478,8 +481,10 @@ static void ps3_hle_call_body(uint32_t nid, ppu_context* ctx)
                     (uint32_t)ctx->gpr[6],(uint32_t)ctx->gpr[7],(uint32_t)ctx->gpr[8]);
     }
     hle_generic fn = (hle_generic)e->handler;
+    const uint64_t sf0 = ps3_sf_main() ? ps3_sf_tsc() : 0;   /* (freeze-events) PS3_SLOWFRAME */
     uint64_t r = fn(ctx->gpr[3], ctx->gpr[4], ctx->gpr[5], ctx->gpr[6],
                     ctx->gpr[7], ctx->gpr[8], ctx->gpr[9], ctx->gpr[10]);
+    if (sf0) ps3_sf_hle(e->name, ps3_sf_tsc() - sf0);
     ctx->gpr[3] = r;   /* PPC return value */
     /* PS3_HLE_PTRCHECK: the guest stores HLE return values as guest pointers, so
      * an HLE returning a value outside guest RAM (>= 0x10000000) that is not a

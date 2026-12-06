@@ -35,6 +35,7 @@ const wws_nmod* wws_nmod_find(int module)
 }
 
 volatile uint32_t g_wws_cull_room[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };
+volatile uint32_t g_wws_lod_shadow_div = 0;
 
 static int s_mode = -1, s_stats = 1;
 static unsigned char s_on[256];
@@ -259,6 +260,93 @@ void wws_njob_stats_tick(void)
         fprintf(stderr, "\n");
         lj[o] = j; lns[o] = ns; lfb[o] = fb; lcmp[o] = cmp; lbad[o] = bad; lnat[o] = nat; llift[o] = lift;
     }
+}
+
+/* ---- (critcuts) PS3_CRIT_E204: render-list builders with nothing to draw -------------------------------------
+ * Job 204 (natives/spu/job204_native.c, the spec: Thiago's rpi/ec5f-native/RESEARCH.md) builds one material's draws
+ * of one render pass. ~61% of the ~515 a frame find nothing for their material (critical-jobs RESULTS.md, H3).
+ * Why finishing such a job here is exact -- what the job does, start to end, when it has nothing:
+ *  1. The job's wrapper (0x13E48..0x140C8 in our module) asks the job manager for its three buffers and two tags,
+ *     calls 0x18EC0 / API+0x44 (local store only), then main 0x12C60.
+ *  2. main's first step, before anything is written (0x4328 range selection; job204_native.c run() lines "range
+ *     selection"): count = min((u32[IN+4] cursor - IN+0) >> 9, 100) queue records of 512 bytes at IN+0; a record
+ *     counts when its two key words equal IN+0x2C / IN+0x30; its range for bucket b = IN1+0 is the u16 pair at
+ *     +0x0E+2b / +0x10+2b, split among N = IN2+0 jobs (part IN2+4) when IN1+0x0A is 0. No record with a non-empty
+ *     range: main returns at once. Nothing else has run yet: no ring block taken (the ring atomic is in the block
+ *     allocator, reached only from an object), no PUT, no sub-draw slot; the 32-byte record at `out` is all zero.
+ *     (The native returns there too, `if (!nr) return;`, and the job replay checks it against the lifted job.)
+ *  3. The wrapper PUTs the 32 bytes at `out` to the EA in the first word of the job's parameters (0x14058,
+ *     cmd 0x20), frees its tags and returns. In this game that EA is IN2's own EA + 0x10 (the render pass's 64-byte
+ *     entry: 0xCD6BC zeroed that record when it kicked the job).
+ * So the job's whole effect on guest memory is that 32-byte zero PUT; 0xCDE2C then finds no first block and
+ * leaves the CALL placeholder at 0 (a NOP), and the next frame's weights read 0 draws: as before.
+ * Here: the same inputs read at the same point in the job's life (when a pool thread or a waiter would start it),
+ * the same decision, the same PUT (g_put: the MFC's rules, coherence and PUT hook). Anything not exactly as above
+ * (another descriptor shape, an input list that is not IN / IN1 / IN2 of 0x380 / 0x180 / 0x10 bytes, the record EA
+ * not IN2 + 0x10, a pass type above 3, IN2+0xC's random drop on, N <= 0, a range not readable, any non-empty
+ * range) = 0: the job runs as always.
+ * What is not the same: the worker's local store is not touched (a later job on that worker finds the leftovers
+ * of an earlier one, as it does whenever the pool hands jobs to other workers), and the job recorder sees no job
+ * (off while it records). */
+extern volatile int g_spu_jobrec_mode;
+static inline uint32_t NB32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static inline uint32_t NB16(const uint8_t* p) { return (uint32_t)p[0] << 8 | p[1]; }
+int wws_njob_204_empty(const wws_job* j, wws_result* out)
+{
+    if (g_spu_jobrec_mode & 1 /* SPU_JOBREC_RECORD */) return 0;
+    wws_njob nj;
+    memset(&nj, 0, sizeof nj);
+    if (!wws_njob_decode(&nj, j) || !nj.params || nj.params_len < 4) return 0;
+    /* the input list: the one list load whose first three elements are IN, IN1, IN2 (P0, P1, P2 here) */
+    uint32_t in = 0, in1 = 0, in2 = 0;
+    int found = 0;
+    for (int s = 0; s < WWS_NJOB_SETS; s++) {
+        const wws_nbuf* b = &nj.buf[s];
+        if (!b->used || !b->load || !b->list || b->size < 24) continue;
+        const uint8_t* l = g_read(&nj, b->ea, 24);
+        if (!l) return 0;
+        if ((NB32(l) & 0x7FFFu) != 0x380u || (NB32(l + 8) & 0x7FFFu) != 0x180u || (NB32(l + 16) & 0x7FFFu) != 0x10u) continue;
+        if (found++) return 0;
+        in = NB32(l + 4); in1 = NB32(l + 12); in2 = NB32(l + 20);
+    }
+    if (found != 1) return 0;
+    const uint32_t rec = NB32(nj.params);
+    if (rec != in2 + 0x10u || (rec & 15u)) return 0;
+    const uint8_t* P0 = g_read(&nj, in, 0x380);
+    const uint8_t* P1 = g_read(&nj, in1, 0x180);
+    const uint8_t* P2 = g_read(&nj, in2, 0x10);
+    if (!P0 || !P1 || !P2) return 0;
+    if (NB32(P1 + 4) > 3u || NB32(P2 + 0xC)) return 0;
+    const uint8_t* cp = g_read(&nj, NB32(P0 + 4), 4);
+    if (!cp) return 0;
+    uint32_t n = (uint32_t)((int32_t)(NB32(cp) - NB32(P0)) >> 9);
+    if (n > 100) n = 100;
+    const uint8_t* Q = n ? g_read(&nj, NB32(P0), n * 512u) : NULL;
+    if (n && !Q) return 0;
+    const uint32_t bk = NB32(P1) & 0xFF, k0 = NB32(P0 + 0x2C), k1 = NB32(P0 + 0x30);
+    const int split = P1[0x0A] == 0;
+    const int32_t N = (int32_t)NB32(P2), part = (int32_t)NB32(P2 + 4);
+    if (split && N <= 0) return 0;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint8_t* r = Q + 512u * k;
+        if (NB32(r) != k0 || NB32(r + 4) != k1) continue;
+        int32_t s = (int32_t)NB16(r + 0x0E + 2 * bk), e = (int32_t)NB16(r + 0x10 + 2 * bk);
+        if (split) {
+            const int32_t c = (e - s + N - 1) / N;
+            int32_t s2 = (int32_t)((uint32_t)s + (uint32_t)c * (uint32_t)part); if (!(e > s2)) s2 = e;
+            int32_t e2 = (int32_t)((uint32_t)s2 + (uint32_t)c); if (!(e > e2)) e2 = e;
+            s = s2; e = e2;
+        }
+        if (s != e) return 0;                          /* something to draw: the job runs */
+    }
+    static const uint8_t zero[32] __attribute__((aligned(16))) = { 0 };
+    nj.svc = NULL;
+    g_put(&nj, rec, zero, 32, NULL);
+    memset(out, 0, sizeof *out);
+    out->ok = 1; out->module = 204;
+    out->n_deps = nj.n_deps;
+    for (uint32_t d = 0; d < nj.n_deps; d++) out->dep_ea[d] = nj.dep_ea[d];
+    return 1;
 }
 
 /* ---- dispatch ---------------------------------------------------------------------------------- */

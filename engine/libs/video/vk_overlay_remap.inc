@@ -88,28 +88,28 @@ static bool remap_escape(void)
 /* The frame's queued events, before ImGui: true = taken. */
 static bool remap_event(const SDL_Event* e)
 {
-    if ((e->type == SDL_KEYDOWN || e->type == SDL_KEYUP) && s_rm.swallow_scancode &&
-        (int)e->key.keysym.scancode == s_rm.swallow_scancode) {
-        if (e->type == SDL_KEYUP) s_rm.swallow_scancode = 0;   /* (a held Enter must not press Swap) */
+    if ((e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) && s_rm.swallow_scancode &&
+        (int)e->key.scancode == s_rm.swallow_scancode) {
+        if (e->type == SDL_EVENT_KEY_UP) s_rm.swallow_scancode = 0;   /* (a held Enter must not press Swap) */
         return true;
     }
     if (!remap_capturing()) return false;
     switch (e->type) {
-    case SDL_KEYDOWN: {
+    case SDL_EVENT_KEY_DOWN: {
         if (e->key.repeat || s_rm.have || s_rm.cancel) return true;
         PrmInput in = { -1, 0 };
         const char* why = NULL;
-        const int r = prm_capture_key((int)e->key.keysym.scancode, (e->key.keysym.mod & KMOD_ALT) != 0, &in, &why);
+        const int r = prm_capture_key((int)e->key.scancode, (e->key.mod & SDL_KMOD_ALT) != 0, &in, &why);
         if (r == PRM_CAP_CANCEL) s_rm.cancel = true;
         else if (r != PRM_CAP_INPUT) s_rm.why = why;
         else if (RM_IS_PAD(s_rm.slot)) s_rm.why = "This cell takes a controller button (Esc cancels).";
-        else { s_rm.got = in; s_rm.have = true; s_rm.swallow_scancode = (int)e->key.keysym.scancode; }
+        else { s_rm.got = in; s_rm.have = true; s_rm.swallow_scancode = (int)e->key.scancode; }
         return true; }
-    case SDL_KEYUP:
+    case SDL_EVENT_KEY_UP:
         return false;                            /* releases are ImGui's (the Enter that opened this wait) */
-    case SDL_TEXTINPUT: case SDL_TEXTEDITING:
+    case SDL_EVENT_TEXT_INPUT: case SDL_EVENT_TEXT_EDITING:
         return true;
-    case SDL_MOUSEBUTTONDOWN: {
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: {
         const float x = (float)e->button.x, y = (float)e->button.y;
         for (int i = 0; i < 2; i++)
             if (x >= s_rm.btn_min[i].x && x < s_rm.btn_max[i].x && y >= s_rm.btn_min[i].y && y < s_rm.btn_max[i].y)
@@ -120,11 +120,11 @@ static bool remap_event(const SDL_Event* e)
         if (bit) { s_rm.got.kind = PRM_MOUSE; s_rm.got.code = bit; s_rm.have = true; }
         else s_rm.why = "The game cannot read this mouse button.";
         return true; }
-    case SDL_MOUSEBUTTONUP:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
         return false;                            /* finishes a Clear / Cancel click; harmless otherwise */
-    case SDL_MOUSEWHEEL: {
+    case SDL_EVENT_MOUSE_WHEEL: {
         if (s_rm.have || s_rm.cancel || RM_IS_PAD(s_rm.slot)) return true;
-        int wy = e->wheel.y;
+        int wy = e->wheel.y > 0.0f ? 1 : e->wheel.y < 0.0f ? -1 : 0;   /* SDL3: a float (part of a notch on smooth wheels) */
         if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) wy = -wy;   /* cellPad reads the wheel unflipped */
         const uint32_t bit = prm_mouse_from_wheel(wy);
         if (bit) { s_rm.got.kind = PRM_MOUSE; s_rm.got.code = bit; s_rm.have = true; }

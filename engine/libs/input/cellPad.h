@@ -2,7 +2,7 @@
  * ps3recomp - cellPad HLE
  *
  * Gamepad input: initialization, reading button/analog state.
- * Backend: XInput on Windows, SDL2 GameController elsewhere.
+ * Backend: SDL3 gamepads (XInput in a build without PS3RECOMP_PAD_USE_SDL on Windows).
  */
 
 #ifndef PS3RECOMP_CELL_PAD_H

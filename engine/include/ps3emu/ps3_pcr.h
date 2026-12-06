@@ -67,6 +67,8 @@ typedef struct pcr_mesh {
 /* The producer's switch: the engine's PS3_PC_RENDER has bit 4 (read through the same import, so the
  * module needs no getenv of its own for it). */
 int rsx_pcr_lists_on(void);
+/* GitHub #157 / #162: bit 32 (GPU vertex conversion) is on AND the backend can do it (rsx_pcr_lists.c) */
+int rsx_pcr_raw_on(void);
 
 #ifdef __cplusplus
 }

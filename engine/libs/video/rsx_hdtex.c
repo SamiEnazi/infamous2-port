@@ -772,6 +772,29 @@ void rsx_hdtex_request(uint64_t key, const uint8_t* rgba, uint32_t w, uint32_t h
     hd_unlock();
 }
 
+void rsx_hdtex_later(uint64_t key)
+{
+    hd_lock();
+    uint32_t i = 0;
+    while (i < s_done_n && s_done[i] != key) i++;
+    if (i == s_done_n && s_done_n < sizeof s_done / sizeof s_done[0]) s_done[s_done_n++] = key;
+    hd_unlock();
+}
+
+/* PS3_HDTEX_FRAME_MB: the HD data a frame may upload (default 16 MB; 0 = no limit). Read once. */
+uint32_t rsx_hdtex_frame_budget(void)
+{
+    static int64_t b = -1;
+    if (b < 0) {
+        const char* e = getenv("PS3_HDTEX_FRAME_MB");
+        const long mb = e && *e ? strtol(e, NULL, 10) : 16;
+        b = mb <= 0 ? 0 : (int64_t)(mb > 1024 ? 1024 : mb) << 20;
+        fprintf(stderr, "[hdtex] HD upload budget: %s (PS3_HDTEX_FRAME_MB)\n", b ? "per frame" : "none");
+        if (b) fprintf(stderr, "[hdtex]   %ld MB a frame; more waits a frame with the original texture showing\n", (long)(b >> 20));
+    }
+    return (uint32_t)b;
+}
+
 uint32_t rsx_hdtex_drain(uint64_t* keys, uint32_t max)
 {
     hd_lock();

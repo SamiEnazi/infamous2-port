@@ -128,6 +128,8 @@ static ppu_hook_body cheats_game_fn(uint32_t addr)
 extern "C" int vk_overlay_menu_open(void);
 extern "C" void ps3_hud_world_ticked(void);   /* engine/libs/video/rsx_draw_engine.c: the HUD opacity's "world runs" */
 extern "C" unsigned long long ps3_ms_now(void);   /* [fov] libs/video/cellGcmSys.c: the renderer's clock */
+extern "C" volatile uint32_t g_inf2_ped_mgr;      /* [crowd] (critcuts) libs/game/inf2_dlogic.c: the pedestrian manager */
+extern "C" int inf2_dlogic_half_on(void);         /* [crowd] (critcuts) PS3_CRIT_HALFANIM reads the walker list */
 
 namespace {
 
@@ -225,6 +227,7 @@ constexpr uint32_t kSkillHeroPowers = 406;
 constexpr uint32_t kFnPowerWord = 0x0012D18C, kFnPowerKarmaOk = 0x0012D6C8;   /* both-sides hooks */
 constexpr uint32_t kFnSetPowerState = 0x001307C4;   /* #102: the cheat's powers kept through the story's recompute */
 constexpr uint32_t kPwMark = 0x00008000u;           /* #102: in a power word = Unlock all powers gave it (kept) */
+constexpr int kPwPincer = 0x01;                     /* #102: the Pincer Bolt, left to its mission (power_tick) */
 
 /* ---- guest helpers (guest thread: inside a hook) ------------------------------------ */
 bool gptr(uint32_t a) { return a >= 0x10000u && a < 0xC0000000u && !(a & 3u); }
@@ -287,6 +290,7 @@ std::atomic<int> s_pw_kick{0}, s_pw_slots{0};
 std::atomic<int> s_pw_owned{-1}, s_pw_given{0};
 
 void hooks_update();
+void crowd_first();                   /* [crowd] below */
 static void mods_dark(int on)
 {
     const int v = on ? 1 : 0;
@@ -348,6 +352,7 @@ void ionic_tick(struct ppu_context* ctx, uint32_t c)
 void hook_cole_update(struct ppu_context* ctx, ppu_hook_body body)
 {
     const uint32_t self = (uint32_t)ctx->gpr[3];
+    crowd_first();                        /* [crowd] the settings file's value, once the game runs */
     ppu_hook_call(ctx, body);
     const uint32_t c = player();
     if (!c || self != c) {
@@ -520,7 +525,8 @@ void krank_tick(struct ppu_context* ctx, uint32_t c)
  * power). At most kPwPerFrame calls a frame. Every second while on it does it again for any word the story or a
  * mission changed back (the story's recompute 0x00393E00 rebuilds the bits it controls at each story step).
  * The karma checks are bypassed while it is on (hook_power_word / hook_power_karma_ok below, the slots of
- * "Karma powers of both sides"). Off: nothing more is done; nothing is taken away. */
+ * "Karma powers of both sides"). Off: nothing more is done; nothing is taken away. Not the Pincer Bolt until its
+ * mission made it owned (#102, at hook_set_power). */
 constexpr int kPwPerFrame = 8;
 constexpr double kPwRescanSecs = 1.0;
 double s_pw_next;                                   /* guest thread only, from here on */
@@ -565,6 +571,7 @@ void power_tick(struct ppu_context* ctx, uint32_t c)
     bool more = false;
     for (int p = 0; p < kNPowers; p++) {
         const uint32_t cur = vm_read32(kPowerWords + 4u * (uint32_t)p);
+        if (p == kPwPincer && !(cur & kPwMark) && (cur & 7u) != 7u) continue;   /* its mission first (below) */
         const uint32_t nw = ((cur | 7u) & ~0x10u) | kPwMark;       /* #102: the mark keeps it (hook_set_power) */
         if (nw == cur) { owned++; continue; }
         if ((nw & ~kPwMark) == cur) {                                /* owned already: only the mark, no game call */
@@ -619,7 +626,18 @@ void hook_power_karma_ok(struct ppu_context* ctx, ppu_hook_body body)  /* 0x0012
  * save keeps the words as they are), and this hook keeps such a word owned whatever a caller asks: bits 1|2|4 and
  * the mark stay; a request that would change nothing else is not run at all (no "new" mark, no slot check, no
  * event), even when the karma getter hides the 1 bit. The 0x20 "new" mark and the missions' 8 / 0x10 bits still
- * follow the caller (the Powers menu clears "new"; while the cheat is on 0x10 is cleared as its rescan does). */
+ * follow the caller (the Powers menu clears "new"; while the cheat is on 0x10 is cleared as its rescan does).
+ *
+ * The Pincer Bolt (power 1, text key e_powerk_burstbolt; GitHub #102, 2026-12-04) is left to its mission. The
+ * story mission "Evolution" (msn_trainer_powers_macro; story nodes lock_burst_bolt / unlock_burst_bolt) gives it
+ * the 1 bit, then asks for 6 Takedown stunts: the scripts' stunt native 0x00058D64 shows the count only while the
+ * requirement bit 2 is off, and sets bit 2 at the count through 0x00130B54 -- with bit 2 there already, that is
+ * no change, so SetPowerState sends no event 78 and the mission waits for ever. Its next step is "buy and equip it
+ * in the Powers menu", which needs bit 4 to come on by the purchase. So the cheat does not give it until the game
+ * has made it owned itself (the player bought it in that mission); then it is marked and kept as any other. A word
+ * the cheat marked before that (an older build, or a save from before the mission) is released when the game asks
+ * for it without the 1 bit (the story's recompute at a load or a story step: the story has not given it yet): the
+ * mark and the cheat's bits 2 and 4 go, so the mission finds it as the game left it. */
 std::atomic<long long> s_pw_kept{0}, s_pw_kept_calls{0};
 void hook_set_power(struct ppu_context* ctx, ppu_hook_body body)       /* 0x001307C4(r3 G, r4 power, r5 word) */
 {
@@ -629,8 +647,17 @@ void hook_set_power(struct ppu_context* ctx, ppu_hook_body body)       /* 0x0013
     const uint32_t a = kPowerWords + 4u * (uint32_t)p;
     const uint32_t stored = vm_read32(a);
     const bool on = g_pw.load(std::memory_order_relaxed) != 0;
-    if (!(stored & kPwMark) && !on) { ppu_hook_call(ctx, body); return; }
     const uint32_t asked = (uint32_t)ctx->gpr[5];
+    if (p == kPwPincer && !(stored & kPwMark)) { ppu_hook_call(ctx, body); return; }   /* the game's own, also on */
+    if (p == kPwPincer && !(asked & 1u)) {                          /* the story has not given it: released */
+        ctx->gpr[5] = asked & ~(kPwMark | 6u);
+        ppu_hook_call(ctx, body);
+        if (vm_read32(a) & kPwMark) vm_write32(a, asked & ~(kPwMark | 6u));
+        fprintf(stderr, "[cheats] powers: Pincer Bolt released for its mission (word %08X -> %08X)\n", stored,
+                vm_read32(a));
+        return;
+    }
+    if (!(stored & kPwMark) && !on) { ppu_hook_call(ctx, body); return; }
     uint32_t nw = asked | 7u | kPwMark;
     if (on) nw &= ~0x10u;
     if (nw != asked) s_pw_kept_calls.fetch_add(1, std::memory_order_relaxed);
@@ -2404,6 +2431,7 @@ double fov_unmap(double y, double k) { return (y > 0.0 && y < 3.1) ? 2.0 * atan(
 
 void fov_hooks_update();
 extern "C" { extern volatile uint32_t g_wws_cull_room[2]; }   /* engine libs/spurs/wws_njob.h: the walkers' least room */
+extern "C" { extern volatile uint32_t g_wws_lod_shadow_div; }  /* engine libs/spurs/wws_njob.h: the sun-shadow cap (#165) */
 
 /* ---- Detail distance (PS3RECOMP_DETAIL_DISTANCE; GitHub #42, 2026-11-18; NOTES.md "Detail distance") --------
  * How the game picks a model's level of detail (static, EBOOT v1.04, checked in the code):
@@ -2444,6 +2472,12 @@ extern "C" { extern volatile uint32_t g_wws_cull_room[2]; }   /* engine libs/spu
  * g_wws_cull_room), the part above 1.0 shrinks (at most every quarter second, aiming at 65%); it grows back
  * 0.2% a frame once the ring is below 55% and the room above 120 KB / 20 headers. A line in the log says when
  * it holds the setting back and when the setting is whole again. Low and Normal never touch it.
+ * The sun-shadow cap (GitHub #165; PS3_LOD_SHADOW_CAP=0: off, the old widening; live): all five views of a frame
+ * read the same camera factor, so above 1.0 the three sun-shadow cascades widen too -- the player's log: shadow
+ * caster draws ~1,100-2,900 a frame at Normal, 8,450 at High, 12,100 at Ultra, all through the RSX thread. With the
+ * cap the shadow views keep what Detail distance 1.0 gives (the factor / the setting's part above 1: the engine's
+ * scene walker divides those views' radii, g_wws_lod_shadow_div); the main and the reflection view keep the setting.
+ * Below 1.0 nothing changes (all views shorten, as before).
  * Tests: PS3_LOD_LOG=1 ([lod] a line a second: the setting, the fix, the camera's factor before and after, the
  * RSX command ring's cursor (0x00A6E224: lowest and highest seen, sampled every millisecond)); the engine's
  * scene walker prints the views' item counts with the same switch (libs/spurs/native_jobs/job210.c).
@@ -2467,6 +2501,22 @@ std::atomic<double> s_lod_play_t{0.0};
 std::atomic<uint32_t> s_ring_lo{0xFFFFFFFFu}, s_ring_hi{0};
 double s_lod_log_t;
 bool s_lod_gov = true;                 /* PS3_LOD_GOVERNOR */
+std::atomic<bool> s_lod_shcap{true};   /* PS3_LOD_SHADOW_CAP (#165) */
+void lod_shadow_div(float d)           /* the engine's sun-shadow divisor: > 1 = the part to take back, else none */
+{
+    const float v = s_lod_shcap.load(std::memory_order_relaxed) && d > 1.0f ? d : 0.0f;
+    uint32_t u; memcpy(&u, &v, 4);
+    if (__atomic_load_n(&g_wws_lod_shadow_div, __ATOMIC_RELAXED) != u) __atomic_store_n(&g_wws_lod_shadow_div, u, __ATOMIC_RELEASE);
+}
+/* PS3_LOD_SHADOW_CAP=0 | 1 (ps3_settings.h: live) */
+int lod_shcap_apply(const char* v)
+{
+    const bool on = !(v && v[0] == '0');
+    if (s_lod_shcap.exchange(on) != on)
+        fprintf(stderr, "[lod] sun-shadow cap %s (PS3_LOD_SHADOW_CAP)\n", on ?"on: shadows keep Normal's LOD distances" : "off: shadows widen with Detail distance");
+    if (!on) lod_shadow_div(0.0f);
+    return 1;
+}
 std::atomic<bool> s_ring_want{false};  /* the sampler's fast rate: while the multiplier is above 1 (or the log is on) */
 std::atomic<uint32_t> s_ring_use[2];   /* the ring's fullest frame, bytes: this ~100 ms and the one before */
 float s_gov = 1.0f;                    /* how much of the part above 1.0 is let through */
@@ -2492,6 +2542,7 @@ void lod_set(const char* v, const char* how)
     if (k > kLodMax) k = kLodMax;
     if (!shown) for (const LodName& n : kLodNames) if (k == n.k) shown = n.shown;
     const float was = s_lod_k.exchange(k);
+    if (k <= 1.0f) lod_shadow_div(0.0f);   /* (#165) the camera hook may go: nothing left to take back */
     const bool first = !s_lod_read.exchange(true);
     if (first || was != k)   /* on by default: the session's log says which setting its fps numbers are for */
         fprintf(stderr, "[lod] Detail distance %s: %s (x%.2f of the game's LOD distances)%s%s\n", how, shown ? shown : "custom",
@@ -2613,9 +2664,10 @@ void lod_after_update(uint32_t cam)
     }
     const float game = rdf(cam + kCamLod);
     const float m0 = k * fix;
-    if (m0 == 1.0f && !s_lod_log && !s_ring_want.load(std::memory_order_relaxed)) return;   /* the game's own, untouched */
+    if (m0 == 1.0f && !s_lod_log && !s_ring_want.load(std::memory_order_relaxed)) { lod_shadow_div(0.0f); return; }   /* the game's own, untouched */
     const double t = now_s();
     const float m = lod_governor(m0, t);
+    lod_shadow_div(m / fix);   /* (#165) the Detail distance part (the fov fix's part stays: it is the game's own rule) */
     if (m != 1.0f && game > 0.0f && game < 1.0e6f) wrf(cam + kCamLod, game * m);
     if (s_lod_log && t - s_lod_log_t >= 1.0) {
         s_lod_log_t = t;
@@ -3350,6 +3402,157 @@ void spots_refresh()
     spots_texts_locked();
 }
 
+/* ---- Crowd density (PS3_CROWD_DENSITY, percent: 100 = the game's; 2026-12-04; NOTES.md "Crowd density") -----
+ * Two places put ambient characters on the street (EBOOT v1.04, static; checked in runs crowd0, crowd5, crowd-pg*):
+ * - The pedestrian manager (PED_SPAWNER, a 7296-byte object, ctor 0x002E1318): its budget update 0x002E46E8
+ *   allows new spawn requests up to its data's count for the street's density level (cfg = [r3+0x14]: seven
+ *   counts at cfg+0x54; the level-6 count is the hard limit) minus the live walkers; 0x002E3D98 (r3 = the
+ *   manager) serves the requests (in free roam with no cap of its own; r3+0x1A44 binds only while a mission
+ *   without walkers runs). See hook_ped_spawn for what the setting does there.
+ * - The population director (its per-frame update 0x000A8FB4, r3 = the director, through its vtable): the street
+ *   events (wounded people to heal, groups the karma moments use; 2-4 characters each) up to MAX_CHARACTERS
+ *   (+0xE0, lit districts) or MAX_CHARACTERS_IN_DARKNESS (+0xE4, blacked-out ones), minus the characters its live
+ *   groups hold (528-byte array at +0xB0, count +0xB4). The script sets both caps through the class's property
+ *   table (records 0x0097AA5C/0x0097AA90).
+ * PS3_CROWD_DENSITY (the menu) is the share of walkers (hook_ped_spawn). PS3_CROWD_EVENTS (tests only, percent)
+ * scales the director's two caps for its own call (at least 1 when the game's is above 0; put back after the call
+ * unless the call changed them): fewer karma moments, a gameplay change, so not in the menu. Neither touches what
+ * a mission or the story places itself; fewer new spawns only, the ones already out walk off and despawn as in
+ * the game. Each hook is set only below 100% (or with PS3_CROWD_LOG=1: a [crowd] line every 2 s from each). */
+constexpr uint32_t kFnCrowdDirector = 0x000A8FB4, kCrowdCap = 0xE0, kCrowdCapDark = 0xE4;
+std::atomic<int> s_crowd_pct{100};     /* PS3_CROWD_DENSITY: the pedestrians */
+std::atomic<int> s_events_pct{100};    /* PS3_CROWD_EVENTS: the director's groups */
+bool s_crowd_log;                      /* PS3_CROWD_LOG=1: [crowd] a line every 2 s from each update */
+double s_crowd_said, s_events_said;
+
+int32_t crowd_scale(int32_t cap, int pct)
+{
+    if (cap <= 0 || pct <= 0) return cap <= 0 ? cap : 0;   /* 0 = none at all: a test value, not in the menu */
+    const int32_t s = (int32_t)(((int64_t)cap * pct + 50) / 100);
+    return s < 1 ? 1 : s;
+}
+bool crowd_log_due(double& said)
+{
+    if (!s_crowd_log) return false;
+    const double t = (double)ps3_ms_now() / 1000.0;
+    if (t - said < 2.0) return false;
+    said = t;
+    return true;
+}
+/* The walkers: the share of the street's own count. The game's numbers (the data's per-level counts, 100 at
+ * Lost and Found) sit far above what its spawn points supply (~11 walkers there), so scaling them changes
+ * nothing; the street's real count is measured instead. Entries of the manager's list (r3+0x180, count
+ * r3+0x184, 48 bytes): +0x20 = the walker it spawned (0 = a request of this frame, its spawn point picked),
+ * +0x10 != 0 = skip it; 0x002E3D98 then drops a skipped request without a walker (as it drops any request it
+ * could not serve). Live + requests is what the street would hold; its highest value over the last 20 s is
+ * kept (requests keep coming each frame while there is room, so it stays measurable while we hold walkers back),
+ * and only enough requests to reach pct% of it are served, the newest first as the game serves them. */
+constexpr uint32_t kFnPedSpawn = 0x002E3D98, kPedList = 0x180, kPedListN = 0x184, kPedEntry = 48;
+int32_t s_ped_ref;                     /* the street's count: highest live + requests of the window */
+double s_ped_ref_t;                    /* when it was last raised */
+void hook_ped_spawn(struct ppu_context* ctx, ppu_hook_body body)
+{
+    const uint32_t a = (uint32_t)ctx->gpr[3];
+    if (gptr(a)) g_inf2_ped_mgr = a;       /* (critcuts) PS3_CRIT_HALFANIM: only street walkers get the half rate */
+    const int pct = s_crowd_pct.load(std::memory_order_relaxed);
+    const uint32_t arr = gptr(a) ? vm_read32(a + kPedList) : 0u;
+    const int32_t n = gptr(arr) ? (int32_t)vm_read32(a + kPedListN) : 0;
+    if (n <= 0 || n > 128) {
+        ppu_hook_call(ctx, body);
+        return;
+    }
+    int32_t live = 0, req = 0;
+    for (int32_t i = 0; i < n; i++) {
+        const uint32_t e = arr + (uint32_t)i * kPedEntry;
+        if (vm_read32(e + 0x20)) live++;
+        else if (!vm_read32(e + 0x10)) req++;
+    }
+    const double t = (double)ps3_ms_now() / 1000.0;
+    if (live + req >= s_ped_ref || t - s_ped_ref_t > 20.0) {
+        s_ped_ref = live + req;
+        s_ped_ref_t = t;
+    }
+    const int32_t target = pct >= 100 ? s_ped_ref : crowd_scale(s_ped_ref, pct);
+    int32_t serve = target - live, held = 0;
+    if (pct < 100) {
+        for (int32_t i = n - 1; i >= 0; i--) {     /* the game's own order: from the end of the list */
+            const uint32_t e = arr + (uint32_t)i * kPedEntry;
+            if (vm_read32(e + 0x20) || vm_read32(e + 0x10)) continue;
+            if (serve > 0) { serve--; continue; }
+            vm_write32(e + 0x10, 1u);
+            held++;
+        }
+    }
+    ppu_hook_call(ctx, body);
+    if (crowd_log_due(s_crowd_said))
+        fprintf(stderr, "[crowd] t=%.1f walkers %08X (%d%%): live %d, requests %d, street %d -> %d, held back %d\n", t, a, pct,
+                live, req, s_ped_ref, target, held);
+}
+void hook_crowd_director(struct ppu_context* ctx, ppu_hook_body body)
+{
+    const uint32_t a = (uint32_t)ctx->gpr[3];
+    const int pct = s_events_pct.load(std::memory_order_relaxed);
+    if (!gptr(a)) {
+        ppu_hook_call(ctx, body);
+        return;
+    }
+    const int32_t c0 = (int32_t)vm_read32(a + kCrowdCap), c1 = (int32_t)vm_read32(a + kCrowdCapDark);
+    const int32_t s0 = pct >= 100 ? c0 : crowd_scale(c0, pct), s1 = pct >= 100 ? c1 : crowd_scale(c1, pct);
+    if (pct >= 100) {
+        ppu_hook_call(ctx, body);                 /* only for PS3_CROWD_LOG at 100% */
+    } else {
+        vm_write32(a + kCrowdCap, (uint32_t)s0);
+        vm_write32(a + kCrowdCapDark, (uint32_t)s1);
+        ppu_hook_call(ctx, body);
+        if ((int32_t)vm_read32(a + kCrowdCap) == s0) vm_write32(a + kCrowdCap, (uint32_t)c0);
+        if ((int32_t)vm_read32(a + kCrowdCapDark) == s1) vm_write32(a + kCrowdCapDark, (uint32_t)c1);
+    }
+    if (crowd_log_due(s_events_said)) {
+        const uint32_t n = vm_read32(a + 0xB4), arr = vm_read32(a + 0xB0);
+        char g[512];
+        int k = 0;
+        g[0] = 0;
+        for (uint32_t i = 0; i < n && i < 24 && gptr(arr) && k < (int)sizeof g - 48; i++) {   /* a group: parent, cached, lists */
+            const uint32_t e = arr + i * 528;
+            k += snprintf(g + k, sizeof g - (size_t)k, " [%d c%d %d/%d]", (int)vm_read32(e + 0x14), (int)vm_read32(e + 0x20),
+                          (int)vm_read32(e + 0x44), (int)vm_read32(e + 0xD4));
+        }
+        fprintf(stderr, "[crowd] t=%.1f director %08X: cap %d / dark %d -> %d / %d (%d%%), live groups %u:%s\n",
+                (double)ps3_ms_now() / 1000.0, a, c0, c1, s0, s1, pct, n, g);
+    }
+}
+int crowd_pct_of(const char* v)
+{
+    int p = (v && *v) ? atoi(v) : 100;
+    if (p < 0 || p > 100 || (p == 0 && !(v && v[0] == '0'))) p = 100;
+    return p;
+}
+void crowd_set(const char* v, const char* how)
+{
+    const int p = crowd_pct_of(v);
+    const int was = s_crowd_pct.exchange(p);
+    if (was != p || !strcmp(how, "at start"))
+        fprintf(stderr, "[crowd] Crowd density %s: %d%%%s\n", how, p,
+                ppu_hook_exists(kFnPedSpawn) ? "" : " (NOT applied: this build's lift has no pedestrian hook)");
+    ppu_hook_set(kFnPedSpawn, (p < 100 || s_crowd_log || inf2_dlogic_half_on()) ? hook_ped_spawn : nullptr);
+}
+/* PS3_CROWD_DENSITY, the menu (ps3_settings.h): live (new spawns follow at once; the walking crowd thins out). */
+int crowd_apply(const char* v)
+{
+    crowd_set(v, "set");
+    return ppu_hook_exists(kFnPedSpawn) ? 1 : 0;
+}
+std::atomic<bool> s_crowd_read{false};
+void crowd_first()
+{
+    if (s_crowd_read.load(std::memory_order_relaxed) || s_crowd_read.exchange(true)) return;
+    crowd_set(getenv("PS3_CROWD_DENSITY"), "at start");
+    const int e = crowd_pct_of(getenv("PS3_CROWD_EVENTS"));
+    s_events_pct.store(e);
+    if (e < 100) fprintf(stderr, "[crowd] PS3_CROWD_EVENTS: ambient groups at %d%%\n", e);
+    ppu_hook_set(kFnCrowdDirector, (e < 100 || s_crowd_log) ? hook_crowd_director : nullptr);
+}
+
 /* Which hooks are needed now: each is set only while a cheat (or a test knob) uses it. */
 void hooks_update()
 {
@@ -3631,7 +3834,9 @@ void pw_texts()
         snprintf(now, sizeof now, "\nNow: %d of the game's %d power numbers owned.", owned, kNPowers);
     }
     snprintf(s_pw_help, sizeof s_pw_help, "Every power is Cole's at once, hero and evil. Permanent once the game saves: "
-             "they stay after the story moves on and after a reload, also with this switched off.%s", now);
+             "they stay after the story moves on and after a reload, also with this switched off. The Pincer Bolt "
+             "comes from its own mission (Evolution: get the 6 Takedowns, then buy it in the Powers menu), so that "
+             "mission can go on; after it, it is kept like the rest.%s", now);
     snprintf(s_pwboth_help, sizeof s_pwboth_help,
              "Hero and evil karma powers work together. Nothing is saved.%s",
              ppu_hook_exists(kFnPowerWord) ? "" : "\nThis build lacks its two hook slots (a new lift is needed).");
@@ -3991,7 +4196,11 @@ struct Init {
         s_lod_log = getenv("PS3_LOD_LOG") && getenv("PS3_LOD_LOG")[0] == '1';
         if (const char* e = getenv("PS3_LOD_GOVERNOR")) lod_gov_apply(e);
         ps3_setting_register("PS3_LOD_GOVERNOR", lod_gov_apply);
+        if (const char* e = getenv("PS3_LOD_SHADOW_CAP")) lod_shcap_apply(e);   /* (#165) */
+        ps3_setting_register("PS3_LOD_SHADOW_CAP", lod_shcap_apply);
         ps3_setting_register("PS3RECOMP_DETAIL_DISTANCE", lod_apply);   /* the menu's Graphics page (read after main) */
+        s_crowd_log = getenv("PS3_CROWD_LOG") && getenv("PS3_CROWD_LOG")[0] == '1';     /* [crowd] */
+        ps3_setting_register("PS3_CROWD_DENSITY", crowd_apply);   /* the menu's Graphics page (read at the first frame) */
         if (!getenv("PS3_CHEATS")) s_env_done = true;
         hooks_update();
         if (s_probe || s_timeline || !s_env_done)
@@ -4046,7 +4255,13 @@ struct WorkersInit {
             n = ps3_host_cores() >= need ? 6 : 5;
         } else {
             n = atoi(e);
-            if (n < 5 || n > 8) n = 5;       /* 7, 8: experiments only (they do not boot) */
+            /* 7 and 8 never boot (SPURS starts no kernels: a black screen with 0 draws, seen by a player with
+             * PS3_JOB_WORKERS=8), so anything above 6 is 6; PS3_JOB_WORKERS_UNSAFE=1 lets 7 / 8 through for tests. */
+            if (n > 6 && n <= 8 && !(getenv("PS3_JOB_WORKERS_UNSAFE") && atoi(getenv("PS3_JOB_WORKERS_UNSAFE")))) {
+                fprintf(stderr, "[workers] PS3_JOB_WORKERS=%s: 7 and 8 do not boot, using 6\n", e);
+                n = 6;
+            }
+            if (n < 5 || n > 8) n = 5;
         }
         if (n == 5) return;
         s_workers = n;

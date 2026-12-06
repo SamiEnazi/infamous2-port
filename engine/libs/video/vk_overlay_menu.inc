@@ -8,6 +8,8 @@
  * World detail, Lighting, ...), listed by name in a column on the left instead of the icon rail.
  * Controller: Up / Down pick a group, Right or Cross go into it, Circle goes back to the groups and
  * closes from there; L1 / R1 still step through the groups from anywhere. Bigger text throughout.
+ * [layout] 2026-12-05: the groups follow work/setup_design/SETTINGS_LAYOUT.md (the launcher shows the
+ * same pages): everyday rows, then an "Advanced" heading; the Quality page's preset row ([preset]).
  *
  *   The game stays visible: a dark panel on the left (780 of 1280) fades into it.
  *   A slim icon rail picks the page (the last icon: About); the header names it. One row per setting: the
@@ -173,11 +175,11 @@ static MRow& mrow_head(Rows& R, const char* id, const std::string& label, ImU32 
 /* ---- state ------------------------------------------------------------------ */
 static int    s_sub;                 /* SUB_* of the page (Controls: remap, Mods: zip, Update: notes) */
 static int    s_sub_want = -1;       /* a sub-page to switch to at the next frame */
-static int    s_fi;                  /* the focus: -1 the pills / Back, 0..n-1 a row, n the footer */
+static int    s_fi;                  /* the focus: -1 the Back pill, 0..n-1 a row, n the footer */
 static std::string s_fkey;           /* the focused row's id (kept when the list changes) */
 static std::string s_focus_req;      /* the timed script's focus=<id> */
 static std::string s_page_key[16];   /* each page's last focus */
-static int    s_pill, s_foot = 1;    /* which pill / footer button has the focus */
+static int    s_foot = 1;            /* which footer button has the focus */
 static int    s_rm_col;              /* remap grid: the focused column (0..3) */
 static bool   s_scroll_focus;        /* keep the focused row in view (after a key / pad move) */
 static float  s_split = 0.45f;       /* the compare line: 0 = the panel's edge .. 1 = the window's */
@@ -187,7 +189,7 @@ static float  s_card_top;            /* the card's top (the notices sit above it
 static bool   s_census;              /* menu_census: build every row, touch nothing slow */
 static uint64_t s_census_vars;
 static std::vector<std::function<void()>> s_ops;   /* row changes, run after the frame's drawing */
-#define s_font_semi s_font_semi_load   /* Segoe UI Semibold (the values), else the bold face (imgui_setup) */
+#define s_font_semi s_font_semi_load   /* Noto Sans SemiBold (assets/fonts) or Segoe UI Semibold (the values), else the bold face (imgui_setup) */
 static char   s_nav_script[8];       /* the timed script's nav=<key>: one simulated press per frame */
 static int    s_nav_script_n;
 static char   s_zip_res[2400];       /* the last zip install's report */
@@ -400,14 +402,15 @@ static void page_display(Rows& R)
       if (s_ui.cap < 0) r.vtext = sfmt("%d (custom)", s_ui.cap_custom);
       r.d("60 is the target. Higher caps suit 120 Hz+ screens.").c(0).live(V_FPS_CAP);
       if (s_refresh_hz > 0) r.st(sfmt("This display: %d Hz.", s_refresh_hz)); }
-    mrow_choice(R, "present", "Present mode", vs({ "Vsync", "Mailbox", "Immediate" }), s_ui.present,
+    /* [layout] "Present mode" until 2026-12-05: the same values (kPresent: fifo, mailbox, immediate) */
+    mrow_choice(R, "present", "V-Sync", vs({ "On", "Fast (Mailbox)", "Off (Immediate)" }), s_ui.present,
                 [](int i) { s_ui.present = i; apply_setting(V_PRESENT, kPresent[i]); })
-        .d("Mailbox: low input lag, no tearing. Immediate may tear.").c(0).live(V_PRESENT);
+        .d("Fast: low input lag, no tearing. Off may tear.").c(0).live(V_PRESENT);
     mrow_toggle(R, "full", "Fullscreen", s_ui.fullscreen, [](bool on) { s_ui.fullscreen = on; apply_setting(V_FULLSCREEN, on ? "1" : "0"); })
         .d("Borderless. Also Alt+Enter or F11.").c(0).live(V_FULLSCREEN);
     mrow_toggle(R, "capture", "Capture-friendly window", s_ui.capture, [](bool on) { s_ui.capture = on; apply_setting(V_CAPTURE, on ? "1" : "0"); })
         .d("Lets Lossless Scaling and OBS grab the game.").c(0).live(V_CAPTURE);
-    { MRow& r = mrow_choice(R, "aspect", "Aspect ratio", vs({ "16:9", "Auto", "21:9", "32:9", "16:10" }), s_ui.aspect,
+    { MRow& r = mrow_choice(R, "aspect", "Aspect ratio", vs({ "16:9", "Auto", "21:9", "32:9", "16:10", "4:3" }), s_ui.aspect,
                             [](int i) { s_ui.aspect = i; apply_setting(V_ASPECT, kAspect[i]); });
       if (s_ui.aspect < 0) { const char* e = getenv(kVar[V_ASPECT]); r.vtext = e ? e : "?"; }
       r.d("Auto follows your screen. Ultrawide shows more of the city.").c(1).live(V_ASPECT);
@@ -461,8 +464,149 @@ static std::string up_fps_note()
     return " It saves graphics card work only: no fps gain when the CPU is the limit.";
 }
 
+/* ---- [preset] the Quality preset (2026-12-05, work/setup_design/SETTINGS_LAYOUT.md) ----------------
+ * One row on the Quality page sets the [P] rows (kPreset: Quality, World, Lighting and effects) through
+ * those rows' own setters, so each one stays live or "restart needed" as it is by itself. The level
+ * picked is saved as PS3_QUALITY_PRESET (low | medium | high | ultra | custom; the launcher reads it).
+ * The row shows that level while every [P] row still has its value; Custom once one differs, or once
+ * the player changes one of them by hand (that saves "custom"). Nothing saved: the level the rows
+ * match, if any. kPreset's values: a choice's index, or a slider's value. */
+enum { QP_LOW, QP_MEDIUM, QP_HIGH, QP_ULTRA, QP_CUSTOM, QP_LEVELS = 4 };
+static const char* const kQualityName[QP_CUSTOM + 1] = { "Low", "Medium", "High", "Ultra", "Custom" };
+static const char* const kQualityVal[QP_CUSTOM + 1]  = { "low", "medium", "high", "ultra", "custom" };
+static const struct { int page; const char* id; float v[QP_LEVELS]; } kPreset[] = {
+    /*  page  row          Low   Medium High  Ultra */
+    { 1, "res",       {   0,    1,    1,    2 } },   /* 720p, 1080p, 1080p, 1440p */
+    { 1, "uptech",    {   0,    0,    0,    0 } },   /* Auto */
+    { 1, "upmode",    {   0,    0,    0,    0 } },   /* Off: drawn at the internal resolution (upscalers add no fps when the CPU is the limit) */
+    { 1, "aa",        {   1,    2,    2,    3 } },   /* FXAA, SMAA, SMAA, SMAA + MSAA 2x */
+    { 1, "aniso",     {   2,    3,    4,    4 } },   /* 4x, 8x, 16x, 16x */
+    { 1, "detail",    {  70,  100,  100,  150 } },   /* Detail distance, percent */
+    { 1, "shlod",     {   1,    0,    0,    0 } },   /* Far shadow detail: Reduced, Full, Full, Full */
+    { 1, "crowd",     {   2,    1,    0,    0 } },   /* 50%, 75%, 100%, 100% */
+    { 5, "shadowres", {   0,    1,    1,    2 } },   /* PS3 (1024), High (2048), High, Ultra (4096) */
+    { 5, "ao",        {   0,    1,    2,    2 } },   /* PS3, Full, Full high, Full high */
+    { 6, "fxres",     {   0,    1,    2,    2 } },   /* As game, High, Full, Full */
+};
+static const char* const kQualitySays[QP_CUSTOM + 1] = {
+    "Low: 720p, FXAA, 4x filtering, 70% detail, 50% crowd, reduced far shadows, the PS3's shadows, AO and effects. For 4-core PCs and GTX 1050-class cards.",
+    "Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Full AO, High effects.",
+    "High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).",
+    "Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.",
+    "Custom: your own mix. Pick a level to set them all.",
+};
+static bool s_qp_eval;        /* building the [P] rows for the preset: page_graphics leaves the preset row out */
+static int  s_qp_want = -1;   /* the timed script's quality=<level>, applied at the next menu frame */
+static void page_lighting(Rows& R);
+static void page_effects(Rows& R);
+static void page_graphics(Rows& R);
+struct QpRows { Rows g, l, e; };   /* pages 1 (Graphics), 5 (Lighting), 6 (Effects) */
+static void qp_rows(QpRows& q)
+{
+    s_qp_eval = true;
+    page_graphics(q.g); page_lighting(q.l); page_effects(q.e);
+    s_qp_eval = false;
+}
+static MRow* qp_find(QpRows& q, int page, const char* id)
+{
+    Rows& R = page == 5 ? q.l : page == 6 ? q.e : q.g;
+    for (MRow& r : R) if (r.id == id) return &r;
+    return NULL;
+}
+static bool qp_is(const MRow& r, float v) { return r.kind == RK_SLIDER ? fabsf(r.v - v) < 0.5f : r.cur == (int)v; }
+static bool qp_member(int page, const std::string& id)
+{
+    for (const auto& p : kPreset) if (p.page == page && id == p.id) return true;
+    return false;
+}
+/* the level every [P] row has now; -1 = none */
+static int qp_match(QpRows& q)
+{
+    for (int l = 0; l < QP_LEVELS; l++) {
+        bool all = true;
+        for (const auto& p : kPreset) { const MRow* r = qp_find(q, p.page, p.id); all = all && r && qp_is(*r, p.v[l]); }
+        if (all) return l;
+    }
+    return -1;
+}
+static int qp_stored(void)   /* -1 = nothing saved */
+{
+    const char* e = getenv(kVar[V_QUALITY]);
+    if (!e || !*e) return -1;
+    for (int l = 0; l < QP_CUSTOM; l++) if (!SDL_strcasecmp(e, kQualityVal[l])) return l;
+    return QP_CUSTOM;
+}
+static int qp_shown(QpRows& q)
+{
+    const int s = qp_stored(), m = qp_match(q);
+    if (s == QP_CUSTOM) return QP_CUSTOM;
+    if (s >= 0) return s == m ? s : QP_CUSTOM;
+    return m >= 0 ? m : QP_CUSTOM;
+}
+static void quality_preset_set(int l)
+{
+    if (l < 0 || l > QP_CUSTOM) return;
+    apply_setting(V_QUALITY, kQualityVal[l]);
+    if (l == QP_CUSTOM) { fprintf(stderr, "[overlay] quality preset: custom (the rows as they are)\n"); return; }
+    QpRows q;
+    qp_rows(q);
+    int changed = 0;
+    for (const auto& p : kPreset) {
+        const MRow* r = qp_find(q, p.page, p.id);
+        if (!r || qp_is(*r, p.v[l])) continue;   /* the same already: no reload, no restart mark */
+        if (r->kind == RK_SLIDER) { if (r->setf) r->setf(p.v[l]); }
+        else if (r->set) r->set((int)p.v[l]);
+        changed++;
+    }
+    s_ui_stale = true;
+    QpRows after;
+    qp_rows(after);
+    bool pending = false;
+    for (const auto& p : kPreset) { const MRow* r = qp_find(after, p.page, p.id); pending = pending || (r && r->when == WH_PENDING); }
+    fprintf(stderr, "[overlay] quality preset: %s (%d row(s) changed)%s\n", kQualityVal[l], changed, pending ? ", some at the next start" : "");
+    notice_for(sfmt("Quality: %s%s", kQualityName[l], pending ? " (some changes apply at the next start)" : "").c_str(), 5.0);
+}
+static void quality_preset_script(const char* level)
+{
+    for (int l = 0; l <= QP_CUSTOM; l++) if (!SDL_strcasecmp(level, kQualityVal[l])) s_qp_want = l;
+    set_open(1);
+}
+/* A [P] row the player changes by hand: the preset is Custom from then on. */
+static void qp_custom(void)
+{
+    const char* e = getenv(kVar[V_QUALITY]);
+    if (!e || SDL_strcasecmp(e, "custom")) apply_setting(V_QUALITY, "custom");
+}
+static void qp_watch(int page, MRow& r)
+{
+    if (s_qp_eval || !qp_member(page, r.id)) return;
+    if (r.set) { std::function<void(int)> f = r.set; r.set = [f](int i) { f(i); qp_custom(); }; }
+    if (r.setf) { std::function<void(float)> f = r.setf; r.setf = [f](float v) { f(v); qp_custom(); }; }
+}
+static void row_preset(Rows& R)
+{
+    if (s_qp_eval) return;
+    int shown = QP_CUSTOM;
+    bool pending = false;
+    if (!s_census) {
+        QpRows q;
+        qp_rows(q);
+        shown = qp_shown(q);
+        for (const auto& p : kPreset) { const MRow* r = qp_find(q, p.page, p.id); pending = pending || (r && r->when == WH_PENDING); }
+    }
+    const bool cmp = s_lfx.comparing;
+    const std::string pc = lowend_status();
+    MRow& r = mrow_choice(R, "preset", "Quality preset", vs(kQualityName, QP_CUSTOM + 1), shown, [](int i) { quality_preset_set(i); });
+    r.d("Sets resolution, anti-aliasing, texture filtering, detail, crowd, shadows, AO and effects together. Change one of them: Custom.")
+     .c(shown < QP_CUSTOM ? shown : -1).var(V_QUALITY).wh(pending ? WH_PENDING : WH_INSTANT).off(cmp)
+     .st(cmp ? std::string("Showing the PS3 look: press F3 for yours.") : std::string(kQualitySays[shown]), cmp);
+    if (!pc.empty()) r.nt("This PC: " + pc + ".");
+}
+
+static void row_hdtex(Rows& R);
 static void page_graphics(Rows& R)
 {
+    row_preset(R);   /* [preset] */
     { MRow& r = mrow_choice(R, "res", "Internal resolution", vs({ "720p", "1080p", "1440p", "4K" }), s_ui.scale,
                             [](int i) { s_ui.scale = i; apply_setting(V_RENDER_SCALE, kScale[i]); });
       const float rs = vk_postfx_render_scale();
@@ -546,19 +690,36 @@ static void page_graphics(Rows& R)
         .d("Reduced: small far objects cast no distant shadow (graphics thread ~12% lighter).").c(0).live(V_SHADOW_LOD);
     /* [lod] the game's level-of-detail distances (the title's cheats.cpp; GitHub #42) */
     { const bool have = ps3_setting_applier(kVar[V_DETAIL]) != NULL;
-      MRow& r = mrow_choice(R, "detail", "Detail distance", vs({ "Low", "Normal", "High", "Ultra" }), s_ui.detail,
-                            [](int i) { s_ui.detail = i; apply_setting(V_DETAIL, kDetail[i]); });
-      if (s_ui.detail < 0) { const char* e = getenv(kVar[V_DETAIL]); r.vtext = e ? e : "?"; }
-      r.d("Sharper objects further away.").c(s_ui.detail >= 3 ? 3 : s_ui.detail == 2 ? 2 : s_ui.detail == 0 ? 0 : 1).live(V_DETAIL).off(!have)
-       .st(have ? "High and Ultra cost fps. Low helps slow PCs." : "Not in this build (its lift has no camera hooks).", !have)
+      /* a slider since the idea came in (OutlawsProductions, GitHub EddyGameDev): any point between Low and Ultra, 5% steps; saved as
+       * the multiplier cheats.cpp reads ("1.35"); the old names still load (Low 70, Normal 100, High 150, Ultra 250) */
+      MRow& r = mrow_slider(R, "detail", "Detail distance", (float)s_ui.detail, (float)kDetailMin, (float)kDetailMax, 5.0f,
+                            sfmt("%d%%", s_ui.detail), [](float v) {
+                                s_ui.detail = (int)(v + 0.5f); char b[16];
+                                snprintf(b, sizeof b, "%.2f", s_ui.detail / 100.0); apply_setting(V_DETAIL, b); });
+      r.d("How far detailed models reach. 100% = Normal; 70% ~ Low; 150% ~ High; 250% ~ Ultra. Drag for your compromise.")
+       .c(s_ui.detail > 200 ? 3 : s_ui.detail > 100 ? 2 : s_ui.detail < 100 ? 0 : 1).live(V_DETAIL).off(!have)
+       .st(have ? "Higher = sharper far objects, more cost. Lower = fewer draws, more FPS." : "Not in this build (its lift has no camera hooks).", !have)
        .nt("The far skyline does not change."); }
+    /* [crowd] the walkers: a share of what the street spawns (the title's cheats.cpp hook_ped_spawn) */
+    { const bool have = ps3_setting_applier(kVar[V_CROWD]) != NULL;
+      mrow_choice(R, "crowd", "Crowd density", vs({ "100%", "75%", "50%", "25%" }), s_ui.crowd, [](int i) {
+          s_ui.crowd = i; apply_setting(V_CROWD, kCrowdPct[i]); })
+          .d("How many people walk the streets. Fewer = lighter on the CPU (more FPS on 4-6 core CPUs).").live(V_CROWD).off(!have)
+          .st(have ? "Missions and story characters stay as they are. People already out walk off over time."
+                   : "Not in this build (its lift has no population hook).", !have); }
     mrow_choice(R, "dof", "Depth of field", vs({ "On", "Cutscenes", "Off" }), s_ui.dof, [](int i) { s_ui.dof = i; apply_setting(V_DOF, kDof[i]); })
         .d("The game's background blur.").c(1).live(V_DOF)
         .st(s_ui.dof == 1 && !s_census && !ps3_title_view_provided() ? "No game camera yet: off everywhere until you play." : "");
     mrow_toggle(R, "edge", "Edge blur", s_ui.edge_blur, [](bool on) { s_ui.edge_blur = on; apply_setting(V_EDGE_BLUR, on ? "1" : "0"); })
         .d("The game's soft screen edges.").c(0).live(V_EDGE_BLUR);
-    /* (hdtex) the HD texture pack (rsx_hdtex.c; work/maps/pc-port-design.md 7.9): a separate download in <port>\hdtex.
-     * The sign says what this PC can do; the toggle works either way. */
+    row_hdtex(R);
+}
+
+/* (hdtex) the HD texture pack (rsx_hdtex.c; work/maps/pc-port-design.md 7.9): a separate download in <port>\hdtex.
+ * The sign says what this PC can do; the toggle works either way. Shown in Image quality and again in Mods >
+ * Texture packs (GitHub #152: players looked for it there and took the texture mod row for it). */
+static void row_hdtex(Rows& R)
+{
     { unsigned use = 0, bud = 0, card = 0;
       if (!s_census) rsx_vk_vram_now(&use, &bud, &card);
       char why[256];
@@ -569,7 +730,7 @@ static void page_graphics(Rows& R)
                             [](bool on) { s_ui.hdtex = on; apply_setting(V_HDTEX, on ? "1" : "0"); });
       r.d("Sharper, more detailed textures from the HD pack (a separate download into the hdtex folder).").c(1).live(V_HDTEX)
        .st(files ? sfmt("This PC: %s Pack: %u textures, up to %u px a side here.", why, files, rsx_hdtex_max_side())
-                 : sfmt("This PC: %s No pack in %s (unzip it into the port's folder, the one with Play inFAMOUS 2).",
+                 : sfmt("This PC: %s No pack in %s (run Setup.exe: its \"add its zip\" puts the pack there).",
                         why, rsx_hdtex_dir()), v == 0 || !files)
        .nt("Smaller video cards load each texture at a lower size from the same pack."); }
 }
@@ -932,6 +1093,7 @@ static void page_mods(Rows& R)
         }
     }
     mrow_head(R, "#packs", "Texture packs");
+    row_hdtex(R);   /* (hdtex) GitHub #152: the HD pack is looked for here too */
     { static char packs[16][64];
       static int npacks = -1;
       static double listed;
@@ -944,10 +1106,10 @@ static void page_mods(Rows& R)
       unsigned np = 0, nf = 0, na = 0; int dumping = 0;
       if (!s_census) rsx_texpack_status(&np, &nf, &na, &dumping);
       std::vector<std::string> names(o);
-      MRow& r = mrow_choice(R, "pack", "Texture pack", o, cur, [names](int i) { fx_set("PS3_MODS", i ? names[(size_t)i].c_str() : ""); });
+      MRow& r = mrow_choice(R, "pack", "Texture mod pack", o, cur, [names](int i) { fx_set("PS3_MODS", i ? names[(size_t)i].c_str() : ""); });
       if (cur < 0) r.vtext = e;
-      r.d("Replacement textures from the packs folder.").c(1).ex("PS3_MODS")
-       .st(np ? sfmt("%u file(s) in use, %u upload(s) replaced.", nf, na) : std::string("No pack in use."));
+      r.d("Texture mods: replacement textures from the packs folder. Not the HD texture pack (the row above).").c(1).ex("PS3_MODS")
+       .st(np ? sfmt("%u file(s) in use, %u upload(s) replaced.", nf, na) : std::string("No texture mod in use."));
       const char* pd = rsx_texpack_dir();
       mrow_action(R, "reload", "Reload pack files", "Reload", [] { const char* p = getenv("PS3_MODS"); fx_set("PS3_MODS", p ? p : ""); })
           .d("Picks up files you changed or added.")
@@ -1251,50 +1413,42 @@ static const char* const kMenuExtras[] = {
     "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
     "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
 
-/* [menu-g] A group's rows (kGroups, vk_overlay.cpp): from its page (and a second page under a heading). */
-static bool id_listed(const char* list, const std::string& id)
+/* [menu-g] A group's rows (kGroups' `rows`, vk_overlay.cpp): page rows by id, the rest of a page ("*"),
+ * headings ("#Advanced"), in the order the group lists them. */
+static bool row_named(int page, const std::string& id)   /* some group names it by id */
 {
-    for (const char* p = list; p && *p;) {
-        const char* e = strchr(p, ',');
-        const size_t len = e ? (size_t)(e - p) : strlen(p);
-        if (id.size() == len && !id.compare(0, len, p, len)) return true;
-        p = e ? e + 1 : NULL;
-    }
+    for (int g = 0; g < N_GROUPS; g++)
+        for (const GTok& k : grp_tokens(kGroups[g].rows)) if (k.page == page && k.id == id) return true;
     return false;
 }
-static bool grp_takes(const char* spec, int page, const std::string& id)
+static bool row_reached(int page, const std::string& id)   /* some group shows it */
 {
-    if (!spec) return true;
-    if (spec[0] == '-') return !id_listed(spec + 1, id);
-    if (spec[0] == '*') {   /* what no other group of this page lists */
-        for (int g = 0; g < N_GROUPS; g++) {
-            const MGroup& G = kGroups[g];
-            if (G.page == page && G.ids && G.ids[0] != '-' && G.ids[0] != '*' && id_listed(G.ids, id)) return false;
-            if (G.page2 == page && G.ids2 && G.ids2[0] != '-' && G.ids2[0] != '*' && id_listed(G.ids2, id)) return false;
-        }
-        return true;
-    }
-    return id_listed(spec, id);
+    if (row_named(page, id)) return true;
+    for (int g = 0; g < N_GROUPS; g++)
+        for (const GTok& k : grp_tokens(kGroups[g].rows)) if (k.page == page && k.id == "*") return true;
+    return false;
 }
 static void group_rows(int t, Rows& R)
 {
     const MGroup& G = grp(t);
-    { Rows A; kPageFn[G.page](A);
-      if (G.ids && G.ids[0] != '-' && G.ids[0] != '*') {   /* in the order the group lists them */
-          for (const char* p = G.ids; p && *p;) {
-              const char* e = strchr(p, ',');
-              const std::string id(p, e ? (size_t)(e - p) : strlen(p));
-              for (MRow& r : A) if (r.id == id) { R.push_back(std::move(r)); break; }
-              p = e ? e + 1 : NULL;
-          }
-      } else for (MRow& r : A) if (grp_takes(G.ids, G.page, r.id)) R.push_back(std::move(r)); }
-    if (G.page2 >= 0) {
-        Rows B; kPageFn[G.page2](B);
-        bool head = false;
-        for (MRow& r : B) {
-            if (!grp_takes(G.ids2, G.page2, r.id)) continue;
-            if (!head && !R.empty() && r.kind != RK_HEAD) { mrow_head(R, "#page2", G.page2 == 4 ? "Performance HUD" : kTabName[G.page2]); head = true; }
+    Rows pages[TAB_ABOUT + 1];
+    std::vector<bool> taken[TAB_ABOUT + 1];
+    bool built[TAB_ABOUT + 1] = {};
+    int heads = 0;
+    for (const GTok& k : grp_tokens(G.rows)) {
+        if (k.page < 0) { mrow_head(R, sfmt("#h%d", heads++).c_str(), k.id); continue; }
+        if (k.page > TAB_ABOUT) continue;
+        const int p = k.page;
+        if (!built[p]) { kPageFn[p](pages[p]); taken[p].assign(pages[p].size(), false); built[p] = true; }
+        const bool rest = k.id == "*";
+        for (size_t i = 0; i < pages[p].size(); i++) {
+            MRow& r = pages[p][i];
+            if (taken[p][i]) continue;
+            if (rest ? (r.kind != RK_HEAD && row_named(p, r.id)) : r.id != k.id) continue;
+            taken[p][i] = true;
+            qp_watch(p, r);   /* [preset] a [P] row changed by hand: Custom */
             R.push_back(std::move(r));
+            if (!rest) break;
         }
     }
 }
@@ -1308,15 +1462,16 @@ static void menu_census(void)
     int missing = 0;
     char counts[256] = "";
     int total = 0;
+    std::vector<std::string> ids[TAB_CHEATS];
     for (int t = 0; t < TAB_CHEATS; t++) {
         if (t == TAB_TROPHIES) continue;   /* a list, no settings */
         Rows R;
         kPageFn[t](R);
         int k = 0;
         for (const MRow& r : R) {
-            bool shown = r.kind == RK_HEAD;   /* [menu-g] a row no group shows is a setting the player cannot reach */
-            for (int g = 0; g < N_GROUPS && !shown; g++)
-                shown = (kGroups[g].page == t && grp_takes(kGroups[g].ids, t, r.id)) || (kGroups[g].page2 == t && grp_takes(kGroups[g].ids2, t, r.id));
+            ids[t].push_back(r.id);
+            /* [menu-g] a row no group shows is a setting the player cannot reach */
+            const bool shown = r.kind == RK_HEAD || row_reached(t, r.id);
             if (!shown) { fprintf(stderr, "[overlay] !!!!!!!! WARNING: the row %s/%s (%s) is in NO GROUP of the menu (kGroups) !!!!!!!!\n", kTabName[t], r.id.c_str(), r.label.c_str()); missing++; }
             s_census_vars |= r.vars;
             if (r.extra) extras.push_back(r.extra);
@@ -1327,6 +1482,16 @@ static void menu_census(void)
         snprintf(counts + l, sizeof counts - l, "%s%s %d", t ? ", " : "", kTabName[t], k);
     }
     s_census = false;
+    /* [layout] a group naming a row its page does not have (a typo: the row would just not show) */
+    for (int g = 0; g < N_GROUPS; g++)
+        for (const GTok& k : grp_tokens(kGroups[g].rows)) {
+            if (k.page < 0 || k.page >= TAB_CHEATS || k.page == TAB_TROPHIES || k.id == "*") continue;
+            if (std::find(ids[k.page].begin(), ids[k.page].end(), k.id) == ids[k.page].end()) {
+                fprintf(stderr, "[overlay] !!!!!!!! WARNING: the group %s names the row %s/%s, which its page does not have !!!!!!!!\n",
+                        kGroups[g].name, kTabName[k.page], k.id.c_str());
+                missing++;
+            }
+        }
     for (int v = 0; v < V_N; v++)
         if (!(s_census_vars >> v & 1ull)) {
             fprintf(stderr, "[overlay] !!!!!!!! WARNING: the setting %s has NO ROW in the F2 menu (vk_overlay_menu.inc) -- "
@@ -1850,6 +2015,7 @@ static void draw_menu(double now)
     if (s_tab >= s_ntabs) s_tab = 0;
     if (s_tab_want >= 0) { menu_set_tab(s_tab_want); s_tab_want = -1; }
     if (s_sub_want >= 0) { menu_sub(s_sub_want); s_sub_want = -1; }
+    if (s_qp_want >= 0) { const int l = s_qp_want; s_qp_want = -1; op([l] { quality_preset_set(l); }); }   /* [preset] quality=<level> */
     if (s_sub == SUB_REMAP && tab_page(s_tab) != 3) s_sub = SUB_NONE;
     if (s_sub == SUB_ZIP && tab_page(s_tab) != TAB_MODS) s_sub = SUB_NONE;
     if (s_sub == SUB_NOTES && tab_page(s_tab) != TAB_UPDATE) s_sub = SUB_NONE;
@@ -1866,9 +2032,9 @@ static void draw_menu(double now)
     if (s_sub == SUB_ZIP) page_zip(R);
     else if (s_sub == SUB_NONE) group_rows(s_tab, R);
     const int n = (int)R.size();
-    const bool pills = s_sub == SUB_NONE && !strcmp(grp(s_tab).key, "resolution");   /* the presets */
+    /* [preset] the Low-end PC / Standard pills that stood here are the Quality page's preset row now */
     const bool back_pill = s_sub != SUB_NONE;
-    const int fmin = (pills || back_pill) ? -1 : 0;
+    const int fmin = back_pill ? -1 : 0;
     /* the focus: kept on the same row by its id while the list changes */
     if (!s_focus_req.empty()) { s_fkey = s_focus_req; s_focus_req.clear(); s_scroll_focus = true; }
     if (list_page) {
@@ -1916,8 +2082,7 @@ static void draw_menu(double now)
         const int dx = nav_dx();
         const bool ok = nav_ok();
         if (s_fi == -1) {
-            if (pills) { if (dx) s_pill = s_pill ? 0 : 1; if (ok) { const bool low = s_pill == 0; op([low] { lowend_preset(low); }); fprintf(stderr, "[overlay] menu: preset %s\n", low ? "Low-end PC" : "Standard"); } }
-            else if (ok) s_sub_want = SUB_NONE;
+            if (ok) s_sub_want = SUB_NONE;
         } else if (s_fi == n) {
             if (dx) s_foot = s_foot ? 0 : 1;
             if (ok) { if (s_foot) op([] { set_open(0); }); else s_quit_ask = 1; }
@@ -1940,7 +2105,7 @@ static void draw_menu(double now)
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool mouse = !modal && ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
 
-    /* the card's content: the focused row, the pills or the footer */
+    /* the card's content: the focused row, the Back pill or the footer */
     Card cd;
     if (s_colfocus && list_page) {   /* [menu-g] a group: what is in it */
         cd.title = grp(s_tab).name;
@@ -1963,13 +2128,6 @@ static void draw_menu(double now)
             for (int k = 0; k < V_N; k++)
                 if ((r.vars >> k & 1ull) && s_env_set[k]) { cd.note = sfmt("%s was set at launch: it wins at the next start.", kVar[k]); break; }
         }
-    } else if (s_fi == -1 && pills) {
-        cd.title = "Presets";
-        cd.desc = "Low-end PC: 720p, PS3 effects and shadows, less video memory. Standard: the port's usual look.";
-        cd.status = lowend_status();
-        if (s_le_auto == 1 && s_le_changed > 0) cd.note = "This PC started with the Low-end PC values for the settings you had not set.";
-        cd.cost = s_pill == 0 ? 1 : 3;
-        cd.when = WH_INSTANT;
     } else if (s_fi == -1 && back_pill) {
         cd.title = "Back"; cd.desc = sfmt("Back to %s (Circle or Esc).", grp(s_tab).name);
     } else if (s_fi == n) {
@@ -2013,30 +2171,19 @@ static void draw_menu(double now)
       txt_cond(dl, 38, ImVec2(cx, y + S(15)), C_TEXT, big.c_str()); }
     y += S(15 + 2 + 40 + 10);
 
-    /* the presets (Graphics) or Back (a sub-page) */
-    if (pills || back_pill) {
-        const int st = pills ? lowend_state() : 0;
-        static const char* const kPill[3] = { "Low-end PC", "Standard", "Your mix" };
-        float x = cx;
-        const int np = pills ? 3 : 1;
-        for (int i = 0; i < np; i++) {
-            const char* t = pills ? kPill[i] : "\xE2\x80\xB9  Back";
-            const float w = tw(f_semi(), 14, t) + S(32);
-            const ImVec2 a(x, y), b(x + w, y + S(34));
-            const bool active = pills && ((i == 0 && st == 1) || (i == 1 && st == 2) || (i == 2 && st == 0));
-            const bool focus = s_fi == -1 && (back_pill || s_pill == i);
-            const bool h = mouse && hov(a, b);
-            rect(dl, a, b, active ? acc() : h ? rgba(255, 255, 255, 0.06f) : 0, 17);
-            dl->AddRect(a, b, active ? acc() : h ? C_LABEL : C_LINE, S(17), 0, S(1));
-            if (focus) dl->AddRect(ImVec2(a.x - S(3), a.y - S(3)), ImVec2(b.x + S(3), b.y + S(3)), vk_ov_u32(vk_ov_theme().accent_hi, 0.9f), S(20), 0, S(2));
-            txt(dl, f_semi(), 14, ImVec2(a.x + S(16), a.y + S(8)), active ? C_DARK : C_LABEL, t);
-            if (h && mouse_moved && (back_pill || i < 2)) { s_fi = -1; s_fkey = "#pills"; if (pills) s_pill = i; }
-            if (h && ImGui::IsMouseClicked(0)) {
-                if (back_pill) s_sub_want = SUB_NONE;
-                else if (i < 2) { const bool low = i == 0; op([low] { lowend_preset(low); }); fprintf(stderr, "[overlay] menu: preset %s (mouse)\n", low ? "Low-end PC" : "Standard"); }
-            }
-            x += w + S(8);
-        }
+    /* Back (a sub-page) */
+    if (back_pill) {
+        const char* t = "\xE2\x80\xB9  Back";
+        const float w = tw(f_semi(), 14, t) + S(32);
+        const ImVec2 a(cx, y), b(cx + w, y + S(34));
+        const bool focus = s_fi == -1;
+        const bool h = mouse && hov(a, b);
+        rect(dl, a, b, h ? rgba(255, 255, 255, 0.06f) : 0, 17);
+        dl->AddRect(a, b, h ? C_LABEL : C_LINE, S(17), 0, S(1));
+        if (focus) dl->AddRect(ImVec2(a.x - S(3), a.y - S(3)), ImVec2(b.x + S(3), b.y + S(3)), vk_ov_u32(vk_ov_theme().accent_hi, 0.9f), S(20), 0, S(2));
+        txt(dl, f_semi(), 14, ImVec2(a.x + S(16), a.y + S(8)), C_LABEL, t);
+        if (h && mouse_moved) { s_fi = -1; s_fkey = "#pills"; }
+        if (h && ImGui::IsMouseClicked(0)) s_sub_want = SUB_NONE;
         y += S(34 + 10);
     }
 

@@ -42,6 +42,11 @@ void rsx_hdtex_free(rsx_hdtex_img* img);
 /* The maker: stage one texture (RGBA8 rows, w x h, level 0; `mips`: the original has a chain). Copies the pixels. */
 void rsx_hdtex_request(uint64_t key, const uint8_t* rgba, uint32_t w, uint32_t h, int mips);
 uint32_t rsx_hdtex_drain(uint64_t* keys, uint32_t max);    /* keys whose HD image came into RAM since the last call */
+/* GitHub #153 #159: the HD upload budget. A texture past the frame's budget is made from its original and its key
+ * goes back to the drain list (rsx_hdtex_later), so it turns HD a frame or two later. PS3_HDTEX_FRAME_MB (default 16,
+ * 0 = no limit, the old way: every HD texture uploaded whole at its first use). */
+void     rsx_hdtex_later(uint64_t key);
+uint32_t rsx_hdtex_frame_budget(void);                     /* bytes a frame; 0 = none */
 
 void rsx_hdtex_set_vram(unsigned vram_mb, int integrated); /* the card, at start */
 unsigned rsx_hdtex_max_side(void);                         /* the largest HD side this card gets */

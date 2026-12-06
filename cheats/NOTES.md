@@ -907,3 +907,82 @@ takes nothing away, and now the powers stay through later story steps and loads.
   owned before/after, new "new" marks and changed slots.
 - Not covered: saves made with the old cheat (no mark) lose the powers at the next load as before; switching the
   cheat on once more marks them.
+
+### #102 follow-up: the Pincer Bolt mission (2026-12-04, inf2-cheats; static, NOT run)
+
+Report: another "unlock all powers" mod softlocked a player at the Pincer Bolt unlock mission (and the lead above
+from bungholio's list: that mission "did not count kills while that power was already bought").
+- Which power (strong, from data + saves): the text key e_powerk_burstbolt = "Pincer Bolt" (lang_english.xpps in
+  patch4.psarc_s / install1; the text is NOT in infamous2.psarc_s). Its mission is "Evolution"
+  (msn_trainer_powers_macro; tasks u_brief_trainer_powers_macro_burst_bolt_task_1..3: "Defeat 6 enemies to unlock",
+  "Purchase and equip ... using the Powers Menu", "Fire a ... shot"; the stunt text u_stunt_unlock_burst_bolt "Get six
+  Takedown stunts"); the story graph i2_task_graph has the nodes lock_burst_bolt / unlock_burst_bolt /
+  trainer_fire_burst_bolt in it. The saves work\saves\m06-evolution (the mission's start) -> m07-bertrand: only
+  powers 0x01 and 0x3F went to 7 (many others to 0x21 = unlocked, the store opening). 0x3F is a native-coded
+  ability (no hero-powers definition, checked by 0x0012D2FC from code), so the bought bolt is **power 1**.
+- What the mission waits for (code + texts; the mission script itself is compiled and was not read): the stunt
+  native 0x00058D64 (native wrapper 0x004FD288; r4 xp, r5, r6 count, r7 target, r8 power) shows the count (text 1323)
+  only while bit 2 is off (0x0012D438 r5=1) and bit 1 is on, always sends event 92, and at the count sets bit 2
+  through 0x00130B54 -> SetPowerState. With bit 2 already set (the cheat) that is no change: no event 78, no count
+  on screen. The next task needs a purchase (bit 4 coming on). Either step hangs when the cheat gave the bits first.
+- Not generic: every other u_stunt_unlock_* power only needs its stunts to be buyable; no other mission has a
+  "unlock this power" task in its texts. So only power 1 is special-cased.
+- Fix (cheats.cpp kPwPincer, power_tick, hook_set_power): the cheat does not give power 1 until the game made it
+  owned itself ((word & 7) == 7 unmarked = bought in Evolution); then it is marked and kept like the rest. The
+  hook passes power 1 through as asked while unmarked (also with the cheat on). A marked power 1 that a caller
+  asks without the 1 bit (the story's recompute at a load / story step before unlock_burst_bolt) is released: mark
+  and bits 2 and 4 dropped, logged "[cheats] powers: Pincer Bolt released for its mission". The F2 page says so.
+- Guesses: the story's recompute asks power 1 without the 1 bit before Evolution (its story nodes suggest so; the
+  #102 report showed it for the cheat's other powers). If it does not, a save the cheat marked before Evolution
+  keeps it, and only a save from before the cheat was ever on is sure to work.
+- To check in a game: m06-evolution copy (or any save before Evolution) with the cheat on: Pincer Bolt not owned,
+  the Takedown count shows ("completed n/6"), the mission moves to the purchase, buying works, then it stays owned.
+
+## Crowd density (2026-12-04, inf2-perf cpubb2; a player's i5-9400 report: CPU-bound in "4. Lost and Found")
+### Where the street's characters come from (static, EBOOT v1.04; runs crowd0, crowd5, crowd-pg*)
+- Walkers: the pedestrian manager (PED_SPAWNER, a 7296-byte object, ctor 0x002E1318). Its budget update 0x002E46E8
+  allows new spawn requests up to its data's count for the street's density level (cfg = [mgr+0x14], seven counts at
+  cfg+0x54, picked by 0x002E0ABC; Lost and Found: 0 5 0 25 50 75 / 100, level 6) minus the live walkers.
+  0x002E3D98 serves the requests: list mgr+0x180 (count +0x184) of 48-byte entries, +0x20 = the walker spawned
+  (0 = a request of this frame), +0x10 != 0 = skip; a request it does not serve is dropped. In free roam it has no
+  cap of its own (mgr+0x1A44 binds only while a mission without walkers runs, 0x002B204C).
+- The game's numbers sit far above what the spawn points supply (Lost and Found: 34-38 walkers live, the data
+  allows 100), so scaling them changes nothing (run crowd-pl25: the same street).
+- Street events: the population director's update 0x000A8FB4 (vtable; 3-4 groups of 2-4 characters at m04/m08:
+  wounded people to heal and other karma moments) up to MAX_CHARACTERS (+0xE0, 20) or MAX_CHARACTERS_IN_DARKNESS
+  (+0xE4, 40), minus its live groups' characters (528-byte array +0xB0, count +0xB4).
+- A mission's PED_MAX is the mission class's accessor (no field); the director's caps are the int fields above.
+
+### What the port adds
+- F2 > Graphics > "Crowd density": 100% (default) / 75 / 50 / 25, PS3_CROWD_DENSITY in settings.ini, live.
+  Hook on 0x002E3D98 (set only below 100%): live walkers + this frame's requests = the street's count (its highest
+  over the last 20 s, so it stays measurable while walkers are held back); only enough requests to reach the share
+  of it are served, the rest marked skip. Fewer new spawns only: walkers already out walk off and despawn as in the
+  game. Characters a mission or the story places itself never go through it.
+- PS3_CROWD_EVENTS=<percent> (tests only, not in the menu): the director's two caps scaled for its own call and put
+  back after it unless the call changed them. 0 = no street events: +16% fps at m04 on 4C/8T, but fewer karma
+  moments = a gameplay change.
+- PS3_CROWD_LOG=1: a [crowd] line every 2 s from each hook (live, requests, street, target, held back; the director's
+  caps and groups). The log always says "[crowd] Crowd density at start: N%" at the first frame.
+
+### Measured (45 s standing in the save; ABBA via work\cb2_ab.ps1; "busy" = other programs used > 0.5 cores)
+- Per character (street events at 0%, 4C/8T, m04): ~10 characters fewer = +16% fps, +15% 1% low (~0.13 ms each).
+- 4C/8T (PS3_HOST_AFFINITY=FF, PS3_CPU_LEVEL=2), m04 Lost and Found, fps / 1% low, 100% -> setting:
+  75%: 109.2 / 104.7 -> 112.7 / 106.4 (+3%, +2%; busy); 50%: 110.3 / 104.7 -> 125.6 / 118.6 (+13.9%, +13.3%;
+  clean, CI +12..+16%); 25%: 107.5 / 102.9 -> 130.8 / 124.7 (+22%, +21%; busy).
+- 4C/8T m08 Bomb Scare, 50%: 107.3 / 101.3 -> 121.7 / 114.8 (+13%, +13%; busy).
+- 6 E-cores (PS3_HOST_AFFINITY=3F000, ~ an i5-9400), m04, 50%: 85.0 / 80.1 -> 94.8 / 87.6 (+11.5%, +9%; busy).
+- 13600K uncut, m04, 50%: 189 / 177 -> 208 / 194 (+10%; busy). Single runs with the camera turning: m04 100% 122.7,
+  50% 139.9, 25% 149.7 fps; m08 100% 122.1, 25% 150.4.
+- Walkers live (PS3_CROWD_LOG): m04 34-38 at 100%, 21 at 50%, 9-11 at 25%; m08 35 at 100%, 9 at 25%.
+- Pictures (work\checkpoints\cb-m04-look.steps: 20 s, then the camera turns): at 25% the square has one or two
+  people in view where 100% has four to six; street events (wounded, the homeless) unchanged.
+
+- Port suite (wt-proj\pcr work\suite, build work\abmods\crowd): 100% PASS with 15 warnings (route variation,
+  CPU watch busy). 25%: every shot black and frames 2x slower from 23:12 on, but the 100% control right after
+  failed the same way (suite-cpubb2-crowd100b): the machine, not the setting; to run again on a quiet machine.
+
+### Risks
+- A mission scene crowd made by a ped factory the mission adds (ADD_PED_FACTORY) goes through the same manager and
+  is thinned too. Story and mission characters placed by the script are not.
+- Fewer walkers = fewer people to heal or Bio Leech, and fewer bystanders for karma; no mission seen to count them.

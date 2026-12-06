@@ -9,6 +9,8 @@ Linux.txt". Left out: the Windows starters at the top (Setup.cmd, Play inFAMOUS 
                                               [--commit HEAD] [--out <folder>] [--llvm <LLVM folder>]
 --llvm: the clang to compile the launcher with (default: PORT_LLVM, else tools-cache/llvm of the repo or of this
 script's folder, else clang on PATH); linked with its lld, else with the GNU linker (ld.bfd).
+--tar: also inFAMOUS2-port-v<version>-Linux-x64.tar.xz, the same files and modes (RecompLauncher's guide asks Linux
+releases for a tarball; the zip stays for Quiver and the double-click installer).
 """
 import argparse
 import io
@@ -27,6 +29,8 @@ ap.add_argument("--repo", required=True)
 ap.add_argument("--commit", default="HEAD")
 ap.add_argument("--out", default=".")
 ap.add_argument("--llvm", default="")
+ap.add_argument("--tar", action="store_true",
+                help="also <name>.tar.xz with the same files and modes (RecompLauncher's guide asks Linux releases for a tarball)")
 a = ap.parse_args()
 
 sha = subprocess.run(["git", "-C", a.repo, "rev-parse", a.commit], capture_output=True, text=True, check=True).stdout.strip()
@@ -177,3 +181,16 @@ os.replace(tmp, out)
 import hashlib
 h = hashlib.sha256(open(out, "rb").read()).hexdigest()
 print(f"{out}\n  the port: {sha}\n  {files} files, {os.path.getsize(out) / 1e6:.1f} MB, setup.sh mode {oct(mode)}\n  sha256 {h}")
+if a.tar:
+    # the same entries, modes and times as the zip, packed as a tarball (for a launcher that takes .tar.xz on Linux)
+    tout = os.path.join(a.out, name + ".tar.xz")
+    with zipfile.ZipFile(out) as z, tarfile.open(tout + ".part", "w:xz", format=tarfile.PAX_FORMAT) as tz:
+        for zi in z.infolist():
+            data = z.read(zi)
+            ti = tarfile.TarInfo(zi.filename)
+            ti.size, ti.mode = len(data), ((zi.external_attr >> 16) & 0o777) or 0o644
+            ti.mtime = int(time.mktime(zi.date_time + (0, 0, -1)))
+            tz.addfile(ti, io.BytesIO(data))
+    os.replace(tout + ".part", tout)
+    th = hashlib.sha256(open(tout, "rb").read()).hexdigest()
+    print(f"{tout}\n  {os.path.getsize(tout) / 1e6:.1f} MB\n  sha256 {th}")

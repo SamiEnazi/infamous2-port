@@ -58,7 +58,7 @@ Diffs originais em `infamous2-lle/patches/upstream-prs/`.
 - [sp00nznet/twistedmetal](https://github.com/sp00nznet/twistedmetal) —
   `tools/decrypt_self.py` (MIT), a base do `tools/decrypt_self.py` do port
   (descriptografia sem o RPCS3, NPDRM com o `.rap` do jogador).
-- [SDL2](https://www.libsdl.org/), [glslang](https://github.com/KhronosGroup/glslang),
+- [SDL3](https://www.libsdl.org/), [glslang](https://github.com/KhronosGroup/glslang),
   [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross),
   [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools),
   [Capstone](https://www.capstone-engine.org/), CMake, Ninja.

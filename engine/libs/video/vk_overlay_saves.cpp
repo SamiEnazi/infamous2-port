@@ -33,12 +33,22 @@
  * drawn over the save list if both are ever up, and takes the input first.
  * "[msgdlg] ..." lines on stderr. PS3_MSGDIALOG=0: answered by themselves.
  * A no-button notice's text is shown in a corner for 4 s.
+ *
+ * And the system's on-screen keyboard (include/ps3emu/ps3_oskdlg.h,
+ * libs/misc/cellOskDialog.c: cellOskDialogLoadAsync, e.g. naming a mission in
+ * inFAMOUS 2's mission creator): the title's prompt and a text box. The
+ * keyboard types (Enter = done, Esc = cancel); the pad and the mouse use a key
+ * grid under it (Cross types the key, Square deletes, Triangle = space,
+ * L1 = shift, Start = done, Circle = cancel). Nothing waits on it; the text
+ * goes back to cellOskDialog, which tells the title on its next sysutil poll.
+ * "[oskdlg] ..." lines on stderr. PS3_OSK_DIALOG=0: it answers by itself.
  */
 #include "imgui.h"
 #include "imgui_internal.h"   /* ImGui::RegisterUserTexture: a texture the Vulkan renderer uploads (1.92) */
 
 #include "../../include/ps3emu/ps3_savedlg.h"
 #include "../../include/ps3emu/ps3_msgdlg.h"
+#include "../../include/ps3emu/ps3_oskdlg.h"
 #include "rsx_image_io.h"
 #include "vk_overlay_theme.h"   /* the menu's look (Hero blue / Infamous red) */
 
@@ -50,6 +60,7 @@
 #include <vector>
 
 #include <float.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,11 +75,12 @@ enum { MD_BTN_YES = 1, MD_BTN_NO = 2, MD_BTN_OK = 1, MD_BTN_ESCAPE = 3 };
 
 /* CELL_PAD_CTRL_* (libs/input/cellPad.h), as vk_overlay.cpp passes them */
 enum {
-    SD_UP = 1 << 4, SD_RIGHT = 1 << 5, SD_DOWN = 1 << 6, SD_LEFT = 1 << 7,
-    SD_TRIANGLE = 1 << 12, SD_CIRCLE = 1 << 13, SD_CROSS = 1 << 14,
+    SD_START = 1 << 3, SD_UP = 1 << 4, SD_RIGHT = 1 << 5, SD_DOWN = 1 << 6, SD_LEFT = 1 << 7,
+    SD_L1 = 1 << 10, SD_TRIANGLE = 1 << 12, SD_CIRCLE = 1 << 13, SD_CROSS = 1 << 14, SD_SQUARE = 1 << 15,
 };
-/* what the player did this frame */
-enum { A_UP = 1, A_DOWN = 2, A_SIDE = 4, A_OK = 8, A_BACK = 16, A_DEL = 32, A_YES = 64, A_NO = 128 };
+/* what the player did this frame (A_LEFT / A_RIGHT / A_BS / A_START / A_SHIFT: the keyboard's grid) */
+enum { A_UP = 1, A_DOWN = 2, A_SIDE = 4, A_OK = 8, A_BACK = 16, A_DEL = 32, A_YES = 64, A_NO = 128,
+       A_LEFT = 256, A_RIGHT = 512, A_BS = 1024, A_START = 2048, A_SHIFT = 4096 };
 
 static const double kGrace = 0.30;   /* s after opening before a press counts */
 
@@ -165,6 +177,19 @@ static bool        s_md_cancel, s_md_error, s_md_yes;   /* Circle allowed, SE_TY
 static ps3_msgdlg_answer_fn s_md_answer;    /* NULL once answered or closed */
 static double      s_md_open_t;
 static bool        s_win;                   /* the overlay's window is open for a system dialog (the pump's thread) */
+
+/* the on-screen keyboard (ps3_oskdlg.h), under s_m */
+enum { OS_IDLE, OS_WANT_OPEN, OS_SHOWING, OS_WANT_CLOSE };
+static std::atomic<int> s_os(OS_IDLE);
+static unsigned    s_os_id;
+static std::string s_os_title;
+static std::vector<unsigned> s_os_text;     /* code points */
+static size_t      s_os_caret;              /* insert before s_os_text[s_os_caret] */
+static unsigned    s_os_limit;              /* UTF-16 units the title takes */
+static ps3_oskdlg_done_fn s_os_done;        /* NULL once answered or closed */
+static double      s_os_open_t;
+static int         s_os_kx, s_os_ky;        /* the pad's key on the grid */
+static bool        s_os_shift;
 
 /* render thread only */
 static int      s_confirm;      /* 0 none, 1 "Overwrite?", 2 "Delete?" */
@@ -306,27 +331,90 @@ static void md_close(unsigned id)
 
 static void md_notice(const char* text) { if (text && *text) vk_overlay_notice_for(text, 4.0); }
 
+/* ---- the on-screen keyboard's provider (any guest thread) ----------------------- */
+static void os_decode(const char* s, std::vector<unsigned>& out)
+{
+    out.clear();
+    if (!s) return;
+    const char* end = s + strlen(s);
+    while (s < end) {
+        unsigned c = 0;
+        const int n = ImTextCharFromUtf8(&c, s, end);
+        s += n > 0 ? n : 1;
+        if (c >= 0x20 && c != 0x7F) out.push_back(c);
+    }
+}
+
+static std::string os_encode(const std::vector<unsigned>& t)
+{
+    std::string s;
+    char b[5];
+    for (unsigned c : t) { const int n = ImTextCharToUtf8(b, c); s.append(b, (size_t)n); }
+    return s;
+}
+
+static unsigned os_units(const std::vector<unsigned>& t)   /* UTF-16 units */
+{
+    unsigned n = 0;
+    for (unsigned c : t) n += c >= 0x10000 ? 2u : 1u;
+    return n;
+}
+
+static int os_open(unsigned id, const char* title, const char* init, unsigned limit, ps3_oskdlg_done_fn done)
+{
+    std::lock_guard<std::mutex> g(s_m);
+    if (s_shutdown || !done || !vk_overlay_can_show()) return 0;
+    s_os_id = id;
+    s_os_title = title ? title : "";
+    os_decode(init, s_os_text);
+    s_os_limit = limit ? limit : 512;
+    while (!s_os_text.empty() && os_units(s_os_text) > s_os_limit) s_os_text.pop_back();
+    s_os_caret = s_os_text.size();
+    s_os_done = done;
+    s_os_kx = s_os_ky = 0;
+    s_os_shift = false;
+    const int st = s_os.load();
+    if (st == OS_IDLE || st == OS_WANT_OPEN) s_os = OS_WANT_OPEN;
+    else { s_os = OS_SHOWING; s_os_open_t = sd_now(); }   /* replaced one that is still on screen */
+    fprintf(stderr, "[oskdlg] open %u: \"%s\" (starts with \"%s\", up to %u)\n", id, s_os_title.c_str(),
+            init ? init : "", s_os_limit);
+    return 1;
+}
+
+static void os_close(unsigned id)
+{
+    std::lock_guard<std::mutex> g(s_m);
+    const int st = s_os.load();
+    if (st == OS_IDLE || s_os_id != id) return;
+    s_os = st == OS_WANT_OPEN ? OS_IDLE : OS_WANT_CLOSE;
+    if (s_os_done) fprintf(stderr, "[oskdlg] %u closed by the title\n", id);
+    s_os_done = NULL;
+}
+
 /* ---- vk_overlay.cpp's side ---------------------------------------------------- */
 extern "C" int vk_overlay_saves_active(void)
 {
-    return s_win || s_phase.load() != PH_IDLE || s_md.load() != MD_IDLE;
+    return s_win || s_phase.load() != PH_IDLE || s_md.load() != MD_IDLE || s_os.load() != OS_IDLE;
 }
 
 /* The event pump (the thread that draws): 1 = open the window for a system
  * dialog, 2 = close it (both the save list and the message dialog done). */
 extern "C" int vk_overlay_saves_poll(void)
 {
-    if (!s_win && s_phase.load() == PH_IDLE && s_md.load() == MD_IDLE) return 0;
+    if (!s_win && s_phase.load() == PH_IDLE && s_md.load() == MD_IDLE && s_os.load() == OS_IDLE) return 0;
     std::lock_guard<std::mutex> g(s_m);
     const double now = sd_now();
     /* Not while the button or key that chose is still down: the title read a
      * neutral pad all along and would take it as a new press (up to 1.5 s). */
-    const bool held = ((s_pad_prev & (SD_CROSS | SD_CIRCLE | SD_TRIANGLE)) || s_keys_held) && now - s_answer_t < 1.5;
+    const bool held = ((s_pad_prev & (SD_CROSS | SD_CIRCLE | SD_TRIANGLE | SD_SQUARE | SD_START)) || s_keys_held) &&
+                      now - s_answer_t < 1.5;
     if (s_phase.load() == PH_WANT_OPEN) { s_phase = PH_SHOWING; s_open_t = now; s_scroll = true; }
     else if (s_phase.load() == PH_WANT_CLOSE && !held) { s_phase = PH_IDLE; s_rows.clear(); }
     if (s_md.load() == MD_WANT_OPEN) { s_md = MD_SHOWING; s_md_open_t = now; }
     else if (s_md.load() == MD_WANT_CLOSE && !held) s_md = MD_IDLE;
-    const bool want = s_phase.load() != PH_IDLE || s_md.load() != MD_IDLE;
+    if (s_os.load() == OS_WANT_OPEN) { s_os = OS_SHOWING; s_os_open_t = now; }
+    else if (s_os.load() == OS_WANT_CLOSE && !held) { s_os = OS_IDLE; s_os_text.clear(); }
+    const bool want = s_phase.load() != PH_IDLE || s_md.load() != MD_IDLE || s_os.load() != OS_IDLE;
     if (want && !s_win) { s_win = true; return 1; }
     if (!want && s_win) { s_win = false; return 2; }
     return 0;
@@ -341,23 +429,36 @@ extern "C" void vk_overlay_saves_pad(uint32_t b, int lx, int ly)
     uint32_t dirs = b & (SD_UP | SD_DOWN | SD_LEFT | SD_RIGHT);
     if (ly < 64) dirs |= SD_UP; else if (ly > 192) dirs |= SD_DOWN;
     if (lx < 64) dirs |= SD_LEFT; else if (lx > 192) dirs |= SD_RIGHT;
-    const uint32_t cur = (b & (SD_CROSS | SD_CIRCLE | SD_TRIANGLE)) | dirs;
+    const uint32_t cur = (b & (SD_CROSS | SD_CIRCLE | SD_TRIANGLE | SD_SQUARE | SD_START | SD_L1)) | dirs;
     const uint32_t pressed = cur & ~s_pad_prev;
     s_pad_prev = cur;
     const double now = sd_now();
     double opened;
-    { std::lock_guard<std::mutex> g(s_m); opened = s_md.load() == MD_SHOWING ? s_md_open_t : s_open_t; }
-    if ((s_phase.load() != PH_SHOWING && s_md.load() != MD_SHOWING) || now - opened < kGrace) {
+    {
+        std::lock_guard<std::mutex> g(s_m);
+        opened = s_md.load() == MD_SHOWING ? s_md_open_t : s_os.load() == OS_SHOWING ? s_os_open_t : s_open_t;
+    }
+    if ((s_phase.load() != PH_SHOWING && s_md.load() != MD_SHOWING && s_os.load() != OS_SHOWING) ||
+        now - opened < kGrace) {
         s_rep_dir = 0;   /* held from before it opened: no press */
         return;
     }
     if (pressed & SD_CROSS) s_act |= A_OK;
     if (pressed & SD_CIRCLE) s_act |= A_BACK;
     if (pressed & SD_TRIANGLE) s_act |= A_DEL;
-    const int dir = (dirs & SD_UP) ? A_UP : (dirs & SD_DOWN) ? A_DOWN : (dirs & (SD_LEFT | SD_RIGHT)) ? A_SIDE : 0;
+    if (pressed & SD_SQUARE) s_act |= A_BS;
+    if (pressed & SD_START) s_act |= A_START;
+    if (pressed & SD_L1) s_act |= A_SHIFT;
+    /* Left / Right also come as A_SIDE (the lists' Yes/No flip), but only on the
+     * first press: a held side repeats as A_LEFT / A_RIGHT alone (the keyboard's grid). */
+    const int dir = (dirs & SD_UP) ? A_UP : (dirs & SD_DOWN) ? A_DOWN : (dirs & SD_LEFT) ? A_LEFT
+                  : (dirs & SD_RIGHT) ? A_RIGHT : 0;
     if (!dir) s_rep_dir = 0;
-    else if (dir != s_rep_dir) { s_rep_dir = dir; s_rep_t = now + 0.40; s_act |= (unsigned)dir; }
-    else if (now >= s_rep_t) { s_rep_t = now + 0.11; if (dir != A_SIDE) s_act |= (unsigned)dir; }
+    else if (dir != s_rep_dir) {
+        s_rep_dir = dir; s_rep_t = now + 0.40;
+        s_act |= (unsigned)dir | ((dir & (A_LEFT | A_RIGHT)) ? (unsigned)A_SIDE : 0u);
+    }
+    else if (now >= s_rep_t) { s_rep_t = now + 0.11; s_act |= (unsigned)dir; }
 }
 
 extern "C" void vk_overlay_saves_attach(void)
@@ -378,6 +479,13 @@ extern "C" void vk_overlay_saves_attach(void)
         g_ps3_msgdlg.notice = md_notice;
         g_ps3_msgdlg.open = md_open;
     }
+    e = getenv("PS3_OSK_DIALOG");
+    if (e && e[0] == '0') {
+        fprintf(stderr, "[oskdlg] PS3_OSK_DIALOG=0: the on-screen keyboard answers by itself\n");
+    } else {
+        g_ps3_oskdlg.close = os_close;
+        g_ps3_oskdlg.open = os_open;
+    }
 }
 
 /* After the ImGui context is gone (vk_overlay_shutdown). */
@@ -388,8 +496,13 @@ extern "C" void vk_overlay_saves_shutdown(void)
     g_ps3_msgdlg.open = NULL;
     g_ps3_msgdlg.close = NULL;
     g_ps3_msgdlg.notice = NULL;
+    g_ps3_oskdlg.open = NULL;
+    g_ps3_oskdlg.close = NULL;
     ps3_msgdlg_answer_fn fire = NULL;
     unsigned fire_id = 0;
+    ps3_oskdlg_done_fn os_fire = NULL;
+    unsigned os_fire_id = 0;
+    std::string os_text;
     {
         std::lock_guard<std::mutex> g(s_m);
         s_shutdown = true;
@@ -399,7 +512,15 @@ extern "C" void vk_overlay_saves_shutdown(void)
         fire = s_md_answer; fire_id = s_md_id;
         s_md_answer = NULL;
         s_md = MD_IDLE;
+        /* the keyboard: what was typed so far */
+        os_fire = s_os_done; os_fire_id = s_os_id; os_text = os_encode(s_os_text);
+        s_os_done = NULL;
+        s_os = OS_IDLE;
         s_win = false;
+    }
+    if (os_fire) {
+        fprintf(stderr, "[oskdlg] %u: the window went away, entered \"%s\"\n", os_fire_id, os_text.c_str());
+        os_fire(os_fire_id, 1, os_text.c_str());
     }
     if (fire) {
         fprintf(stderr, "[msgdlg] %u: the window went away, answered %s\n", fire_id, s_md_buttons == PS3_MSGDLG_OK ? "OK" : "YES");
@@ -729,33 +850,215 @@ static void draw_msg(float k, unsigned act, double now, ps3_msgdlg_answer_fn* fi
     s_answer_t = now;
 }
 
+/* The on-screen keyboard (s_m held): the title's prompt, a text box the
+ * keyboard types in (arrows, Home/End, Backspace/Delete, Ctrl+V; Enter = done,
+ * Esc = cancel), and a key grid for the pad and the mouse: Cross types the key,
+ * Square deletes, Triangle = space, L1 = shift, Start = done, Circle = cancel.
+ * `input`: it has the input (no message dialog over it). The answer is handed
+ * back in *fire_* so the caller reports it after letting go of s_m. */
+static const char* const kOsKeys[2][4] = {
+    { "1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.?" },
+    { "!@#$%&*()-", "QWERTYUIOP", "ASDFGHJKL\"", "ZXCVBNM;:!" },
+};
+
+static void os_insert(unsigned c)
+{
+    if (c < 0x20 || c == 0x7F || (c >= 0xD800 && c < 0xE000) || c > 0x10FFFF) return;
+    if (os_units(s_os_text) + (c >= 0x10000 ? 2u : 1u) > s_os_limit) return;
+    if (s_os_caret > s_os_text.size()) s_os_caret = s_os_text.size();
+    s_os_text.insert(s_os_text.begin() + (ptrdiff_t)s_os_caret, c);
+    s_os_caret++;
+}
+
+static void os_backspace(void)
+{
+    if (s_os_caret > s_os_text.size()) s_os_caret = s_os_text.size();
+    if (!s_os_caret) return;
+    s_os_text.erase(s_os_text.begin() + (ptrdiff_t)(s_os_caret - 1));
+    s_os_caret--;
+}
+
+/* The grid's key (kx, ky) pressed: 1 = done. Row 4: Shift, Space, Delete, Done. */
+static int os_press(int kx, int ky)
+{
+    if (ky < 4) { os_insert((unsigned char)kOsKeys[s_os_shift ? 1 : 0][ky][kx]); return 0; }
+    switch (kx) {
+    case 0: s_os_shift = !s_os_shift; return 0;
+    case 1: os_insert(' '); return 0;
+    case 2: os_backspace(); return 0;
+    default: return 1;
+    }
+}
+
+static void draw_osk(float k, unsigned act, double now, bool input, ps3_oskdlg_done_fn* fire, unsigned* fire_id,
+                     int* fire_ok, std::string* fire_text)
+{
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool live = s_os.load() == OS_SHOWING && s_os_done != NULL && input && now - s_os_open_t >= kGrace;
+    int done = 0;   /* 1 entered, -1 cancelled */
+    if (live) {
+        /* the keyboard: typed characters (SDL text input), editing keys */
+        for (int i = 0; i < io.InputQueueCharacters.Size; i++) os_insert(io.InputQueueCharacters[i]);
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+            if (const char* clip = ImGui::GetClipboardText()) {
+                std::string c(clip);
+                for (char& ch : c) if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
+                std::vector<unsigned> v;
+                os_decode(c.c_str(), v);
+                for (unsigned cp : v) os_insert(cp);
+            }
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace, true)) os_backspace();
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, true) && s_os_caret < s_os_text.size())
+            s_os_text.erase(s_os_text.begin() + (ptrdiff_t)s_os_caret);
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && s_os_caret > 0) s_os_caret--;
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true) && s_os_caret < s_os_text.size()) s_os_caret++;
+        if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) s_os_caret = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_End, false)) s_os_caret = s_os_text.size();
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) done = 1;
+        /* the pad: move on the grid (rows 0-3: ten keys, row 4: four wide ones) */
+        static const int kUpFromWide[4] = { 1, 3, 6, 8 };
+        if ((act & A_UP) && s_os_ky > 0) { if (s_os_ky == 4) s_os_kx = kUpFromWide[s_os_kx & 3]; s_os_ky--; }
+        if ((act & A_DOWN) && s_os_ky < 4) { s_os_ky++; if (s_os_ky == 4) s_os_kx = s_os_kx * 4 / 10; }
+        const int row_n = s_os_ky < 4 ? 10 : 4;
+        if (act & A_LEFT) s_os_kx = (s_os_kx + row_n - 1) % row_n;
+        if (act & A_RIGHT) s_os_kx = (s_os_kx + 1) % row_n;
+        if ((act & A_OK) && os_press(s_os_kx, s_os_ky)) done = 1;
+        if (act & A_BS) os_backspace();
+        if (act & A_DEL) os_insert(' ');
+        if (act & A_SHIFT) s_os_shift = !s_os_shift;
+        if (act & A_START) done = 1;
+        if (act & A_BACK) done = -1;
+    }
+
+    const float w = 720.0f * k < io.DisplaySize.x - 20.0f ? 720.0f * k : io.DisplaySize.x - 20.0f;
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowFocus();
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, vk_ov_theme().panel_hi);
+    ImGui::PushStyleColor(ImGuiCol_Border, vk_ov_theme().accent);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22.0f * k, 18.0f * k));
+    if (ImGui::Begin("##oskdlg", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav |
+                                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
+        /* the title's prompt */
+        ImGui::PushFont(vk_ov_theme_bold(), ImGui::GetStyle().FontSizeBase * 1.15f);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(s_os_title.empty() ? "Enter text" : s_os_title.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(1.0f, 6.0f * k));
+
+        /* the text box: the text, scrolled so the caret shows, and a blinking caret */
+        ImFont* f = ImGui::GetFont();
+        const float fs = ImGui::GetFontSize() * 1.2f, pad = 10.0f * k;
+        const float bw = ImGui::GetContentRegionAvail().x, bh = fs + 2.0f * pad;
+        const ImVec2 b0 = ImGui::GetCursorScreenPos(), b1(b0.x + bw, b0.y + bh);
+        ImGui::Dummy(ImVec2(bw, bh));
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(b0, b1, IM_COL32(10, 14, 20, 255), 5.0f * k);
+        dl->AddRect(b0, b1, vk_ov_u32(vk_ov_theme().accent_hi), 5.0f * k, 0, 1.5f * k);
+        if (s_os_caret > s_os_text.size()) s_os_caret = s_os_text.size();
+        const std::string all = os_encode(s_os_text);
+        const std::string before = os_encode(std::vector<unsigned>(s_os_text.begin(), s_os_text.begin() + (ptrdiff_t)s_os_caret));
+        const float inner = bw - 2.0f * pad;
+        const float cx = f->CalcTextSizeA(fs, FLT_MAX, 0.0f, before.c_str()).x;
+        const float off = cx > inner - 2.0f ? cx - (inner - 2.0f) : 0.0f;
+        dl->PushClipRect(ImVec2(b0.x + pad, b0.y), ImVec2(b1.x - pad, b1.y), true);
+        dl->AddText(f, fs, ImVec2(b0.x + pad - off, b0.y + pad), col_text(), all.c_str());
+        if (fmod(now, 1.0) < 0.6) {
+            const float x = b0.x + pad - off + cx;
+            dl->AddLine(ImVec2(x, b0.y + pad * 0.7f), ImVec2(x, b1.y - pad * 0.7f), col_accent(), 2.0f * k);
+        }
+        dl->PopClipRect();
+        ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
+        char count[32];
+        snprintf(count, sizeof count, "%u / %u", os_units(s_os_text), s_os_limit);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + bw - ImGui::CalcTextSize(count).x);
+        ImGui::TextUnformatted(count);
+        ImGui::PopStyleColor();
+
+        /* the key grid */
+        const float sp = 5.0f * k, kh = ImGui::GetFontSize() * 1.9f;
+        const float kw = (bw - 9.0f * sp) / 10.0f, ww = (bw - 3.0f * sp) / 4.0f;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp, sp));
+        for (int y = 0; y < 5; y++) {
+            const int n = y < 4 ? 10 : 4;
+            for (int x = 0; x < n; x++) {
+                if (x) ImGui::SameLine();
+                char label[16];
+                if (y < 4) { label[0] = kOsKeys[s_os_shift ? 1 : 0][y][x]; label[1] = 0; }
+                else snprintf(label, sizeof label, "%s", x == 0 ? (s_os_shift ? "SHIFT" : "Shift") : x == 1 ? "Space"
+                                                       : x == 2 ? "Delete" : "Done");
+                ImGui::PushID(y * 16 + x);
+                const bool hl = s_os_kx == x && s_os_ky == y;
+                if (vk_ov_choice(label, hl, ImVec2(y < 4 ? kw : ww, kh)) && live) {
+                    s_os_kx = x; s_os_ky = y;
+                    if (os_press(x, y)) done = 1;
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::PopStyleVar();
+        ImGui::Dummy(ImVec2(1.0f, 4.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
+        ImGui::TextUnformatted("Keyboard: type, then Enter. Esc: cancel.");
+        ImGui::TextUnformatted("Pad: Cross types a key, Square deletes, Triangle = space, L1 = shift, Start = done, Circle = cancel.");
+        ImGui::PopStyleColor();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+
+    if (!done || !live) return;
+    *fire_text = os_encode(s_os_text);
+    fprintf(stderr, "[oskdlg] %u %s \"%s\"\n", s_os_id, done > 0 ? "entered" : "cancelled", fire_text->c_str());
+    *fire = s_os_done; *fire_id = s_os_id; *fire_ok = done > 0;
+    s_os_done = NULL;
+    s_os = OS_WANT_CLOSE;
+    s_answer_t = now;
+}
+
 extern "C" void vk_overlay_saves_draw(float k)
 {
     ps3_msgdlg_answer_fn fire = NULL;
     unsigned fire_id = 0;
     int fire_btn = 0;
+    ps3_oskdlg_done_fn os_fire = NULL;
+    unsigned os_fire_id = 0;
+    int os_fire_ok = 0;
+    std::string os_fire_text;
     {
         std::unique_lock<std::mutex> lk(s_m);
         const double now = sd_now();
+        const bool md = s_md.load() != MD_IDLE;
+        const bool os = s_os.load() != OS_IDLE;
         /* what the player did: the controller (since the last frame), keys, Esc */
         unsigned act = s_act;
         s_act = 0;
-        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) act |= A_UP;
-        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) act |= A_DOWN;
-        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false) || ImGui::IsKeyPressed(ImGuiKey_RightArrow, false) ||
-            ImGui::IsKeyPressed(ImGuiKey_Tab, false)) act |= A_SIDE;
-        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
-            ImGui::IsKeyPressed(ImGuiKey_Space, false)) act |= A_OK;
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) act |= A_DEL;
-        if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) act |= A_BACK;
         if (s_back.exchange(0)) act |= A_BACK;
-        s_keys_held = ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter) ||
-                      ImGui::IsKeyDown(ImGuiKey_Space) || ImGui::IsKeyDown(ImGuiKey_Delete) ||
-                      ImGui::IsKeyDown(ImGuiKey_Backspace);
-        const bool md = s_md.load() != MD_IDLE;
-        if (s_phase.load() != PH_IDLE) draw_list(k, md ? 0u : act, now, md);
+        if (os && !md) {
+            /* the keyboard reads its own keys (Space, Backspace, arrows are typing there) */
+            s_keys_held = ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter);
+        } else {
+            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) act |= A_UP;
+            if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) act |= A_DOWN;
+            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false) || ImGui::IsKeyPressed(ImGuiKey_RightArrow, false) ||
+                ImGui::IsKeyPressed(ImGuiKey_Tab, false)) act |= A_SIDE;
+            if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
+                ImGui::IsKeyPressed(ImGuiKey_Space, false)) act |= A_OK;
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) act |= A_DEL;
+            if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) act |= A_BACK;
+            s_keys_held = ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter) ||
+                          ImGui::IsKeyDown(ImGuiKey_Space) || ImGui::IsKeyDown(ImGuiKey_Delete) ||
+                          ImGui::IsKeyDown(ImGuiKey_Backspace);
+        }
+        /* the save list under everything, then the keyboard, then a question on top
+         * (the one on top has the input) */
+        if (s_phase.load() != PH_IDLE) draw_list(k, (md || os) ? 0u : act, now, md || os);
         else ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImGui::GetIO().DisplaySize, IM_COL32(0, 0, 0, 110));
+        if (os) draw_osk(k, md ? 0u : act, now, !md, &os_fire, &os_fire_id, &os_fire_ok, &os_fire_text);
         if (md) draw_msg(k, act, now, &fire, &fire_id, &fire_btn);
     }
+    if (os_fire) os_fire(os_fire_id, os_fire_ok, os_fire_text.c_str());   /* cellOskDialog: FINISHED on its next poll */
     if (fire) fire(fire_id, fire_btn);   /* cellMsgDialog queues the title's callback */
 }

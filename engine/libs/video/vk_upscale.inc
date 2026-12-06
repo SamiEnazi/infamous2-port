@@ -44,7 +44,7 @@ static int vk_up_window(u32* ww, u32* wh)
     u32 w = s_vk.sc_extent.width, h = s_vk.sc_extent.height;
     if ((!w || !h) && s_vk.window) {
         int a = 0, b = 0;
-        SDL_Vulkan_GetDrawableSize(s_vk.window, &a, &b);
+        SDL_GetWindowSizeInPixels(s_vk.window, &a, &b);
         if (a > 0 && b > 0) { w = (u32)a; h = (u32)b; }
     }
     if (!w || !h || !s_vk.width || !s_vk.height) return 0;
@@ -97,10 +97,17 @@ static u32 vk_up_init_scale(u32 q)
     pvkGetPhysicalDeviceFormatProperties(s_vk.phys, s_vk.depth_format, &fp);
     const VkFormatFeatureFlags bl = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
     s_up.dblit = (fp.optimalTilingFeatures & bl) == bl;
+    /* (GitHub #158) PS3RECOMP_UP_DBLIT=0: act as a GPU whose depth format does not blit (AMD), to test that path
+     * anywhere. PS3RECOMP_UP_HUDZ=0: that path as it was (the HUD on the shared scratch depth, never cleared). */
+    { const char* e = getenv("PS3RECOMP_UP_DBLIT"); if (e && *e == '0') s_up.dblit = 0;
+      e = getenv("PS3RECOMP_UP_HUDZ"); s_up.hudz = !(e && *e == '0'); }
     VK_LOG("[up] upscaling mode %d%%: the game at %ux%u (%u%% of 720p), FSR at its composite up to %ux%u, "
            "the HUD after it at %ux%u; HUD depth: %s\n",
            pct, (s_vk.width * nq + 6u) / 12u, (s_vk.height * nq + 6u) / 12u, (nq * 100u + 6u) / 12u, ww, wh, ww, wh,
-           s_up.dblit ? "the scene's, copied up" : "cleared (the depth format does not blit)");
+           s_up.dblit ? "the scene's, copied up"
+           : !s_up.hudz ? "the scratch depth (the depth format does not blit; PS3RECOMP_UP_HUDZ=0)"
+           : pct >= 100 ? "the scene's, copied (the depth format does not blit, the same size copies)"
+                        : "its own, cleared at the composite (the depth format does not blit)");
     return nq;
 }
 static void vk_up_init_done(void)
@@ -365,14 +372,19 @@ static void vk_up_finish(void)
         pvkCmdBlitImage(s_vk.cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, d->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
         if (s_up.n_fx++ < 2u) VK_LOG("[up] composite: no post chain ran (AA off and Upscaling = bilinear?): linear stretch\n");
     }
-    /* the depth bound at the composite, nearest up to the twin's size */
+    /* the depth bound at the composite, nearest up to the twin's size.
+     * (GitHub #158) A depth format without blit (AMD's D32_SFLOAT_S8_UINT) made none here, so the HUD drew on the
+     * shared scratch depth, which nothing clears after it is made: what the HUD wrote there (its depth and
+     * stencil) stayed from frame to frame and later frames' HUD failed against it. Now such a GPU gets the HUD
+     * its own depth too: copied when the sizes match (100 %), else cleared to the far plane here; the game's
+     * clear before the HUD clears it as before (vk_up_clear_depth). */
     vk_eng_obj* z = s_up.cdepth ? vk_eng_get(s_up.cdepth, VK_ENG_DEPTH) : NULL;
-    if (z && s_up.dblit && z->scaled == 1 && z->gw == s->gw && z->gh == s->gh) {
+    if (z && (s_up.dblit || s_up.hudz) && z->scaled == 1 && z->gw == s->gw && z->gh == s->gh) {
         if (!s_up.dh.img) {
             if (vk_create_image(&s_up.dh, s_vk.depth_format, d->w, d->h,
                                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                 VK_DS_ASPECT)) {
-                vk_destroy_image(&s_up.dh); s_up.dblit = 0;
+                vk_destroy_image(&s_up.dh); s_up.dblit = 0; s_up.hudz = 0;
             } else {
                 vk_barrier_image(s_up.dh.img, VK_DS_ASPECT, VK_IMAGE_LAYOUT_UNDEFINED);
             }
@@ -380,12 +392,25 @@ static void vk_up_finish(void)
         if (s_up.dh.img) {
             vk_barrier_all();
             const VkImageSubresourceLayers dl = { VK_DS_ASPECT, 0, 0, 1 };
-            VkImageBlit b;
-            memset(&b, 0, sizeof b);
-            b.srcSubresource = dl; b.dstSubresource = dl;
-            b.srcOffsets[1].x = (int32_t)z->w; b.srcOffsets[1].y = (int32_t)z->h; b.srcOffsets[1].z = 1;
-            b.dstOffsets[1].x = (int32_t)d->w; b.dstOffsets[1].y = (int32_t)d->h; b.dstOffsets[1].z = 1;
-            pvkCmdBlitImage(s_vk.cmd, z->im.img, VK_IMAGE_LAYOUT_GENERAL, s_up.dh.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+            if (s_up.dblit) {
+                VkImageBlit b;
+                memset(&b, 0, sizeof b);
+                b.srcSubresource = dl; b.dstSubresource = dl;
+                b.srcOffsets[1].x = (int32_t)z->w; b.srcOffsets[1].y = (int32_t)z->h; b.srcOffsets[1].z = 1;
+                b.dstOffsets[1].x = (int32_t)d->w; b.dstOffsets[1].y = (int32_t)d->h; b.dstOffsets[1].z = 1;
+                pvkCmdBlitImage(s_vk.cmd, z->im.img, VK_IMAGE_LAYOUT_GENERAL, s_up.dh.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+            } else if (z->w == d->w && z->h == d->h) {   /* the same size: a copy needs no blit support */
+                VkImageCopy c;
+                memset(&c, 0, sizeof c);
+                c.srcSubresource = dl; c.dstSubresource = dl;
+                c.extent.width = d->w; c.extent.height = d->h; c.extent.depth = 1;
+                pvkCmdCopyImage(s_vk.cmd, z->im.img, VK_IMAGE_LAYOUT_GENERAL, s_up.dh.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+            } else {
+                const VkClearDepthStencilValue far_plane = { 1.0f, 0 };
+                const VkImageSubresourceRange r = { VK_DS_ASPECT, 0, 1, 0, 1 };
+                pvkCmdClearDepthStencilImage(s_vk.cmd, s_up.dh.img, VK_IMAGE_LAYOUT_GENERAL, &far_plane, 1, &r);
+            }
+            vk_bb_forget();
             s_up.dsrc = s_up.cdepth; s_up.dh_ok = 1;
         }
     }
@@ -398,7 +423,9 @@ static void vk_up_finish(void)
     VK_FD_BUMP(1);
     if (s_up.n_fin++ == 0u)
         VK_LOG("[up] first composite: %ux%u -> %ux%u (%s), depth %s\n", s->w, s->h, d->w, d->h,
-               chain ? "post chain" : "linear", s_up.dh_ok ? "copied up" : "none (cleared for the HUD)");
+               chain ? "post chain" : "linear",
+               !s_up.dh_ok ? "none (the scratch for the HUD)" : s_up.dblit ? "copied up"
+               : s_up.dh.w == s->w ? "copied (no blit)" : "the HUD's own, cleared (no blit)");
 }
 static void vk_up_finish_any(void) { if (s_up.pending) vk_up_direct(vk_up_finish); }
 

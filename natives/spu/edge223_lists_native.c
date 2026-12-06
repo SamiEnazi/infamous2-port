@@ -382,10 +382,23 @@ static uint64_t seg_crc(const EdgePeek* pk)
     return ((uint64_t)a << 32 | b) | 1u;
 }
 
+/* (npc-cost, 2026-12-04) PS3_PC_GPUSKIN's default when it is unset: 4 (owned meshes, skinning on the GPU) whenever the
+ * skinned draws can reach the renderer as native lists -- the engine's lists (PS3_PC_RENDER bit 4, on by default) and
+ * Edge's (PS3_PC_EDGE_LISTS, on by default) -- and this is not a job replay (which compares the job's own CPU skinning);
+ * else 0 (the job skins on the CPU, as before). Also 0 when the GPU vertex conversion is off or not offered
+ * (rsx_pcr_raw_on: PS3_PC_RENDER without bit 32, Intel GPUs, no dynamic vertex input; GitHub #157 / #162). Measured on a crowded street (m07, NPCs held in view): the draw thread
+ * 7.0 -> 5.5 ms a frame, fps +11%, 1% low +15%. PS3_PC_GPUSKIN=0 is the old path. */
+int edge_gskin_default(void)
+{
+    const char* e = getenv("PS3_PC_EDGE_LISTS");
+    /* GitHub #157 / #162: and the GPU vertex conversion works here (the skinning twins are raw draws) */
+    return !(e && *e == '0') && rsx_pcr_lists_on() && rsx_pcr_raw_on() && !g_spu_jobrec_mode ? 4 : 0;
+}
+
 static void mesh_init(void)
 {
     const char* e = getenv("PS3_PC_GPUSKIN");
-    s_mesh = e && atoi(e) == 4;
+    s_mesh = e && *e ? atoi(e) == 4 : edge_gskin_default() == 4;
     const char* r = getenv("PS3_PC_GPUSKIN_RUN");
     if (r && *r) { const int v = atoi(r); s_run = v < 1 ? 1u : v > (int)EDGE_RUN_MAX ? EDGE_RUN_MAX : (uint32_t)v; }
     if (s_mesh) fprintf(stderr, "[edge-mesh] PS3_PC_GPUSKIN=4: known Edge segments skip the job (owned meshes, GPU skinning), runs of %u a claim\n", s_run);

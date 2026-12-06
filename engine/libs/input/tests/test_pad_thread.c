@@ -1,6 +1,6 @@
 /* cellPad's controller thread: the title's pad calls never wait on SDL.
  *
- * SDL_GameControllerUpdate runs SDL's device detection, and opening a
+ * SDL_UpdateGamepads runs SDL's device detection, and opening a
  * Bluetooth controller is a handshake that takes several hundred ms. Both
  * used to run inside cellPadGetInfo2 / cellPadGetData, on the game's main
  * thread (0.84 s, 0.73 s and 0.55 s freezes in one play session, each time a
@@ -15,10 +15,10 @@
  * and cellPadEnd closes everything.
  *
  *   cc -std=gnu17 -I include -isystem /opt/homebrew/include \
- *      -isystem /opt/homebrew/include/SDL2 libs/input/tests/test_pad_thread.c \
+ *      libs/input/tests/test_pad_thread.c \
  *      -lpthread -o /tmp/test_pad_thread && /tmp/test_pad_thread
- *   (Windows, MinGW gcc: add -DPS3RECOMP_PAD_USE_SDL2 and SDL2's include
- *    folders, and give it sys/mman.h, setenv and unsetenv.)
+ *   (Windows, MinGW gcc: add -DPS3RECOMP_PAD_USE_SDL and SDL3's include
+ *    folder, and give it sys/mman.h, setenv and unsetenv.)
  */
 #define main test_pad_hotplug_main
 #include "test_pad_hotplug.c"
@@ -100,7 +100,7 @@ int main(void)
 
     /* A button: at the title within a few ms (one thread pass + one poll). */
     usleep(20000);
-    a->buttons = 1u << SDL_CONTROLLER_BUTTON_A;
+    a->buttons = 1u << SDL_GAMEPAD_BUTTON_SOUTH;
     t0 = pad_now_us();
     while (!(frame(0, NULL) & CROSS_BIT)) {      /* frames back to back: no sleep's own granularity */
         assert(pad_now_us() - t0 < 500000ull);
@@ -123,17 +123,17 @@ int main(void)
     ms = frames_until(c_opened, 0, 5000);
     assert(ms >= 300.0);                     /* the fake drivers did take their time ... */
     printf("reconnect: opened after %.0f ms, slowest pad call so far %.2f ms\n", ms, s_call_max_ms);
-    a2->buttons = 1u << SDL_CONTROLLER_BUTTON_A;
+    a2->buttons = 1u << SDL_GAMEPAD_BUTTON_SOUTH;
     assert(frames_until(c_cross, 0, 500) >= 0);   /* ... and it plays, on port 0 again */
     a2->buttons = 0;
-    assert(g_ps3_pad_icons.connected == 1 + SDL_CONTROLLER_TYPE_PS5);
+    assert(g_ps3_pad_icons.connected == 1 + 7);
 
     /* A second controller: port 1, flagged once. */
     FakePad* b = fake_new(9, 0xB6);
     assert(frames_until(c_changed, 1, 5000) >= 0);
     { u32 st = 0; frame(1, &st); assert(st == CELL_PAD_STATUS_CONNECTED); }
     assert(a2->opens == 1 && b->opens == 1);
-    b->buttons = 1u << SDL_CONTROLLER_BUTTON_B;
+    b->buttons = 1u << SDL_GAMEPAD_BUTTON_EAST;
     assert(frames_until(c_circle, 1, 500) >= 0);
     b->buttons = 0;
     { char names[4][128];

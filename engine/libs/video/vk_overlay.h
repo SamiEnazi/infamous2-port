@@ -1,7 +1,7 @@
 /*
  * vk_overlay -- the Vulkan backend's in-game overlay: a performance HUD and
  * the PC settings menu, drawn with Dear ImGui (third_party/imgui v1.92.9b:
- * imgui_impl_vulkan + imgui_impl_sdl2) on the swapchain image after the
+ * imgui_impl_vulkan + imgui_impl_sdl3) on the swapchain image after the
  * game's frame is blitted into it. The design and most of the menu follow
  * the Metal backend's ps3_overlay.mm.
  *

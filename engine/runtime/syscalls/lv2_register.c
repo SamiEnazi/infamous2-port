@@ -2683,6 +2683,7 @@ static int64_t sys_process_get_sdk_version_handler(ppu_context* ctx)
  * EINVAL; main memory, the sys_memory window and RSX local memory are
  * reservation-capable; PPU stacks and sys_vm regions are not, and answer
  * EPERM; anything outside those is EINVAL. */
+int sys_mem_in_window(uint32_t addr);   /* sys_memory.c */
 static int64_t sys_process_is_spu_lock_line_reservation_address(ppu_context* ctx)
 {
     uint32_t addr  = (uint32_t)ctx->gpr[3];
@@ -2693,8 +2694,8 @@ static int64_t sys_process_is_spu_lock_line_reservation_address(ppu_context* ctx
         rc = (int64_t)(int32_t)CELL_EINVAL;
     } else if (addr >= VM_MAIN_MEM_BASE && addr < VM_MAIN_MEM_BASE + VM_MAIN_MEM_SIZE) {
         rc = 0;                                   /* main memory */
-    } else if (addr >= 0x40000000u && addr < 0x50000000u) {
-        rc = 0;                                   /* sys_memory window */
+    } else if (sys_mem_in_window(addr)) {
+        rc = 0;                                   /* sys_memory window (and its spill, sys_memory.c) */
     } else if (addr >= 0xC0000000u && addr < 0xD0000000u) {
         rc = 0;                                   /* RSX local memory */
     } else if (addr >= 0xD0000000u && addr < 0xE0000000u) {

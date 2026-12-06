@@ -240,9 +240,11 @@ engine/docs/SPU_LIFTER.md
 engine/docs/SYSCALLS.md
 engine/docs/TOOLS.md
 engine/docs/WIDESCREEN.md
+engine/include/ps3emu/crit_probe.h
 engine/include/ps3emu/endian.h
 engine/include/ps3emu/error_codes.h
 engine/include/ps3emu/guest_call.h
+engine/include/ps3emu/inf2_frame.h
 engine/include/ps3emu/log_first.h
 engine/include/ps3emu/milestone.h
 engine/include/ps3emu/module.h
@@ -262,10 +264,12 @@ engine/include/ps3emu/ps3_liveab.h
 engine/include/ps3emu/ps3_module.h
 engine/include/ps3emu/ps3_mouse_camera.h
 engine/include/ps3emu/ps3_msgdlg.h
+engine/include/ps3emu/ps3_oskdlg.h
 engine/include/ps3emu/ps3_pad_icons.h
 engine/include/ps3emu/ps3_pcr.h
 engine/include/ps3emu/ps3_savedlg.h
 engine/include/ps3emu/ps3_settings.h
+engine/include/ps3emu/ps3_slowframe.h
 engine/include/ps3emu/ps3_title_view.h
 engine/include/ps3emu/ps3_toggles.h
 engine/include/ps3emu/ps3_trophy_ui.h
@@ -332,9 +336,15 @@ engine/libs/font/cellFreeType.h
 engine/libs/font/cellL10n.c
 engine/libs/font/cellL10n.h
 engine/libs/font/stb_truetype.h
+engine/libs/game/inf2_critprobe.c
 engine/libs/game/inf2_dlogic.c
+engine/libs/game/inf2_evbus.c
+engine/libs/game/inf2_farwork.c
+engine/libs/game/inf2_frame.c
+engine/libs/game/inf2_lights.c
 engine/libs/game/inf2_movie_skip.c
 engine/libs/game/inf2_physics.c
+engine/libs/game/inf2_pop.c
 engine/libs/game/inf2_rthread.c
 engine/libs/guest_struct.h
 engine/libs/hardware/cellCamera.c
@@ -408,6 +418,8 @@ engine/libs/misc/cellVideoUpload.h
 engine/libs/misc/ps3_discord.c
 engine/libs/misc/ps3_recomp_achievements.c
 engine/libs/misc/ps3_toggles.c
+engine/libs/misc/tests/test_osk_dialog.c
+engine/libs/misc/tests/test_osk_stubs.c
 engine/libs/network/cellHttp.c
 engine/libs/network/cellHttp.h
 engine/libs/network/cellHttps.c
@@ -490,6 +502,7 @@ engine/libs/spurs/wws_native.h
 engine/libs/spurs/wws_njob.c
 engine/libs/spurs/wws_njob.h
 engine/libs/spurs/wws_runner.c
+engine/libs/spurs/wws_sf.h
 engine/libs/sync/cellSync.c
 engine/libs/sync/cellSync.h
 engine/libs/sync/cellSync2.c
@@ -638,6 +651,7 @@ engine/libs/video/tests/validate_vp_decode.c
 engine/libs/video/tests/validate_vp_shaders.c
 engine/libs/video/vk_dlss.cpp
 engine/libs/video/vk_dlss.h
+engine/libs/video/vk_dmerge.inc
 engine/libs/video/vk_ffxup.cpp
 engine/libs/video/vk_ffxup.h
 engine/libs/video/vk_fsr2.inc
@@ -685,6 +699,7 @@ engine/requirements.txt
 engine/runtime/diag/ps3_hitchcatch.c
 engine/runtime/diag/ps3_limits.c
 engine/runtime/diag/ps3_liveab.c
+engine/runtime/diag/ps3_slowframe.c
 engine/runtime/diag/yz_frontier_trace.c
 engine/runtime/game_module/ps3_module_crt_win.c
 engine/runtime/game_module/ps3_module_data.c
@@ -737,6 +752,7 @@ engine/runtime/platform/win32_posix_min.c
 engine/runtime/platform/win32_posix_min.h
 engine/runtime/ppu/ppu_context.h
 engine/runtime/ppu/ppu_fs.cpp
+engine/runtime/ppu/ppu_fs_cache.h
 engine/runtime/ppu/ppu_fs_lang.h
 engine/runtime/ppu/ppu_fs_mods.h
 engine/runtime/ppu/ppu_fs_mods_zip.h
@@ -1067,8 +1083,8 @@ engine/third_party/fxaa/LICENSE.txt
 engine/third_party/fxaa/SOURCE.txt
 engine/third_party/imgui/backends/imgui_impl_metal.h
 engine/third_party/imgui/backends/imgui_impl_metal.mm
-engine/third_party/imgui/backends/imgui_impl_sdl2.cpp
-engine/third_party/imgui/backends/imgui_impl_sdl2.h
+engine/third_party/imgui/backends/imgui_impl_sdl3.cpp
+engine/third_party/imgui/backends/imgui_impl_sdl3.h
 engine/third_party/imgui/backends/imgui_impl_vulkan.cpp
 engine/third_party/imgui/backends/imgui_impl_vulkan.h
 engine/third_party/imgui/imconfig.h

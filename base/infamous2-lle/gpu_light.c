@@ -50,7 +50,9 @@ void light_tap_constants(spu_context* ctx)
     const uint32_t frame = ls_u32(ctx, 0x9C80) & 0x3FFF0u;
     const uint32_t lights = ls_u32(ctx, 0x9CB0) & 0x3FFF0u;
     uint32_t count = ls_u32(ctx, frame + 0x90);
-    if (count > RSX_GPU_LIGHT_MAX) count = RSX_GPU_LIGHT_MAX;
+    /* (render spoons 5) the raw count goes on (the engine cuts it to the pass's size and counts the cut); only the LS
+     * bounds the read here */
+    if (lights < 0x40000u && count > (0x40000u - lights) / 0x30u) count = (0x40000u - lights) / 0x30u;
     if (frame + 0x100 <= 0x40000u && lights + count * 0x30u <= 0x40000u)
         rsx_draw_engine_gpu_light_data(ctx->ls + frame, ctx->ls + lights, count);
 }

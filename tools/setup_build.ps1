@@ -10,7 +10,7 @@
 #      HDD install itself at its first start (RPCS3's copy is used when there is one).
 #   4. decrypt the 1.04 EBOOT (tools\ps3tool.py, else RPCS3, or your own decryptor: tools\decrypt.ps1)
 #                                                                    -> eboot\EBOOT_upd104.elf
-#   5. (the build's Python: the embeddable one from step 2)   6. (SDL2, Vulkan, glslang: not needed, the engine is prebuilt)
+#   5. (the build's Python: the embeddable one from step 2)   6. (SDL3, Vulkan, glslang: not needed, the engine is prebuilt)
 #   7. the shortcut's icon from the player's own ICON0.PNG           -> work\icon\app.ico
 #   8. translate the game and compile it into the game module beside the engine
 #                                                                    -> work\port\build\Infamous2Game.dll (+ the engine)
@@ -423,7 +423,7 @@ if (-not (Test-Path -LiteralPath $elf)) {
 
 Step 5 "the build's Python"
 "  ready: $py (the embeddable Python, from step 2)"
-Step 6 "SDL2, Vulkan headers and glslang"
+Step 6 "SDL3, Vulkan headers and glslang"
 "  not needed: the engine comes prebuilt (tools-cache\slim\engine)"
 
 Step 7 "the shortcut's icon (from your copy's ICON0.PNG)"

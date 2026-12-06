@@ -85,6 +85,10 @@ int  wws_njob_decode(wws_njob* nj, const wws_job* j);
  * run here already when the return is 2: out is its result). */
 int  wws_njob_try(wws_worker* w, const wws_job* j, int module, wws_result* out);
 
+/* (critcuts) PS3_CRIT_E204: a render-list builder (module 204) that has nothing to draw, finished here: 1 = done (its
+ * record written as the job writes it, out filled like wws_njob_try's), 0 = run the job (nothing written). */
+int  wws_njob_204_empty(const wws_job* j, wws_result* out);
+
 /* The stats line (wws_runner.c calls it from its pool; it prints itself every 10 s). */
 void wws_njob_stats_tick(void);
 
@@ -98,6 +102,10 @@ static inline void wws_cull_room_note(int which, uint32_t room)
     uint32_t cur = __atomic_load_n(&g_wws_cull_room[which], __ATOMIC_RELAXED);
     while (room < cur && !__atomic_compare_exchange_n(&g_wws_cull_room[which], &cur, room, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
 }
+/* (GitHub #165) A title's Detail distance above 1.0 also widens its sun shadow's LOD radii: the shadow views draw
+ * several times the casters. The title stores here (float bits) the part of its LOD multiplier the sun-shadow views
+ * should NOT get (> 1.0; 0 = none); the scene walker (native_jobs/job210.c) divides those views' radii by it. */
+extern volatile uint32_t g_wws_lod_shadow_div;
 
 /* wws_native.c: the local-store address of set `set`'s buffer after the last run on this worker (0 = none) */
 uint32_t wws_worker_buffer_ls(wws_worker* w, uint32_t set);

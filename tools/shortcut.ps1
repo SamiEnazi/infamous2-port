@@ -5,6 +5,8 @@
 # (GitHub #75, #110) A shortcut that is gone is never made again: the player deleted or moved it (or this is another
 # PC); play.ps1 forgets it (work\shortcut.txt is removed), and likewise when Windows does not let it be written, so a
 # start does not try again each time.
+# The shortcut opens the game launcher (Setup.exe --launcher: comic art, the main settings, PLAY) when Setup.exe is in
+# the port's folder, else it starts tools\play.ps1 as before. Both kinds count as this install's.
 # PORT_DESKTOP=<folder>: the desktop folder (tests).
 
 function Get-PortDesktop {
@@ -19,13 +21,21 @@ function New-PortShortcut([string]$Root) {
     $lnkPath = Join-Path $desk $name
     $ws = New-Object -ComObject WScript.Shell
     $lnk = $ws.CreateShortcut($lnkPath)
-    $lnk.TargetPath = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-    # the port's own folder, not a plain-named link the build may go through (play.ps1 finds that itself)
-    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Root 'tools\play.ps1')`""
+    $setup = Join-Path $Root "Setup.exe"
+    if (Test-Path -LiteralPath $setup) {
+        # the launcher: its PLAY starts play.ps1 the way this shortcut did
+        $lnk.TargetPath = $setup
+        $lnk.Arguments = "--launcher"
+        $lnk.WindowStyle = 1
+    } else {
+        $lnk.TargetPath = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+        # the port's own folder, not a plain-named link the build may go through (play.ps1 finds that itself)
+        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Root 'tools\play.ps1')`""
+        $lnk.WindowStyle = 7
+    }
     $lnk.WorkingDirectory = $Root
     $ico = Join-Path $Root "work\icon\app.ico"
     $lnk.IconLocation = if (Test-Path -LiteralPath $ico) { "$ico,0" } else { "$(Join-Path $Root 'work\port\build\Infamous2Recomp.exe'),0" }
-    $lnk.WindowStyle = 7
     $lnk.Description = "inFAMOUS 2, natively on Windows (your own copy, recompiled)"
     $lnk.Save()
     New-Item -ItemType Directory -Force (Join-Path $Root "work") | Out-Null
@@ -50,7 +60,11 @@ function Update-PortShortcut([string]$Root) {
             $t = $Matches[1]
             if ($t -ieq (Join-Path $Root "tools\play.ps1")) { return }   # ours
             if (Test-Path -LiteralPath $t) { return }                     # another install's, which is there: left alone
-        } else { return }                                                 # not a port shortcut: left alone
+        } elseif ($lnk.Arguments -match '^\s*--launcher' -and $lnk.TargetPath -match '\\Setup\.exe$') {
+            $t = $lnk.TargetPath                                          # the launcher's shortcut
+            if ($t -ieq (Join-Path $Root "Setup.exe")) { return }         # ours
+            if (Test-Path -LiteralPath $t) { return }                     # another install's, which is there: left alone
+        } else { return }                                               # not a port shortcut: left alone
         $p = New-PortShortcut $Root
         "The desktop shortcut starts the game from here now ($p)."
     } catch {

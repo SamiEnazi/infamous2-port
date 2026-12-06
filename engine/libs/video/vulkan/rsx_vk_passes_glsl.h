@@ -79,8 +79,9 @@ static const char kVkPassVS[] =
 "        GLight L = p.l[k];\n"
 #define VK_LIGHT_LOOP_TILES \
 "    ivec2 tl = ivec2(px) >> 4;\n" \
-"    for (int wi = 0; wi < 16; wi++) { if (wi * 32 >= n) break;\n" \
-"        uint bits = texelFetch(mt, ivec2(tl.x * 8 + (wi >> 1), tl.y), 0)[wi & 1]; while (bits != 0u) {\n" \
+"    int parts = n > 512 ? 16 : 8;\n" \
+"    for (int wi = 0; wi < 32; wi++) { if (wi * 32 >= n) break;\n" \
+"        uint bits = texelFetch(mt, ivec2(tl.x * parts + (wi >> 1), tl.y), 0)[wi & 1]; while (bits != 0u) {\n" \
 "        int k = wi * 32 + findLSB(bits); bits &= bits - 1u;\n" \
 "        if (k >= n) break;\n" \
 "        GLight L = p.l[k];\n"
@@ -89,7 +90,7 @@ static const char kVkPassVS[] =
 QDEF \
 "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n" \
 "struct GLight { vec4 pos_type; vec4 col_inner; vec4 oacbn; vec4 dir; };\n" \
-"layout(std140, set = 0, binding = 0) uniform GLParams { vec4 m[4]; vec4 misc; GLight l[512]; } p;\n" \
+"layout(std140, set = 0, binding = 0) uniform GLParams { vec4 m[4]; vec4 misc; GLight l[1020]; } p;\n" \
 "layout(set = 0, binding = 1) uniform sampler2D nt;\n" \
 "layout(set = 0, binding = 2) uniform sampler2D zt;\n" \
 DECL \
@@ -109,7 +110,7 @@ DECL \
 "    float s = exp2(nr.a * (8.0 / 255.0) - 0.88896);\n" \
 "    vec3 V = -normalize(P);\n" \
 "    vec3 acc = vec3(0.0); float sp = 0.0;\n" \
-"    int n = min(int(p.misc.y), 512);\n" \
+"    int n = min(int(p.misc.y), 1020);\n" \
 LOOP \
 "        vec3 Lv = L.pos_type.xyz - P;" CULL " float d = length(Lv); vec3 l = Lv / d;\n" \
 "        float ndl = max(dot(N, l), 0.0);\n" \
@@ -143,7 +144,7 @@ static const char kVkLightDitherCullFS[] = VK_LIGHT_GLSL_X("#define LQ(x, n) max
 static const char kVkLightBoxFS[] =
 "#version 450\n"
 "struct GLight { vec4 pos_type; vec4 col_inner; vec4 oacbn; vec4 dir; };\n"
-"layout(std140, set = 0, binding = 0) uniform GLParams { vec4 m[4]; vec4 misc; GLight l[512]; } p;\n"
+"layout(std140, set = 0, binding = 0) uniform GLParams { vec4 m[4]; vec4 misc; GLight l[1020]; } p;\n"
 "layout(set = 0, binding = 2) uniform sampler2D zt;\n"
 "layout(location = 0) out vec4 o_min;\n"
 "layout(location = 1) out vec4 o_max;\n"
@@ -172,14 +173,15 @@ static const char kVkLightBoxFS[] =
 static const char kVkLightTileFS[] =
 "#version 450\n"
 "struct GLight { vec4 pos_type; vec4 col_inner; vec4 oacbn; vec4 dir; };\n"
-"layout(std140, set = 0, binding = 0) uniform GLParams { vec4 m[4]; vec4 misc; GLight l[512]; } p;\n"
+"layout(std140, set = 0, binding = 0) uniform GLParams { vec4 m[4]; vec4 misc; GLight l[1020]; } p;\n"
 "layout(set = 0, binding = 1) uniform sampler2D bmin;\n"
 "layout(set = 0, binding = 2) uniform sampler2D bmax;\n"
 "layout(location = 0) out uvec2 o;\n"
 "void main() {\n"
 "    ivec2 q = ivec2(gl_FragCoord.xy);\n"
-"    int part = q.x & 7;\n"
-"    ivec2 b0 = ivec2(q.x >> 3, q.y) * 4;\n"
+"    int parts = min(int(p.misc.y), 1020) > 512 ? 16 : 8;\n"
+"    int part = q.x % parts;\n"
+"    ivec2 b0 = ivec2(q.x / parts, q.y) * 4;\n"
 "    ivec2 bl = textureSize(bmin, 0);\n"
 "    vec3 mn = vec3(3.0e38), mx = vec3(-3.0e38);\n"
 "    bool anyp = false, bad = false;\n"
@@ -194,7 +196,7 @@ static const char kVkLightTileFS[] =
 "        }\n"
 "    }\n"
 "    uvec2 r = uvec2(0u);\n"
-"    int n = min(int(p.misc.y), 512);\n"
+"    int n = min(int(p.misc.y), 1020);\n"
 "    if (anyp) {\n"
 "        vec3 am = max(abs(mn), abs(mx));\n"
 "        float e = 1.0e-5 * (max(am.x, max(am.y, am.z)) + 1.0);\n"

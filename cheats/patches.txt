@@ -19,3 +19,7 @@
 00350EBC 40 38A00005 38A00006,38A00007,38A00008   # li r5,5: func_00350DF4's manager
 0035210C 40 38A00005 38A00006,38A00007,38A00008   # li r5,5: func_00351EF4's manager
 002E7D34 41 900B8974 60000000                               # [rthread] the walk's last loop: stw r0,-0x768C(r11) (view+0x8974 = 0 per view) -> nop while pc-rthread still draws (M7 overlap; inf2_rthread.c does the zeroing on the render queue)
+# [spoons2] item 7 (engine/libs/game/inf2_lights.c, PS3_LIGHTS_NEAR48): the frame's light list 0x1BA6C4 over 48
+# candidates still sorts them but keeps all N (S+0x5F0 then points at a bigger guest buffer); set per frame.
+001BAFAC 42 3AE00030 60000000   # li r23,48 (the kept count) -> nop: r23 stays N
+001BAFBC 42 38800030 7EE4BB78   # li r4,48 -> mr r4,r23: set_count(S+0x5F0, N)

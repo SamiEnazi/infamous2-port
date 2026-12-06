@@ -5,13 +5,14 @@
  * is left over, and the live input map and input mode apply to it.
  *
  *   cc -std=gnu17 -I include -isystem /opt/homebrew/include \
- *      -isystem /opt/homebrew/include/SDL2 libs/input/tests/test_pad_hotplug.c \
+ *      libs/input/tests/test_pad_hotplug.c \
  *      -o /tmp/test_pad_hotplug && /tmp/test_pad_hotplug
+ *   (SDL3's headers only: <SDL3/SDL.h> under that include folder.)
  *
- * Nothing links SDL: the test defines every SDL call the backend makes, over
- * a fake device list that behaves like Homebrew's SDL2 (sdl2-compat on SDL3):
- * a device index resolves through a list refreshed only by SDL_NumJoysticks,
- * so code that never calls it keeps seeing the switched-off controller.
+ * Nothing links SDL: the test defines every SDL3 call the backend makes, over
+ * a fake device list: SDL_GetJoysticks lists the pads present now, so a pad
+ * switched off and on comes back with a new instance id. (With SDL2 the fake
+ * behaved like sdl2-compat's index list, refreshed only by SDL_NumJoysticks.)
  */
 #include "../cellPad.c"
 #include <assert.h>
@@ -37,14 +38,14 @@ typedef struct {
     int      id;           /* SDL instance id; a reconnect gets a new one */
     int      guid;         /* which physical pad */
     int      present;      /* in the system's device list */
-    uint32_t buttons;      /* SDL_GameControllerButton bits */
-    int      opens;        /* times SDL_GameControllerOpen returned it */
+    uint32_t buttons;      /* SDL_GamepadButton bits */
+    int      opens;        /* times SDL_OpenGamepad returned it */
     int      closed;       /* its handle was closed */
     unsigned rumble_lo, rumble_hi, rumble_calls;
 } FakePad;
 static FakePad s_fp[8];
 static int s_nfp;
-static int s_cached[8], s_ncached;   /* sdl2-compat's index list */
+static int s_cached[8], s_ncached;   /* the last SDL_GetJoysticks list */
 static Uint32 s_events[64];
 static int s_nevents;
 /* test_pad_thread.c (which includes this file): the fake drivers take their
@@ -65,56 +66,62 @@ static FakePad* fake_by_id(int id)
     return NULL;
 }
 
-int SDL_NumJoysticks(void)
+/* SDL3 has no device indexes: SDL_GetJoysticks hands out the instance ids
+ * connected now (a copy, freed by the caller). s_cached is that last list. */
+SDL_JoystickID* SDL_GetJoysticks(int* count)
 {
     s_ncached = 0;
     for (int i = 0; i < s_nfp; i++) if (s_fp[i].present) s_cached[s_ncached++] = s_fp[i].id;
-    return s_ncached;
+    SDL_JoystickID* ids = (SDL_JoystickID*)malloc(sizeof *ids * (size_t)(s_ncached + 1));
+    for (int i = 0; i < s_ncached; i++) ids[i] = (SDL_JoystickID)s_cached[i];
+    ids[s_ncached] = 0;
+    if (count) *count = s_ncached;
+    return ids;
 }
-static FakePad* fake_at(int idx) { return idx >= 0 && idx < s_ncached ? fake_by_id(s_cached[idx]) : NULL; }
-SDL_bool SDL_IsGameController(int idx) { FakePad* p = fake_at(idx); return p && p->present ? SDL_TRUE : SDL_FALSE; }
-SDL_JoystickID SDL_JoystickGetDeviceInstanceID(int idx) { FakePad* p = fake_at(idx); return p ? p->id : -1; }
-SDL_JoystickGUID SDL_JoystickGetDeviceGUID(int idx)
+bool SDL_IsGamepad(SDL_JoystickID id) { FakePad* p = fake_by_id((int)id); return p && p->present; }
+SDL_GUID SDL_GetJoystickGUIDForID(SDL_JoystickID id)
 {
-    SDL_JoystickGUID g; memset(&g, 0, sizeof g);
-    FakePad* p = fake_at(idx);
+    SDL_GUID g; memset(&g, 0, sizeof g);
+    FakePad* p = fake_by_id((int)id);
     if (p) g.data[0] = (Uint8)p->guid;
     return g;
 }
-const char* SDL_JoystickNameForIndex(int idx) { (void)idx; return "Fake DualSense"; }
-SDL_GameController* SDL_GameControllerOpen(int idx)
+const char* SDL_GetJoystickNameForID(SDL_JoystickID id) { (void)id; return "Fake DualSense"; }
+SDL_Gamepad* SDL_OpenGamepad(SDL_JoystickID id)
 {
-    FakePad* p = fake_at(idx);
+    FakePad* p = fake_by_id((int)id);
     if (!p || !p->present) return NULL;
     if (s_fake_open_ms) usleep((unsigned)s_fake_open_ms * 1000u);
     p->opens++; p->closed = 0;
-    return (SDL_GameController*)p;
+    return (SDL_Gamepad*)p;
 }
-void SDL_GameControllerClose(SDL_GameController* gc) { ((FakePad*)gc)->closed = 1; }
-SDL_bool SDL_GameControllerGetAttached(SDL_GameController* gc) { return ((FakePad*)gc)->present ? SDL_TRUE : SDL_FALSE; }
-const char* SDL_GameControllerName(SDL_GameController* gc) { (void)gc; return "Fake DualSense"; }
-SDL_GameControllerType SDL_GameControllerGetType(SDL_GameController* gc) { (void)gc; return SDL_CONTROLLER_TYPE_PS5; }
-SDL_bool SDL_GameControllerHasRumble(SDL_GameController* gc) { (void)gc; return SDL_TRUE; }
-int SDL_GameControllerRumble(SDL_GameController* gc, Uint16 lo, Uint16 hi, Uint32 ms)
+void SDL_CloseGamepad(SDL_Gamepad* gc) { ((FakePad*)gc)->closed = 1; }
+bool SDL_GamepadConnected(SDL_Gamepad* gc) { return ((FakePad*)gc)->present != 0; }
+const char* SDL_GetGamepadName(SDL_Gamepad* gc) { (void)gc; return "Fake DualSense"; }
+SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad* gc) { (void)gc; return SDL_GAMEPAD_TYPE_PS5; }
+SDL_GamepadButtonLabel SDL_GetGamepadButtonLabel(SDL_Gamepad* gc, SDL_GamepadButton b) { (void)gc; (void)b; return SDL_GAMEPAD_BUTTON_LABEL_CROSS; }
+SDL_PropertiesID SDL_GetGamepadProperties(SDL_Gamepad* gc) { (void)gc; return 1; }
+bool SDL_GetBooleanProperty(SDL_PropertiesID p, const char* n, bool d) { (void)p; (void)n; (void)d; return true; }
+bool SDL_RumbleGamepad(SDL_Gamepad* gc, Uint16 lo, Uint16 hi, Uint32 ms)
 {
     (void)ms;
     FakePad* p = (FakePad*)gc;
     assert(!p->closed);
     if (s_fake_rumble_ms) usleep((unsigned)s_fake_rumble_ms * 1000u);
     p->rumble_lo = lo; p->rumble_hi = hi; p->rumble_calls++;
-    return 0;
+    return true;
 }
-Uint8 SDL_GameControllerGetButton(SDL_GameController* gc, SDL_GameControllerButton b)
+bool SDL_GetGamepadButton(SDL_Gamepad* gc, SDL_GamepadButton b)
 {
-    return (Uint8)((((FakePad*)gc)->buttons >> b) & 1u);
+    return ((((FakePad*)gc)->buttons >> b) & 1u) != 0;
 }
-Sint16 SDL_GameControllerGetAxis(SDL_GameController* gc, SDL_GameControllerAxis a) { (void)gc; (void)a; return 0; }
-void SDL_GameControllerUpdate(void)
+Sint16 SDL_GetGamepadAxis(SDL_Gamepad* gc, SDL_GamepadAxis a) { (void)gc; (void)a; return 0; }
+void SDL_UpdateGamepads(void)
 {
     const int ms = __atomic_exchange_n(&s_fake_update_once_ms, 0, __ATOMIC_RELAXED);
     if (ms) usleep((unsigned)ms * 1000u);
 }
-int SDL_PeepEvents(SDL_Event* ev, int n, SDL_eventaction action, Uint32 lo, Uint32 hi)
+int SDL_PeepEvents(SDL_Event* ev, int n, SDL_EventAction action, Uint32 lo, Uint32 hi)
 {
     assert(action == SDL_GETEVENT);
     int got = 0, keep = 0;
@@ -129,33 +136,32 @@ int SDL_PeepEvents(SDL_Event* ev, int n, SDL_eventaction action, Uint32 lo, Uint
     s_nevents = keep;
     return got;
 }
-Uint32 SDL_WasInit(Uint32 flags) { (void)flags; return flags; }
-int SDL_InitSubSystem(Uint32 flags) { (void)flags; return 0; }
+SDL_InitFlags SDL_WasInit(SDL_InitFlags flags) { return flags; }
+bool SDL_InitSubSystem(SDL_InitFlags flags) { (void)flags; return true; }
 const char* SDL_GetError(void) { return "fake"; }
 /* start-up: hints, the mapping database, no joystick events (pad_sdl_init_subsystem) */
-SDL_bool SDL_SetHint(const char* n, const char* v) { (void)n; (void)v; return SDL_TRUE; }
-int SDL_GameControllerNumMappings(void) { return 0; }
-int SDL_GameControllerAddMapping(const char* m) { (void)m; return 1; }
-SDL_RWops* SDL_RWFromFile(const char* f, const char* mode) { (void)f; (void)mode; return NULL; }
-int SDL_GameControllerAddMappingsFromRW(SDL_RWops* rw, int freerw) { (void)rw; (void)freerw; return -1; }
-int SDL_GameControllerEventState(int s) { (void)s; return 0; }
-int SDL_JoystickEventState(int s) { (void)s; return 0; }
+bool SDL_SetHint(const char* n, const char* v) { (void)n; (void)v; return true; }
+char** SDL_GetGamepadMappings(int* count) { if (count) *count = 0; return (char**)calloc(1, sizeof(char*)); }
+int SDL_AddGamepadMapping(const char* m) { (void)m; return 1; }
+int SDL_AddGamepadMappingsFromFile(const char* f) { (void)f; return -1; }
+void SDL_SetGamepadEventsEnabled(bool on) { (void)on; }
+void SDL_SetJoystickEventsEnabled(bool on) { (void)on; }
 /* the connect line (pad_sdl_describe) */
-void SDL_JoystickGetGUIDString(SDL_JoystickGUID g, char* out, int n) { (void)g; if (n > 0) snprintf(out, (size_t)n, "fake"); }
-Uint16 SDL_GameControllerGetVendor(SDL_GameController* gc) { (void)gc; return 0x054C; }
-Uint16 SDL_GameControllerGetProduct(SDL_GameController* gc) { (void)gc; return 0x0CE6; }
-char* SDL_GameControllerMapping(SDL_GameController* gc) { (void)gc; return NULL; }
+void SDL_GUIDToString(SDL_GUID g, char* out, int n) { (void)g; if (n > 0) snprintf(out, (size_t)n, "fake"); }
+Uint16 SDL_GetGamepadVendor(SDL_Gamepad* gc) { (void)gc; return 0x054C; }
+Uint16 SDL_GetGamepadProduct(SDL_Gamepad* gc) { (void)gc; return 0x0CE6; }
+char* SDL_GetGamepadMapping(SDL_Gamepad* gc) { (void)gc; return NULL; }
 void SDL_free(void* p) { free(p); }
 /* PS3_PAD_VIRTUAL (not set here) */
-int SDL_JoystickAttachVirtualEx(const SDL_VirtualJoystickDesc* d) { (void)d; return -1; }
-SDL_Joystick* SDL_JoystickOpen(int i) { (void)i; return NULL; }
-int SDL_JoystickSetVirtualAxis(SDL_Joystick* j, int a, Sint16 v) { (void)j; (void)a; (void)v; return -1; }
-int SDL_JoystickSetVirtualButton(SDL_Joystick* j, int b, Uint8 v) { (void)j; (void)b; (void)v; return -1; }
+SDL_JoystickID SDL_AttachVirtualJoystick(const SDL_VirtualJoystickDesc* d) { (void)d; return 0; }
+SDL_Joystick* SDL_OpenJoystick(SDL_JoystickID i) { (void)i; return NULL; }
+bool SDL_SetJoystickVirtualAxis(SDL_Joystick* j, int a, Sint16 v) { (void)j; (void)a; (void)v; return false; }
+bool SDL_SetJoystickVirtualButton(SDL_Joystick* j, int b, bool v) { (void)j; (void)b; (void)v; return false; }
 /* SIXAXIS tilt: the fake pad has no motion sensor */
-SDL_bool SDL_GameControllerHasSensor(SDL_GameController* gc, SDL_SensorType t) { (void)gc; (void)t; return SDL_FALSE; }
-int SDL_GameControllerSetSensorEnabled(SDL_GameController* gc, SDL_SensorType t, SDL_bool on) { (void)gc; (void)t; (void)on; return -1; }
-SDL_bool SDL_GameControllerIsSensorEnabled(SDL_GameController* gc, SDL_SensorType t) { (void)gc; (void)t; return SDL_FALSE; }
-int SDL_GameControllerGetSensorData(SDL_GameController* gc, SDL_SensorType t, float* d, int n) { (void)gc; (void)t; (void)d; (void)n; return -1; }
+bool SDL_GamepadHasSensor(SDL_Gamepad* gc, SDL_SensorType t) { (void)gc; (void)t; return false; }
+bool SDL_SetGamepadSensorEnabled(SDL_Gamepad* gc, SDL_SensorType t, bool on) { (void)gc; (void)t; (void)on; return false; }
+bool SDL_GamepadSensorEnabled(SDL_Gamepad* gc, SDL_SensorType t) { (void)gc; (void)t; return false; }
+bool SDL_GetGamepadSensorData(SDL_Gamepad* gc, SDL_SensorType t, float* d, int n) { (void)gc; (void)t; (void)d; (void)n; return false; }
 
 /* ---- helpers ---------------------------------------------------------------- */
 static void poll_once(void)
@@ -208,9 +214,9 @@ int main(void)
     /* A DualSense is on at start: port 0. */
     FakePad* a = fake_new(1, 0xA5);
     assert(cellPadInit(4) == CELL_OK);
-    assert(a->opens == 1 && s_sdl_controllers[0] == (SDL_GameController*)a);
+    assert(a->opens == 1 && s_sdl_controllers[0] == (SDL_Gamepad*)a);
     assert(info_status(0) == CELL_PAD_STATUS_CONNECTED);   /* what is there at start: no change flag */
-    a->buttons = 1u << SDL_CONTROLLER_BUTTON_A;
+    a->buttons = 1u << SDL_GAMEPAD_BUTTON_SOUTH;
     assert(data_digital2(0) & CROSS_BIT);
     a->buttons = 0;
 
@@ -223,10 +229,10 @@ int main(void)
 
     /* Switched off: SDL drops it (and says so with an event). */
     a->present = 0;
-    fake_event(SDL_CONTROLLERDEVICEREMOVED);
-    fake_event(SDL_JOYDEVICEREMOVED);
+    fake_event(SDL_EVENT_GAMEPAD_REMOVED);
+    fake_event(SDL_EVENT_JOYSTICK_REMOVED);
     poll_once();
-    assert(a->closed && s_sdl_controllers[0] == NULL && s_sdl_ids[0] == -1);
+    assert(a->closed && s_sdl_controllers[0] == NULL && s_sdl_ids[0] == PAD_SDL_NO_ID);
     assert(s_rumble[0].lo == 0 && s_rumble[0].hi == 0 && s_rumble[0].sent_ms == 0);
     assert(info_status(0) == CELL_PAD_STATUS_CONNECTED);   /* port 0 is the virtual pad: still there */
     assert(s_nevents == 0);                                 /* the events were drained */
@@ -234,15 +240,15 @@ int main(void)
     /* Switched on again: the same pad, a new instance id. Port 0 again, motors
      * off, nothing of the old rumble renewed. */
     FakePad* a2 = fake_new(7, 0xA5);
-    fake_event(SDL_JOYDEVICEADDED);
-    fake_event(SDL_CONTROLLERDEVICEADDED);
+    fake_event(SDL_EVENT_JOYSTICK_ADDED);
+    fake_event(SDL_EVENT_GAMEPAD_ADDED);
     poll_once();
-    assert(a2->opens == 1 && s_sdl_controllers[0] == (SDL_GameController*)a2 && s_sdl_ids[0] == 7);
+    assert(a2->opens == 1 && s_sdl_controllers[0] == (SDL_Gamepad*)a2 && s_sdl_ids[0] == 7);
     assert(a2->rumble_calls == 1 && a2->rumble_lo == 0 && a2->rumble_hi == 0);
-    assert(g_ps3_pad_icons.connected == 1 + SDL_CONTROLLER_TYPE_PS5);   /* the prompt glyphs see it */
-    a2->buttons = 1u << SDL_CONTROLLER_BUTTON_A;
+    assert(g_ps3_pad_icons.connected == 1 + 7);   /* the prompt glyphs see it (SDL2's PS5 number) */
+    a2->buttons = 1u << SDL_GAMEPAD_BUTTON_SOUTH;
     assert(data_digital2(0) & CROSS_BIT);                   /* it plays again */
-    assert(g_ps3_pad_icons.source == 1 + SDL_CONTROLLER_TYPE_PS5);      /* ... and that it was used */
+    assert(g_ps3_pad_icons.source == 1 + 7);      /* ... and that it was used */
     a2->buttons = 0;
     usleep((PAD_RUMBLE_RENEW_MS + 50) * 1000);
     poll_once();
@@ -253,36 +259,36 @@ int main(void)
     FakePad* b = fake_new(9, 0xB6);
     poll_once();
     if (!s_sdl_controllers[1]) { usleep((PAD_SDL_RESCAN_MS + 50) * 1000); poll_once(); }
-    assert(b->opens == 1 && s_sdl_controllers[1] == (SDL_GameController*)b);
+    assert(b->opens == 1 && s_sdl_controllers[1] == (SDL_Gamepad*)b);
     assert(a2->opens == 1);                                 /* the open one is not opened twice */
     assert(info_status(1) == (CELL_PAD_STATUS_CONNECTED | CELL_PAD_STATUS_ASSIGN_CHANGES));
     assert(info_status(1) == CELL_PAD_STATUS_CONNECTED);
-    b->buttons = 1u << SDL_CONTROLLER_BUTTON_B;
+    b->buttons = 1u << SDL_GAMEPAD_BUTTON_EAST;
     assert(data_digital2(1) & CIRCLE_BIT);
     b->buttons = 0;
 
     /* Both go off; the second one comes back first: it gets port 1 back, the
      * port its GUID had, not the lowest free one. */
     a2->present = 0; b->present = 0;
-    fake_event(SDL_CONTROLLERDEVICEREMOVED);
+    fake_event(SDL_EVENT_GAMEPAD_REMOVED);
     poll_once();
     assert(!s_sdl_controllers[0] && !s_sdl_controllers[1]);
     assert(info_status(1) == (CELL_PAD_STATUS_DISCONNECTED | CELL_PAD_STATUS_ASSIGN_CHANGES));
     assert(info_status(1) == CELL_PAD_STATUS_DISCONNECTED);
     FakePad* b2 = fake_new(11, 0xB6);
-    fake_event(SDL_CONTROLLERDEVICEADDED);
+    fake_event(SDL_EVENT_GAMEPAD_ADDED);
     poll_once();
-    assert(s_sdl_controllers[1] == (SDL_GameController*)b2 && !s_sdl_controllers[0]);
+    assert(s_sdl_controllers[1] == (SDL_Gamepad*)b2 && !s_sdl_controllers[0]);
     FakePad* a3 = fake_new(12, 0xA5);
-    fake_event(SDL_CONTROLLERDEVICEADDED);
+    fake_event(SDL_EVENT_GAMEPAD_ADDED);
     poll_once();
-    assert(s_sdl_controllers[0] == (SDL_GameController*)a3);
+    assert(s_sdl_controllers[0] == (SDL_Gamepad*)a3);
 
     /* A new pad with no history takes the lowest free port. */
     FakePad* c = fake_new(13, 0xC7);
-    fake_event(SDL_CONTROLLERDEVICEADDED);
+    fake_event(SDL_EVENT_GAMEPAD_ADDED);
     poll_once();
-    assert(s_sdl_controllers[2] == (SDL_GameController*)c);
+    assert(s_sdl_controllers[2] == (SDL_Gamepad*)c);
 
     /* The live map: the menu binds Circle (SDL "b") to Cross; it applies to
      * the reconnected pad at once. */
@@ -290,10 +296,10 @@ int main(void)
     cellPad_host_input_map(&m);
     pim_rebind(&m, PIM_SEC_CONTROLLER, PIM_CROSS, 1);
     cellPad_host_set_input_map(&m);
-    a3->buttons = 1u << SDL_CONTROLLER_BUTTON_B;
+    a3->buttons = 1u << SDL_GAMEPAD_BUTTON_EAST;
     { const unsigned d2 = data_digital2(0);
       assert((d2 & CROSS_BIT) && !(d2 & CIRCLE_BIT)); }      /* b left circle: it was moved */
-    assert(g_pad_overlay_raw & (1u << SDL_CONTROLLER_BUTTON_B)); /* the menu sees the raw button */
+    assert(g_pad_overlay_raw & (1u << SDL_GAMEPAD_BUTTON_EAST)); /* the menu sees the raw button */
 
     /* Input mode: keyboard and mouse only hides the controllers from the
      * title; controller only hides the keys. */

@@ -92,6 +92,45 @@ static BOOL CALLBACK budget_init(PINIT_ONCE once, PVOID p, PVOID* ctx)
     return TRUE;
 }
 
+/* (spoons2) physical cores of the highest efficiency class in the affinity mask (the OS's core map) */
+static int s_fast_cores = -1, s_slow_cores = 0;
+int ps3_host_slow_cores(void) { extern int ps3_host_fast_cores(void); (void)ps3_host_fast_cores(); return s_slow_cores; }
+int ps3_host_fast_cores(void)
+{
+    int c = __atomic_load_n(&s_fast_cores, __ATOMIC_ACQUIRE);
+    if (c >= 0) return c;
+    int slow = 0;
+    (void)ps3_host_cpus();   /* PS3_HOST_AFFINITY first */
+    DWORD_PTR pm = 0, sm = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) || !pm) pm = ~(DWORD_PTR)0;
+    int n = 0;
+    ULONG len = 0;
+    GetSystemCpuSetInformation(NULL, 0, &len, GetCurrentProcess(), 0);
+    unsigned char* buf = (unsigned char*)malloc(len ? len : 1);
+    if (buf && len && GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)buf, len, &len, GetCurrentProcess(), 0)) {
+        BYTE emax = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            unsigned char seen[256]; memset(seen, 0, sizeof seen);
+            for (ULONG off = 0; off < len;) {
+                PSYSTEM_CPU_SET_INFORMATION s = (PSYSTEM_CPU_SET_INFORMATION)(buf + off);
+                if (s->Type == CpuSetInformation && s->CpuSet.Group == 0 && s->CpuSet.LogicalProcessorIndex < 64 &&
+                    ((pm >> s->CpuSet.LogicalProcessorIndex) & 1)) {
+                    if (pass == 0) { if (s->CpuSet.EfficiencyClass > emax) emax = s->CpuSet.EfficiencyClass; }
+                    else if (!seen[s->CpuSet.CoreIndex]) {
+                        seen[s->CpuSet.CoreIndex] = 1;
+                        if (s->CpuSet.EfficiencyClass == emax) n++; else slow++;
+                    }
+                }
+                off += s->Size ? s->Size : len;
+            }
+        }
+    }
+    free(buf);
+    if (n <= 0) { n = ps3_host_cores(); slow = 0; }
+    s_slow_cores = slow;
+    __atomic_store_n(&s_fast_cores, n, __ATOMIC_RELEASE);
+    return n;
+}
 int ps3_host_cpus(void)       { InitOnceExecuteOnce(&s_bud_once, budget_init, NULL, NULL); return s_bud_logical; }
 int ps3_host_cores(void)      { InitOnceExecuteOnce(&s_bud_once, budget_init, NULL, NULL); return s_bud_physical; }
 int ps3_host_core_scarce(void) { InitOnceExecuteOnce(&s_bud_once, budget_init, NULL, NULL); return s_bud_scarce; }
@@ -101,7 +140,7 @@ static BOOL CALLBACK place_init(PINIT_ONCE once, PVOID p, PVOID* ctx)
     (void)once; (void)p; (void)ctx;
     (void)ps3_host_cpus();   /* PS3_HOST_AFFINITY before any placement */
     const char* hq = getenv("PS3_HIGHQOS");
-    if (hq && atoi(hq) > 0) {
+    if ((hq && *hq) ? atoi(hq) > 0 : ps3_host_core_scarce()) {   /* default on with scarce cores (place_thread_knobs) */
         PROCESS_POWER_THROTTLING_STATE st;
         memset(&st, 0, sizeof st);
         st.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
@@ -218,8 +257,11 @@ static BOOL CALLBACK place_init(PINIT_ONCE once, PVOID p, PVOID* ctx)
 static void place_thread_knobs(int role)
 {
     static int qos = -1, prio = -1;
-    if (qos < 0) { const char* e = getenv("PS3_HIGHQOS"); qos = e ? atoi(e) : 0; }
-    if (prio < 0) { const char* e = getenv("PS3_PLACE_PRIO"); prio = e ? atoi(e) : 0; }
+    /* (cpu-big-bites-2, 2026-12-04) default 1 when cores are scarce (fewer than 8 physical: 4C/8T, 6C/6T), 0
+     * otherwise; the environment still wins (=0 turns either off). Measured together with the RSX split being on
+     * there too (rsx_tc.c): 4C/8T m08 +6% fps, 6C/6T m07 +9%, p99 -11..-18%. */
+    if (qos < 0) { const char* e = getenv("PS3_HIGHQOS"); qos = (e && *e) ? atoi(e) : ps3_host_core_scarce(); }
+    if (prio < 0) { const char* e = getenv("PS3_PLACE_PRIO"); prio = (e && *e) ? atoi(e) : ps3_host_core_scarce(); }
     const int hot = role == PS3_PLACE_MAIN || role == PS3_PLACE_RSX || role == PS3_PLACE_SPU;
     if (qos > 0 && hot) {
         THREAD_POWER_THROTTLING_STATE st;
@@ -322,6 +364,60 @@ static int bud_logical(void)
 }
 int ps3_host_cpus(void)  { return bud_logical(); }
 int ps3_host_cores(void) { const int n = bud_logical(); return n > 1 ? n / 2 : 1; }   /* SMT assumed */
+/* (spoons2) fast cores from /sys: physical cores (package, core id) in the affinity mask; on a hybrid Intel CPU
+ * only those listed in /sys/devices/cpu_core/cpus (the P-cores) */
+#include <stdio.h>
+#include <string.h>
+static int s_lx_slow;
+int ps3_host_fast_cores(void);
+int ps3_host_slow_cores(void) { (void)ps3_host_fast_cores(); return s_lx_slow; }
+int ps3_host_fast_cores(void)
+{
+    static int s_fc = -1;
+    int c = __atomic_load_n(&s_fc, __ATOMIC_ACQUIRE);
+    if (c >= 0) return c;
+    int n = 0;
+#ifdef __linux__
+    unsigned char pcore[1024]; int hybrid = 0;
+    memset(pcore, 1, sizeof pcore);
+    { FILE* f = fopen("/sys/devices/cpu_core/cpus", "r");   /* e.g. "0-11" */
+      if (f) {
+          char line[512];
+          if (fgets(line, sizeof line, f)) {
+              hybrid = 1; memset(pcore, 0, sizeof pcore);
+              for (char* t = strtok(line, ",\n"); t; t = strtok(NULL, ",\n")) {
+                  int a = 0, b = 0;
+                  const int k = sscanf(t, "%d-%d", &a, &b);
+                  if (k == 1) b = a;
+                  for (int i = a; k >= 1 && i <= b && i < 1024; i++) if (i >= 0) pcore[i] = 1;
+              }
+          }
+          fclose(f);
+      } }
+    cpu_set_t set; CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof set, &set) == 0) {
+        int keys[1024], nk = 0, skeys[1024], ns = 0;
+        for (int i = 0; i < CPU_SETSIZE && i < 1024; i++) {
+            if (!CPU_ISSET(i, &set)) continue;
+            char p[128]; int pk = 0, co = i;
+            snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/topology/physical_package_id", i);
+            FILE* f = fopen(p, "r"); if (f) { if (fscanf(f, "%d", &pk) != 1) pk = 0; fclose(f); }
+            snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/topology/core_id", i);
+            f = fopen(p, "r"); if (f) { if (fscanf(f, "%d", &co) != 1) co = i; fclose(f); }
+            const int key = pk * 4096 + co;
+            int* K = pcore[i] ? keys : skeys; int* nn = pcore[i] ? &nk : &ns;
+            int seen = 0;
+            for (int k = 0; k < *nn; k++) seen |= K[k] == key;
+            if (!seen && *nn < 1024) K[(*nn)++] = key;
+        }
+        n = nk; s_lx_slow = ns;
+    }
+    (void)hybrid;
+#endif
+    if (n <= 0) n = ps3_host_cores();
+    __atomic_store_n(&s_fc, n, __ATOMIC_RELEASE);
+    return n;
+}
 int ps3_host_core_scarce(void)
 {
     const char* e = getenv("PS3_CORE_SCARCE");
@@ -564,3 +660,24 @@ int ps3_host_place_rsx_sibling(void) { return 0; }
 int ps3_host_place_main_live(int mode) { (void)mode; return 0; }
 #endif
 #endif
+
+/* (spoons2) "small CPU": 6 fast cores or fewer (the maintainer's line for the far-work cuts, small-spoons item 9);
+ * PS3_SMALL_CPU=0/1 forces it. From the core map only (no timing). */
+#include <stdio.h>
+#include <stdlib.h>
+int ps3_host_small_cpu(void)
+{
+    static int s_small = -1;
+    int v = __atomic_load_n(&s_small, __ATOMIC_ACQUIRE);
+    if (v >= 0) return v;
+    /* an efficiency core counts as half a performance core: a 6P + 8E desktop chip (13600K: 6 + 4 = 10) is not
+     * small; a 6-core chip with no E-cores (6), a 4P + 4E laptop chip (6) and the test masks 6C/6T and 4C/8T are */
+    const int fc = ps3_host_fast_cores(), sc = ps3_host_slow_cores();
+    const char* e = getenv("PS3_SMALL_CPU");
+    const int forced = e && *e;
+    v = forced ? atoi(e) != 0 : 2 * fc + sc <= 12;
+    __atomic_store_n(&s_small, v, __ATOMIC_RELEASE);
+    fprintf(stderr, "[place] small CPU: %s (%d fast + %d efficiency cores in the mask%s; the far-work cuts follow it)\n",
+            v ? "yes" : "no", fc, sc, forced ? ", forced by PS3_SMALL_CPU" : "; line: 6 fast cores or fewer, an E-core counts half");
+    return v;
+}

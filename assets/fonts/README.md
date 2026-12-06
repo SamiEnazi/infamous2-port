@@ -1,0 +1,16 @@
+# Fonts
+
+Open fonts the port carries, so Setup, the launcher and the F2 menu look the same on every Windows edition, under
+Wine/Proton and on Linux. Each folder holds the font files and their license (`OFL.txt`, SIL Open Font License 1.1).
+The fonts are unmodified copies from their official sources; they are not the game's.
+
+| Folder | Font | Version | Used by | Source |
+|---|---|---|---|---|
+| `ComicNeue/` | Comic Neue Regular, Bold | 2.003 | Setup and launcher: body text | [google/fonts `ofl/comicneue`](https://github.com/google/fonts/tree/main/ofl/comicneue) (project: [crozynski/comicneue](https://github.com/crozynski/comicneue)) |
+| `Anton/` | Anton Regular | 2.116 | Setup and launcher: headings, buttons, the burst | [google/fonts `ofl/anton`](https://github.com/google/fonts/tree/main/ofl/anton) (project: [googlefonts/AntonFont](https://github.com/googlefonts/AntonFont)) |
+| `BarlowCondensed/` | Barlow Condensed Regular | 1.408 | Launcher: small links and footer | [google/fonts `ofl/barlowcondensed`](https://github.com/google/fonts/tree/main/ofl/barlowcondensed) (project: [jpt/barlow](https://github.com/jpt/barlow)) |
+| `NotoSans/` | Noto Sans Regular, SemiBold, Bold (unhinted) | 2.015 | F2 menu (Latin, Latin Extended, Greek, Cyrillic) | [notofonts.github.io `fonts/NotoSans/unhinted/ttf`](https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSans/unhinted/ttf) (project: [notofonts/latin-greek-cyrillic](https://github.com/notofonts/latin-greek-cyrillic)) |
+
+Setup.exe carries Comic Neue, Anton and Barlow Condensed inside itself (`tools/setup_exe/build.cmd` embeds them).
+The game looks for `assets/fonts/NotoSans` beside its program or up to four folders above it (`PS3_FONTS_DIR`
+overrides); without it, it uses the PC's own fonts as before.

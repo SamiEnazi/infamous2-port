@@ -125,7 +125,7 @@ typedef int  (*ps3_mv_put_rsx_hook_fn)(uint32_t ea, uint32_t size);  /* g_spu_pu
     F(spu_rdch_raw) F(spu_register_function) F(spu_register_stack_reset_entry) \
     F(spu_resident_slot_stale) F(spu_stop) F(spu_workload_register_img) F(spu_wrch) \
     F(spu_wrch_cmd_fast) F(spu_wrch_raw) F(spu_wrch_tagupd_fast) \
-    F(rsx_pcr_list_submit) F(rsx_pcr_lists_on)
+    F(rsx_pcr_list_submit) F(rsx_pcr_lists_on) F(rsx_pcr_raw_on)
 /* What the module has from the C library and the OS (Windows: the engine's own; see
  * ps3_module_libc.c, which also names any extra the shim headers declare). */
 #define PS3_MODULE_LIBC(F) \

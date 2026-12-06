@@ -15,6 +15,7 @@ void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
 void np_psnr_pump(void) {}
 void ps3_np_eula_tick(void) {}
+void ps3_osk_tick(void) {}
 int ps3_savedata_busy(void) { return 0; }
 
 static unsigned calls;

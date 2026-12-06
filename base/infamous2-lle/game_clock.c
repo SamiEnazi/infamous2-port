@@ -99,6 +99,64 @@ static uint32_t s_snap_ea[MAX_SNAP_REGIONS], s_snap_len[MAX_SNAP_REGIONS]; stati
 static char s_snap_prefix[512];
 static double s_snap_at[MAX_SNAPS]; static int s_nsnaps, s_snap_next;
 
+/* The log is written off the presenting thread (it runs this once per frame):
+ * a WriteFile to a busy disk blocked the present 170 ms and held the main
+ * thread in its frame-slot wait (suite open route, 2026-12-05, hitch catcher).
+ * Lines go to a memory buffer; a writer thread empties it every 250 ms. A full
+ * buffer drops lines (counted) instead of blocking. PS3_GCLOCK_LOG_SYNC=1:
+ * the old fprintf from the presenting thread. */
+#ifdef _WIN32
+#define GC_BUF (1u << 20)
+static FILE* s_gc_f; static int s_gc_async;
+static SRWLOCK s_gc_lk = SRWLOCK_INIT, s_gc_wlk = SRWLOCK_INIT;
+static CONDITION_VARIABLE s_gc_cv = CONDITION_VARIABLE_INIT;
+static char* s_gc_buf[2]; static size_t s_gc_len; static int s_gc_cur;
+static volatile long s_gc_drops;
+static void gc_drain(int final_)
+{
+    AcquireSRWLockExclusive(&s_gc_wlk);
+    AcquireSRWLockExclusive(&s_gc_lk);
+    char* b = s_gc_buf[s_gc_cur]; size_t n = s_gc_len;
+    s_gc_cur ^= 1; s_gc_len = 0;
+    ReleaseSRWLockExclusive(&s_gc_lk);
+    if (n) { fwrite(b, 1, n, s_gc_f); fflush(s_gc_f); }
+    if (final_ && s_gc_drops) { fprintf(s_gc_f, "# dropped %ld lines (buffer full)\n", s_gc_drops); fflush(s_gc_f); }
+    ReleaseSRWLockExclusive(&s_gc_wlk);
+}
+static DWORD WINAPI gc_writer(LPVOID unused)
+{
+    (void)unused;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        AcquireSRWLockExclusive(&s_gc_lk);
+        SleepConditionVariableSRW(&s_gc_cv, &s_gc_lk, 250, 0);
+        ReleaseSRWLockExclusive(&s_gc_lk);
+        gc_drain(0);
+    }
+}
+static void gc_atexit(void) { gc_drain(1); }
+static void gc_open_async(FILE* f)
+{
+    const char* e = getenv("PS3_GCLOCK_LOG_SYNC");
+    if (e && *e == '1') return;
+    s_gc_buf[0] = (char*)malloc(GC_BUF); s_gc_buf[1] = (char*)malloc(GC_BUF);
+    if (!s_gc_buf[0] || !s_gc_buf[1]) return;
+    s_gc_f = f;
+    HANDLE h = CreateThread(NULL, 0, gc_writer, NULL, 0, NULL);
+    if (!h) return;
+    CloseHandle(h); atexit(gc_atexit); s_gc_async = 1;
+}
+static void gc_put(const char* line, size_t n)
+{
+    AcquireSRWLockExclusive(&s_gc_lk);
+    if (s_gc_len + n <= GC_BUF) { memcpy(s_gc_buf[s_gc_cur] + s_gc_len, line, n); s_gc_len += n; }
+    else InterlockedIncrement(&s_gc_drops);
+    const int wake = s_gc_len > GC_BUF / 2;
+    ReleaseSRWLockExclusive(&s_gc_lk);
+    if (wake) WakeConditionVariable(&s_gc_cv);
+}
+#endif
+
 void infamous2_gclock_frame(void)
 {
     static int init; static FILE* log;
@@ -108,6 +166,9 @@ void infamous2_gclock_frame(void)
         if (e && *e) {
             log = fopen(e, "w");
             if (log) fprintf(log, "# t_s dt gdt dt1 dt2 n0 n1 n2(1/1440s) scale0 scale1 scale2 flag15 tb_scale_pct probes...\n");
+#ifdef _WIN32
+            if (log) { fflush(log); gc_open_async(log); }
+#endif
         }
         const char* p = getenv("PS3_GCLOCK_PROBE");
         while (p && *p && s_nprobes < MAX_PROBES) {
@@ -155,16 +216,23 @@ void infamous2_gclock_frame(void)
     }
     if (!log) return;
     const uint32_t c = GCLOCK_EA;
-    fprintf(log, "%.6f %.6f %.6f %.6f %.6f %d %d %d %g %g %g %u",
+    char line[1024];
+    int n = snprintf(line, sizeof line, "%.6f %.6f %.6f %.6f %.6f %d %d %d %g %g %g %u %d",
             t, rdf(c + 0x00), rdf(c + 0x08), rdf(c + 0x18), rdf(c + 0x28),
             (int32_t)rd32(c + 0x04), (int32_t)rd32(c + 0x14), (int32_t)rd32(c + 0x24),
-            rdf(c + 0x10), rdf(c + 0x20), rdf(c + 0x30), (unsigned)vm_base[GCLOCK_FLAG_EA]);
-    fprintf(log, " %d", &ps3_tb_scale_pct ? ps3_tb_scale_pct : 100);
-    for (int i = 0; i < s_nprobes; i++) {
+            rdf(c + 0x10), rdf(c + 0x20), rdf(c + 0x30), (unsigned)vm_base[GCLOCK_FLAG_EA],
+            &ps3_tb_scale_pct ? ps3_tb_scale_pct : 100);
+    if (n < 0) return;
+    for (int i = 0; i < s_nprobes && n < (int)sizeof line - 32; i++) {
         const uint32_t a = probe_addr(i);
-        for (int k = 0; k < s_probe_n[i]; k++)
-            fprintf(log, " %.3f", a ? rdf(a + 4u * (uint32_t)k) : 0.0f);
+        for (int k = 0; k < s_probe_n[i] && n < (int)sizeof line - 32; k++)
+            n += snprintf(line + n, sizeof line - (size_t)n, " %.3f", a ? rdf(a + 4u * (uint32_t)k) : 0.0f);
     }
-    fputc('\n', log);
-    static unsigned n; if ((++n & 63) == 0) fflush(log);
+    if (n > (int)sizeof line - 2) n = (int)sizeof line - 2;
+    line[n++] = '\n';
+#ifdef _WIN32
+    if (s_gc_async) { gc_put(line, (size_t)n); return; }
+#endif
+    fwrite(line, 1, (size_t)n, log);
+    static unsigned nf; if ((++nf & 63) == 0) fflush(log);
 }

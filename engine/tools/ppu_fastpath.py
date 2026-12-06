@@ -99,7 +99,7 @@ static inline double ppu_fmadd_core(double a, double c, double b, int neg_b, int
     if (a != a) return ppu_fp_quiet(a);
     if (b != b) return ppu_fp_quiet(b);
     if (c != c) return ppu_fp_quiet(c);
-    double r = fma(a, c, neg_b ? -b : b);
+    double r = ppu_fma3(a, c, neg_b ? -b : b);
     if (r != r) return ppu_fp_default_qnan();
     return neg_res ? -r : r;
 }
@@ -114,7 +114,7 @@ static inline double ppu_fma_nan3(double a, double c, double b)
 }
 static inline double ppu_fmadd_core(double a, double c, double b, int neg_b, int neg_res)
 {
-    double r = fma(a, c, neg_b ? -b : b);
+    double r = ppu_fma3(a, c, neg_b ? -b : b);
     if (__builtin_expect(r != r, 0)) return ppu_fma_nan3(a, c, b);
     return neg_res ? -r : r;
 }

@@ -37,6 +37,12 @@ char            g_sys_fs_root[512] = ".";
 #include <stdatomic.h>
 #include <time.h>
 static _Atomic unsigned long long s_gfs_n, s_gfs_bytes, s_gfs_ns, s_gfs_max;
+/* (freeze-events) PS3_SLOWFRAME: running totals (the ones above are taken by the play log) and file opens */
+static _Atomic unsigned long long s_gfs_tot[4];
+void ps3_gfs_totals(unsigned long long out[4])
+{
+    for (int i = 0; i < 4; i++) out[i] = atomic_load_explicit(&s_gfs_tot[i], memory_order_relaxed);
+}
 unsigned long long ps3_gfs_now(void)
 {
     struct timespec ts;
@@ -49,6 +55,9 @@ void ps3_gfs_note(unsigned long long bytes, unsigned long long t0)
     atomic_fetch_add_explicit(&s_gfs_n, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&s_gfs_bytes, bytes, memory_order_relaxed);
     atomic_fetch_add_explicit(&s_gfs_ns, ns, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_gfs_tot[0], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_gfs_tot[1], bytes, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_gfs_tot[2], ns, memory_order_relaxed);
     unsigned long long m = atomic_load_explicit(&s_gfs_max, memory_order_relaxed);
     while (ns > m && !atomic_compare_exchange_weak_explicit(&s_gfs_max, &m, ns, memory_order_relaxed, memory_order_relaxed)) {}
 }
@@ -302,6 +311,7 @@ void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_
  * -----------------------------------------------------------------------*/
 int64_t sys_fs_open(ppu_context* ctx)
 {
+    atomic_fetch_add_explicit(&s_gfs_tot[3], 1, memory_order_relaxed);   /* (freeze-events) PS3_SLOWFRAME */
     uint32_t path_addr  = LV2_ARG_PTR(ctx, 0);
     int32_t  flags      = LV2_ARG_S32(ctx, 1);
     uint32_t fd_out     = LV2_ARG_PTR(ctx, 2);

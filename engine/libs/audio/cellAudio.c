@@ -7,9 +7,10 @@
  *
  * Backend selection:
  *   - Windows default: WASAPI (via mmdeviceapi)
- *   - Everywhere else / if PS3RECOMP_AUDIO_USE_SDL2 defined: SDL2 audio
+ *   - Everywhere else / if PS3RECOMP_AUDIO_USE_SDL defined: SDL3 audio
  *
- * Define PS3RECOMP_AUDIO_USE_SDL2 to force SDL2 backend on Windows.
+ * Define PS3RECOMP_AUDIO_USE_SDL (or the older PS3RECOMP_AUDIO_USE_SDL2) to
+ * force the SDL backend on Windows.
  */
 
 #include "../../runtime/memory/vm.h"   /* vm_commit */
@@ -24,7 +25,28 @@
 #include <math.h>
 #include <ctype.h>
 #ifdef __linux__
-#include <sys/stat.h>   /* (GitHub #101) the PipeWire socket check */
+/* (GitHub #101) The PipeWire-or-PulseAudio choice is SDL3's own now: its "pipewire" driver is tried first and
+ * steps aside (to "pulseaudio") when PipeWire lists no audio devices -- Ubuntu 22.04 and others run PipeWire for
+ * screen sharing next to PulseAudio -- or is older than 1.0. The hand pick SDL2 needed (pipewire when the
+ * pipewire-pulse process ran and its socket was there) is gone. SDL_AUDIO_DRIVER=<name> (SDL2's
+ * SDL_AUDIODRIVER too: SDL3 reads the old name when the new one is unset) still chooses. */
+
+/* (GitHub #122, #120) SDL's audio init runs on a game thread (cellAudioInit) while cellPad's controller
+ * thread and the window's event pump (RSX thread) call into SDL. SDL's init is not made for that, and
+ * sdl2-compat (SteamOS, Bazzite) keeps lists without a lock: #122's Bazzite log aborts with "corrupted size
+ * vs. prev_size" at exactly this point, just after a controller was opened. So the init and the device open
+ * take the lock cellPad already holds around its own SDL work and the pump's queue drain (a pump that finds
+ * it held skips one 4 ms pass). Weak: the audio tests build this file without cellPad.c.
+ * PS3_AUDIO_SDL_LOCK=0 = without it, as before. */
+void cellPad_host_sdl_lock(void) __attribute__((weak));
+void cellPad_host_sdl_unlock(void) __attribute__((weak));
+static int audio_sdl_lock(void)
+{
+    const char* e = getenv("PS3_AUDIO_SDL_LOCK");
+    if ((e && *e == '0') || !cellPad_host_sdl_lock || !cellPad_host_sdl_unlock) return 0;
+    cellPad_host_sdl_lock();
+    return 1;
+}
 #endif
 
 /* Event-queue push/lookup (runtime/syscalls/sys_event.c). Forward-declared
@@ -40,14 +62,14 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
  * Backend selection
  * -----------------------------------------------------------------------*/
 
-#if defined(PS3RECOMP_AUDIO_USE_SDL2)
-  #define AUDIO_BACKEND_SDL2    1
+#if defined(PS3RECOMP_AUDIO_USE_SDL) || defined(PS3RECOMP_AUDIO_USE_SDL2)
+  #define AUDIO_BACKEND_SDL     1
   #define AUDIO_BACKEND_WASAPI  0
 #elif defined(_WIN32)
-  #define AUDIO_BACKEND_SDL2    0
+  #define AUDIO_BACKEND_SDL     0
   #define AUDIO_BACKEND_WASAPI  1
 #else
-  #define AUDIO_BACKEND_SDL2    1
+  #define AUDIO_BACKEND_SDL     1
   #define AUDIO_BACKEND_WASAPI  0
 #endif
 
@@ -89,8 +111,8 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
   #define IID_IAudioRenderClient   ps3r_IID_IAudioRenderClient
 #endif
 
-#if AUDIO_BACKEND_SDL2
-  #include <SDL2/SDL.h>
+#if AUDIO_BACKEND_SDL
+  #include <SDL3/SDL.h>
 #endif
 
 /* Portable threading */
@@ -227,9 +249,11 @@ void cellAudio_host_set_volume(int pct)
     s_host_gain = audio_volume_gain(v);
 }
 
-#if AUDIO_BACKEND_SDL2
+#if AUDIO_BACKEND_SDL
 
-static SDL_AudioDeviceID s_sdl_audio_dev = 0;
+/* SDL3: one audio stream bound to the output device (SDL_OpenAudioDeviceStream); the mixer puts its
+ * blocks into the stream, which plays them (SDL2's SDL_QueueAudio queue, the same way). */
+static SDL_AudioStream* s_sdl_stream = NULL;
 
 /* Case-insensitive strstr (ASCII), for audio_match_device. */
 static const char* audio_find_nocase(const char* hay, const char* needle)
@@ -260,100 +284,104 @@ static int audio_match_device(const char* want, const char* const* names, int n)
     return -1;
 }
 
-/* The SDL output device PS3_AUDIO_DEVICE names, or NULL for the default. */
-static const char* audio_sdl_pick_device(void)
+/* The SDL output device PS3_AUDIO_DEVICE names (its name copied to name_out), or
+ * SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK for the default. */
+static SDL_AudioDeviceID audio_sdl_pick_device(char* name_out, size_t name_cap)
 {
-    static char picked[256];
     const char* want = getenv("PS3_AUDIO_DEVICE");
-    if (!want || !*want) return NULL;
+    if (!want || !*want) return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    int n = 0;
+    SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n);
     const char* names[32];
-    int n = SDL_GetNumAudioDevices(0);
+    if (!ids || n < 0) n = 0;
     if (n > 32) n = 32;
-    for (int i = 0; i < n; i++) names[i] = SDL_GetAudioDeviceName(i, 0);
-    const int k = audio_match_device(want, names, n < 0 ? 0 : n);
+    for (int i = 0; i < n; i++) names[i] = SDL_GetAudioDeviceName(ids[i]);
+    const int k = audio_match_device(want, names, n);
+    SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
     if (k < 0) {
         printf("[cellAudio] PS3_AUDIO_DEVICE=%s: no such output, using the default. Outputs:\n", want);
         for (int i = 0; i < n; i++) printf("[cellAudio]   %s\n", names[i] ? names[i] : "?");
-        return NULL;
+    } else {
+        snprintf(name_out, name_cap, "%s", names[k]);
+        id = ids[k];
     }
-    snprintf(picked, sizeof picked, "%s", names[k]);
-    return picked;
+    SDL_free(ids);
+    return id;
+}
+
+static int audio_backend_init_sdl(void)
+{
+    /* One device period = one mixer block (SDL2's want.samples); SDL_AUDIO_DEVICE_SAMPLE_FRAMES in the
+     * environment wins (SDL_SetHint does not override it). */
+    { char frames[16];
+      snprintf(frames, sizeof frames, "%d", (int)CELL_AUDIO_BLOCK_SAMPLES);
+      SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames); }
+    if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            printf("[cellAudio] SDL audio init failed: %s\n", SDL_GetError());
+            return -1;
+        }
+    }
+    printf("[cellAudio] audio driver: %s\n", SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?");
+
+    SDL_AudioSpec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.freq     = CELL_AUDIO_SAMPLE_RATE;
+    spec.format   = SDL_AUDIO_F32;
+    spec.channels = 2;
+
+    char picked[256] = { 0 };
+    SDL_AudioDeviceID dev = audio_sdl_pick_device(picked, sizeof picked);
+    s_sdl_stream = SDL_OpenAudioDeviceStream(dev, &spec, NULL, NULL);
+    if (!s_sdl_stream && dev != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
+        printf("[cellAudio] cannot open \"%s\" (%s), using the default output\n", picked, SDL_GetError());
+        picked[0] = 0;
+        s_sdl_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    }
+    if (!s_sdl_stream) {
+        printf("[cellAudio] SDL_OpenAudioDeviceStream failed: %s\n", SDL_GetError());
+        return -1;
+    }
+    printf("[cellAudio] output: %s\n", picked[0] ? picked : "system default");
+
+    SDL_ResumeAudioStreamDevice(s_sdl_stream); /* Start playback (a device stream opens paused) */
+    return 0;
 }
 
 static int audio_backend_init(void)
 {
 #ifdef __linux__
-    /* (GitHub #101, #94, #95) SDL2 tries PulseAudio before PipeWire; on a PipeWire system (SteamOS, Bazzite, recent
-     * Mint/Ubuntu) that goes through pipewire-pulse, where opening the device could hang with no sound, and players
-     * fixed it with SDL_AUDIODRIVER=pipewire. So PipeWire first when its socket is there and nothing was chosen;
-     * an SDL without PipeWire (or a failure) falls back to SDL's own choice. */
-    if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && !getenv("SDL_AUDIODRIVER")) {
-        const char* rt = getenv("XDG_RUNTIME_DIR");
-        char sock[512];
-        struct stat st;
-        if (rt && *rt && snprintf(sock, sizeof sock, "%s/pipewire-0", rt) < (int)sizeof sock && stat(sock, &st) == 0) {
-            setenv("SDL_AUDIODRIVER", "pipewire", 1);
-            if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) printf("[cellAudio] audio driver: pipewire (its socket is there)\n");
-            else {
-                printf("[cellAudio] pipewire audio not available here (%s): SDL's default driver\n", SDL_GetError());
-                unsetenv("SDL_AUDIODRIVER");
-            }
-        }
-    }
+    const int locked = audio_sdl_lock();   /* (GitHub #122) not while the pad thread / the pump are in SDL */
+    const int r = audio_backend_init_sdl();
+    if (locked) cellPad_host_sdl_unlock();
+    return r;
+#else
+    return audio_backend_init_sdl();
 #endif
-    if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
-        if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
-            printf("[cellAudio] SDL audio init failed: %s\n", SDL_GetError());
-            return -1;
-        }
-    }
-
-    SDL_AudioSpec want, have;
-    memset(&want, 0, sizeof(want));
-    want.freq     = CELL_AUDIO_SAMPLE_RATE;
-    want.format   = AUDIO_F32SYS;
-    want.channels = 2;
-    want.samples  = CELL_AUDIO_BLOCK_SAMPLES;
-    want.callback = NULL; /* We'll use SDL_QueueAudio */
-
-    const char* dev = audio_sdl_pick_device();
-    s_sdl_audio_dev = SDL_OpenAudioDevice(dev, 0, &want, &have, 0);
-    if (s_sdl_audio_dev == 0 && dev) {
-        printf("[cellAudio] cannot open \"%s\" (%s), using the default output\n", dev, SDL_GetError());
-        dev = NULL;
-        s_sdl_audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    }
-    if (s_sdl_audio_dev == 0) {
-        printf("[cellAudio] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
-        return -1;
-    }
-    printf("[cellAudio] output: %s\n", dev ? dev : "system default");
-
-    SDL_PauseAudioDevice(s_sdl_audio_dev, 0); /* Start playback */
-    return 0;
 }
 
 static void audio_backend_shutdown(void)
 {
-    if (s_sdl_audio_dev) {
-        SDL_CloseAudioDevice(s_sdl_audio_dev);
-        s_sdl_audio_dev = 0;
+    if (s_sdl_stream) {
+        SDL_DestroyAudioStream(s_sdl_stream);   /* closes the device it opened */
+        s_sdl_stream = NULL;
     }
 }
 
 static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
 {
-    if (s_sdl_audio_dev) {
-        SDL_QueueAudio(s_sdl_audio_dev, stereo_samples,
-                       num_samples * 2 * sizeof(float));
+    if (s_sdl_stream) {
+        SDL_PutAudioStreamData(s_sdl_stream, stereo_samples,
+                               (int)(num_samples * 2 * sizeof(float)));
     }
 }
 
-/* SDL queues without bound: keep about four blocks ahead of the device. */
+/* The stream queues without bound: keep about four blocks ahead of the device. */
 static int audio_backend_room(void)
 {
-    if (!s_sdl_audio_dev) return -1;
-    return SDL_GetQueuedAudioSize(s_sdl_audio_dev) / (2 * sizeof(float)) <
+    if (!s_sdl_stream) return -1;
+    const int q = SDL_GetAudioStreamQueued(s_sdl_stream);
+    return (q < 0 ? 0 : q) / (int)(2 * sizeof(float)) <
            CELL_AUDIO_BLOCK_SAMPLES * 4 ? CELL_AUDIO_BLOCK_SAMPLES : 0;
 }
 
@@ -361,13 +389,14 @@ static void audio_backend_wait(void) { SDL_Delay(1); }
 
 static u32 audio_backend_queued_samples(void)
 {
-    if (s_sdl_audio_dev) {
-        return SDL_GetQueuedAudioSize(s_sdl_audio_dev) / (2 * sizeof(float));
+    if (s_sdl_stream) {
+        const int q = SDL_GetAudioStreamQueued(s_sdl_stream);
+        return q > 0 ? (u32)q / (2 * sizeof(float)) : 0;
     }
     return 0;
 }
 
-#endif /* AUDIO_BACKEND_SDL2 */
+#endif /* AUDIO_BACKEND_SDL */
 
 #if AUDIO_BACKEND_WASAPI
 

@@ -2578,9 +2578,17 @@ static int eng_hd_candidate(const eng_texture* e)
     const u32 f = e->format & 0x9Fu;
     return (f == 0x86u || f == 0x87u || f == 0x88u) && !e->cubemap && e->depth <= 1u && !(e->format & 0x40u);
 }
+static u32 s_hd_frame_used;              /* (hdtex) HD bytes uploaded this frame (rsx_hdtex_frame_budget) */
+static u32 s_hd_later_n, s_hd_up_n;      /*         textures put off to a later frame / uploaded HD, for the log */
 static void eng_hdtex_poll(void)
 {
     static int prev = -1;
+    static u32 frames;
+    s_hd_frame_used = 0;
+    if (++frames >= 600u && (s_hd_later_n || s_hd_up_n)) {
+        fprintf(stderr, "[hdtex] last %u frames: %u HD texture(s) uploaded, %u put off a frame by the budget\n", frames, s_hd_up_n, s_hd_later_n);
+        frames = 0; s_hd_later_n = s_hd_up_n = 0;
+    }
     const int on = rsx_hdtex_on();
     if (prev < 0) prev = on;
     if (on != prev) {
@@ -3121,8 +3129,20 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
             u32 l0 = 0, lw = im.w, lh = im.h;
             while (l0 + 1u < im.levels && (lw > cap || lh > cap)) { lw = lw > 1u ? lw / 2u : 1u; lh = lh > 1u ? lh / 2u : 1u; l0++; }
             const u32 scale = lw / w;
-            if (lw <= cap && lh <= cap && scale >= 2u && lh / h == scale) {
-                const u32 hl = nlv > 1u ? im.levels - l0 : 1u;
+            const u32 hl = nlv > 1u ? im.levels - l0 : 1u;
+            /* (GitHub #153 #159) the frame's HD upload budget: past it (and not the frame's first), the original now
+             * and the HD version a frame or two later (the key back on the drain list) */
+            u32 hd_bytes = 0;
+            for (u32 l = 0, bw = lw, bh = lh; l < hl; l++) {
+                hd_bytes += ((bw + 3u) / 4u) * bs * ((bh + 3u) / 4u);
+                bw = bw > 1u ? bw / 2u : 1u; bh = bh > 1u ? bh / 2u : 1u;
+            }
+            const u32 budget = rsx_hdtex_frame_budget();
+            const int fits = lw <= cap && lh <= cap && scale >= 2u && lh / h == scale;
+            const int later = fits && budget && s_hd_frame_used && s_hd_frame_used + hd_bytes > budget;
+            if (later) { rsx_hdtex_later(mod_key); s_hd_later_n++; }
+            if (fits && !later) {
+                s_hd_frame_used += hd_bytes; s_hd_up_n++;
                 const u32 hh = g.be->texture_create(g.be->user, im.bc == 1 ? RSX_BE_FMT_BC1 : RSX_BE_FMT_BC3,
                                                     lw, lh, hl, 1, remap, fmt);
                 if (hh) {
@@ -5681,9 +5701,9 @@ typedef struct {
     u64 key, content;
     u32 vbuf, bytes, n;
     u16 stride;
-    u16 next;                    /* PS3RECOMP_ENG_PREFETCH: the entry the next draw used, index + 1 (mod 64K) */
-    u32 last_frame, seen_frame, skip_until;
     u8 seen, changes;
+    u32 next;                    /* PS3RECOMP_ENG_PREFETCH: the entry the next draw used, index + 1 (render spoons: u32, the table is sized from RAM) */
+    u32 last_frame, seen_frame, skip_until;
     u8 wt_ok;                    /* rsx_wtrack: spans armed, wt_content is their hash */
     u8 unhashed;                 /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: seen once, bytes not hashed yet */
     u8 wbox_ok;                  /* (dofov) wbox holds the position attribute's box (PS3RECOMP_WIDE_FILL) */
@@ -5718,8 +5738,62 @@ static int eng_pos_box(const u8* verts, const rsx_vertex_layout_plan* lay, u32 n
 }
 #define ENG_VC_SIZE   65536u
 #define ENG_VC_BUDGET (512ull << 20)
-static eng_vc_entry s_vc[ENG_VC_SIZE];
+/* (render spoons 1, 2026-12-05) PS3_PC_CACHE_SPOON (default 1; 0 = before): the vertex and index caches were
+ * 65,536 / 16,384 slots, "full" at 3/4 by entry count on every route while holding 42 of 512 MB, and each fill
+ * stopped the draw thread for a rebuild of the whole table (up to 5 ms; the pier: 1,379 rebuilds, 1.2 s). Now:
+ *  - the tables are sized from the machine's RAM at start (eng_cache_tables_init: a 1/1024 share each, power of two,
+ *    never below the old sizes), so their entry indexes are u32 (the prefetch links, the pair memo's slot);
+ *  - the dead keys go a few at a time: eng_cache_sweep, at each present, looks at a slice of each table (sized
+ *    from the keys added since the last sweep) and deletes what the old rebuild would have dropped (no buffer and
+ *    not drawn in the last 2 frames; a buffer not drawn in the last 60, 15 when the table is over 5/8 full) with a
+ *    backward shift (linear probing needs no tombstones). The full rebuild stays as the backstop at the cap.
+ * The [spoonfix] line (every 600 frames) counts rebuilds, their ms, and the sweep's deletions and time, both ways. */
+static eng_vc_entry s_vc_fixed[ENG_VC_SIZE];   /* PS3_PC_CACHE_SPOON=0 or no memory: the old table (BSS, untouched otherwise) */
+static eng_vc_entry* s_vc = s_vc_fixed;
+static u32 s_vc_n = ENG_VC_SIZE, s_vc_mask = ENG_VC_SIZE - 1u;
 static u32 s_vc_cursor;
+static int s_cache_spoon = -1;                 /* PS3_PC_CACHE_SPOON, -1 = tables not sized yet */
+static struct {                                /* [spoonfix] counters (cumulative) */
+    u64 vc_prunes, vc_prune_ns, vc_prune_max, vc_restarts, ic_prunes, ic_prune_ns, ic_prune_max, ic_restarts;
+    u64 vc_swept, vc_moved, ic_swept, ic_moved, sweep_ns, sweep_max, sweeps;
+} s_csp;
+static u32 s_vc_ins, s_ic_ins;                 /* keys added since the last sweep */
+/* 64-byte aligned, zeroed, never freed (the index entries are aligned(64)) */
+static void* aligned_malloc_csp(size_t n)
+{
+    n = (n + 63u) & ~(size_t)63u;
+#ifdef _WIN32
+    void* p = _aligned_malloc(n, 64);
+#else
+    void* p = aligned_alloc(64, n);
+#endif
+    if (p) memset(p, 0, n);
+    return p;
+}
+/* (render spoons) the machine's memory, for tables sized at start (rule 8). PS3_PC_SIZE_RAM_MB=<mb>: size as if the
+ * PC had that much (the small side's test). */
+static u64 eng_ram_bytes(void)
+{
+    static u64 v;
+    if (v) return v;
+    const char* e = getenv("PS3_PC_SIZE_RAM_MB");
+    if (e && atoi(e) > 0) return v = (u64)atoi(e) << 20;
+#ifdef _WIN32
+    MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
+    if (GlobalMemoryStatusEx(&ms)) v = (u64)ms.ullTotalPhys;
+#else
+    const long pg = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
+    if (pg > 0 && ps > 0) v = (u64)pg * (u64)ps;
+#endif
+    if (!v) v = 8ull << 30;
+    return v;
+}
+static u32 eng_pow2_floor(u64 x, u32 lo, u32 hi)
+{
+    u32 r = lo;
+    while ((u64)r * 2u <= x && r * 2u <= hi) r *= 2u;
+    return r;
+}
 /* PS3RECOMP_ENG_PREFETCH (rsx3, default 1; 0 = off): a frame draws the same
  * objects in the same order as the frame before, so the cache entry the next
  * draw will probe is, nearly always, the one that followed this one last time.
@@ -5742,13 +5816,13 @@ static int eng_prefetch_on(void)
  * draw's entry is still in cache when this draw's is linked to it. */
 #define ENG_CACHE_PREDICT(TABLE, PREV, E) do { \
     if (eng_prefetch_on()) { \
-        const u16 me_ = (u16)((u32)((E) - (TABLE)) + 1u); \
+        const u32 me_ = (u32)((E) - (TABLE)) + 1u; \
         if ((PREV) && (PREV) != (E)) (PREV)->next = me_; \
         (PREV) = (E); \
         if ((E)->next) { \
             /* (deck) every line: the index entries grew to 320 B (the pair memo), whose \
              * middle lines (pair.sig / vkey / vidx) the probe reads too */ \
-            const char* p_ = (const char*)&(TABLE)[(u16)((E)->next - 1u)]; \
+            const char* p_ = (const char*)&(TABLE)[(E)->next - 1u]; \
             for (u32 o_ = 0; o_ < (u32)sizeof *(E); o_ += 64u) __builtin_prefetch(p_ + o_, 0, 3); \
             __builtin_prefetch(p_ + sizeof *(E) - 1u, 0, 3); \
         } \
@@ -5766,8 +5840,8 @@ static __attribute__((noinline)) int eng_vc_switch(void)
     if (__atomic_load_n(&s_vc_want, __ATOMIC_RELAXED) < 0) ps3_toggle_watch(PS3T_ENG_VCACHE, eng_vc_set);
     const int want = __atomic_load_n(&s_vc_want, __ATOMIC_RELAXED);
     if (s_vc_applied >= 0) {   /* a change, not the first use */
-        for (u32 i = 0; i < ENG_VC_SIZE; i++) eng_vc_drop(&s_vc[i]);
-        memset(s_vc, 0, sizeof s_vc); s_vc_used = 0;
+        for (u32 i = 0; i < s_vc_n; i++) eng_vc_drop(&s_vc[i]);
+        memset(s_vc, 0, (size_t)s_vc_n * sizeof *s_vc); s_vc_used = 0;
     }
     s_vc_applied = want;
     return want;
@@ -5848,21 +5922,26 @@ static void eng_vc_drop(eng_vc_entry* e)
 static u32 s_vc_cap = ENG_VC_SIZE / 4u * 3u, s_ic_cap_keys;
 static int s_cache_cap_read;
 static void eng_cache_cap_init(void);
-static eng_vc_entry s_vc_tmp[ENG_VC_SIZE];
+static eng_vc_entry s_vc_tmp_fixed[ENG_VC_SIZE];
+static eng_vc_entry* s_vc_tmp;   /* the rebuild's copy: s_vc_tmp_fixed, or (render spoons) allocated at the first rebuild */
+static void eng_csp_time(u64* sum, u64* mx, u64 t0) { const u64 d = ps3_ft_now() - t0; *sum += d; if (d > *mx) *mx = d; }
 static int eng_vc_prune(void)
 {
     static int env = -1;
     if (env < 0) { const char* e = getenv("PS3RECOMP_ENG_VCACHE_PRUNE"); env = e ? atoi(e) : 3; }
     const int mode = ps3_toggle_get("PS3RECOMP_ENG_VCACHE_PRUNE", env);
     if (!mode) return 0;
+    if (!s_vc_tmp) s_vc_tmp = s_vc == s_vc_fixed ? s_vc_tmp_fixed : (eng_vc_entry*)malloc((size_t)s_vc_n * sizeof *s_vc);
+    if (!s_vc_tmp) return 0;   /* no memory for the copy: start over */
     const u64 pr_t0 = ps3_ft_now();
+    s_csp.vc_prunes++;
     const u32 half = s_vc_cap / 3u * 2u;           /* ENG_VC_SIZE / 2 at the real cap */
     u32 kept = 0, keep_old = ENG_VC_KEEP, keep_new = ENG_VC_KEEP_NEW, rounds = 0;
-    memcpy(s_vc_tmp, s_vc, sizeof s_vc);
+    memcpy(s_vc_tmp, s_vc, (size_t)s_vc_n * sizeof *s_vc);
     for (;;) {
-        memset(s_vc, 0, sizeof s_vc);
+        memset(s_vc, 0, (size_t)s_vc_n * sizeof *s_vc);
         kept = 0;
-        for (u32 i = 0; i < ENG_VC_SIZE; i++) {
+        for (u32 i = 0; i < s_vc_n; i++) {
             eng_vc_entry* o = &s_vc_tmp[i];
             if (!o->key) continue;
             if (o->bref) o->last_frame = np_bref_lastf(o->bref, o->last_frame);   /* (M1 step 2) native draws count */
@@ -5871,8 +5950,8 @@ static int eng_vc_prune(void)
             if (o->last_frame + keep < g.frames && (rounds || o->skip_until <= g.frames)) {
                 eng_vc_drop(o); o->key = 0; continue;
             }
-            u32 q = (u32)(o->key ^ (o->key >> 32)) & (ENG_VC_SIZE - 1u);
-            while (s_vc[q].key) q = (q + 1) & (ENG_VC_SIZE - 1u);
+            u32 q = (u32)(o->key ^ (o->key >> 32)) & (s_vc_mask);
+            while (s_vc[q].key) q = (q + 1) & (s_vc_mask);
             s_vc[q] = *o;
             kept++;
         }
@@ -5888,6 +5967,7 @@ static int eng_vc_prune(void)
         fprintf(stderr, "[rsx engine] vertex cache: more than %u keys in the last 60 frames -> kept the last %u frames' (%u keys)\n",
                 half, keep_old, kept); }
     if (kept > half) rsx_lim_event(RSX_LIM_VCACHE, 1, "vertex cache full of recent keys: starts over");
+    eng_csp_time(&s_csp.vc_prune_ns, &s_csp.vc_prune_max, pr_t0);
     return kept <= half;
 }
 
@@ -5996,9 +6076,9 @@ static eng_vc_entry* eng_vc_probe(const rsx_vertex_layout_plan* layout, u64* con
     }
     if (geo && nr) { key = gkey; g_pcr_eng.vc_geo++; } else { geo = 0; g_pcr_eng.vc_addr++; }
     if (!key) key = 1;
-    u32 p = (u32)(key ^ (key >> 32)) & (ENG_VC_SIZE - 1u);
+    u32 p = (u32)(key ^ (key >> 32)) & (s_vc_mask);
     eng_vc_entry* e = NULL;
-    for (u32 probe = 0; probe < 32; probe++, p = (p + 1) & (ENG_VC_SIZE - 1u)) {
+    for (u32 probe = 0; probe < 32; probe++, p = (p + 1) & (s_vc_mask)) {
         if (s_vc[p].key == key) { e = &s_vc[p]; break; }
         if (!s_vc[p].key) {
             if (__builtin_expect(!s_cache_cap_read, 0)) eng_cache_cap_init();
@@ -6007,11 +6087,11 @@ static eng_vc_entry* eng_vc_probe(const rsx_vertex_layout_plan* layout, u64* con
                 { static int n = 0; if (PS3_LOG_FIRST(n, 64))
                     fprintf(stderr, "[rsx engine] vertex cache: %u keys, %.0f MB resident -> start over (frame %u)\n",
                             s_vc_used, s_vc_bytes / 1e6, g.frames); }
-                for (u32 i = 0; i < ENG_VC_SIZE; i++) eng_vc_drop(&s_vc[i]);
-                memset(s_vc, 0, sizeof s_vc); s_vc_used = 0;
+                for (u32 i = 0; i < s_vc_n; i++) eng_vc_drop(&s_vc[i]);
+                memset(s_vc, 0, (size_t)s_vc_n * sizeof *s_vc); s_vc_used = 0; s_csp.vc_restarts++;
                 return NULL;
             }
-            e = &s_vc[p]; memset(e, 0, sizeof *e); e->key = key; s_vc_used++;
+            e = &s_vc[p]; memset(e, 0, sizeof *e); e->key = key; s_vc_used++; s_vc_ins++;
             break;
         }
     }
@@ -6091,11 +6171,11 @@ static void eng_vc_after_fetch(eng_vc_entry* e, u64 content, u32 stride)
         if (!e->vbuf) {
             while (s_vc_bytes + bytes > ENG_VC_BUDGET) {      /* evict the stale */
                 u32 tries = 0;
-                for (; tries < ENG_VC_SIZE; tries++, s_vc_cursor = (s_vc_cursor + 1) & (ENG_VC_SIZE - 1u)) {
+                for (; tries < s_vc_n; tries++, s_vc_cursor = (s_vc_cursor + 1) & (s_vc_mask)) {
                     const eng_vc_entry* ce = &s_vc[s_vc_cursor];   /* (M1 step 2) native draws count */
                     if (ce->vbuf && (ce->bref ? np_bref_lastf(ce->bref, ce->last_frame) : ce->last_frame) + 2 < g.frames) break;
                 }
-                if (tries == ENG_VC_SIZE) break;
+                if (tries == s_vc_n) break;
                 eng_vc_drop(&s_vc[s_vc_cursor]);
             }
             if (s_vc_bytes + bytes <= ENG_VC_BUDGET) {
@@ -6135,8 +6215,8 @@ typedef struct {
     u8 seen, changes;
     u8 wt_ok;                    /* rsx_wtrack: runs armed, wt_content is their hash */
     u8 unhashed;                 /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: seen once, bytes not hashed yet */
-    u16 next;                    /* PS3RECOMP_ENG_PREFETCH: the entry the next draw used, index + 1 */
-    u16 nextw[ENG_PAIR_WAYS];    /* (drawfast) PS3RECOMP_ENG_PREDICT2: ... after a draw that took pair way w */
+    u32 next;                    /* PS3RECOMP_ENG_PREFETCH: the entry the next draw used, index + 1 (render spoons: u32) */
+    u32 nextw[ENG_PAIR_WAYS];    /* (drawfast) PS3RECOMP_ENG_PREDICT2: ... after a draw that took pair way w */
     u64 wt_stamp, wt_content;
     /* (rsx-vtx) PS3RECOMP_ENG_PAIR_MEMO: the vertex-cache entry an index-cache
      * hit drew from last time, and what it took to find it (eng_pair_try).
@@ -6152,7 +6232,7 @@ typedef struct {
         const u8* host[ENG_PAIR_WAYS][2];   /* its merged guest spans (host pointers) */
         u32 len[ENG_PAIR_WAYS][2];
         u32 xgen[ENG_PAIR_WAYS]; /* g_gcm_xlate_gen then */
-        u16 vidx[ENG_PAIR_WAYS]; /* its slot in s_vc */
+        u32 vidx[ENG_PAIR_WAYS]; /* its slot in s_vc (render spoons: u32) */
         u8 n[ENG_PAIR_WAYS];     /* spans */
         u8 next;                 /* the way a new signature takes next */
         u32 bg[ENG_PAIR_WAYS];   /* (wtblk) rsx_wt_blk_sum of the spans when their query last passed (0: none) */
@@ -6166,7 +6246,9 @@ typedef struct {
 _Static_assert(sizeof(eng_ic_entry) == 320, "wtblk: eng_ic_entry grew");
 #define ENG_IC_SIZE   16384u
 #define ENG_IC_BUDGET (128ull << 20)
-static eng_ic_entry s_ic[ENG_IC_SIZE];
+static eng_ic_entry s_ic_fixed[ENG_IC_SIZE];   /* (render spoons 1) PS3_PC_CACHE_SPOON=0 / no memory: the old table */
+static eng_ic_entry* s_ic = s_ic_fixed;
+static u32 s_ic_n = ENG_IC_SIZE, s_ic_mask = ENG_IC_SIZE - 1u;
 static eng_ic_entry* s_ic_prev;   /* PS3RECOMP_ENG_PREFETCH (ENG_CACHE_PREDICT) */
 /* (drawfast) PS3RECOMP_ENG_PREDICT2 (default 1; 0 = ENG_CACHE_PREDICT's one successor, as before): most index
  * entries are drawn by more than one pass a frame (the shadow cascades' layout and the main pass's: the pair memo's
@@ -6223,21 +6305,21 @@ static inline void eng_ic_prefetch(const eng_ic_entry* e)
 static inline void eng_ic_link(eng_ic_entry* e)
 {
     if (!eng_prefetch_on()) return;
-    const u16 me = (u16)((u32)(e - s_ic) + 1u);
+    const u32 me = (u32)(e - s_ic) + 1u;
     if (s_ic_prev && s_ic_prev != e) {
         s_ic_prev->next = me;
         if (s_ic_prev_w < ENG_PAIR_WAYS) s_ic_prev->nextw[s_ic_prev_w] = me;
     }
     s_ic_prev = e; s_ic_prev_w = 0xFFu;
-    s_ic_pred = s_ic_pred_def = e->next ? &s_ic[(u16)(e->next - 1u)] : NULL;
+    s_ic_pred = s_ic_pred_def = e->next ? &s_ic[e->next - 1u] : NULL;
     if (s_ic_pred) eng_ic_prefetch(s_ic_pred);
 }
 static inline void eng_ic_pred_way(eng_ic_entry* e, u32 w)
 {
     if (!eng_prefetch_on() || w >= ENG_PAIR_WAYS) return;
     s_ic_prev_w = (u8)w;
-    const u16 n = e->nextw[w];
-    if (n && n != e->next) { s_ic_pred = &s_ic[(u16)(n - 1u)]; eng_ic_prefetch(s_ic_pred); s_pred2n[3]++; }
+    const u32 n = e->nextw[w];
+    if (n && n != e->next) { s_ic_pred = &s_ic[n - 1u]; eng_ic_prefetch(s_ic_pred); s_pred2n[3]++; }
 }
 static int s_ic_want = -1, s_ic_applied = -2;
 /* The current draw: the entry its key found (and the content it hashed to),
@@ -6261,8 +6343,8 @@ static void eng_ic_drop(eng_ic_entry* e)
 }
 static void eng_ic_clear(void)
 {
-    for (u32 i = 0; i < ENG_IC_SIZE; i++) eng_ic_drop(&s_ic[i]);
-    memset(s_ic, 0, sizeof s_ic); s_ic_used = 0;
+    for (u32 i = 0; i < s_ic_n; i++) eng_ic_drop(&s_ic[i]);
+    memset(s_ic, 0, (size_t)s_ic_n * sizeof *s_ic); s_ic_used = 0;
 }
 static __attribute__((noinline)) int eng_ic_switch(void)
 {
@@ -6286,7 +6368,7 @@ static inline int eng_ic_ok(void) { return !dc.idx_mixed && eng_ic_on(); }
  * else start over. */
 static void eng_cache_cap_init(void)
 {
-    s_ic_cap_keys = ENG_IC_SIZE / 4u * 3u;
+    s_ic_cap_keys = s_ic_n / 4u * 3u;
     const char* e = getenv("PS3RECOMP_ENG_CACHE_TEST_CAP");
     const u32 v = e ? (u32)strtoul(e, NULL, 0) : 0u;
     if (v >= 64u) {
@@ -6299,17 +6381,22 @@ static void eng_cache_cap_init(void)
 }
 static void eng_ic_prune(void)
 {
-    static eng_ic_entry tmp[ENG_IC_SIZE];
+    static eng_ic_entry tmp_fixed[ENG_IC_SIZE];
+    static eng_ic_entry* tmp;
+    if (!tmp) tmp = s_ic == s_ic_fixed ? tmp_fixed : (eng_ic_entry*)aligned_malloc_csp((size_t)s_ic_n * sizeof *s_ic);
+    if (!tmp) { s_csp.ic_restarts++; eng_ic_clear(); return; }
+    const u64 pr_t0 = ps3_ft_now();
+    s_csp.ic_prunes++;
     static int env = -1;
     if (env < 0) { const char* e = getenv("PS3RECOMP_ENG_VCACHE_PRUNE"); env = e ? atoi(e) : 3; }
     const int mode = ps3_toggle_get("PS3RECOMP_ENG_VCACHE_PRUNE", env);
     const u32 half = s_ic_cap_keys / 3u * 2u;      /* ENG_IC_SIZE / 2 at the real cap */
     u32 kept = 0, keep_old = 60u, keep_new = 2u, rounds = 0;
-    memcpy(tmp, s_ic, sizeof s_ic);
+    memcpy(tmp, s_ic, (size_t)s_ic_n * sizeof *s_ic);
     for (;;) {
-        memset(s_ic, 0, sizeof s_ic);
+        memset(s_ic, 0, (size_t)s_ic_n * sizeof *s_ic);
         kept = 0;
-        for (u32 i = 0; i < ENG_IC_SIZE; i++) {
+        for (u32 i = 0; i < s_ic_n; i++) {
             eng_ic_entry* o = &tmp[i];
             if (!o->key) continue;
             if (o->bref) o->last_frame = np_bref_lastf(o->bref, o->last_frame);   /* (M1 step 2) native draws count */
@@ -6317,8 +6404,8 @@ static void eng_ic_prune(void)
             if (o->last_frame + keep < g.frames && (rounds || o->skip_until <= g.frames)) {
                 eng_ic_drop(o); o->key = 0; continue;
             }
-            u32 q = (u32)(o->key ^ (o->key >> 32)) & (ENG_IC_SIZE - 1u);
-            while (s_ic[q].key) q = (q + 1) & (ENG_IC_SIZE - 1u);
+            u32 q = (u32)(o->key ^ (o->key >> 32)) & (s_ic_mask);
+            while (s_ic[q].key) q = (q + 1) & (s_ic_mask);
             s_ic[q] = *o; kept++;
         }
         if (kept <= half || mode < 3 || keep_old <= 1u) break;
@@ -6332,8 +6419,107 @@ static void eng_ic_prune(void)
         { static int n = 0; if (PS3_LOG_FIRST(n, 16))
             fprintf(stderr, "[rsx engine] index cache: %u keys -> start over (frame %u)\n", kept, g.frames); }
         rsx_lim_event(RSX_LIM_ICACHE, 1, "index cache full of recent keys: starts over");
-        eng_ic_clear();
+        eng_ic_clear(); s_csp.ic_restarts++;
     }
+    eng_csp_time(&s_csp.ic_prune_ns, &s_csp.ic_prune_max, pr_t0);
+}
+/* (render spoons 1) PS3_PC_CACHE_SPOON: the tables' sizes from RAM, once at start (before any draw). */
+static void eng_cache_tables_init(void)
+{
+    if (s_cache_spoon >= 0) return;
+    const char* e = getenv("PS3_PC_CACHE_SPOON");
+    s_cache_spoon = !(e && *e == '0');
+    const u64 ram = eng_ram_bytes();
+    if (s_cache_spoon) {
+        /* a 1/1024 share of RAM each: 8 GB -> the old 65,536 / 16,384; 16 GB -> 131,072 / 32,768; 32 GB -> 262,144 /
+         * 65,536 (24 + 20 MB); never below the old sizes, at most 1M / 256K */
+        const u32 vn = eng_pow2_floor(ram / 1024u / sizeof(eng_vc_entry), ENG_VC_SIZE, 1u << 20);
+        const u32 in = eng_pow2_floor(ram / 1024u / sizeof(eng_ic_entry), ENG_IC_SIZE, 1u << 18);
+        eng_vc_entry* v = vn > ENG_VC_SIZE ? (eng_vc_entry*)aligned_malloc_csp((size_t)vn * sizeof *v) : NULL;
+        eng_ic_entry* x = in > ENG_IC_SIZE ? (eng_ic_entry*)aligned_malloc_csp((size_t)in * sizeof *x) : NULL;
+        if (v) { s_vc = v; s_vc_n = vn; s_vc_mask = vn - 1u; }
+        if (x) { s_ic = x; s_ic_n = in; s_ic_mask = in - 1u; }
+    }
+    s_vc_cap = s_vc_n / 4u * 3u;
+    fprintf(stderr, "[spoonfix] vertex / index caches (PS3_PC_CACHE_SPOON=%d): %u / %u keys (%.0f / %.0f MB) for %.1f GB RAM, "
+            "full at %u / %u, dead keys swept %s\n", s_cache_spoon, s_vc_n, s_ic_n,
+            (double)s_vc_n * sizeof(eng_vc_entry) / 1048576.0, (double)s_ic_n * sizeof(eng_ic_entry) / 1048576.0,
+            (double)ram / 1073741824.0, s_vc_n / 4u * 3u, s_ic_n / 4u * 3u, s_cache_spoon ? "every frame" : "only at the cap (a rebuild)");
+}
+/* One slot's entry is gone: the entries after it that probed past it move back (no tombstones). */
+#define ENG_CACHE_DEL(TAB, MASK, I, MOVED) do { \
+    u32 hole_ = (I); \
+    for (u32 q_ = ((I) + 1u) & (MASK); (TAB)[q_].key; q_ = (q_ + 1u) & (MASK)) { \
+        const u32 home_ = (u32)((TAB)[q_].key ^ ((TAB)[q_].key >> 32)) & (MASK); \
+        if (((q_ - home_) & (MASK)) >= ((q_ - hole_) & (MASK))) { (TAB)[hole_] = (TAB)[q_]; hole_ = q_; (MOVED)++; } \
+    } \
+    memset(&(TAB)[hole_], 0, sizeof (TAB)[hole_]); \
+} while (0)
+static u32 s_vc_sw, s_ic_sw;   /* the sweep's cursors */
+/* At each present: a slice of each table, the dead keys out. The slice: twice the keys added since the last sweep,
+ * at least 1/256 of the table, 1/16 while it is over half full. */
+static void eng_cache_sweep(void)
+{
+    if (s_cache_spoon <= 0) return;
+    const u64 t0 = ps3_ft_now();
+    const u32 f = g.frames;
+    s_vc_prev = NULL; s_ic_prev = NULL; s_ic_pred = s_ic_pred_def = NULL;   /* links: entries may move */
+    if (s_vc_used) {
+        u32 k = s_vc_ins * 2u; if (k < s_vc_n / 256u) k = s_vc_n / 256u;
+        if (s_vc_used > s_vc_n / 2u && k < s_vc_n / 16u) k = s_vc_n / 16u;
+        if (k > s_vc_n) k = s_vc_n;
+        const u32 keep_old = s_vc_used > s_vc_n / 8u * 5u ? 15u : ENG_VC_KEEP;
+        for (u32 seen = 0; seen < k && s_vc_used; seen++) {
+            eng_vc_entry* o = &s_vc[s_vc_sw];
+            if (o->key && o->skip_until <= f) {
+                u32 lf = o->last_frame;
+                if (o->bref) lf = np_bref_lastf(o->bref, lf);
+                if (lf + (o->vbuf ? keep_old : ENG_VC_KEEP_NEW) < f) {
+                    eng_vc_drop(o);
+                    ENG_CACHE_DEL(s_vc, s_vc_mask, s_vc_sw, s_csp.vc_moved);
+                    s_vc_used--; s_csp.vc_swept++;
+                    continue;   /* an entry may have moved into this slot: look again */
+                }
+            }
+            s_vc_sw = (s_vc_sw + 1u) & s_vc_mask;
+        }
+    }
+    if (s_ic_used) {
+        u32 k = s_ic_ins * 2u; if (k < s_ic_n / 256u) k = s_ic_n / 256u;
+        if (s_ic_used > s_ic_n / 2u && k < s_ic_n / 16u) k = s_ic_n / 16u;
+        if (k > s_ic_n) k = s_ic_n;
+        const u32 keep_old = s_ic_used > s_ic_n / 8u * 5u ? 15u : 60u;
+        for (u32 seen = 0; seen < k && s_ic_used; seen++) {
+            eng_ic_entry* o = &s_ic[s_ic_sw];
+            if (o->key && o->skip_until <= f) {
+                u32 lf = o->last_frame;
+                if (o->bref) lf = np_bref_lastf(o->bref, lf);
+                if (lf + (o->ibuf ? keep_old : 2u) < f) {
+                    eng_ic_drop(o);
+                    ENG_CACHE_DEL(s_ic, s_ic_mask, s_ic_sw, s_csp.ic_moved);
+                    s_ic_used--; s_csp.ic_swept++;
+                    continue;
+                }
+            }
+            s_ic_sw = (s_ic_sw + 1u) & s_ic_mask;
+        }
+    }
+    s_vc_ins = s_ic_ins = 0;
+    s_csp.sweeps++;
+    eng_csp_time(&s_csp.sweep_ns, &s_csp.sweep_max, t0);
+}
+/* The [spoonfix] cache line, every 600 frames (cumulative): rebuilds either way, the sweep's work when on. */
+static void eng_cache_report(void)
+{
+    if (g.frames % 600u || s_cache_spoon < 0) return;
+    fprintf(stderr, "[spoonfix] caches frame %u: vertex %u/%u keys, rebuilds %llu (%.1f ms, max %.2f), starts over %llu | "
+            "index %u/%u, rebuilds %llu (%.1f ms, max %.2f), starts over %llu | sweep: %llu + %llu keys out, %llu + %llu moved, "
+            "%.2f ms in all, avg %.1f us a frame, max %.1f us\n",
+            g.frames, s_vc_used, s_vc_n, (unsigned long long)s_csp.vc_prunes, s_csp.vc_prune_ns / 1e6, s_csp.vc_prune_max / 1e6,
+            (unsigned long long)s_csp.vc_restarts, s_ic_used, s_ic_n, (unsigned long long)s_csp.ic_prunes, s_csp.ic_prune_ns / 1e6,
+            s_csp.ic_prune_max / 1e6, (unsigned long long)s_csp.ic_restarts, (unsigned long long)s_csp.vc_swept,
+            (unsigned long long)s_csp.ic_swept, (unsigned long long)s_csp.vc_moved, (unsigned long long)s_csp.ic_moved,
+            s_csp.sweep_ns / 1e6, s_csp.sweeps ? s_csp.sweep_ns / 1e3 / (double)s_csp.sweeps : 0.0, s_csp.sweep_max / 1e3);
 }
 /* The current indexed draw's entry, NULL when it does not qualify. *content
  * is the hash of its raw guest indices. */
@@ -6378,25 +6564,25 @@ static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int
     s_icp_geo = geo;
     if (geo) g_pcr_eng.ic_geo++; else g_pcr_eng.ic_addr++;
     if (!key) key = 1;
-    u32 p = (u32)(key ^ (key >> 32)) & (ENG_IC_SIZE - 1u);
+    u32 p = (u32)(key ^ (key >> 32)) & (s_ic_mask);
     eng_ic_entry* e = NULL;
     const int p2 = eng_pred2_on();
     if (p2) {   /* (drawfast) PS3RECOMP_ENG_PREDICT2: the predicted entry, when it is the one the probe finds */
         eng_ic_entry* pe = s_ic_pred;
         s_pred2n[0]++;
         if (pe) {
-            if (pe->key == key && (((u32)(pe - s_ic) - p) & (ENG_IC_SIZE - 1u)) < 32u) { e = pe; s_pred2n[1]++; }
+            if (pe->key == key && (((u32)(pe - s_ic) - p) & (s_ic_mask)) < 32u) { e = pe; s_pred2n[1]++; }
             if (s_ic_pred_def && s_ic_pred_def->key == key) s_pred2n[2]++;   /* prefetched too: no extra miss */
         }
     }
     if (!e)
-    for (u32 probe = 0; probe < 32; probe++, p = (p + 1) & (ENG_IC_SIZE - 1u)) {
+    for (u32 probe = 0; probe < 32; probe++, p = (p + 1) & (s_ic_mask)) {
         if (s_ic[p].key == key) { e = &s_ic[p]; break; }
         if (!s_ic[p].key) {
             if (__builtin_expect(!s_cache_cap_read, 0)) eng_cache_cap_init();
             if (s_ic_used >= s_ic_cap_keys) { eng_ic_prune(); return NULL; }
             e = &s_ic[p];
-            memset(e, 0, sizeof *e); e->key = key; s_ic_used++;
+            memset(e, 0, sizeof *e); e->key = key; s_ic_used++; s_ic_ins++;
             break;
         }
     }
@@ -6599,7 +6785,7 @@ static void eng_pair_note(eng_ic_entry* e, const eng_vc_entry* ve, u64 sig, u32 
     }
     e->pair.n[w] = (u8)s_vcp_nm;
     e->pair.vkey[w] = ve->key;
-    e->pair.vidx[w] = (u16)(ve - s_vc);
+    e->pair.vidx[w] = (u32)(ve - s_vc);
     e->pair.xgen[w] = xgen;
     e->pair.sig[w] = sig;
 }
@@ -6670,7 +6856,7 @@ static void eng_pair_note_geo(eng_ic_entry* e, const eng_vc_entry* ve, u64 sig)
     }
     e->pair.n[w] = (u8)(s_vcp_nm | 0x80u);
     e->pair.vkey[w] = ve->key;
-    e->pair.vidx[w] = (u16)(ve - s_vc);
+    e->pair.vidx[w] = (u32)(ve - s_vc);
     e->pair.xgen[w] = 0;
     e->pair.sig[w] = sig;
     g_pcr_eng.pair_geo_noted++;
@@ -6734,8 +6920,17 @@ static int eng_raw_try(const rsx_vertex_layout_plan* layout, const eng_vc_entry*
                 s_raw_fmts_ok ? "on" : "OFF (the backend or device has no dynamic vertex input)", s_raw_fmts);
     }
     if (!s_raw_fmts_ok) return 0;
-    if ((dc.n_idx && dc.n_arr) || (!dc.n_idx && !dc.n_arr && !dc.inl) || s_wide_box || !dc.n_refs ||
-        layout->count > RSX_DSP_NUM_VERTEX_ATTR) {
+    /* (GitHub #164, 2026-12-04) a wide picture (any aspect but 16:9: s_wide_box) refused every draw here, because its
+     * HUD boxes read dc.verts. But GPU skinning (PS3_PC_GPUSKIN, 4 by default since 3e2518c4) only happens on this
+     * path, and with 4 the job no longer skins known segments: at 16:10 / 21:9 / 32:9 / 4:3 every character drew
+     * UNSKINNED (the [gpuskin] line: 0 on the GPU, ~80 NOT skinned a frame) -- huge flat planes and spikes over the
+     * whole screen in cutscenes. A skinned draw (skin block or owned mesh) is a character's, never a HUD UI quad
+     * (the box's only reader, and it falls back to "pinned" without dc.verts), so it takes this path at any aspect.
+     * PS3_PC_WIDE_RAWSKIN=0: as before (test switch). */
+    static int wide_rawskin = -1;
+    if (__builtin_expect(wide_rawskin < 0, 0)) { const char* e = getenv("PS3_PC_WIDE_RAWSKIN"); wide_rawskin = !(e && *e == '0'); }
+    if ((dc.n_idx && dc.n_arr) || (!dc.n_idx && !dc.n_arr && !dc.inl) || (s_wide_box && !(wide_rawskin && g_pcr_skin)) ||
+        !dc.n_refs || layout->count > RSX_DSP_NUM_VERTEX_ATTR) {
         s_raw_e[3]++; return 0; }
     if (dc.inl) s_raw_e[2]++;   /* (counted: inline streams tried) */
     /* the run's first element: an attribute's span must hold [e0, e0 + n) (a guest array's span starts there; an
@@ -7359,11 +7554,26 @@ void rsx_draw_engine_gpu_light_data(const void* frame_be, const void* lights_be,
     const u8* l = (const u8*)lights_be;
     if (!f || (!l && count)) return;
     rsx_lim_use(RSX_LIM_GPU_LIGHTS, count);
-    if (count > RSX_GPU_LIGHT_MAX) {
-        rsx_lim_event(RSX_LIM_GPU_LIGHTS, 0, "more lights than the GPU light pass holds: the rest are not lit");
-        count = RSX_GPU_LIGHT_MAX;
+    /* (render spoons 5) PS3_PC_GPU_LIGHT_MAX (default RSX_GPU_LIGHT_MAX = 1020; 512 = before): the pass's size */
+    static u32 lmax, lpeak, lcut; static u64 lcalls;
+    if (!lmax) {
+        const char* e = getenv("PS3_PC_GPU_LIGHT_MAX");
+        const long v = (e && *e) ? atol(e) : (long)RSX_GPU_LIGHT_MAX;
+        lmax = v < 64 ? 64u : v > (long)RSX_GPU_LIGHT_MAX ? RSX_GPU_LIGHT_MAX : (u32)v;
+        fprintf(stderr, "[spoonfix] GPU light list (PS3_PC_GPU_LIGHT_MAX): %u lights a frame (was 512)\n", lmax);
     }
-    rsx_gpu_light_params p;
+    if (count > lpeak) lpeak = count;
+    if (count > lmax) {
+        rsx_lim_event(RSX_LIM_GPU_LIGHTS, 0, "more lights than the GPU light pass holds: the rest are not lit");
+        count = lmax; lcut++;
+    }
+    if (!(++lcalls % 3600u))
+        fprintf(stderr, "[spoonfix] GPU light list: peak %u lights, %u light lists cut at %u (of %llu)\n", lpeak, lcut, lmax,
+                (unsigned long long)lcalls);
+    /* (render spoons 5) built in place under the lock: the struct is 64 KB now, too big for an SPU worker's stack */
+    pthread_mutex_lock(&s_gl_lock);
+    rsx_gpu_light_params* const pp = &s_gl.params;
+#define p (*pp)
     memset(&p, 0, sizeof p);
     for (int i = 0; i < 16; i++) p.m[i] = eng_bef(f + 0x10 + i * 4);
     p.scale = eng_bef(f + 0x98);
@@ -7382,8 +7592,7 @@ void rsx_draw_engine_gpu_light_data(const void* frame_be, const void* lights_be,
         n++;
     }
     p.count = (float)n;
-    pthread_mutex_lock(&s_gl_lock);
-    s_gl.params = p;
+#undef p
     s_gl.have_params = 1;
     s_gl.params_tap = ++s_gl.tap_seq;
     pthread_mutex_unlock(&s_gl_lock);
@@ -7671,7 +7880,7 @@ static u32 eng_gpu_light_texture(const rsx_dsp_texture* t)
     if (t->offset != s_gl.diff_off && !want_spec) return 0;
     if (!s_gl.in_seq || !s_gl.n_tex || !s_gl.z_tex) { eng_fs_light(0, 0, 1); return 0; }
     if (s_gl.out_seq != s_gl.in_seq) {
-        rsx_gpu_light_params p;
+        static rsx_gpu_light_params p;   /* (render spoons 5) 64 KB: not on the stack (the draw thread only) */
         pthread_mutex_lock(&s_gl_lock);
         const int have = s_gl.have_params;
         p = s_gl.params;
@@ -10722,6 +10931,8 @@ presented:;
     prs_report();                 /* (pcr) PS3_PC_RING_STATS */
     { extern void rsx_pcr_lists_report(u32 frame); rsx_pcr_lists_report(g.frames); eng_raw_report(); }   /* (pcr) native lists */
     eng_wtblk_report();   /* (wtblk) PS3RECOMP_WTBLK_STATS=1 */
+    eng_cache_sweep();    /* (render spoons 1) PS3_PC_CACHE_SPOON: the caches' dead keys, a slice a frame */
+    eng_cache_report();   /* (render spoons) the [spoonfix] cache line every 600 frames */
     eng_fd_hud_note();   /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD: a new frame (and the overlay verdict above) */
     rsx_tc_frame();   /* (track C) the digest's frame line, the counters */
     if (__atomic_load_n(&s_fx_dof_mode, __ATOMIC_RELAXED) == 2) eng_fx_dof_frame();   /* (dofov) =play */
@@ -10842,9 +11053,10 @@ int rsx_draw_engine_init(u32 width, u32 height)
     rsx_lim_cap(RSX_LIM_SURFACES, ENG_MAX_SURFACES);
     rsx_lim_cap(RSX_LIM_ZDEPTHS, ENG_MAX_ZDEPTHS);
     rsx_lim_cap(RSX_LIM_PIPELINES, ENG_MAX_PIPELINES);
-    rsx_lim_cap(RSX_LIM_VCACHE, ENG_VC_SIZE / 4u * 3u);
+    eng_cache_tables_init();                                          /* (render spoons 1) sizes from RAM */
+    rsx_lim_cap(RSX_LIM_VCACHE, s_vc_n / 4u * 3u);
     rsx_lim_cap(RSX_LIM_VCACHE_MB, ENG_VC_BUDGET >> 20);
-    rsx_lim_cap(RSX_LIM_ICACHE, ENG_IC_SIZE / 4u * 3u);
+    rsx_lim_cap(RSX_LIM_ICACHE, s_ic_n / 4u * 3u);
     rsx_lim_cap(RSX_LIM_ICACHE_MB, ENG_IC_BUDGET >> 20);
     rsx_lim_cap(RSX_LIM_DRAW_BATCHES, ENG_MAX_BATCHES);
     rsx_lim_cap(RSX_LIM_INLINE, RSX_DSP_INLINE_MAX_BYTES);

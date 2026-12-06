@@ -8,7 +8,7 @@ instead of 1.4 GB of build tools. Nothing here is game-derived: the engine exe h
         [--wheel <pycryptodome-X-cp39-abi3-win_amd64.whl>] [--release v0.6.0]
 
 Writes into --out:
-  Infamous2-engine-win-x64.zip     Infamous2Recomp.exe + SDL2.dll + nvngx_dlss.dll (the prebuilt engine; DLSS)
+  Infamous2-engine-win-x64.zip     Infamous2Recomp.exe + SDL3.dll + nvngx_dlss.dll (the prebuilt engine; DLSS)
   llvm-<ver>-slim-win-x64.tar.xz   official LLVM: bin/clang.exe, bin/lld.exe, bin/llvm-profdata.exe,
                                    lib/clang/<maj>/include (the x86 headers), lib/clang/<maj>/lib/
                                    windows/clang_rt.profile-x86_64.lib (PGO), LICENSE.TXT. Unpacked by the
@@ -42,7 +42,7 @@ import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ENGINE_FILES = ("Infamous2Recomp.exe", "SDL2.dll")
+ENGINE_FILES = ("Infamous2Recomp.exe", "SDL3.dll")   # (SDL2.dll until 2026-12-05)
 # NVIDIA's DLSS: NGX loads it from the exe's folder; without it DLSS and DLAA fall back to FSR 1. An engine built with
 # the DLSS SDK (deps/dlss) has it beside the exe; rebuild_win.py copies whatever of these the engine zip holds.
 ENGINE_OPTIONAL = ("nvngx_dlss.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll")   # DLSS; AMD FSR 3.1 / 4

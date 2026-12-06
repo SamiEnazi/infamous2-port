@@ -76,6 +76,7 @@ typedef struct {
     uint32_t view, band5, jobs, declined, why, max_items, max_batches, drop_hdr, drop_list;
     uint64_t items, boxes, culled, lod_near, lod_far;
     uint32_t h_lo, h_hi, lim1, l_lo, l_hi, lim2;
+    uint32_t vw[4], h40, k70[4], h80;   /* which view: its object's first words, header +0x40, +0x70 (K), +0x80/+0x81 */
 } lod_view_stat;
 #define LODLOG_VIEWS 24
 static lod_view_stat s_lv[LODLOG_VIEWS];
@@ -98,6 +99,7 @@ typedef struct J {
     uint32_t hscale;
     X4 C;                         /* current transform */
     uint32_t ctx0, ctx1;          /* item base EA, instance EA */
+    float bdiv;                   /* (GitHub #165) > 1: this view's LOD radii divided by it (a sun-shadow view) */
     QE q[QMAX]; uint32_t qn;
     Slot slot[2];
     cull_out out;
@@ -131,8 +133,9 @@ static int lod_in(J* j, uint32_t b, uint32_t lod, F4 c, const X4* X)
     w = FMA_(X->x[2], FSPL(c, 2), w);
     w = FADD(w, X->x[3]);
     F4 d = FSUB(w, j->cam);
-    const uint32_t tw = R32(j->hdr + 0x54 + ((b & 255) << 2));
+    uint32_t tw = R32(j->hdr + 0x54 + ((b & 255) << 2));
     if ((tw & 0x7F800000u) == 0x7F800000u) { j->fallback |= CF_FLOAT; return 0; }
+    if (j->bdiv > 1.0f && (b & 255) < 6u) { float r; memcpy(&r, &tw, 4); r /= j->bdiv; memcpy(&tw, &r, 4); }   /* #165 */
     d = FSET(d, 2, FLANE(FMUL(FSPL(d, 2), F4W(j->hscale, 0, 0, 0)), 0));
     const F4 dist = HSUM3(FMUL(d, d));
     /* |t| >= 2^64: t*t is at least 2^128 on the SPU, above every distance the host computed without overflowing;
@@ -445,6 +448,9 @@ static void lodlog_job(const J* j, const uint8_t* hdr, const cull_cursors* cc, i
         if (!(s_lv[i].jobs + s_lv[i].declined)) { v = &s_lv[i]; memset(v, 0, sizeof *v); v->view = view; v->h_lo = v->l_lo = 0xFFFFFFFFu; }
     if (v) {
         v->band5 = R32(hdr + 0x54 + 4 * 5);
+        {   const uint8_t* o = j->nj->read(j->nj, view & ~15u, 16);
+            for (int k = 0; k < 4; k++) { v->vw[k] = o ? R32(o + 4 * k) : 0; v->k70[k] = R32(hdr + 0x70 + 4 * k); }
+            v->h40 = R32(hdr + 0x40); v->h80 = (uint32_t)hdr[0x80] << 8 | hdr[0x81]; }
         v->lim1 = cc->lim1; v->lim2 = cc->lim2;
         v->boxes += j->ws.boxes; v->culled += j->ws.culled; v->lod_near += j->ws.lod_near; v->lod_far += j->ws.lod_far;
         if (declined) { v->declined++; v->why |= j->fallback; }
@@ -471,12 +477,14 @@ static void lodlog_job(const J* j, const uint8_t* hdr, const cull_cursors* cc, i
                 float b5; memcpy(&b5, &p->band5, 4);
                 fprintf(stderr, "[lod] cull view %08X x%.3f: %u jobs, %llu items passed (most %u in a job, %u of %d batches), "
                         "boxes %llu tested %llu culled, LOD switches %llu near %llu far, declined %u (reasons 0x%X), "
-                        "dropped: %u batches %u lists, buffers used: headers %u of %u B, lists %u of %u B\n",
+                        "dropped: %u batches %u lists, buffers used: headers %u of %u B, lists %u of %u B; "
+                        "object %08X %08X %08X %08X, +40 %08X, K %08X %08X %08X %08X, +80 %04X\n",
                         p->view, (double)b5 / 15000.0, p->jobs, (unsigned long long)p->items, p->max_items, p->max_batches, CULL_BATCHES,
                         (unsigned long long)p->boxes, (unsigned long long)p->culled, (unsigned long long)p->lod_near,
                         (unsigned long long)p->lod_far, p->declined, p->why, p->drop_hdr, p->drop_list,
                         p->h_hi > p->h_lo ? p->h_hi - p->h_lo : 0, p->h_hi > p->h_lo ? p->lim1 - p->h_lo : 0,
-                        p->l_hi > p->l_lo ? p->l_hi - p->l_lo : 0, p->l_hi > p->l_lo ? p->lim2 - p->l_lo : 0);
+                        p->l_hi > p->l_lo ? p->l_hi - p->l_lo : 0, p->l_hi > p->l_lo ? p->lim2 - p->l_lo : 0,
+                        p->vw[0], p->vw[1], p->vw[2], p->vw[3], p->h40, p->k70[0], p->k70[1], p->k70[2], p->k70[3], p->h80);
             }
         memset(s_lv, 0, sizeof s_lv);
         s_lv_next = now + 1000;
@@ -514,6 +522,19 @@ static int run210(wws_njob* nj)
     if (!bsp || !root) { nj->fallback = CF_EA; nj->bad_ea = bsp ? eea[2] : eea[1]; nj->bad_size = bsp ? esz[2] : esz[1]; return 0; }
     j->hdr = hdr;
     j->cam = LQ(hdr);
+    j->bdiv = 1.0f;
+    {   /* (GitHub #165) the sun shadow keeps the game's own LOD radii when the title's Detail distance is above 1.0:
+         * the three cascades' view objects are one class (vtable 0x009449D0, EBOOT v1.04; run rs-id1, PS3_LOD_LOG=1:
+         * the main view 0x00953BE8 and the reflection view 0x00954088 are other classes and keep the widened radii).
+         * Bands 0..5 only (band 6 is FLT_MAX times the factor). PS3_LOD_SHADOW_CAP=0 (the title's switch) = 0 here. */
+        const uint32_t dv = __atomic_load_n(&g_wws_lod_shadow_div, __ATOMIC_ACQUIRE);
+        float d; memcpy(&d, &dv, 4);
+        if (d > 1.0f && d < 64.0f) {
+            const uint32_t view = R32(hdr + 0x3C);
+            const uint8_t* o = (view & 3u) ? NULL : nj->read(nj, view, 4);
+            if (o && R32(o) == 0x009449D0u) j->bdiv = d;
+        }
+    }
     const F4 h70 = LQ(hdr + 0x70);
     if (FBAD(j->cam, 7) || FBAD(h70, 15)) { nj->fallback = CF_FLOAT; return 0; }
     j->hscale = FLANE(h70, 0);

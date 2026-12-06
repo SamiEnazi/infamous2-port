@@ -184,8 +184,12 @@ typedef struct spu_channel {
  * SPU execution context
  * -----------------------------------------------------------------------*/
 /* Independently streamed code buffers resident at once (a job batch can stage
- * eight or nine relocatable modules beside the policy module). */
-#define SPU_RESIDENT_CODE_SLOTS 16
+ * eight or nine relocatable modules beside the policy module).
+ * (io-spoons, 2026-12-05; small-spoons item 8) 32, was 16: play reached 14 (census), and a full table
+ * runs the next module on the SPU interpreter. A slot only lives while its bytes are in the 256 KB
+ * local store, so this is bounded by the LS, not by the PC; PS3_SPU_CODE_SLOTS=<n> (1-32) caps how many
+ * are handed out (16 = before). The job recordings (spu_jobrec.c) keep their 16. */
+#define SPU_RESIDENT_CODE_SLOTS 32
 #define SPU_IB_CACHE_SIZE 256   /* spu_indirect_branch inline cache entries (power of two) */
 
 typedef struct spu_context {

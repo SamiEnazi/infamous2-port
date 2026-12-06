@@ -59,7 +59,7 @@ Original diffs in `infamous2-lle/patches/upstream-prs/`.
   `tools/decrypt_self.py` (MIT), the base of the port's own
   `tools/decrypt_self.py` (decryption without RPCS3, NPDRM with the
   player's `.rap`).
-- [SDL2](https://www.libsdl.org/), [glslang](https://github.com/KhronosGroup/glslang),
+- [SDL3](https://www.libsdl.org/), [glslang](https://github.com/KhronosGroup/glslang),
   [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross),
   [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools),
   [Capstone](https://www.capstone-engine.org/), CMake, Ninja.

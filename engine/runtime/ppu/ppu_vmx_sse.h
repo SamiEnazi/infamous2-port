@@ -60,11 +60,42 @@ VMXS_INL __m128 vmxs_i2f(__m128i i) { return _mm_castsi128_ps(i); }
 #  define vmxs_fmadd(a, b, c) _mm_fmadd_ps(a, b, c)
 #  define vmxs_fmsub(a, b, c) _mm_fmsub_ps(a, b, c)
 #else
-VMXS_INL __m128 vmxs_fma4(__m128 a, __m128 b, __m128 c) {
+VMXS_INL __m128 vmxs_fma4_soft(__m128 a, __m128 b, __m128 c) {
     float x[4], y[4], z[4];
     _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);
     for (int i = 0; i < 4; i++) x[i] = __builtin_fmaf(x[i], y[i], z[i]);
     return _mm_loadu_ps(x);
+}
+/* (cpu-big-bites-2, 2026-12-04) fmaf per lane is the CRT's SOFTWARE routine: ~29% of the main thread at m08 on the
+ * v2 module (13600K cut to 4C/8T, PS3_CPU_LEVEL=2), every vmaddfp / vnmsubfp of the lifted VMX code. Exact in
+ * double instead, two lanes per op: a float product is exact in double (24 + 24 bits, float exponents), so
+ * d = a*b + c has one rounding (to double), and rounding d to float gives fmaf's bits unless d sits exactly on a
+ * float rounding midpoint (its low 29 fraction bits 1000...0: the only case where the double rounding can move
+ * it across one). Those lanes, results in the float denormal range and denormal inputs (DAZ would change the
+ * converts) take the old per-lane fmaf. -DPPU_VMX_FMA_SOFT (the module's compile flags) = always the old loop. */
+VMXS_INL __m128 vmxs_fma4(__m128 a, __m128 b, __m128 c) {
+#if defined(PPU_VMX_FMA_SOFT)
+    return vmxs_fma4_soft(a, b, c);
+#else
+    const __m128d lo = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(a), _mm_cvtps_pd(b)), _mm_cvtps_pd(c));
+    const __m128d hi = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(a, a)), _mm_cvtps_pd(_mm_movehl_ps(b, b))),
+                                  _mm_cvtps_pd(_mm_movehl_ps(c, c)));
+    const __m128i m29 = _mm_set1_epi64x(0x1FFFFFFF), mid = _mm_set1_epi64x(0x10000000);
+    __m128i bad = _mm_or_si128(_mm_cmpeq_epi64(_mm_and_si128(_mm_castpd_si128(lo), m29), mid),
+                               _mm_cmpeq_epi64(_mm_and_si128(_mm_castpd_si128(hi), m29), mid));
+    const __m128d absm = _mm_castsi128_pd(_mm_set1_epi64x(0x7FFFFFFFFFFFFFFFll)), fmin = _mm_set1_pd(1.1754943508222875e-38);
+    const __m128d z = _mm_setzero_pd();
+    bad = _mm_or_si128(bad, _mm_castpd_si128(_mm_and_pd(_mm_cmplt_pd(_mm_and_pd(lo, absm), fmin), _mm_cmpneq_pd(lo, z))));
+    bad = _mm_or_si128(bad, _mm_castpd_si128(_mm_and_pd(_mm_cmplt_pd(_mm_and_pd(hi, absm), fmin), _mm_cmpneq_pd(hi, z))));
+    /* denormal inputs: exponent 0, fraction not 0 */
+    const __m128i e = _mm_set1_epi32(0x7F800000), f = _mm_set1_epi32(0x007FFFFF), z4 = _mm_setzero_si128();
+    const __m128i ai = _mm_castps_si128(a), bi = _mm_castps_si128(b), ci = _mm_castps_si128(c);
+#define VMXS_DEN(x) _mm_andnot_si128(_mm_cmpeq_epi32(_mm_and_si128(x, f), z4), _mm_cmpeq_epi32(_mm_and_si128(x, e), z4))
+    bad = _mm_or_si128(bad, _mm_or_si128(VMXS_DEN(ai), _mm_or_si128(VMXS_DEN(bi), VMXS_DEN(ci))));
+#undef VMXS_DEN
+    if (__builtin_expect(!_mm_testz_si128(bad, bad), 0)) return vmxs_fma4_soft(a, b, c);
+    return _mm_movelh_ps(_mm_cvtpd_ps(lo), _mm_cvtpd_ps(hi));
+#endif
 }
 /* a*b - c = fma(a, b, -c); -c by its sign bit (exact for every value, FTZ or not) */
 #  define vmxs_fmadd(a, b, c) vmxs_fma4(a, b, c)

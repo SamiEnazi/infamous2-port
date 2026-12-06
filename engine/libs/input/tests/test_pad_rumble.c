@@ -2,8 +2,8 @@
  * motor levels, and the per-port state the pad poll renews.
  *
  *   cc -std=gnu17 -I include -isystem /opt/homebrew/include \
- *      -isystem /opt/homebrew/include/SDL2 libs/input/tests/test_pad_rumble.c \
- *      -L /opt/homebrew/lib -lSDL2 -o /tmp/test_pad_rumble && /tmp/test_pad_rumble
+ *      libs/input/tests/test_pad_rumble.c \
+ *      -L /opt/homebrew/lib -lSDL3 -o /tmp/test_pad_rumble && /tmp/test_pad_rumble
  * (No controller is opened: the state is checked, nothing vibrates.)
  */
 #include "../cellPad.c"

@@ -55,10 +55,12 @@ enum {
     TQ_WRAP = 0, TQ_BARRIER, TQ_CLEARC, TQ_CLEARDS, TQ_CI2B, TQ_CB2I, TQ_BEGINRP, TQ_ENDRP,
     TQ_BINDPIPE, TQ_BINDVB, TQ_BINDDS, TQ_PUSHC, TQ_VIEWPORT, TQ_SCISSOR, TQ_DRAW, TQ_SREF,
     TQ_BINDIB, TQ_DRAWIDX, TQ_DBIAS, TQ_BLIT, TQ_COPYIMG, TQ_RESETQ, TQ_TIMESTAMP,
-    TQ_BEGINCB, TQ_ENDCB, TQ_RESETCB, TQ_UPDDS, TQ_PRESENT, TQ_BCALL, TQ_SETVI, TQ_DBOUNDS, TQ_NOPS
+    TQ_BEGINCB, TQ_ENDCB, TQ_RESETCB, TQ_UPDDS, TQ_PRESENT, TQ_BCALL, TQ_SETVI, TQ_DBOUNDS, TQ_DIIC, TQ_NOPS
 };
 /* (pcr) VK_EXT_vertex_input_dynamic_state's vkCmdSetVertexInputEXT (rsx_vulkan_backend.c loads it): NULL = none */
 static PFN_vkCmdSetVertexInputEXT s_vk_setvi;
+/* (drawmerge) VK_KHR_draw_indirect_count's vkCmdDrawIndexedIndirectCountKHR (PS3_PC_DMERGE bit 2): NULL = none */
+static PFN_vkCmdDrawIndexedIndirectCountKHR s_vk_diic;
 
 typedef struct { u32 op, size; VkCommandBuffer cb; } tq_hdr;   /* size: whole record, 8-aligned */
 
@@ -299,7 +301,8 @@ typedef struct { tq_hdr h; VkImage img; VkImageLayout lay; VkBuffer buf; u32 n; 
 typedef struct { tq_hdr h; VkRenderPassBeginInfo bi; VkSubpassContents contents; } tq_beginrp;
 typedef struct { tq_hdr h; VkPipelineBindPoint bp; VkPipeline pipe; } tq_bindpipe;
 typedef struct { tq_hdr h; u32 first, n; } tq_bindvb;   /* VkBuffer[n], VkDeviceSize[n] */
-typedef struct { tq_hdr h; u32 nb, na; } tq_setvi;      /* (pcr) VkVertexInputBindingDescription2EXT[nb], ...AttributeDescription2EXT[na] */
+typedef struct { tq_hdr h; u32 nb, na; } tq_setvi;
+typedef struct { tq_hdr h; VkBuffer b, cb; VkDeviceSize o, co; u32 max, stride; } tq_diic;   /* (drawmerge) */      /* (pcr) VkVertexInputBindingDescription2EXT[nb], ...AttributeDescription2EXT[na] */
 typedef struct { tq_hdr h; VkPipelineBindPoint bp; VkPipelineLayout lay; u32 first, n, ndyn; } tq_bindds;
 typedef struct { tq_hdr h; VkPipelineLayout lay; VkShaderStageFlags st; u32 off, size; } tq_pushc;
 typedef struct { tq_hdr h; u32 first, n; } tq_vpsc;
@@ -358,6 +361,8 @@ static void tq_exec(const u8* p)
     case TQ_BINDVB: { const tq_bindvb* r = (const tq_bindvb*)p;
         const VkBuffer* b = (const VkBuffer*)(r + 1);
         rvkCmdBindVertexBuffers(cb, r->first, r->n, b, (const VkDeviceSize*)(b + r->n)); break; }
+    case TQ_DIIC: { const tq_diic* r = (const tq_diic*)p;   /* (drawmerge) */
+        if (s_vk_diic) s_vk_diic(cb, r->b, r->o, r->cb, r->co, r->max, r->stride); break; }
     case TQ_SETVI: { const tq_setvi* r = (const tq_setvi*)p;   /* (pcr) */
         const VkVertexInputBindingDescription2EXT* b = (const VkVertexInputBindingDescription2EXT*)(r + 1);
         if (s_vk_setvi) s_vk_setvi(cb, r->nb, b, r->na, (const VkVertexInputAttributeDescription2EXT*)(b + r->nb)); break; }
@@ -507,6 +512,16 @@ static void vk_cmd_setvi(VkCommandBuffer cb, u32 nb, const VkVertexInputBindingD
     tq_setvi* r = (tq_setvi*)p; r->nb = nb; r->na = na;
     memcpy(r + 1, b, TQ_ARR(*b, nb));
     memcpy((u8*)(r + 1) + TQ_ARR(*b, nb), a, TQ_ARR(*a, na));
+    tq_commit(p);
+}
+/* (drawmerge) vkCmdDrawIndexedIndirectCountKHR through the recording worker when it runs (no core command) */
+static void vk_cmd_diic(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkBuffer cbuf, VkDeviceSize co, u32 max, u32 stride)
+{
+    if (!s_vk_diic) return;
+    if (!s_tq.on) { s_vk_diic(cb, b, o, cbuf, co, max, stride); return; }
+    u8* p = tq_alloc(TQ_DIIC, sizeof(tq_diic), cb);
+    if (!p) { s_vk_diic(cb, b, o, cbuf, co, max, stride); return; }
+    tq_diic* r = (tq_diic*)p; r->b = b; r->o = o; r->cb = cbuf; r->co = co; r->max = max; r->stride = stride;
     tq_commit(p);
 }
 static void VKAPI_CALL tq_vkCmdBindVertexBuffers(VkCommandBuffer cb, u32 first, u32 n, const VkBuffer* b, const VkDeviceSize* o)
@@ -824,6 +839,9 @@ static void vk_tq_stop(void) {}
 static void vk_tq_sync(void) {}
 static struct { int on, running, direct; } s_tq;
 static PFN_vkCmdSetVertexInputEXT s_vk_setvi;   /* (pcr) */
+static PFN_vkCmdDrawIndexedIndirectCountKHR s_vk_diic;   /* (drawmerge) */
+static void vk_cmd_diic(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkBuffer cbuf, VkDeviceSize co, u32 max, u32 stride)
+{ if (s_vk_diic) s_vk_diic(cb, b, o, cbuf, co, max, stride); }
 static void vk_cmd_setvi(VkCommandBuffer cb, u32 nb, const VkVertexInputBindingDescription2EXT* b, u32 na,
                          const VkVertexInputAttributeDescription2EXT* a) { if (s_vk_setvi) s_vk_setvi(cb, nb, b, na, a); }
 static unsigned long long s_tqw_ns;

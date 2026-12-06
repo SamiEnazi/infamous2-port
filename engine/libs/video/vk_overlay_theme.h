@@ -5,8 +5,9 @@
  *   Hero      (default)  electric blue -- Cole's lightning
  *   Infamous             ember red / orange
  * PS3_OVERLAY_THEME=hero|infamous (the menu's Display page sets it; saved with
- * the other settings). No game assets: the bold face is Windows' own Segoe UI
- * Bold, loaded at run time (DejaVu Sans Bold elsewhere), else the regular font.
+ * the other settings). No game assets: the bold face is the port's Noto Sans
+ * Bold (assets/fonts), else the PC's own (Segoe UI Bold, DejaVu Sans Bold), else
+ * the regular font.
  * Render thread only (the overlay's ImGui frame).
  */
 #ifndef PS3RECOMP_VK_OVERLAY_THEME_H

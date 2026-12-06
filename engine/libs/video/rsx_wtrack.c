@@ -1,6 +1,7 @@
 /* rsx_wtrack.c -- see rsx_wtrack.h. Windows and Linux (through the Win32 layer); elsewhere every query
  * says "not clean" and the caches hash as before. */
 #include "rsx_wtrack.h"
+#include "../../include/ps3emu/ps3_slowframe.h"   /* (freeze-events) PS3_SLOWFRAME */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +56,13 @@ static volatile LONG   s_frame = 1;
 static SRWLOCK s_lock = SRWLOCK_INIT;    /* arm vs kernel-write bracketing */
 #define s_mode g_rsx_wt_mode      /* (drawfast) rsx_wtrack.h reads it inline (rsx_wt_mode_fast) */
 static volatile LONG s_faults, s_arms, s_rests, s_misses, s_ios, s_verified;
+/* (freeze-events) PS3_SLOWFRAME: running totals (the STATS counters above are reset every 600 frames) */
+static volatile uint64_t s_tot_faults, s_tot_arms;
+void rsx_wt_totals(uint64_t* faults, uint64_t* arms)
+{
+    *faults = __atomic_load_n(&s_tot_faults, __ATOMIC_RELAXED);
+    *arms = __atomic_load_n(&s_tot_arms, __ATOMIC_RELAXED);
+}
 
 /* (gpuvtx) one generation per 64 KB block of the guest space, bumped with every page version bump in it
  * (rsx_wtrack.h, g_rsx_wt_blkgen) */
@@ -125,6 +133,7 @@ static LONG CALLBACK wt_veh(EXCEPTION_POINTERS* ep)
     if (a < base || a - base >= ((uint64_t)WT_PAGES << WT_SHIFT)) return EXCEPTION_CONTINUE_SEARCH;
     const uint32_t P = (uint32_t)((a - base) >> WT_SHIFT);
     if (!(s_prot[P] & 2)) return EXCEPTION_CONTINUE_SEARCH;   /* never ours */
+    const uint64_t sf0 = ps3_sf_main() ? ps3_sf_tsc() : 0;   /* (freeze-events) a fault taken on main */
 #ifdef _WIN32
     if (s_vw_on < 0) vw_init();
     if (s_vw_on && (uint64_t)(a - base) >= s_vw_lo && (uint64_t)(a - base) < s_vw_hi) vw_log(ep, (uint64_t)(a - base));
@@ -139,6 +148,8 @@ static LONG CALLBACK wt_veh(EXCEPTION_POINTERS* ep)
     InterlockedIncrement(&s_ver[P]); WT_BLK_BUMP(P);
     __atomic_fetch_and(&s_prot[P], (char)~1, __ATOMIC_SEQ_CST);
     InterlockedIncrement(&s_faults);
+    __atomic_fetch_add(&s_tot_faults, 1u, __ATOMIC_RELAXED);
+    if (sf0) ps3_sf_wtfault(ps3_sf_tsc() - sf0);
     /* Hot page: three faults with no more than s_hot_gap frames between
      * them (double-buffered data is written every other frame, a ring of
      * dynamic buffers every third or fourth). */
@@ -237,6 +248,7 @@ int rsx_wt_arm(const void* p, size_t n, uint64_t* stamp)
                 }
         }
         InterlockedIncrement(&s_arms);
+        __atomic_fetch_add(&s_tot_arms, 1u, __ATOMIC_RELAXED);
         P = Q + 1u;
     }
     ReleaseSRWLockExclusive(&s_lock);
@@ -318,5 +330,6 @@ void rsx_wt_report_miss(const char* what, const void* p, size_t n) { (void)what;
 void rsx_wt_note_verified(void) {}
 void rsx_wt_host_io_begin(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
 void rsx_wt_host_io_end(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+void rsx_wt_totals(uint64_t* faults, uint64_t* arms) { *faults = 0; *arms = 0; }
 
 #endif

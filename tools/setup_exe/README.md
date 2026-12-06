@@ -112,7 +112,7 @@ date, `stopafter:<s>` closes the game window after `<s>` s of each run (as a pla
 (or "Update to the latest version" under Play). On a folder that already has the port, Install:
 
 1. **Backs up** the saves (`game\gamedata\dev_hdd0\home\00000001\savedata`), `input.toml`,
-   `config.local.json` and the game as it is (exe + `SDL2.dll`). They go to
+   `config.local.json` and the game as it is (exe + `SDL3.dll`, or an older one's `SDL2.dll`). They go to
    `%LOCALAPPDATA%\inFAMOUS2-port\save-backups\<time>\`, not `%TEMP%`, and the newest 3 are kept.
 2. **Gets the newest code.** It asks GitHub (1 API call) and downloads only if the port commit differs
    from `port-version.txt`.
@@ -127,7 +127,7 @@ date, `stopafter:<s>` closes the game window after `<s>` s of each run (as a pla
      made them (their `.zip-source` mark), never with a link inside.
    - A git clone is left to `git pull`.
 3. **Builds** with the normal flow.
-4. **Restores, built or not.** If the new game was not built, the old exe and `SDL2.dll` go back, so
+4. **Restores, built or not.** If the new game was not built, the old exe and its SDL DLL go back, so
    the player can always play. The saves are copied back: missing ones are added and older ones
    overwritten, but a save newer than the backup stays.
 
@@ -189,6 +189,10 @@ about a new, unsigned file: the README's FAQ says what to click and links the re
 | `--no-pgo` | start with "Optimise for this PC" off (no `-Pgo`) |
 | `--exit-when-done` | close after the build. The exit code is 0 for built, 1 for stopped and 2 for closed early. |
 | `--page done` / `--page ask` | show the Play screen / the "Where is your game folder?" dialog (for screenshots) |
+| `--page working` / `--page failed` | show the build screen (step, bar, time left) / the failed screen, with made-up text; nothing runs (for screenshots) |
+| `PORT_SETUP_SCALE=1.25` (environment) | draw Setup and the launcher as at that Windows display scaling (still fitted to the screen), to check the 125% / 150% layouts |
+| `PORT_LAUNCHER_PAGE=3` (environment) | the launcher opens on that settings page (0 = the first), for screenshots |
+| `--launcher [--folder <port folder>]` | the game launcher (`Launcher.cs`, the desktop shortcut's target) for that folder or Setup.exe's own; the wizard when the game is not built there. Its art is extracted once from the player's videos into `work\launcher_art` (delete the folder to make it again) |
 | `--test-fail-build` | make the build fail on purpose at step 2 (no license flag), to check that the old game and the saves come back |
 | `PORT_SETUP_API`, `PORT_SETUP_CODELOAD` (environment) | a stand-in for `https://api.github.com` and `https://codeload.github.com` (e.g. `http://127.0.0.1:8765`), to test the download and the update with a local copy of a commit |
 
@@ -212,11 +216,23 @@ switches Setup.exe is exactly as before.
     has 12 steps; the progress lines and exit codes are the same (a training that does not work never fails it).
 
   It prints `progress <0..1> <text>` lines, writes the whole log to `play\setup.log`, and after a build writes
-  `work\launcher-built.txt` (a copy of `port-version.txt`).
+  `work\launcher-built.txt` (a copy of `port-version.txt`) and `work\launcher-built-with.txt` (the copy and the
+  options it was built from; recomplauncher.json's `prepare.done`). Both are removed before a build starts.
+  - Every switch with a file also takes the launcher's one-argument form: `--game=<path>`, `--rap=<file>`,
+    `--disc-key=<file>` (recomplauncher.json passes optional files that way, so an empty one is left out whole).
+  - No `--game`: the game this folder keeps (`game\disc`, which the build copies in), as `--update` does.
+    RecompLauncher runs the step that way when the player's copy is gone (`keeps_copy`).
+  - Built already from this port version, this copy (or the kept one) and the same `--pgo`: it prints
+    `progress 1 Already built` and ends with 0 (the launcher runs the step after every update and when an option
+    changes).
+  - A wrong pick prints `wrong-input <id> <reason>` before it stops (`game` for codes 71/72, `rap` for 85, `disckey`
+    for 84): RecompLauncher's setup screen goes back to that row.
 - `Setup.exe --play [play.ps1's options]` is the launcher's Play button. It runs `tools\play.ps1` without a
   console window, and adds `-Fullscreen` when `RECOMPLAUNCHER_MODE` is `bigpicture`. play.ps1's lines go to
   `play\launcher.log`, followed by the last 150 lines of the session's `stderr.log`. It ends with the game's own
   exit code (0 for a normal quit). If the port was updated after the game was built, the log says so.
+- Started by RecompLauncher (`RECOMPLAUNCHER=1`) with no switch (the player skipped its Easy Setup), the window's
+  Update / Repair only builds: it downloads nothing, since the launcher installs every release itself.
 - `--dry-run` with either one does everything up to the build or the start, then stops. Nothing is built or
   started. Setup.exe has no console, so pipe it to see the lines: `Setup.exe --prepare --dry-run --disc <folder> | more`.
 

@@ -8,6 +8,11 @@
 #include "../../include/ps3emu/ps3_limits.h"   /* PS3RECOMP_LIMITS: runtime gauges */
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>   /* GlobalMemoryStatusEx (PS3_MEM_SPILL) */
+#else
+#include <unistd.h>    /* sysconf */
+#endif
 
 /* ---------------------------------------------------------------------------
  * Globals
@@ -67,6 +72,51 @@ static uint32_t sys_mem_alloc_base(void)
 #define SYS_MEM_ALLOC_BASE  (sys_mem_alloc_base())
 #define SYS_MEM_ALLOC_END   (sys_mem_alloc_base() + (sys_mem_user_mb() > 256u ? sys_mem_user_mb() << 20 : 0x10000000u))
 
+/* (io-spoons, 2026-12-05; small-spoons item 8, census P3) PS3_MEM_SPILL: room past the PS3's 256 MB.
+ * The window above is the console's size: the game's libc heap grows into it in 1 MB steps
+ * (sys_memory_allocate), its footprint cap [0xBA364C] is 0, so a full window is malloc returning 0 --
+ * a crash, where a PC has gigabytes free. When the window is full, allocations go on in a second range,
+ * 0x70000000.. (free guest address space: sys_vm ends there; kept under 0x80000000 so no guest pointer
+ * turns negative), sized from the machine: 256 MB with 6 GB of RAM or more, else 128 MB. Pages are
+ * committed only when handed out. The game is still told a retail 256 MB (syscall 352): the dev-console
+ * path (PS3_USER_MEMORY_MB) stays off. Off with PS3_MEM_SPILL=0, and when PS3_USER_MEMORY_MB or
+ * PS3_MEM_ALLOC_BASE move the window themselves. */
+#define SYS_MEM_SPILL_BASE 0x70000000u
+static uint32_t sys_mem_spill_size(void)
+{
+    static _Atomic uint32_t s_sz = 1;   /* 1 = not read yet */
+    if (s_sz == 1) {
+        const char* e = getenv("PS3_MEM_SPILL");
+        uint32_t sz = 0;
+        if (!(e && e[0] == '0') && !sys_mem_user_mb() && !getenv("PS3_MEM_ALLOC_BASE")) {
+            unsigned long long ram_mb = 8192;
+#ifdef _WIN32
+            MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
+            if (GlobalMemoryStatusEx(&ms)) ram_mb = ms.ullTotalPhys >> 20;
+#else
+            { long pg = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGE_SIZE);
+              if (pg > 0 && psz > 0) ram_mb = ((unsigned long long)pg * (unsigned long long)psz) >> 20; }
+#endif
+            sz = ram_mb >= 6144 ? 0x10000000u : 0x08000000u;
+            fprintf(stderr, "[sys_memory] window 0x%08X +256 MB, then spill 0x%08X +%u MB (RAM %llu MB; PS3_MEM_SPILL=0 = none); "
+                    "the game is told 256 MB\n", sys_mem_alloc_base(), SYS_MEM_SPILL_BASE, sz >> 20, ram_mb);
+        } else {
+            fprintf(stderr, "[sys_memory] window 0x%08X +%u MB, no spill (%s)\n", sys_mem_alloc_base(),
+                    (unsigned)((sys_mem_user_mb() > 256u ? sys_mem_user_mb() << 20 : 0x10000000u) >> 20),
+                    (e && e[0] == '0') ? "PS3_MEM_SPILL=0" : "PS3_USER_MEMORY_MB / PS3_MEM_ALLOC_BASE set");
+        }
+        s_sz = sz;
+    }
+    return s_sz;
+}
+static uint32_t s_spill_ptr;   /* next free byte of the spill range; 0 = not entered yet (under the bump lock) */
+/* 1 = addr is in the sys_memory window or its spill (lv2_register.c: reservation-capable memory) */
+int sys_mem_in_window(uint32_t addr)
+{
+    if (addr >= SYS_MEM_ALLOC_BASE && addr < SYS_MEM_ALLOC_END) return 1;
+    return addr >= SYS_MEM_SPILL_BASE && addr - SYS_MEM_SPILL_BASE < sys_mem_spill_size();
+}
+
 static uint32_t s_total_allocated = 0;
 
 /* Guest threads are real host threads; serialize the bump allocator. */
@@ -80,6 +130,25 @@ static pthread_mutex_t s_bump_mtx = PTHREAD_MUTEX_INITIALIZER;
 static void bump_lock(void)   { pthread_mutex_lock(&s_bump_mtx); }
 static void bump_unlock(void) { pthread_mutex_unlock(&s_bump_mtx); }
 #endif
+
+/* The next `size` bytes at `align` from the window's bump pointer, then from the spill; 0 = both full.
+ * Under the bump lock. */
+static uint32_t window_take_locked(uint32_t size, uint32_t align)
+{
+    if (g_sys_mem_bump_ptr == 0) g_sys_mem_bump_ptr = SYS_MEM_ALLOC_BASE;
+    uint32_t a = VM_ALIGN_UP(g_sys_mem_bump_ptr, align);
+    if ((uint64_t)a + size <= (uint64_t)SYS_MEM_ALLOC_END) { g_sys_mem_bump_ptr = a + size; return a; }
+    const uint32_t ssz = sys_mem_spill_size();
+    if (!ssz) return 0;
+    if (!s_spill_ptr) {
+        s_spill_ptr = SYS_MEM_SPILL_BASE;
+        fprintf(stderr, "[sys_memory] the 256 MB window is full: allocations go on in the spill at 0x%08X (PS3_MEM_SPILL)\n",
+                SYS_MEM_SPILL_BASE);
+    }
+    a = VM_ALIGN_UP(s_spill_ptr, align);
+    if ((uint64_t)a + size <= (uint64_t)SYS_MEM_SPILL_BASE + ssz) { s_spill_ptr = a + size; return a; }
+    return 0;
+}
 
 /* (limits, 2026-11-09) Freed blocks are handed out again. The window used to be
  * a pure bump allocator: sys_memory_free only dropped the bookkeeping, so the
@@ -111,13 +180,15 @@ static void mem_note_locked(void)
     int n = 0;
     for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; i++) n += g_sys_mem_allocs[i].active != 0;
     if (!s_lim_mem_inuse.cap) {
-        s_lim_mem_inuse.cap  = (long)(sys_mem_user_total() / 1024u);
-        s_lim_mem_window.cap = (long)((SYS_MEM_ALLOC_END - SYS_MEM_ALLOC_BASE) / 1024u);
+        /* the real cap: the window plus its spill (the 213 MB "total" the game is told is not enforced) */
+        s_lim_mem_window.cap = (long)((SYS_MEM_ALLOC_END - SYS_MEM_ALLOC_BASE + sys_mem_spill_size()) / 1024u);
+        s_lim_mem_inuse.cap  = s_lim_mem_window.cap;
     }
     ps3_lim_set(&s_lim_mem_allocs, n);
     ps3_lim_set(&s_lim_mem_inuse, (long)(s_total_allocated / 1024u));
     ps3_lim_set(&s_lim_mem_window, g_sys_mem_bump_ptr ?
-                (long)((g_sys_mem_bump_ptr - SYS_MEM_ALLOC_BASE - s_mem_free_bytes) / 1024u) : 0);
+                (long)((g_sys_mem_bump_ptr - SYS_MEM_ALLOC_BASE + (s_spill_ptr ? s_spill_ptr - SYS_MEM_SPILL_BASE : 0u)
+                        - s_mem_free_bytes) / 1024u) : 0);
     ps3_lim_set(&s_lim_mem_flist, s_mem_free_n);
 }
 static void mem_free_put_locked(uint32_t a, uint32_t sz)
@@ -238,18 +309,14 @@ int64_t sys_memory_allocate(ppu_context* ctx)
         memset(vm_to_host(alloc_addr), 0, size);    /* still committed: zero it as a fresh commit is */
         ps3_lim_add(&s_lim_mem_reused, (long)(size / 1024u));
     } else {
-        /* Align bump pointer */
-        g_sys_mem_bump_ptr = VM_ALIGN_UP(g_sys_mem_bump_ptr, alignment);
-
-        /* Check if we have room */
-        if (g_sys_mem_bump_ptr + size > SYS_MEM_ALLOC_END) {
+        /* the window's bump pointer, then the spill (PS3_MEM_SPILL) */
+        alloc_addr = window_take_locked(size, alignment);
+        if (!alloc_addr) {
             ps3_lim_full(&s_lim_mem_window, "sys_memory_allocate 0x%X -> ENOMEM (%u KB in use, %u KB freed)",
                          size, s_total_allocated / 1024u, s_mem_free_bytes / 1024u);
             bump_unlock();
             return (int64_t)(int32_t)CELL_ENOMEM;
         }
-        alloc_addr = g_sys_mem_bump_ptr;
-        g_sys_mem_bump_ptr += size;
     }
     s_total_allocated += size;
 
@@ -465,18 +532,11 @@ int64_t sys_mmapper_allocate_address(ppu_context* ctx)
 
     bump_lock();
 
-    if (g_sys_mem_bump_ptr == 0)
-        g_sys_mem_bump_ptr = SYS_MEM_ALLOC_BASE;
-
-    g_sys_mem_bump_ptr = VM_ALIGN_UP(g_sys_mem_bump_ptr, alignment);
-
-    if (g_sys_mem_bump_ptr + size > SYS_MEM_ALLOC_END) {
+    uint32_t alloc_addr = window_take_locked(size, alignment);
+    if (!alloc_addr) {
         bump_unlock();
         return (int64_t)(int32_t)CELL_ENOMEM;
     }
-
-    uint32_t alloc_addr = g_sys_mem_bump_ptr;
-    g_sys_mem_bump_ptr += size;
 
     bump_unlock();
 
@@ -572,15 +632,11 @@ int64_t sys_mmapper_allocate_memory(ppu_context* ctx)
     size = VM_ALIGN_UP(size, VM_PAGE_SIZE);
 
     bump_lock();
-    if (g_sys_mem_bump_ptr == 0)
-        g_sys_mem_bump_ptr = SYS_MEM_ALLOC_BASE;
-    g_sys_mem_bump_ptr = VM_ALIGN_UP(g_sys_mem_bump_ptr, VM_PAGE_SIZE);
-    if (g_sys_mem_bump_ptr + size > SYS_MEM_ALLOC_END) {
+    uint32_t addr = window_take_locked(size, VM_PAGE_SIZE);
+    if (!addr) {
         bump_unlock();
         return (int64_t)(int32_t)CELL_ENOMEM;
     }
-    uint32_t addr = g_sys_mem_bump_ptr;
-    g_sys_mem_bump_ptr += size;
     bump_unlock();
 
     vm_commit(addr, size);

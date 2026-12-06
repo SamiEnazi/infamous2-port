@@ -61,6 +61,7 @@
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/ps3_ftrace.h"
 #include "../../include/ps3emu/ps3_hitchcatch.h"   /* (small spoons) pc-rthread in the hitch catcher */
+#include "../../include/ps3emu/ps3_slowframe.h"   /* (freeze-events) PS3_SLOWFRAME: main's frame mark */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -725,8 +726,11 @@ static void gclock_carry(void)
     uint8_t* p = vm_base + C + 0xE0u;
     for (int i = 0; i < 8; i++) p[i] = (uint8_t)(nv >> (56 - 8 * i));
 }
+/* (freeze-events) PS3_SLOWFRAME: main's waits for the render thread, ns (ps3_slowframe.c) */
+uint64_t inf2_rthread_main_wait_ns(void) { return s_fence_ns + s_ref_ns; }
 static void hook_q_2BBDE0(ppu_context* c, ppu_hook_body body)
 {
+    if (c->thread_id == 1 && lr_in(c, 0x001EF000u, 0x001EF4D4u)) ps3_sf_main_frame();   /* (freeze-events) main's frame mark */
     if (s_carry > 0 && c->thread_id == 1 && lr_in(c, 0x001EF000u, 0x001EF4D4u)) gclock_carry();
     if (s_mode == 2 && c->thread_id == 1 && s_overlap_frame && lr_in(c, 0x001EF000u, 0x001EF4D4u)) {
         if (s_qmask & 32) { rq_push(c, body, 0x002BBDE0u, 1); c->gpr[3] = 0; return; }
@@ -978,7 +982,8 @@ void inf2_rthread_install(void)
     s_mode = env_int("PS3_PC_RTHREAD", 0);
     if (s_mode < 0 || s_mode > 2) s_mode = 0;
     s_carry = env_int("PS3_GCLOCK_CARRY", 1);
-    if (s_carry > 0 && s_mode != 2) ppu_hook_set(0x002BBDE0u, hook_q_2BBDE0);   /* mode 2 sets it below */
+    /* mode 2 sets it below; (freeze-events) also the slow-frame record's frame mark (PS3_SLOWFRAME, default on) */
+    if (s_mode != 2) { const char* sf = getenv("PS3_SLOWFRAME"); if (s_carry > 0 || !(sf && sf[0] == '0')) ppu_hook_set(0x002BBDE0u, hook_q_2BBDE0); }
     fprintf(stderr, "[gclock] PS3_GCLOCK_CARRY=%d: %s\n", s_carry,
             s_carry > 0 ? "time the game's 1/30 s clamp drops is given back on the next frames" : "the game's own clock");
     s_steady_need = env_int("PS3_PC_RTHREAD_STEADY", 60);

@@ -94,3 +94,26 @@
 002EA404   # [rthread] list_check_alpha / fade (r3): walk tail; 0x2FFFD4
 002DAD50   # [rthread] aim_update(r3): walk tail; -> 0x2D8CB8 particles -> 0x11F884 free_all_render_objects
 000F1550   # [rthread] fk_list_iterate_vtC(): main loop after 0xCDE2C; vt+0xC over a double-buffered list
+000A8FB4   # [crowd] population director update (r3 director; caps +0xE0 MAX_CHARACTERS, +0xE4 MAX_CHARACTERS_IN_DARKNESS): PS3_CROWD_EVENTS
+002E3D98   # [crowd] pedestrian spawn update (r3 manager; list +0x180 / +0x184 of 48-byte entries, +0x20 walker, +0x10 skip): Crowd density
+# [critprobe] PS3_CRIT_PROBE bone readers (engine/libs/game/inf2_critprobe.c; work/maps/critical-jobs/animation.md P5)
+00139460   # [critprobe] the object-lights cull per mesh (r3 object: +80 its mesh node; node+100 attached, node+28 skeleton)
+004AAF28   # [critprobe] compute_node_world_pos(r3 node): reads one bone matrix of the parent skeleton when attached
+00294BB8   # [critprobe] refresh_and_copy_bones(r3): N bone matrices into the hit / attachment proxies
+000F3DE8   # [critcuts] the anim pose job's kick (r3 -> token out, r7 bones out, r8 palette out; only caller 0x32C04, which
+           # keeps a1 in r31 and the owner in r28): PS3_CRIT_HALFANIM (engine/libs/game/inf2_dlogic.c hook_F3DE8)
+00360770   # [evbus] queue_script_event(r3 actor, r4 key, r5 value): the actor's script event list at +4800 (16 entries;
+           # a 17th new key is dropped, a waiting key gets the new value); libs/game/inf2_evbus.c counts both
+000B1388   # [spoons2] the world loader's time slice, once a frame from the main loop 0x1EF000 (r3 = the stream manager;
+           # deadline = [0x009A14A8] (0.1) x one 30 fps frame): inf2_frame.c sizes it for the PC (PS3_LOAD_SLICE_PLAY/_SCREEN)
+001BA6C4   # [spoons2] the frame's light list (cut to 48 lights): once a world frame; inf2_frame.c marks world frames here
+0014936C   # [spoons2] item 9: a ground probe's collision query (r3 = the probe; hot caller 0x14A094, the probe class's per-frame
+           # vtable slot): far street walkers' probes every 2nd / 4th frame on small CPUs (libs/game/inf2_farwork.c)
+003BA7F8   # [spoons2] traffic manager update (r3 = T), once a frame from the main loop 0x1EF000: 7 scheme records at
+           # [T+112] (+0 target, +4 live), TRAFFIC_RADIUS float [T+320]; inf2_pop.c scales them for the call (PS3_POP_DETAIL)
+002E6484   # [spoons2] parked car spawner update (r3 = S): AUTO_MAX [S+160], live [S+292], despawn radius float 0x009AA24C
+           # (19000); inf2_pop.c scales them for the call above Detail distance x1.0
+002E46E8   # [spoons2] pedestrian manager budget update (r3 = P): walker ramp float 0x009AA1E4 (5.0 a second), list
+           # [P+0x180] / [P+0x184] (48 B, +0x20 = walker); inf2_pop.c scales the ramp and counts live walkers
+002EEB14   # [spoons2] item 7: the frame light list's candidate refill (only caller 0x1BA6C4, before the records are
+           # packed): inf2_lights.c points S+0x5F0 at a buffer for all N lights (PS3_LIGHTS_NEAR48)

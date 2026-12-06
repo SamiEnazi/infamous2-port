@@ -52,6 +52,7 @@ def main():
     secs, hitches, marks = [], [], []
     limit_lines, limits_final = [], None   # (rsx5) PS3RECOMP_LIMITS: LIMIT <t> <summary> / LIMITS <summary> at exit
     hitch_fields, displays = {}, []           # (rsx5) a HITCH line's name=value causes; DISPLAY <t> on|off|dimmed
+    slows = []                                # (freeze-events) SLOW <t> <ms> <fields>: main's slow frames (PS3_SLOWFRAME)
     with open(os.path.join(d, "playlog.tsv")) as f:
         for line in f:
             r = line.rstrip("\n").split("\t")
@@ -64,6 +65,8 @@ def main():
                 displays.append((float(r[1]), r[2]))
             elif r[0] == "MARK":
                 marks.append(float(r[1]))
+            elif r[0] == "SLOW" and len(r) >= 3:
+                slows.append((float(r[1]), float(r[2]), dict(kv.split("=", 1) for kv in r[3:] if "=" in kv)))
             elif r[0] == "LIMIT" and len(r) >= 3:
                 limit_lines.append((float(r[1]), r[2]))
             elif r[0] == "LIMITS" and len(r) >= 2:
@@ -101,6 +104,13 @@ def main():
         say("longest hitches (time s, ms, main cause):")
         for t, ms in sorted(hitches, key=lambda h: -h[1])[:10]:
             say(f"  {t:7.1f} s  {ms:6.1f} ms  {hitch_cause(hitch_fields.get((t, ms), {}), ms)}")
+    if slows:   # (freeze-events) main's side of the slow frames (include/ps3emu/ps3_slowframe.h)
+        say("")
+        say(f"main thread's slow frames (PS3_SLOWFRAME): {len(slows)}; longest (time s, ms, main's own / job waits / jobs it ran /"
+            " its CPU, pool):")
+        for t, ms, f in sorted(slows, key=lambda x: -x[1])[:10]:
+            say(f"  {t:7.1f} s  {ms:6.1f} ms  own {f.get('own', '?')}  jw {f.get('jw', '?')}  ran {f.get('ran', '?')}"
+                f"  cpu {f.get('cpu', '?')}  sc {f.get('sc', '?')}  hle {f.get('hle', '?')}  pool {f.get('pool', '?')}")
     # (hitch catcher) what the guest threads were doing in the worst frames: hitches.tsv, named by
     # tools/hitch_stacks.py against the exe's PDB. Never fails the summary.
     try:

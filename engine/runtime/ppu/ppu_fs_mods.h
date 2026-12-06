@@ -1413,6 +1413,46 @@ struct Arcs {
         for (auto& p : v) if ((idx = p->find(name)) >= 0) return p.get();
         return nullptr;
     }
+    /* No archive holds `name`: the game's own loose copy, as a game the Manager's
+     * "Unlocker" has unpacked has it (the big archives moved away, every file loose
+     * under USRDIR; the game reads those). The disc folder's USRDIR first, then the
+     * running game's dev_hdd0 folders (PS3_TITLE_ID). "" = none. */
+    std::string loose(const std::string& name) const
+    {
+        if (name.empty() || name.find("..") != std::string::npos) return std::string();
+        std::vector<std::string> roots;
+        roots.push_back(join(slashes(ppu_vfs_root ? ppu_vfs_root : "."), "PS3_GAME/USRDIR"));
+        const char* h = getenv("PS3_HDD0_ROOT");
+        const char* id = getenv("PS3_TITLE_ID");
+        if (h && id && *id) {
+            const std::string gd = join(slashes(h), "game");
+            for (const std::string& t : list_dir(gd))
+                if (t.size() >= strlen(id) && lang_ieq_n(t.c_str(), id, strlen(id))) roots.push_back(join(join(gd, t), "USRDIR"));
+        }
+        for (const std::string& r : roots) {
+            const std::string p = join(r, name);
+            const FInfo f = finfo(p);
+            if (f.ok && !f.dir) return p;
+        }
+        return std::string();
+    }
+    /* `name`'s bytes: out of the highest archive that holds it, else the loose copy.
+     * from: where they came from; false: neither has it (err says which). */
+    bool get(const std::string& name, Bytes& out, std::string& from, std::string& err)
+    {
+        int idx = -1;
+        if (Psarc* a = find(name, idx)) {
+            from = a->path;
+            if (a->entry((uint32_t)idx, out)) return true;
+            err = "cannot read " + name + " out of " + base_of(slashes(from));
+            return false;
+        }
+        from = loose(name);
+        if (from.empty()) { err = name + " is not in the game's archives"; return false; }
+        if (read_all(from, out)) return true;
+        err = "cannot read " + from;
+        return false;
+    }
 };
 
 static std::string sig_line(const char* kind, const std::string& p)
@@ -1439,9 +1479,9 @@ static bool build(const std::string& name, const Part* base, const std::vector<c
     if (base) sig += sig_line("base", base->path);
     else {
         arc = arcs.find(name, idx);
-        if (!arc) { err = name + " is not in the game's archives"; return false; }
-        from = arc->path;
-        sig += sig_line("archive", from);
+        if (arc) from = arc->path;
+        else if ((from = arcs.loose(name)).empty()) { err = name + " is not in the game's archives"; return false; }
+        sig += sig_line(arc ? "archive" : "loose", from);
     }
     for (const Tex* t : tex) sig += sig_line("tex", t->path);
     for (const Xp* x : xp) sig += sig_line("xpps", x->path);
@@ -1450,7 +1490,10 @@ static bool build(const std::string& name, const Part* base, const std::vector<c
 
     Bytes d;
     if (base) { if (!read_all(base->path, d)) { err = "cannot read " + base->path; return false; } }
-    else if (!arc->entry((uint32_t)idx, d)) { err = "cannot read " + name + " out of " + base_of(slashes(from)); return false; }
+    else if (arc ? !arc->entry((uint32_t)idx, d) : !read_all(from, d)) {
+        err = "cannot read " + name + " out of " + base_of(slashes(from));
+        return false;
+    }
     if (!tex.empty()) {
         if (d.size() < 48 || memcmp(d.data(), "PACK", 4)) { err = name + " is not an XPPS/XPP PACK file"; return false; }
         const uint64_t ds = be32(&d[40]);
@@ -2752,11 +2795,9 @@ static bool live_build(const Mod& m, std::vector<LivePair>& out, std::vector<int
     std::set<Bytes> seen;
     uint32_t grp = 0;   /* one per texture / packed file range (LivePair::grp) */
     for (const std::string& t : targets) {
-        int idx = -1;
-        Psarc* arc = arcs.find(t, idx);
-        if (!arc) { err = t + " is not in the game's archives"; return false; }
         Bytes o;
-        if (!arc->entry((uint32_t)idx, o)) { err = "cannot read " + t + " out of the archives"; return false; }
+        std::string o_from;
+        if (!arcs.get(t, o, o_from, err)) return false;
         std::vector<LiveDiff> ds(vm.size());
         std::vector<bool> dm(o.size(), false);
         std::set<std::array<size_t, 4>> rs;
@@ -3568,10 +3609,9 @@ static std::vector<std::string> check_alone(const Mod& m, Arcs& arcs)
         if (tl.empty() && xl.empty()) continue;
         if (!tl.empty()) {
             Bytes d;
-            int idx = -1;
-            Psarc* arc = base ? nullptr : arcs.find(t, idx);
-            const bool got = base ? read_all(base->path, d) : (arc && arc->entry((uint32_t)idx, d));
-            if (!got) { out.push_back(base ? "cannot read " + base_of(base->path) : t + " is not in the game's archives"); continue; }
+            std::string d_from, d_err;
+            const bool got = base ? read_all(base->path, d) : arcs.get(t, d, d_from, d_err);
+            if (!got) { out.push_back(base ? "cannot read " + base_of(base->path) : d_err); continue; }
             const std::set<TexKey> known = xp_textures(d);
             size_t misfit = 0;
             bool all_in = true;

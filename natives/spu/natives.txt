@@ -76,3 +76,7 @@ jobmod_cbb4b5c85d75_e59f8 0x7470
 # and its caller 0x10C88 (~11% of job 213 with 0xFC80)
 jobmod_9cb47b0cc0eb_e60c0 0x55A0 0x7C40
 jobmod_8fd02a060da4_ef430 0x103B8 0x10C88
+# image 204: 0xA4A8, the per-object light loops (both; the second at the label 0xA628): the host side picks each
+# object's 48 nearest of the frame's lights into the job's 48-record block, then the lifted loops run
+# (engine/libs/game/inf2_lights.c, PS3_LIGHTS_NEAR48; never takes the function)
+jobmod_3af9ed8fe0d4_e14ff0 0xA4A8

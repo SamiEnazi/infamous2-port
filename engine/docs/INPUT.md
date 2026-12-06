@@ -60,9 +60,11 @@ powers, so aim sits on the right mouse button and the powers under the left hand
   under F2 > Cheats > Saved spots (menu open or closed).
 - While Alt (unless bound) or a Windows key is held, keys are a system chord and do not
   reach the game (Alt+Tab does not open the World Map on the way out).
-- Controllers are bound by **position**: SDL is told `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`,
-  so a Nintendo-layout pad's bottom button is Cross like on a DualShock, whatever it is
-  labelled. `nintendo_layout = "label"` (below) switches to labels (A = Cross).
+- Controllers are bound by **position**: SDL3 reports face buttons by position, so a
+  Nintendo-layout pad's bottom button is Cross like on a DualShock, whatever it is
+  labelled. `nintendo_layout = "label"` (below) switches to labels (A = Cross); cellPad does
+  that itself from SDL's button labels (`SDL_GAMECONTROLLER_USE_BUTTON_LABELS=1` in the
+  environment too, which SDL3 itself no longer reads).
 - The prompt glyphs follow the device used last: keyboard/mouse prompts show the bound
   key or mouse button (`libs/video/rsx_button_icons.c`). That covers the text prompts (the
   font's button atlas) and the game's eight separate button pictures: the context-action
@@ -215,7 +217,19 @@ rules are `libs/input/pad_remap.h`:
 | `PS3_ESC` | game | `quit` = Esc quits (old behaviour) |
 | `PS3_RUMBLE`, `PS3_RUMBLE_STRENGTH` | on, 100 | vibration (0 off, up to 200 %) |
 | `PS3_OVERLAY_PAD` | 1 | `0` = L3+R3 does not open the in-game menu |
-| `SDL_*` hints | set in code | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1`, `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`, `SDL_JOYSTICK_HIDAPI_PS4_RUMBLE=1`, `..._PS5_RUMBLE=1`, `SDL_JOYSTICK_THREAD=1`; an environment variable of the same name still wins |
+| `SDL_*` hints | set in code | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1`, `SDL_JOYSTICK_ENHANCED_REPORTS=1` (PS4 / PS5 rumble and sensors), `SDL_JOYSTICK_THREAD=1` (Windows); an environment variable of the same name still wins |
+
+SDL2 to SDL3 (2026-12-05): the environment names players and scripts used with SDL2, and what they are now.
+
+| SDL2 name | SDL3 |
+|---|---|
+| `SDL_GAMECONTROLLER_USE_BUTTON_LABELS` | not read by SDL3 (always by position); cellPad reads it (`1` = labels) |
+| `SDL_JOYSTICK_HIDAPI_PS4_RUMBLE`, `SDL_JOYSTICK_HIDAPI_PS5_RUMBLE` | gone: `SDL_JOYSTICK_ENHANCED_REPORTS` (on by default here) |
+| `SDL_DIRECTINPUT_ENABLED` | `SDL_JOYSTICK_DIRECTINPUT` |
+| `SDL_GAMECONTROLLERCONFIG`, `SDL_GAMECONTROLLERCONFIG_FILE`, `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS`, `SDL_JOYSTICK_THREAD` | the same names |
+| `SDL_AUDIODRIVER`, `SDL_VIDEODRIVER` | still read; SDL3's own names are `SDL_AUDIO_DRIVER`, `SDL_VIDEO_DRIVER` |
+| `SDL_DYNAMIC_API` | the same, but it names a `libSDL3.so.0` (or `SDL3.dll`) now |
+| (Windows) DPI | SDL3 makes the game per-monitor DPI aware; `SDL_WINDOWS_DPI_AWARENESS=unaware` = SDL2's stretched window |
 
 Debugging:
 
