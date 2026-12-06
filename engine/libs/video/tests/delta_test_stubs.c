@@ -10,3 +10,4 @@ int ps3_limits_format(char* buf, int len, int size) { (void)buf; (void)size; ret
 int ps3_limits_take_frame(char* buf, int len, int size) { (void)buf; (void)size; return len; }
 int ps3_limits_pending(void) { return 0; }
 unsigned long long ps3_ms_now(void) { return GetTickCount64(); }
+float vk_postfx_aspect_k(void) { return 1.0f; }   /* (GitHub #47) the wide map layer: 16:9 here */

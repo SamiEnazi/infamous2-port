@@ -8632,13 +8632,18 @@ static u64 s_hud_comp_vp;                 /* (dofov) the composite's vertex prog
  * box, a quad of +-256 scaled over the screen. Such a program is recognised by its decompiled text (the
  * eight products, once per program), and a draw of it fills the picture when its position box, through
  * those two matrices, covers the whole guest screen. */
-static struct { u64 hash; int ui; } s_wide_vpk[32];
-static u32 s_wide_vpk_n, s_wide_vpk_at;
-static int eng_wide_ui_vp(const eng_vp_memo* vm)
+static struct { u64 hash; int ui; int vpb; } s_wide_vpk[512];   /* direct-mapped by the program's hash (a menu frame of
+                                                                * the map runs ~100 programs through it every frame) */
+/* bit 0: a UI quad (all eight products). *vpb (optional; GitHub #47): the first of the four constants the program
+ * multiplies as a whole 4x4 matrix (c[N].xyzw .. c[N+3].xyzw, N >= 256: the UI quads' c[260], the map's 3D
+ * programs' c[263]), its clip transform; 0 = none found. */
+static int eng_wide_vp_kind(const eng_vp_memo* vm, int* vpb)
 {
+    if (vpb) *vpb = 0;
     if (!vm || !vm->instrs || vm->vpc_full) return 0;
-    for (u32 i = 0; i < s_wide_vpk_n; i++) if (s_wide_vpk[i].hash == vm->hash) return s_wide_vpk[i].ui;
-    int ui = 0;
+    const u32 i = (u32)(vm->hash ^ (vm->hash >> 29)) & 511u;
+    if (s_wide_vpk[i].hash == vm->hash && vm->hash) { if (vpb) *vpb = s_wide_vpk[i].vpb; return s_wide_vpk[i].ui; }
+    int ui = 0, base = 0;
     if (vm->vpc_lo >= 256u && vm->vpc_lo + vm->vpc_n <= 468u) {
         static char txt[64 * 1024];
         if (rsx_vp_decompile_compact_ex(vm->bytes, vm->instrs * 16u, 0, vm->input_mask, txt, sizeof txt) > 0) {
@@ -8648,13 +8653,46 @@ static int eng_wide_ui_vp(const eng_vp_memo* vm)
                 "),((vp_c[260]).xyzw)", "),((vp_c[261]).xyzw)", "),((vp_c[262]).xyzw)", "((vp_c[263]).xyzw)" };
             ui = 1;
             for (u32 k = 0; k < sizeof pat / sizeof pat[0]; k++) if (!strstr(txt, pat[k])) { ui = 0; break; }
+            for (u32 n = vm->vpc_lo; !base && n + 3u < vm->vpc_lo + vm->vpc_n; n++) {
+                u32 r = 0;
+                for (; r < 4u; r++) { char p[32]; snprintf(p, sizeof p, "((vp_c[%u]).xyzw)", n + r); if (!strstr(txt, p)) break; }
+                if (r == 4u) base = (int)n;
+            }
         }
     }
-    const u32 i = s_wide_vpk_n < 32u ? s_wide_vpk_n++ : (s_wide_vpk_at++ & 31u);
-    s_wide_vpk[i].hash = vm->hash; s_wide_vpk[i].ui = ui;
+    s_wide_vpk[i].hash = vm->hash; s_wide_vpk[i].ui = ui; s_wide_vpk[i].vpb = base;
     if (ui) { static u32 said; if (said++ < 8) fprintf(stderr, "[engine] aspect: vertex program %016llx is a UI quad (two matrices)\n",
                                                         (unsigned long long)vm->hash); }
+    if (vpb) *vpb = base;
     return ui;
+}
+static int eng_wide_ui_vp(const eng_vp_memo* vm) { return eng_wide_vp_kind(vm, NULL); }
+/* (GitHub #47) The wide picture's factor over 16:9 (2 at 32:9; 1 when the picture is 16:9), as the backend set
+ * it up (rsx_vulkan_backend.c: s_res.sx / s_res.s, the width the title's cameras see). */
+#if defined(__APPLE__)
+extern float rsx_metal_aspect(void);
+static float eng_wide_k(void) { return rsx_metal_aspect(); }
+#else
+extern float vk_postfx_aspect_k(void);
+static float eng_wide_k(void) { return vk_postfx_aspect_k(); }
+#endif
+/* (GitHub #47) The shape of the clip transform in c[b..b+3]: its x and y rows' lengths (whatever the view's
+ * rotation), x over y against the 16:9 screen's. 1 = the wide picture's shape: one of the title's cameras (every
+ * camera's projection is wide, patches/port 0010: hor+); 2 = the 16:9 screen's (the map's icons, districts and
+ * labels, the menus' 2D: placed in 1280x720); 0 = neither, or no wide picture. ratio (optional): 1 = 16:9-shaped,
+ * k = the wide picture's. */
+static int eng_wide_vp_shape(int b, float* ratio)
+{
+    const float k = eng_wide_k();
+    if (b < 256 || b + 3 >= RSX_DSP_NUM_CONSTANTS || !(k > 0.0f) || fabsf(k - 1.0f) < 0.01f) return 0;
+    float c0[4], c1[4], c2[4];   /* the constants are f32 bit patterns */
+    memcpy(c0, g.rsx.constants[b], sizeof c0); memcpy(c1, g.rsx.constants[b + 1], sizeof c1); memcpy(c2, g.rsx.constants[b + 2], sizeof c2);
+    const float sx = sqrtf(c0[0] * c0[0] + c1[0] * c1[0] + c2[0] * c2[0]);
+    const float sy = sqrtf(c0[1] * c0[1] + c1[1] * c1[1] + c2[1] * c2[1]);
+    if (!(sx > 0.0f) || !(sy > 0.0f)) return 0;
+    const float r = (sy / sx) * (9.0f / 16.0f);
+    if (ratio) *ratio = r;
+    return fabsf(r / k - 1.0f) < 0.02f ? 1 : fabsf(r - 1.0f) < 0.02f ? 2 : 0;
 }
 /* The position box b (x0 x1 y0 y1 z0 z1) through c[256..259] and c[260..263]: 1 = it covers the guest screen
  * (every corner in front, x and y past 0.98 of w on both sides). out (optional): the clip box x0 x1 y0 y1 (left
@@ -8674,6 +8712,23 @@ static int eng_wide_covers(const float* b, float* out)
         if (x < xn) xn = x; if (x > xx) xx = x; if (y < yn) yn = y; if (y > yx) yx = y;
     }
     if (out) { out[0] = xn; out[1] = xx; out[2] = yn; out[3] = yx; }
+    return xn <= -0.98f && xx >= 0.98f && yn <= -0.98f && yx >= 0.98f;
+}
+/* (GitHub #47) The same through one matrix, c[b..b+3] (clip = pos.x c[b] + pos.y c[b+1] + pos.z c[b+2] + c[b+3]). */
+static int eng_wide_covers1(int b, const float* bx)
+{
+    if (b < 256 || b + 3 >= RSX_DSP_NUM_CONSTANTS) return 0;
+    float m[4][4];
+    for (int r = 0; r < 4; r++) memcpy(m[r], g.rsx.constants[b + r], sizeof m[r]);
+    float xn = 1e30f, xx = -1e30f, yn = 1e30f, yx = -1e30f;
+    for (int i = 0; i < 8; i++) {
+        const float px = bx[i & 1], py = bx[2 + ((i >> 1) & 1)], pz = bx[4 + ((i >> 2) & 1)];
+        float c[4];
+        for (int k = 0; k < 4; k++) c[k] = px * m[0][k] + py * m[1][k] + pz * m[2][k] + m[3][k];
+        if (!(c[3] > 0.0f)) return 0;
+        const float x = c[0] / c[3], y = c[1] / c[3];
+        if (x < xn) xn = x; if (x > xx) xx = x; if (y < yn) yn = y; if (y > yx) yx = y;
+    }
     return xn <= -0.98f && xx >= 0.98f && yn <= -0.98f && yx >= 0.98f;
 }
 static int s_wide_fill = 1;               /* (dofov) PS3RECOMP_WIDE_FILL, read with PS3_ASPECT_HUD_AFTER */
@@ -10233,7 +10288,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                 }
                 if (filled) { hud = 0; s_wide_filled++; }
             }
-            /* (GitHub #47) PS3RECOMP_WIDE_MAP (default 1; 0 = pinned, as before): in a frame of overlay alone (no
+            /* (GitHub #47) PS3RECOMP_WIDE_MAP (default 2, below; 0 = pinned, as before): in a frame of overlay alone (no
              * composite: menus), a depth-tested draw is 3D drawn through one of the title's cameras -- the pause
              * map's city -- and every camera's projection is wide (patches/port 0010: the constructor's width).
              * Pinned into the 16:9 rectangle it came out squeezed by 16:9 / the picture's shape (half as wide at
@@ -10241,12 +10296,62 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
              * still cover what lies beside the 16:9. The menu's 2D stays pinned: text and icons draw with the depth
              * test off, and the panels and the backdrop (depth-tested) are the UI's two-matrix quads (eng_wide_ui_vp;
              * filled, the legend's panel went off under the bars, seen at 32:9). */
+            /* (GitHub #47, 2026-12-06) PS3RECOMP_WIDE_MAP=2 (the default; 1 = the v0.6.4 rule above alone): the
+             * map's layer -- the side missions' hexagons, the icons, the territory lines -- is drawn depth-tested
+             * too, but placed in the 16:9 screen (1280x720), not through the map's camera, so the rule above
+             * filled it: stretched to twice its width at 32:9 and drifting away from the streets it marks while
+             * panning. Each draw now goes by the shape of its own clip transform (the 4x4 the vertex program
+             * multiplies as a whole: eng_wide_vp_kind, eng_wide_vp_shape): wide-shaped (a camera's: the city, and
+             * the 2D programs drawn through the map's camera) fills, 16:9-shaped (the layer, the legend, the
+             * prompts, the labels) stays pinned; a program without one found keeps the rule above. */
             if (hud && !s_hud_after && s_ov_mode && s_wide_fill && display) {
                 static int wm = -1;
-                if (wm < 0) { const char* e = getenv("PS3RECOMP_WIDE_MAP"); wm = !(e && e[0] == '0'); }
-                if (wm && (rsx_dsp_reg(&g.rsx, M_DEPTH_TEST_ENABLE) & 1) && rsx_dsp_reg(&g.rsx, M_DEPTH_FUNC) != 0x0207u &&
-                    hvm && !eng_wide_ui_vp(hvm)) {
-                    hud = 0; filled = 4; s_wide_filled++; }
+                if (wm < 0) { const char* e = getenv("PS3RECOMP_WIDE_MAP"); wm = e && e[0] >= '0' && e[0] <= '2' ? e[0] - '0' : 2;
+                              fprintf(stderr, "[engine] aspect: PS3RECOMP_WIDE_MAP=%d: the pause map %s\n", wm,
+                                      wm >= 2 ? "fills the wide picture, its icons, districts and labels in place (GitHub #47)" :
+                                      wm == 1 ? "fills the wide picture, its icons and districts stretched with it (v0.6.4)" :
+                                                "pinned into 16:9 (squeezed)"); }
+                int vpb = 0, shape = 0, ui = 0; float wr = 0.0f;
+                if (wm && hvm) { ui = eng_wide_vp_kind(hvm, &vpb); if (wm >= 2 && vpb) shape = eng_wide_vp_shape(vpb, &wr); }
+                /* ... except a 16:9-shaped draw over the whole screen: the picture of the map's city (drawn
+                 * through the map's camera into a target of its own, put on the screen by one quad) and the
+                 * backdrops fill, as the rule above had them (the bars cover what lies beside the 16:9) */
+                if (shape == 2 && (rsx_dsp_reg(&g.rsx, M_DEPTH_TEST_ENABLE) & 1) && rsx_dsp_reg(&g.rsx, M_DEPTH_FUNC) != 0x0207u && !ui) {
+                    float bx[6]; int have = 0;
+                    if (!dc.vbuf_hit && dc.verts) have = eng_pos_box(dc.verts, &layout, uploaded_hud_n(dc.n_verts, n_draw, indexed), bx);
+                    else if (dc.vce && ((const eng_vc_entry*)dc.vce)->wbox_ok) { memcpy(bx, ((const eng_vc_entry*)dc.vce)->wbox, sizeof bx); have = 1; }
+                    if (!have || eng_wide_covers1(vpb, bx)) shape = 3;   /* unknown vertices: as the rule above */
+                }
+                if (shape == 1) { hud = 0; filled = 5; s_wide_filled++; }
+                else if (shape == 3) { hud = 0; filled = 4; s_wide_filled++; }
+                else if (!shape && wm && (rsx_dsp_reg(&g.rsx, M_DEPTH_TEST_ENABLE) & 1) && rsx_dsp_reg(&g.rsx, M_DEPTH_FUNC) != 0x0207u &&
+                         hvm && !ui) { hud = 0; filled = 4; s_wide_filled++; }
+                if (shape) { static u64 seen[24]; static u32 ns;
+                    u32 j = 0; while (j < ns && seen[j] != hvm->hash) j++;
+                    if (j == ns && ns < 24u) { seen[ns++] = hvm->hash;
+                        fprintf(stderr, "[engine] aspect: (#47) vertex program %016llx, clip transform c[%d]: x %.3f of 16:9 -> %s\n",
+                                (unsigned long long)hvm->hash, vpb, (double)wr, shape == 1 ? "a camera's, fills" :
+                                shape == 3 ? "the screen's, over all of it: fills" : "the screen's, pinned"); } }
+                /* PS3RECOMP_WIDE_MAPLOG=<frame> (diagnostic): from that frame on, each new program pair of a menu
+                 * frame once: every whole-4x4 constant run it multiplies and that run's shape, depth test, verdict */
+                { static int ml = -2; if (ml == -2) { const char* e = getenv("PS3RECOMP_WIDE_MAPLOG"); ml = e ? atoi(e) : -1; }
+                  if (ml >= 0 && g.frames >= (u32)ml && hvm) {
+                    static u64 seen[256]; static u32 ns; const u64 key = hvm->hash ^ (fk * 0x9E3779B97F4A7C15ull);
+                    u32 j = 0; while (j < ns && seen[j] != key) j++;
+                    if (j == ns && ns < 256u) { seen[ns++] = key;
+                        char runs[256] = ""; size_t rl = 0;
+                        static char txt[64 * 1024];
+                        if (hvm->instrs && rsx_vp_decompile_compact_ex(hvm->bytes, hvm->instrs * 16u, 0, hvm->input_mask, txt, sizeof txt) > 0)
+                            for (u32 n = 256; n + 3u < 468u && rl < sizeof runs - 40; n++) {
+                                u32 r = 0;
+                                for (; r < 4u; r++) { char p[32]; snprintf(p, sizeof p, "((vp_c[%u]).xyzw)", n + r); if (!strstr(txt, p)) break; }
+                                if (r == 4u) { float rr = 0.0f; const int s = eng_wide_vp_shape((int)n, &rr);
+                                    rl += (size_t)snprintf(runs + rl, sizeof runs - rl, " c[%u]:%.3f(%d)", n, (double)rr, s); }
+                            }
+                        fprintf(stderr, "[widemap] frame %u vp %016llx fp %016llx ui %d depth %u func 0x%X n %u ->%s%s\n",
+                                g.frames, (unsigned long long)hvm->hash, (unsigned long long)fk, ui,
+                                rsx_dsp_reg(&g.rsx, M_DEPTH_TEST_ENABLE) & 1, rsx_dsp_reg(&g.rsx, M_DEPTH_FUNC), dc.n_verts,
+                                hud ? " pin" : filled == 5 ? " FILL(camera)" : " FILL(depth)", runs); } } }
             }
             /* (dofov) PS3RECOMP_WIDE_LOG=1 (diagnostic): once a second, the draws pinned as the HUD (after the
              * composite, display-sized): program, vertex count, the position attribute's range, the guest
@@ -10284,7 +10389,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                       wl_last = now;
                       for (u32 k = 0; k < wl_n; k++)
                           fprintf(stderr, "[widelog] clock %.1f frame %u %s ui=%d clip x[%.3f,%.3f] y[%.3f,%.3f] fp=%016llx vp=%016llx (composite vp %016llx) tex=0x%X n=%u x%u pos x[%g,%g] y[%g,%g] vps=(%g %g) vpt=(%g %g) blend sf=0x%08X df=0x%08X\n",
-                                  (double)now / 1000.0, g.frames, wl_e[k].fill == 1 ? "FILLc" : wl_e[k].fill == 2 ? "FILLq" : wl_e[k].fill ? "FILLe" : "pin  ",
+                                  (double)now / 1000.0, g.frames, wl_e[k].fill == 1 ? "FILLc" : wl_e[k].fill == 2 ? "FILLq" : wl_e[k].fill == 5 ? "FILLm" : wl_e[k].fill ? "FILLe" : "pin  ",
                                   wl_e[k].ui, wl_e[k].cb[0], wl_e[k].cb[1], wl_e[k].cb[2], wl_e[k].cb[3], (unsigned long long)wl_e[k].fp,
                                   (unsigned long long)wl_e[k].vph, (unsigned long long)s_hud_comp_vp,
                                   wl_e[k].tm, wl_e[k].n, wl_e[k].cnt,
