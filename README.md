@@ -23,6 +23,47 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
+## New: the December update
+
+**Smoother, faster on everyday PCs, and a whole new look.** Already playing? Press **F2 → Updates and About →
+Update**, or run the new `Setup.exe` on your folder. Your saves and settings stay.
+
+<p align="center">
+  <img alt="The new Setup: pick your game, tick your options, press INSTALL" src="docs/setup-r7.jpg" width="49%">
+  <img alt="The new launcher: comic art from your own game, every setting, and a big PLAY button" src="docs/launcher-r7.jpg" width="49%">
+</p>
+
+### Smooth as lightning
+The long hitches are gone. Fly over New Marais or fight through a crowded street, and the frames keep coming: the
+worst frame while flying dropped from **120 ms to 25 ms** on our test PC.
+
+### Faster on everyday PCs
+**Up to 30% more fps on 4- and 6-core processors.** The game spreads its work over your cores much better, and on
+smaller CPUs far-away pedestrians cost less. Flying is faster on every PC too: the city now lives in your graphics
+card's memory.
+
+### Every light, every time
+Busy night scenes and big fights used to drop lights. Now every object picks its own 48 nearest lights, so nothing
+blinks out.
+
+### One click to look great
+A new **Quality** preset (Low, Medium, High, Ultra) sets everything at once for your PC. Every setting now sits on
+one of 11 clear pages, the same in the launcher and in the game's F2 menu. At **Ultra**, the streets fill with more
+traffic, and cars appear farther away.
+
+### A brand-new Setup and launcher
+A comic-book look, the game's own art, and one big button. The launcher has **every setting** before you even start,
+and a PLAY button that means it.
+
+### Better on Linux and Steam Deck
+Now built on **SDL3** for the window, sound and controllers. That's aimed at the start-up and first-sound crashes on
+SteamOS, Bazzite, Fedora and Arch. The silent hang at start on Ubuntu-style PulseAudio + PipeWire PCs is fixed.
+
+### Fixed
+4:3 screens and characters on 16:10, 21:9 and 32:9 screens; dark or broken pictures on Intel graphics; the HUD with
+upscalers on AMD; the HD texture pack is easier to install; the on-screen keyboard in the mission creator; mods on
+unlocked PSN copies; and High and Ultra detail distance no longer slow the game down.
+
 ## New in v0.6.4
 
 ### NVIDIA DLSS and DLAA
@@ -38,7 +79,7 @@ Turn on the HD texture pack for sharper, more detailed surfaces everywhere. The 
 ([HD texture pack, 894 MB](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing)). The easy way: run
 `Setup.exe`, click *add its zip* under *Use the HD texture pack* (or drop the zip on Setup's window), and it puts the
 pack where the game reads it and turns it on. By hand: unzip it into the port's folder (the one with
-`Play inFAMOUS 2.cmd`), then turn on F2 → Image quality → *HD texture pack* (also in F2 → Mods). The grey text under
+`Play inFAMOUS 2.cmd`), then turn on F2 → Quality → *HD texture pack* (also in F2 → Mods). The grey text under
 it names the folder the game reads. (*Texture mod pack* in Mods is for texture mods, not this pack.)
 
 ### Older CPUs are welcome
@@ -110,7 +151,7 @@ Setup downloads about 150 MB from GitHub (the port and its own tools) and 433 MB
 1.04 update and the PS3 system software, the same files a PS3 downloads), copies your game into the port's folder
 and builds it once. On the test PC the whole install took 12 to 15 minutes.
 
-![Setup: pick your game, one progress bar, then Play](docs/setup.png)
+![Setup: pick your game, tick your options, press INSTALL](docs/setup-r7.jpg)
 
 Linux and the Steam Deck: [the next section](#install-on-linux-and-steam-deck). More detail on copies and keys:
 [FAQ](#faq).
@@ -350,15 +391,17 @@ Every version and its changes: [Releases](../../releases).
 
 ## The F2 menu
 
-![The new F2 menu over the live game, with the PS3 | YOURS compare line](docs/menu.jpg)
+![The F2 menu over the live game: the Quality page](docs/menu-r7.jpg)
 
 Press **F2** (or hold L3+R3) while you play:
 
-- The game stays visible behind a panel on the left.
-- One icon per page: Display, Graphics, Audio, Controls, HUD, Lighting, Effects, Mods, Update, Trophies, Cheats,
-  About.
-  Change page with L1 / R1, Q / E, or a click.
-- **Presets** on the Graphics page: *Standard* and *Low-end PC*. Change anything and it becomes *Your mix*.
+- The game stays visible behind the menu.
+- **11 pages:** Display, Quality, World, Lighting and effects, Controls, Audio and language, Interface, Mods, Cheats,
+  Trophies, Updates and About. Change page with L1 / R1, Q / E, or a click. Each page has the everyday settings
+  first and an **Advanced** part below them.
+- **Quality preset** on the Quality page: Low, Medium, High (the default) or Ultra sets resolution, anti-aliasing,
+  shadows, ambient occlusion, detail distance and crowd density at once. Change one of them and it becomes *Custom*.
+- **The same settings in the launcher:** everything here is also in the launcher, before you start the game.
 - **One line of help per setting:** what it does, what it costs, and whether it applies at once or after a restart.
 - **A PS3 | YOURS compare line** for the picture settings: drag it across the screen to see the PS3's picture
   beside yours. Hold **F3** for the whole PS3 look.
@@ -416,7 +459,7 @@ Story videos and cutscenes run at 30 fps in both, as on the PS3.
 
 ## What you get
 
-- **Native 1080p and up:** F2 → Resolution → *Internal resolution*: 720p / 1080p / 1440p / 4K, with SMAA, FXAA or
+- **Native 1080p and up:** F2 → Quality → *Internal resolution*: 720p / 1080p / 1440p / 4K, with SMAA, FXAA or
   MSAA, NVIDIA DLSS and DLAA, AMD FSR, and sharpening; resolution and upscaler change in the running game.
 - **HD texture pack support:** sharper textures with the HD pack ([a separate download](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing)).
 - **Any controller, plug and play:** Xbox, DualShock 4, DualSense, Switch Pro, 8BitDo and every pad in the
@@ -434,9 +477,9 @@ Story videos and cutscenes run at 30 fps in both, as on the PS3.
 - **Save manager:** every save with its picture, mission, completion and date; New Save Data, overwrite, delete.
 - **Trophies:** the game's 52 trophies unlock as on a PS3, with a popup and an F2 → Trophies page, and Playnite and
   RecompLauncher can read them.
-- **Languages:** F2 → Audio → Language picks voice and text separately, from what your disc has.
+- **Languages:** F2 → Audio and language → *Game language* picks voice and text separately, from what your disc has.
 - **Field of view slider, detail distance, depth of field switch, a frame rate cap, an fps counter (F1).**
-- **Discord:** shows the game, your karma rank and the time played (F2 → About).
+- **Discord:** shows the game, your karma rank and the time played (F2 → Interface → *Show on Discord*).
 
 ![720p upscaled (left) vs native 1080p (right)](docs/feat-1080p.jpg)
 
@@ -530,13 +573,13 @@ cd infamous2-port
 ## Updates
 
 - When the game starts it asks GitHub whether a new version is out (in the background, at most every 6 hours;
-  offline it just starts). **F2 → Update** shows what's new and installs it. Your saves, settings, mods and
+  offline it just starts). **F2 → Updates and About** shows what's new and installs it. Your saves, settings, mods and
   controls are kept, and the saves are copied to `saves-backup\` first.
 - An update rebuilds only what changed, so it takes minutes.
-- **From v0.5.x:** F2 → Update (or `Setup.exe` on your folder) moves the install to the new layout. It deletes the
+- **From v0.5.x:** F2 → Updates and About (or `Setup.exe` on your folder) moves the install to the new layout. It deletes the
   old 2 GB of build tools and copies your game folder into the port's folder (it asks once and shows the size;
   your folder is not changed).
-- F2 → Update → *Check for updates automatically* turns the check off, and with it the supporters list of the
+- F2 → Updates and About → *Check for updates automatically* turns the check off, and with it the supporters list of the
   About page. Nothing about you or your PC is sent.
 - A copy installed by RecompLauncher is updated by RecompLauncher.
 
@@ -599,7 +642,7 @@ release's `Setup.exe`: https://www.virustotal.com/gui/file/648c45ed01ec7c697f95e
 
 **The game runs but there is no sound (Windows).**
 Some antivirus programs block the game's sound output until they trust it. Add `Infamous2Recomp.exe` (in the port's
-`work\portuild` folder) to your antivirus' exclusions, then start the game again. Also check F2 → Audio: the
+`work\portuild` folder) to your antivirus' exclusions, then start the game again. Also check F2 → Audio and language: the
 master volume and the output device.
 
 **Does DLC work?**
@@ -672,7 +715,7 @@ like this in `config.local.json` in the port's folder:
 ## Supporters
 
 The port is free. If you'd like to support the work, you can here: [paypal.me/samiEnazi](https://paypal.me/samiEnazi).
-Supporters and contributors are listed in the game, in **F2 → About**.
+Supporters and contributors are listed in the game, in **F2 → Updates and About**.
 
 Contributors: [ANewJanuary](https://github.com/ANewJanuary) (Linux setup, [#64](../../pull/64));
 [legentus](https://github.com/legentus) (movie border fix, depth of field resolution, map panning, live mods,
@@ -783,9 +826,9 @@ repository (`.github/workflows/setup-exe.yml`) and each release is approved by h
 requested by the user or the person installing or operating it. What it does on its own, both with an off switch
 in Setup and in the F2 menu:
 
-- **Discord** (*Show what I'm playing on Discord*; F2 → About → *Show on Discord*): when the Discord app is running
+- **Discord** (*Show what I'm playing on Discord*; F2 → Interface → *Show on Discord*): when the Discord app is running
   on your PC, the game tells it the game's name, your karma and the time played, for your Discord profile.
-- **Updates** (*Check GitHub for updates*; F2 → Update): the game asks GitHub for this repository's newest release
+- **Updates** (*Check GitHub for updates*; F2 → Updates and About): the game asks GitHub for this repository's newest release
   and its supporters list. Nothing about you or your PC is sent.
 
 Setup downloads the port's tools from this repository's GitHub releases and the game's update and system software
