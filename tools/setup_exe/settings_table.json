@@ -162,6 +162,7 @@
      "heading": null,
      "rows": [
       "theme",
+      "hudscale",
       "discord"
      ]
     },
@@ -1705,6 +1706,24 @@
     }
    ],
    "default": "hero"
+  },
+  {
+   "key": "hudscale",
+   "page": "Interface",
+   "section": null,
+   "advanced": false,
+   "label": "HUD scale",
+   "kind": "slider",
+   "hint": "The game's meters, minimap and prompts. 100% is the game's own size.",
+   "ini": "PS3RECOMP_HUD_SCALE",
+   "game_only": false,
+   "preset": false,
+   "min": 60,
+   "max": 120,
+   "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "100"
   },
   {
    "key": "discord",

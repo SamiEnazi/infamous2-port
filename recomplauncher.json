@@ -847,6 +847,14 @@
       "defaults": {"PS3_OVERLAY_THEME": "hero"}
     },
     {
+      "id": "hudscale",
+      "label": "HUD scale",
+      "group": "Interface",
+      "help": "The game's meters, minimap and prompts. 100% is the game's own size.",
+      "slider": {"key": "PS3RECOMP_HUD_SCALE", "min": 60, "max": 120, "step": 5, "format": "%d"},
+      "defaults": {"PS3RECOMP_HUD_SCALE": "100"}
+    },
+    {
       "id": "discord",
       "label": "Show on Discord",
       "group": "Interface",

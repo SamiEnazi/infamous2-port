@@ -392,17 +392,31 @@ if (-not (Test-Path -LiteralPath $elf)) {
     $script:DecryptorTemplate = Get-DecryptorTemplate
     $bin = Join-Path $eb "EBOOT_upd104.BIN"
     Copy-Item -LiteralPath (Join-Path $updDst "USRDIR\EBOOT.BIN") -Destination $bin -Force
+    # the content ID the EBOOT's license is named after: the EBOOT's own (its NPD header), else PARAM.SFO's. (GitHub
+    # #173 #175: the PSN copy's PARAM.SFO had no CONTENT_ID, the license was copied as ".rap" and ps3tool never saw it)
+    $cid = if ($isPsn) { Get-NpdContentId $bin } else { "" }
+    if ($isPsn -and -not $cid) { $cid = [string](Read-Sfo (Join-Path $updDst "PARAM.SFO"))["CONTENT_ID"] }
+    $ex = Join-Path $game "gamedata\dev_hdd0\home\00000001\exdata"
     if ($isPsn -and $Rap) {
-        # the player's license, kept where a PS3 (and RPCS3) keeps it: copied as a file, never read here
-        $cid = (Read-Sfo (Join-Path $updDst "PARAM.SFO"))["CONTENT_ID"]
-        $ex = Join-Path $game "gamedata\dev_hdd0\home\00000001\exdata"
+        # the player's license, kept where a PS3 (and RPCS3) keeps it: copied as a file under its own name (it may be
+        # named for another code of the same game; ps3tool tries it first and keeps it only if it unlocks the EBOOT)
         New-Item -ItemType Directory -Force $ex | Out-Null
-        Copy-Item -LiteralPath $Rap -Destination (Join-Path $ex "$cid.rap") -Force
-        $script:Ps3ToolRap = Join-Path $ex "$cid.rap"   # (the copy: named after the game's content id, as ps3tool looks it up)
-    } elseif ($isPsn) {
-        $cid = (Read-Sfo (Join-Path $updDst "PARAM.SFO"))["CONTENT_ID"]
-        $own = Join-Path $game "gamedata\dev_hdd0\home\00000001\exdata\$cid.rap"
+        $keep = Join-Path $ex (Split-Path -Leaf $Rap)
+        if (-not (Test-Path -LiteralPath $keep) -or -not (Get-Item -LiteralPath $keep).FullName.Equals((Get-Item -LiteralPath $Rap).FullName, [StringComparison]::OrdinalIgnoreCase)) {
+            Copy-Item -LiteralPath $Rap -Destination $keep -Force
+        }
+        $script:Ps3ToolRap = $keep
+    } elseif ($isPsn -and $cid) {
+        $own = Join-Path $ex "$cid.rap"
         if (Test-Path -LiteralPath $own) { $script:Ps3ToolRap = $own }
+    }
+    if ($isPsn) {
+        # every folder that may hold the license, for ps3tool to try each .rap in: the port's own exdata, then
+        # RPCS3's (wherever its dev_hdd0 is: vfs.yml), where File > Install Packages/Raps/Edats puts them, and the
+        # folder of the game the player chose (a .rap kept beside it, whatever its name)
+        $near = if ($Source -and (Test-Path -LiteralPath $Source -PathType Container)) { @($Source, (Split-Path -Parent $Source)) } elseif ($Source) { @(Split-Path -Parent $Source) } else { @() }
+        $env:PS3_RAP_DIR = (@($ex) + @(Get-Rpcs3Exdata $Rpcs3) + @($near | Where-Object { $_ })) -join ';'
+        if ($Rpcs3) { $env:PS3_RPCS3_DIR = $Rpcs3 }
     }
     $firstDefault = @(Get-DefaultDecryptors) | Select-Object -First 1
     $usesRpcs3 = if ($script:DecryptorTemplate) { $script:DecryptorTemplate -match "rpcs3" } else { $null -ne $firstDefault -and $firstDefault -eq "" }
@@ -410,11 +424,14 @@ if (-not (Test-Path -LiteralPath $elf)) {
     try { Invoke-Decryptor -InPath $bin -OutPath $elf }
     catch {
         if ($isPsn) {
-            # a PSN EBOOT (NPDRM) is unlocked only with the player's own license for it (GitHub #40)
-            $cid = (Read-Sfo (Join-Path $updDst "PARAM.SFO"))["CONTENT_ID"]
+            # a PSN EBOOT (NPDRM) is unlocked only with the player's own license for it (GitHub #40 #173 #175)
             if (-not $Rap) { "  needs: rap $cid" }
-            throw ("your PSN copy's EBOOT could not be unlocked ($($_.Exception.Message.Trim())). It needs your license for the game ($cid.rap)" +
-                   $(if ($Rap) { ": ps3tool could not unlock it with $(Split-Path -Leaf $Rap). Check that this .rap is your license for this game ($cid)" } else { "" }))
+            $file = if ($cid) { "the file $cid.rap" } else { "its .rap file" }
+            $where = if ($Rpcs3) { "$Rpcs3\dev_hdd0\home\00000001\exdata" } else { "RPCS3's folder, in dev_hdd0\home\00000001\exdata" }
+            throw ("your PSN copy's EBOOT could not be unlocked: it needs your license for this game, $file. " +
+                   $(if ($Rap) { "The .rap you chose ($(Split-Path -Leaf $Rap)) does not unlock it, and neither does any other .rap Setup found. " } else { "" }) +
+                   "RPCS3 keeps its licenses in ${where}: if the game starts in RPCS3, the right file is there; choose it with Try again. " +
+                   "(Details: $($_.Exception.Message.Trim()))")
         }
         throw "decrypting the game's EBOOT failed: $($_.Exception.Message)"
     }

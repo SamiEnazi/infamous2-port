@@ -65,6 +65,7 @@ INI = {
     "aspect":    dict(ini="PS3RECOMP_ASPECT", values=("array", "kAspect"), default="16:9"),
     "fov":       dict(ini="PS3_FOV", values=("slider", 1, "%d"), default="100"),
     "theme":     dict(ini="PS3_OVERLAY_THEME", values=("list", ["hero", "infamous"]), default="hero"),
+    "hudscale":  dict(ini="PS3RECOMP_HUD_SCALE", values=("slider", 1, "%d"), default="100"),
     # Quality
     "preset":    dict(ini="PS3_QUALITY_PRESET", values=("array", "kQualityVal"), default=None),
     "res":       dict(ini="PS3RECOMP_RENDER_SCALE", values=("array", "kScale"), default="1"),

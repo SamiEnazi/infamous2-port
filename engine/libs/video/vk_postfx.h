@@ -75,7 +75,7 @@ void  vk_postfx_set_upscale_mode(int pct);
  * present's own pass of a frame of the window's size is then nothing. */
 void  vk_postfx_split_active(int on);
 int   vk_postfx_split(void);
-/* [wide] PS3RECOMP_ASPECT=16:9|auto|21:9|32:9|16:10|<w>:<h>|<w>x<h>|<ratio>, read
+/* [wide] PS3RECOMP_ASPECT=16:9|auto|21:9|32:9|16:10|4:3|<w>:<h>|<w>x<h>|<ratio>, read
  * once at start (docs/WIDESCREEN.md). 16:9 or unset = the game's picture, the
  * old path exactly. auto = the shape of the screen (PS3RECOMP_VK_FULLSCREEN=1)
  * or of PS3RECOMP_VK_WINDOW_SIZE=<w>x<h> (windowed; without it the window is

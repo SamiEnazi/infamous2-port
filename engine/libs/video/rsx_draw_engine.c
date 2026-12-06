@@ -5706,7 +5706,7 @@ typedef struct {
     u32 last_frame, seen_frame, skip_until;
     u8 wt_ok;                    /* rsx_wtrack: spans armed, wt_content is their hash */
     u8 unhashed;                 /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: seen once, bytes not hashed yet */
-    u8 wbox_ok;                  /* (dofov) wbox holds the position attribute's box (PS3RECOMP_WIDE_FILL) */
+    u8 wbox_ok;                  /* (dofov) 1: wbox holds the position attribute's box (PS3RECOMP_WIDE_FILL); 2: attribute 9's (HUD scale) */
     u32 bref;                    /* (M1 step 2) the native meshes drawing from vbuf (rsx_pcr_native.inc's node list, index + 1) */
     u64 wt_stamp, wt_content;
     float wbox[6];               /* (dofov) x0 x1 y0 y1 z0 z1 of attribute 0 when the vbuf was made */
@@ -5724,10 +5724,11 @@ static u32 np_bref_lastf(u32 head, u32 lf);
 /* (dofov) PS3RECOMP_WIDE_FILL: keep each cached vertex buffer's position box (only while a wide picture pins
  * a HUD: set with PS3_ASPECT_HUD_AFTER), so a pinned draw from the cache can still be measured. */
 static int s_wide_box;
-/* The box of attribute 0 over n decoded vertices (dc.verts, float4 per attribute); 0 = no positions. */
-static int eng_pos_box(const u8* verts, const rsx_vertex_layout_plan* lay, u32 n, float* b)
+static inline int eng_hs_block(void);   /* (GitHub #174) PS3RECOMP_HUD_SCALE: a HUD draw's vertices are kept for its box */
+/* The box of attribute `attr` over n decoded vertices (dc.verts, float4 per attribute); 0 = no such attribute. */
+static int eng_attr_box(const u8* verts, const rsx_vertex_layout_plan* lay, u32 n, u32 attr, float* b)
 {
-    const s8 ps = lay->slot_by_attr[0];
+    const s8 ps = lay->slot_by_attr[attr];
     if (ps < 0 || !verts || !n || !lay->stride) return 0;
     b[0] = b[2] = b[4] = 1e30f; b[1] = b[3] = b[5] = -1e30f;
     for (u32 v = 0; v < n; v++) {
@@ -5735,6 +5736,17 @@ static int eng_pos_box(const u8* verts, const rsx_vertex_layout_plan* lay, u32 n
         for (int c = 0; c < 3; c++) { if (q[c] < b[2 * c]) b[2 * c] = q[c]; if (q[c] > b[2 * c + 1]) b[2 * c + 1] = q[c]; }
     }
     return b[0] <= b[1];
+}
+/* The box of attribute 0, the position. */
+static int eng_pos_box(const u8* verts, const rsx_vertex_layout_plan* lay, u32 n, float* b) { return eng_attr_box(verts, lay, n, 0, b); }
+/* (GitHub #174) A cached buffer's box for the HUD scale: of attribute 9 when the layout has it (the HUD's sprite
+ * program places each quad at attribute 9's x y, eng_hs_sprite; no UI quad reads it), else the position's.
+ * wbox_ok 2 = attribute 9's. */
+static inline u8 eng_hs_want(const rsx_vertex_layout_plan* lay) { return lay->slot_by_attr[9] >= 0 ? 2 : 1; }
+static u8 eng_hs_cache_box(const u8* verts, const rsx_vertex_layout_plan* lay, u32 n, float* b)
+{
+    if (eng_hs_want(lay) == 2) return eng_attr_box(verts, lay, n, 9, b) ? 2 : 0;
+    return eng_pos_box(verts, lay, n, b) ? 1 : 0;
 }
 #define ENG_VC_SIZE   65536u
 #define ENG_VC_BUDGET (512ull << 20)
@@ -6182,9 +6194,11 @@ static void eng_vc_after_fetch(eng_vc_entry* e, u64 content, u32 stride)
                 e->vbuf = g.be->vbuf_create(g.be->user, dc.verts, bytes);
                 if (e->vbuf && s_vcp_geo) g_pcr_eng.vc_geo_new++;   /* (pcr) */
                 if (e->vbuf) { e->bytes = bytes; e->n = dc.n_refs; e->stride = stride; s_vc_bytes += bytes; ds_vc_new++;
-                               e->wbox_ok = s_wide_box && eng_pos_box(dc.verts, &dc.layout, dc.n_refs, e->wbox); }   /* (dofov) */
+                               e->wbox_ok = eng_hs_block() ? eng_hs_cache_box(dc.verts, &dc.layout, dc.n_refs, e->wbox)   /* (GitHub #174) */
+                                          : s_wide_box && eng_pos_box(dc.verts, &dc.layout, dc.n_refs, e->wbox); }   /* (dofov) */
             }
-        }
+        } else if (eng_hs_block() && e->wbox_ok != eng_hs_want(&dc.layout))   /* (GitHub #174) made before the HUD scale was on */
+            e->wbox_ok = eng_hs_cache_box(dc.verts, &dc.layout, dc.n_refs, e->wbox);
         e->changes = 0;
     } else if (e->seen && e->content != content) {
         eng_vc_drop(e);
@@ -6930,6 +6944,7 @@ static int eng_raw_try(const rsx_vertex_layout_plan* layout, const eng_vc_entry*
     static int wide_rawskin = -1;
     if (__builtin_expect(wide_rawskin < 0, 0)) { const char* e = getenv("PS3_PC_WIDE_RAWSKIN"); wide_rawskin = !(e && *e == '0'); }
     if ((dc.n_idx && dc.n_arr) || (!dc.n_idx && !dc.n_arr && !dc.inl) || (s_wide_box && !(wide_rawskin && g_pcr_skin)) ||
+        (eng_hs_block() && !g_pcr_skin) ||   /* (GitHub #174) the HUD scale reads the HUD's boxes */
         !dc.n_refs || layout->count > RSX_DSP_NUM_VERTEX_ATTR) {
         s_raw_e[3]++; return 0; }
     if (dc.inl) s_raw_e[2]++;   /* (counted: inline streams tried) */
@@ -7132,6 +7147,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
                  * the first (what one way would have missed) takes the search
                  * below instead, which must find the same entry */
                 if (pv && s_pair_way && s_fd_verify) { pv_chk = pv; pv = NULL; s_fd2n.vchk++; }
+                if (pv && eng_hs_block() && pv->wbox_ok != eng_hs_want(layout)) pv = NULL;   /* (GitHub #174) no box yet: the search below */
                 if (pv) {
                     if (s_pair_way) s_fd2n.wayn++; else s_fd2n.way0++;   /* (fastdraw) */
                     if (eng_pred2_on()) eng_ic_pred_way(e, s_pair_way);   /* (drawfast) */
@@ -7171,7 +7187,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
             u64 vc_content = 0;
             eng_vc_entry* ve = eng_vc_probe(layout, &vc_content);
             if (ve && ve->vbuf && ve->content == vc_content && !g_pcr_skin &&
-                ve->n == dc.n_refs && ve->stride == layout->stride) {
+                ve->n == dc.n_refs && ve->stride == layout->stride && (!eng_hs_block() || ve->wbox_ok == eng_hs_want(layout))) {
                 if (pv_chk && ve != pv_chk) fd2_pair_vfail("the search found another vertex-cache entry");   /* (fastdraw) */
                 ve->last_frame = g.frames;
                 dc.vbuf = ve->vbuf; dc.vbuf_hit = 1; dc.n_verts = dc.n_refs; dc.vce = ve;
@@ -7305,7 +7321,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
         ve = eng_vc_probe(layout, &vc_content);
         if (dso) ds_vc_ns += eng_ds_now() - v0;
         if (ve && ve->vbuf && ve->content == vc_content && !g_pcr_skin &&
-            ve->n == dc.n_refs && ve->stride == layout->stride) {
+            ve->n == dc.n_refs && ve->stride == layout->stride && (!eng_hs_block() || ve->wbox_ok == eng_hs_want(layout))) {
             ve->last_frame = g.frames;
             dc.layout = *layout;
             dc.vbuf = ve->vbuf;
@@ -8735,6 +8751,54 @@ static int s_wide_fill = 1;               /* (dofov) PS3RECOMP_WIDE_FILL, read w
 static unsigned long long s_wide_filled;  /* (dofov) draws after the composite that filled (the [widelog] line) */
 static int s_hud_n = -1, s_hud_after;
 static u32 s_hud_frame = ~0u, s_hud_slice, s_hud_seen;
+/* (GitHub #174) PS3RECOMP_HUD_SCALE=<percent> (default 100 = the game's own HUD, nothing below runs; the F2 menu's
+ * Interface page, 60..120, live): the title's HUD -- its meters, the minimap, prompts, objective text, subtitles --
+ * smaller or larger. The HUD keeps the same share of the screen at every internal resolution (the game places it in
+ * its 1280x720 screen), so on a 1080p monitor the charge meter and the minimap take a lot of room.
+ * How: the HUD is what PS3_ASPECT_HUD_AFTER already finds (the draws into the display buffer after the frame's
+ * composite, 136d0d1989147bd8), minus the full-screen effects WIDE_FILL lets fill (the hurt overlay, fades, flashes),
+ * and only while the game world runs (eng_hud_in_world: the pause menu, the map and dialogs draw after the composite
+ * too, and keep their size). Each such draw keeps its own vertices; only its viewport (and scissor) is scaled about
+ * an anchor in the 1280x720 screen: the screen's left / right edge for a piece in the left / right third, the top /
+ * bottom edge for one in the top / bottom third, else the screen's middle when the piece spans it (centred text,
+ * the reticle) or the piece's own middle (a marker over a point of the world stays over it). Every piece of a
+ * corner's group (the minimap's ring, picture and markers) scales about the same corner, so the group keeps its
+ * shape. Where a piece is comes from its position box through the vertex program's matrices (the UI quads' two,
+ * eng_wide_covers; another program's whole 4x4; the sprite program's attribute 9, eng_hs_sprite); a draw whose box
+ * is not known, or that spans the screen's width or height (fades, flashes, letterbox bars), is left as it was.
+ * At 16:9 the composite tracking above runs only while the scale is not 100 (s_hud_n follows the setting at each
+ * frame's end); at a wide aspect it runs anyway, and the scaled HUD is then pinned into the 16:9 rectangle as before.
+ * The upscalers draw the HUD after the upscale into the window-sized twin (vk_upscale.inc): the viewport is the
+ * guest's pixels there too, so the same transform holds. PS3RECOMP_HUD_SCALE_LOG=1: once a second, each HUD program
+ * pair's box and anchor ([hudscale]). */
+static volatile int s_hs_pct = 100;          /* the setting, percent */
+static int s_hs_live;                        /* this frame: the HUD is scaled */
+static int s_hud_nall = -1, s_hud_wide;      /* the composite list (whatever the aspect), a wide picture */
+static int eng_hs_parse(const char* v)
+{
+    double d = v && *v ? atof(v) : 100.0;
+    if (d > 0.0 && d <= 3.0) d *= 100.0;     /* a multiplier: 0.75 */
+    int p = (int)(d + 0.5);
+    if (p <= 0) p = 100;
+    return p < 25 ? 25 : p > 200 ? 200 : p;
+}
+static int eng_hs_apply(const char* v)
+{
+    const int p = eng_hs_parse(v);
+    if (p != s_hs_pct) fprintf(stderr, "[engine] HUD scale: %d%% (PS3RECOMP_HUD_SCALE%s)\n", p, p == 100 ? ", the game's own" : "");
+    __atomic_store_n(&s_hs_pct, p, __ATOMIC_RELAXED);
+    return 1;
+}
+/* At each frame's end: whether the next frame scales its HUD (and, at 16:9, tracks the composite for it) */
+static void eng_hs_frame(void)
+{
+    const int p = __atomic_load_n(&s_hs_pct, __ATOMIC_RELAXED);
+    if (s_hud_nall > 0 && !s_hud_wide) s_hud_n = p != 100 ? s_hud_nall : 0;
+    s_hs_live = p != 100 && s_hud_n > 0;
+}
+/* The draws of a frame's HUD block while scaling: their vertices are needed for the box (not the GPU conversion,
+ * eng_raw_try; a cached buffer keeps its box, eng_vc_after_fetch). */
+static inline int eng_hs_block(void) { return s_hs_live && s_hud_after && s_hud_frame == g.frames; }
 /* (GitHub #47) The overlay-only verdict (menus, movies, loading: pinned 16:9 with bars) has hysteresis. Into it: the
  * frames without a composite must come ENW_FRAMES in a row over ENW_MS (frames with fewer than ENW_MIN_DRAWS draws
  * are ignored: they say nothing); out of it at once, at the composite. A 3D frame that came without a composite
@@ -9003,6 +9067,119 @@ static __attribute__((noinline)) void eng_fd_hud_note(void)
      * 0 of 6,520 draws a frame differing, the HUD where it was. */
     if (__builtin_expect(on < 0, 0)) { const char* e = getenv("PS3RECOMP_ENG_FASTDRAW_HUD"); on = e && *e ? e[0] != '0' : 1; }
     s_fd_hud_block = s_hud_n != 0 && (!on || s_hud_n < 0 || s_hud_after || s_ov_mode || s_hud_frame != g.frames);
+}
+/* (GitHub #174) The clip box (x0 x1 y0 y1, guest NDC) of position box bx through the draw's vertex program: the UI
+ * quads' two matrices (kind 1) or the whole 4x4 at c[vpb]. 0 = not known (no such program, a corner behind). */
+static int eng_hs_clip(const float* bx, int ui, int vpb, float* out)
+{
+    float m[8][4];
+    const int two = ui != 0;
+    if (!two && (vpb < 256 || vpb + 3 >= RSX_DSP_NUM_CONSTANTS)) return 0;
+    for (int r = 0; r < (two ? 8 : 4); r++) memcpy(m[r], g.rsx.constants[(two ? 256 : vpb) + r], sizeof m[r]);
+    float xn = 1e30f, xx = -1e30f, yn = 1e30f, yx = -1e30f;
+    for (int i = 0; i < 8; i++) {
+        const float px = bx[i & 1], py = bx[2 + ((i >> 1) & 1)], pz = bx[4 + ((i >> 2) & 1)];
+        float c[4];
+        if (two) {
+            float w3[3];
+            for (int k = 0; k < 3; k++) w3[k] = px * m[0][k] + py * m[1][k] + pz * m[2][k] + m[3][k];
+            for (int k = 0; k < 4; k++) c[k] = w3[0] * m[4][k] + w3[1] * m[5][k] + w3[2] * m[6][k] + m[7][k];
+        } else for (int k = 0; k < 4; k++) c[k] = px * m[0][k] + py * m[1][k] + pz * m[2][k] + m[3][k];
+        if (!(c[3] > 0.0f)) return 0;
+        const float x = c[0] / c[3], y = c[1] / c[3];
+        if (x < xn) xn = x; if (x > xx) xx = x; if (y < yn) yn = y; if (y > yx) yx = y;
+    }
+    out[0] = xn; out[1] = xx; out[2] = yn; out[3] = yx;
+    return xn <= xx && yn <= yx;
+}
+/* (GitHub #174) The HUD's sprite program (inFAMOUS 2: vp f97b8b09ef95f2ba, the minimap's waypoint diamond and its
+ * icons): each vertex is attribute 9's x y plus attribute 0 turned by v9.z and scaled by v9.w, then
+ * clip = x c[256] + y c[257] + c[466].x c[258] + c[259]. Its box is attribute 9's (the quads' centres). */
+static int eng_hs_sprite(const eng_vp_memo* vm)
+{
+    static struct { u64 hash; int s; } memo[64];
+    if (!vm || !vm->instrs || vm->vpc_full) return 0;
+    const u32 i = (u32)(vm->hash ^ (vm->hash >> 31)) & 63u;
+    if (memo[i].hash == vm->hash && vm->hash) return memo[i].s;
+    int sp = 0;
+    static char txt[64 * 1024];
+    if (rsx_vp_decompile_compact_ex(vm->bytes, vm->instrs * 16u, 0, vm->input_mask, txt, sizeof txt) > 0)
+        sp = strstr(txt, "(((v[9]).xyxx)+((r[0]).xyxx))") && strstr(txt, "((vp_c[256]).xyzw)") && strstr(txt, "((vp_c[257]).xyzw)") &&
+             strstr(txt, "((vp_c[466]).xxxx)") && strstr(txt, "((vp_c[259]).xyzw)") && strstr(txt, "sin(((v[9]).zzzz)");
+    memo[i].hash = vm->hash; memo[i].s = sp;
+    return sp;
+}
+/* One axis' anchor for a piece [a0, a1] of a screen [0, n]: its edge's third, the middle it spans, or its own. */
+static float eng_hs_axis(float a0, float a1, float n, int* how)
+{
+    const float c = 0.5f * (a0 + a1);
+    if (a1 <= n * 0.5f && c < n / 3.0f)        { *how = 0; return 0.0f; }   /* the low edge (left / top) */
+    if (a0 >= n * 0.5f && c > n * 2.0f / 3.0f) { *how = 2; return n; }      /* the high edge */
+    if (a0 < n * 0.5f && a1 > n * 0.5f)        { *how = 1; return n * 0.5f; }   /* spans the middle */
+    *how = 3; return c;                                                     /* its own middle */
+}
+/* The anchor of this HUD draw in the target's guest pixels (top-down, as the viewport and scissor are given):
+ * 1 = scale it about (*ax, *ay); 0 = leave it (a full-screen piece). */
+static int eng_hs_anchor(const eng_vp_memo* hvm, const rsx_vertex_layout_plan* lay, u32 nv, const rsx_dsp_viewport* vp,
+                         float W, float H, float* ax, float* ay, u64 fk)
+{
+    int vpb = 0;
+    const int ui = hvm ? eng_wide_vp_kind(hvm, &vpb) : 0;
+    const int sprite = !ui && eng_hs_sprite(hvm);
+    if (sprite) vpb = 256;
+    float bx[6], cb[4];
+    int have = 0, src = 0;
+    /* the cache entry the vertices came from: the fetch's, or the delta path's pair-memo hit (dl_consts_take) */
+    const eng_vc_entry* ve = dc.vce ? (const eng_vc_entry*)dc.vce : dc.vbuf_hit ? s_dl_pv : NULL;
+    if (!dc.vbuf_hit && dc.verts) { have = eng_attr_box(dc.verts, lay, nv, sprite ? 9u : 0u, bx); src = 1; }
+    else if (ve && ve->wbox_ok == (sprite ? 2 : 1)) { memcpy(bx, ve->wbox, sizeof bx); have = 1; src = 2; }
+    if (have && sprite) { float z[4]; memcpy(z, g.rsx.constants[466], sizeof z); bx[4] = bx[5] = z[0]; }
+    if (!have) src = 16 | (dc.vbuf_hit ? 32 : 0) | (dc.verts ? 64 : 0) | (ve ? 128 : 0) | (dc.raw ? 256 : 0) | (dc.inl ? 512 : 0) | (dc.n_idx ? 1024 : 0);
+    int ok = have && (ui || vpb) && eng_hs_clip(bx, ui, vpb, cb);
+    int hx = 4, hy = 4;
+    *ax = W * 0.5f; *ay = H * 0.5f;
+    float px0 = 0, px1 = 0, py0 = 0, py1 = 0;
+    if (ok) {
+        /* guest NDC -> the RSX window's pixels, the target's (top-down, as its viewport and scissor are given) */
+        const float x0 = cb[0] * vp->scale[0] + vp->translate[0], x1 = cb[1] * vp->scale[0] + vp->translate[0];
+        const float y0 = cb[2] * vp->scale[1] + vp->translate[1], y1 = cb[3] * vp->scale[1] + vp->translate[1];
+        px0 = x0 < x1 ? x0 : x1; px1 = x0 < x1 ? x1 : x0; py0 = y0 < y1 ? y0 : y1; py1 = y0 < y1 ? y1 : y0;
+        /* a piece across (nearly) the whole screen's width or height -- a fade, a flash, the hurt overlay, a letterbox
+         * bar -- or wholly off it: not a corner's piece, left as the game drew it (a piece sliding in from an edge, the
+         * minimap at the HUD's start, is scaled: it lands where its scaled self sits) */
+        if (px1 - px0 >= W * 0.9f || py1 - py0 >= H * 0.9f || px1 < 0.0f || px0 > W || py1 < 0.0f || py0 > H) ok = -1;
+        else { *ax = eng_hs_axis(px0, px1, W, &hx); *ay = eng_hs_axis(py0, py1, H, &hy); }
+    }
+    static int lg = -1; static unsigned long long last; static u32 n;
+    static struct { u64 vp, fp; int ok, src, hx, hy, ui; u32 cnt; float b[4]; } e[48];
+    if (__builtin_expect(lg < 0, 0)) { const char* v = getenv("PS3RECOMP_HUD_SCALE_LOG"); lg = v && *v >= '1' && *v <= '2' ? *v - '0' : 0; }
+    if (lg) {
+        const u64 vh = hvm ? hvm->hash : 0;
+        u32 i = 0;
+        for (; i < n; i++) if (e[i].vp == vh && e[i].fp == fk && e[i].hx == hx && e[i].hy == hy && e[i].ok == ok) break;
+        if (lg == 2 && hvm && hvm->instrs) {   /* =2: each vertex program's text once */
+            static u64 said[32]; static u32 ns; u32 j = 0;
+            while (j < ns && said[j] != vh) j++;
+            if (j == ns && ns < 32u) { said[ns++] = vh; static char txt[64 * 1024];
+                if (rsx_vp_decompile_compact_ex(hvm->bytes, hvm->instrs * 16u, 0, hvm->input_mask, txt, sizeof txt) > 0)
+                    fprintf(stderr, "[hudscale] vp %016llx text:\n%s\n[hudscale] end\n", (unsigned long long)vh, txt); } }
+        if (i == n && n < 48u) { e[i].vp = vh; e[i].fp = fk; e[i].ok = ok; e[i].src = src; e[i].hx = hx; e[i].hy = hy; e[i].ui = ui ? 1 : vpb;
+                                 e[i].cnt = 0; e[i].b[0] = px0; e[i].b[1] = px1; e[i].b[2] = py0; e[i].b[3] = py1; n++; }
+        if (i < n) e[i].cnt++;
+        extern unsigned long long ps3_ms_now(void);
+        const unsigned long long now = ps3_ms_now();
+        if (now - last >= 1000ull) {
+            last = now;
+            static const char* const an[5] = { "low", "mid", "high", "own", "-" };
+            for (u32 k = 0; k < n; k++)
+                fprintf(stderr, "[hudscale] frame %u %d%% vp %016llx fp %016llx prog %d box %s(%x) %s px x[%.0f,%.0f] y[%.0f,%.0f] anchor x %s y %s x%u\n",
+                        g.frames, s_hs_pct, (unsigned long long)e[k].vp, (unsigned long long)e[k].fp, e[k].ui,
+                        e[k].src == 1 ? "verts" : e[k].src == 2 ? "cache" : "none", e[k].src, e[k].ok > 0 ? "ok" : e[k].ok < 0 ? "FULL" : "unknown",
+                        e[k].b[0], e[k].b[1], e[k].b[2], e[k].b[3], an[e[k].hx], an[e[k].hy], e[k].cnt);
+            n = 0;
+        }
+    }
+    return ok > 0;   /* a box not known: left as the game drew it */
 }
 /* (GitHub #47 / #105, agent wide) PS3RECOMP_WIDE_NEXTFRAME (default 1; 0 = as before): the title's next frame can start
  * before the present that ends this one. inFAMOUS 2 flips through the cellGcmSetFlipCommand import (no flip word in
@@ -9302,6 +9479,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     }
     if (ds_tl) ds.ns_layout += eng_ds_now() - ds_tl;
     DL_MARK(1);
+    /* (GitHub #174) PS3RECOMP_HUD_SCALE: a HUD draw whose cached vertices have no box yet takes the whole way once */
+    if ((dl_use & DL_CONSTS) && eng_hs_block() && s_dl.dcs.pv->wbox_ok != eng_hs_want(&layout)) dl_use &= ~DL_CONSTS;
     if (dl_use & DL_CONSTS) dl_consts_take();
     else {
         dl_cpred dl_pred;
@@ -10235,7 +10414,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
      * including the composite fills it. Frames are counted when they draw
      * (the host clock's repeat presents do not). Unset: nothing is flagged
      * and everything stretches with the 3D picture. */
-    if (g.be->set_hud) {
+    int hs_draw = 0; float hs_ax = 0.0f, hs_ay = 0.0f;   /* (GitHub #174) this draw's HUD scale anchor */
+    if (g.be->set_hud || s_hud_nall < 0 || s_hud_n > 0) {
         if (s_hud_n < 0) { s_hud_n = 0;
             /* Only while a wide picture is asked for: unset (or 16:9) costs nothing.
              * [wide] PS3RECOMP_ASPECT is the Vulkan backend's name; it installs
@@ -10243,11 +10423,15 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
             const char* asp = getenv("PS3_ASPECT");
             const char* asp2 = getenv("PS3RECOMP_ASPECT");
             const int wide = (asp && *asp && strcmp(asp, "16:9")) || (asp2 && *asp2 && strcmp(asp2, "16:9"));
-            const char* e = wide ? getenv("PS3_ASPECT_HUD_AFTER") : NULL;
+            /* (GitHub #174) read whatever the aspect (the HUD scale needs the composite at 16:9 too); used at 16:9 only
+             * while the scale is not 100 (eng_hs_frame) */
+            const char* e = getenv("PS3_ASPECT_HUD_AFTER");
             { const char* wf = getenv("PS3RECOMP_WIDE_FILL"); s_wide_fill = !(wf && wf[0] == '0'); }   /* (dofov) */
             while (e && *e && s_hud_n < 8) { s_hud_fp[s_hud_n++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; }
-            s_wide_box = s_hud_n > 0 && s_wide_fill;
-            if (s_hud_n) fprintf(stderr, "[engine] aspect: %d composite program(s) (PS3_ASPECT_HUD_AFTER, first %016llx): "
+            s_hud_nall = s_hud_n; s_hud_wide = wide && g.be->set_hud != NULL;
+            if (!s_hud_wide) { s_hud_n = 0; eng_hs_frame(); }
+            s_wide_box = s_hud_wide && s_hud_n > 0 && s_wide_fill;
+            if (s_hud_n && s_hud_wide) fprintf(stderr, "[engine] aspect: %d composite program(s) (PS3_ASPECT_HUD_AFTER, first %016llx): "
                                          "display draws after them keep 16:9%s\n", s_hud_n, (unsigned long long)s_hud_fp[0],
                                          s_wide_fill ? ", except full-screen passes (the composite's vertex program, or a UI "
                                                        "quad over the whole screen; PS3RECOMP_WIDE_FILL=0: those too)" : "");
@@ -10279,7 +10463,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                 else if ((wui = eng_wide_ui_vp(hvm)) != 0) {
                     int have = 0;
                     if (!dc.vbuf_hit && dc.verts) have = eng_pos_box(dc.verts, &layout, uploaded_hud_n(dc.n_verts, n_draw, indexed), wbx);
-                    else if (dc.vce && ((const eng_vc_entry*)dc.vce)->wbox_ok) { memcpy(wbx, ((const eng_vc_entry*)dc.vce)->wbox, sizeof wbx); have = 1; }
+                    else if (dc.vce && ((const eng_vc_entry*)dc.vce)->wbox_ok == 1) { memcpy(wbx, ((const eng_vc_entry*)dc.vce)->wbox, sizeof wbx); have = 1; }
                     if (!have) wui = 3;                                   /* a UI quad whose vertices are unknown: pinned */
                     else if (eng_wide_covers(wbx, wcb)) filled = 2;
                     /* ... or one that reaches past the screen's left or right edge (the hurt overlay's blood splats
@@ -10288,6 +10472,10 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                 }
                 if (filled) { hud = 0; s_wide_filled++; }
             }
+            /* (GitHub #174) PS3RECOMP_HUD_SCALE: a HUD piece of the running game, scaled about its anchor */
+            if (s_hs_live && hud && s_hud_after && display && eng_hud_in_world())
+                hs_draw = eng_hs_anchor(hvm, &layout, uploaded_hud_n(dc.n_verts, n_draw, indexed), &vp,
+                                        W, H, &hs_ax, &hs_ay, fk);
             /* (GitHub #47) PS3RECOMP_WIDE_MAP (default 2, below; 0 = pinned, as before): in a frame of overlay alone (no
              * composite: menus), a depth-tested draw is 3D drawn through one of the title's cameras -- the pause
              * map's city -- and every camera's projection is wide (patches/port 0010: the constructor's width).
@@ -10319,7 +10507,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                 if (shape == 2 && (rsx_dsp_reg(&g.rsx, M_DEPTH_TEST_ENABLE) & 1) && rsx_dsp_reg(&g.rsx, M_DEPTH_FUNC) != 0x0207u && !ui) {
                     float bx[6]; int have = 0;
                     if (!dc.vbuf_hit && dc.verts) have = eng_pos_box(dc.verts, &layout, uploaded_hud_n(dc.n_verts, n_draw, indexed), bx);
-                    else if (dc.vce && ((const eng_vc_entry*)dc.vce)->wbox_ok) { memcpy(bx, ((const eng_vc_entry*)dc.vce)->wbox, sizeof bx); have = 1; }
+                    else if (dc.vce && ((const eng_vc_entry*)dc.vce)->wbox_ok == 1) { memcpy(bx, ((const eng_vc_entry*)dc.vce)->wbox, sizeof bx); have = 1; }
                     if (!have || eng_wide_covers1(vpb, bx)) shape = 3;   /* unknown vertices: as the rule above */
                 }
                 if (shape == 1) { hud = 0; filled = 5; s_wide_filled++; }
@@ -10399,14 +10587,18 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                   }
               } }
         }
-        g.be->set_hud(g.be->user, hud ? 1 : (s_hud_n && display ? 2 : 0), g.surfaces[target].w);
-        s_pcr_hud_v = hud ? 1 : (s_hud_n && display ? 2 : 0); s_pcr_hud_w = g.surfaces[target].w;   /* (pcr) */
+        if (g.be->set_hud) {
+            g.be->set_hud(g.be->user, hud ? 1 : (s_hud_n && display ? 2 : 0), g.surfaces[target].w);
+            s_pcr_hud_v = hud ? 1 : (s_hud_n && display ? 2 : 0); s_pcr_hud_w = g.surfaces[target].w;   /* (pcr) */
+        }
         eng_fd_hud_note();   /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD: the short tail's HUD verdict */
     }
     if (g.be->set_composite && s_up_gate_comp) eng_composite_note();   /* [up] the title's composite (vk_upscale.inc) */
     /* PS3RECOMP_FX_RES: the same picture over the scaled target's pixels. */
     const float fxk = tkq > 4u ? (float)tkq * 0.25f : 1.0f;
-    g.be->set_viewport(g.be->user, 0.0f, 0.0f, W * fxk, H * fxk);
+    const float hsk = hs_draw ? (float)s_hs_pct * 0.01f : 1.0f;   /* (GitHub #174) */
+    if (hs_draw) g.be->set_viewport(g.be->user, hs_ax * (1.0f - hsk) * fxk, hs_ay * (1.0f - hsk) * fxk, W * hsk * fxk, H * hsk * fxk);
+    else g.be->set_viewport(g.be->user, 0.0f, 0.0f, W * fxk, H * fxk);
 
     /* The guest scissor intersected with the surface. The nv40 reset is a
      * full 4096x4096 window and a never-written register reads 0 here, which
@@ -10427,6 +10619,14 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
             if (gy + gh < bottom) bottom = gy + gh;
             sw = right > sx ? right - sx : 0;
             sh = bottom > sy ? bottom - sy : 0;
+            if (hs_draw && sw && sh) {   /* (GitHub #174) a real scissor moves with the piece (rounded outwards) */
+                const float x0 = hs_ax + ((float)sx - hs_ax) * hsk, x1 = hs_ax + ((float)(sx + sw) - hs_ax) * hsk;
+                const float y0 = hs_ay + ((float)sy - hs_ay) * hsk, y1 = hs_ay + ((float)(sy + sh) - hs_ay) * hsk;
+                const float fw = (float)g.surfaces[target].w, fh = (float)g.surfaces[target].h;
+                const u32 a = x0 > 0.0f ? (u32)x0 : 0u, b = y0 > 0.0f ? (u32)y0 : 0u;
+                const u32 c = x1 >= fw ? g.surfaces[target].w : (u32)ceilf(x1), d = y1 >= fh ? g.surfaces[target].h : (u32)ceilf(y1);
+                sx = a; sy = b; sw = c > a ? c - a : 0; sh = d > b ? d - b : 0;
+            }
         }
         if (tkq > 4u) {   /* PS3RECOMP_FX_RES: edges on the scaled grid (left/top down, right/bottom up) */
             const u32 r = eng_fxres_px(sx + sw, tkq), b = eng_fxres_px(sy + sh, tkq);
@@ -11038,6 +11238,7 @@ presented:;
     eng_wtblk_report();   /* (wtblk) PS3RECOMP_WTBLK_STATS=1 */
     eng_cache_sweep();    /* (render spoons 1) PS3_PC_CACHE_SPOON: the caches' dead keys, a slice a frame */
     eng_cache_report();   /* (render spoons) the [spoonfix] cache line every 600 frames */
+    eng_hs_frame();      /* (GitHub #174) PS3RECOMP_HUD_SCALE: the next frame's */
     eng_fd_hud_note();   /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD: a new frame (and the overlay verdict above) */
     rsx_tc_frame();   /* (track C) the digest's frame line, the counters */
     if (__atomic_load_n(&s_fx_dof_mode, __ATOMIC_RELAXED) == 2) eng_fx_dof_frame();   /* (dofov) =play */
@@ -11137,6 +11338,8 @@ int rsx_draw_engine_init(u32 width, u32 height)
     s_vpgen_memo = NULL;   /* PS3RECOMP_ENG_VP_GEN: vp_gen starts over */
     /* The game's post effects the PC menu turns off (ENG_DOF_BLEND_FP). */
     ps3_setting_register("PS3RECOMP_DOF", eng_fx_dof_apply);
+    { const char* e = getenv("PS3RECOMP_HUD_SCALE"); if (e && *e) eng_hs_apply(e); }   /* (GitHub #174) */
+    ps3_setting_register("PS3RECOMP_HUD_SCALE", eng_hs_apply);
     ps3_setting_register("PS3RECOMP_EDGE_BLUR", eng_fx_edge_apply);
     ps3_setting_register("PS3RECOMP_SOFT_SHADOWS", eng_soft_shadows_apply);   /* Lighting page */
     /* The PC menu's Effects page: effects resolution and texture packs. */

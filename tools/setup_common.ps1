@@ -247,15 +247,70 @@ function Get-FirmwareVersion([string]$DevFlash) {
 # dev_hdd0\home\<user>\exdata. Only the file NAMES are looked at, never what is in them. The license file's
 # path, or $null.
 function Find-DigitalLicense([string]$Rpcs3, [string]$ContentId) {
-    $hdd = Get-Rpcs3Dir $Rpcs3 "dev_hdd0"
-    if (-not $hdd -or -not $ContentId) { return $null }
-    foreach ($u in Get-ChildItem -LiteralPath (Join-Path $hdd "home") -Directory -ErrorAction SilentlyContinue) {
+    if (-not $ContentId) { return $null }
+    $dirs = @(Get-Rpcs3Exdata $Rpcs3)
+    foreach ($d in $dirs) {
         foreach ($ext in ".rap", ".rif") {
-            $f = Join-Path $u.FullName ("exdata\" + $ContentId + $ext)
+            $f = Join-Path $d ($ContentId + $ext)
             if (Test-Path -LiteralPath $f -PathType Leaf) { return $f }
         }
     }
+    # (GitHub #173 #175) none named for this content ID: a .rap for the same product under another title ID (the same
+    # label after the title ID, e.g. NPEA00319_00-TRIALSHP06021747 for NPEA00318_00-TRIALSHP06021747), else for the
+    # same title ID. Only a name match: ps3tool tries it, with every other .rap there, and keeps the one that unlocks it.
+    $c = $ContentId.ToUpperInvariant()
+    if ($c.Length -gt 16) {
+        foreach ($same in { param($n) $n.Length -gt 16 -and $n.Substring(16) -eq $c.Substring(16) }, { param($n) $n.Length -ge 16 -and $n.Substring(7, 9) -eq $c.Substring(7, 9) }) {
+            foreach ($d in $dirs) {
+                foreach ($f in Get-ChildItem -LiteralPath $d -Filter "*.rap" -File -ErrorAction SilentlyContinue) {
+                    if (& $same ([IO.Path]::GetFileNameWithoutExtension($f.Name).ToUpperInvariant())) { return $f.FullName }
+                }
+            }
+        }
+    }
     $null
+}
+
+# RPCS3's exdata folders (one per PS3 user; where it keeps the licenses), for ps3tool to look in (PS3_RAP_DIR).
+function Get-Rpcs3Exdata([string]$Rpcs3) {
+    $hdd = if ($Rpcs3) { Get-Rpcs3Dir $Rpcs3 "dev_hdd0" } else { $null }
+    if (-not $hdd) { return @() }
+    @(Get-ChildItem -LiteralPath (Join-Path $hdd "home") -Directory -ErrorAction SilentlyContinue |
+      ForEach-Object { Join-Path $_.FullName "exdata" } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+}
+
+# A PSN EBOOT's content ID, from the NPD block in its SELF header's control info: the name its license (.rap) has
+# (EP9000-NPEA00318_00-TRIALSHP06021747). A PSN copy's PARAM.SFO can have no CONTENT_ID (GitHub #173 #175: the
+# license was then handed over as ".rap"), so this names it. Only the EBOOT's header is read; "" when there is no NPD.
+function Get-NpdContentId([string]$Eboot) {
+    if (-not $Eboot -or -not (Test-Path -LiteralPath $Eboot -PathType Leaf)) { return "" }
+    try {
+        $fs = [IO.File]::OpenRead($Eboot)
+        try { $b = New-Object byte[] 0x8000; $n = $fs.Read($b, 0, $b.Length) } finally { $fs.Dispose() }
+        if ($n -lt 0x70 -or $b[0] -ne 0x53 -or $b[1] -ne 0x43 -or $b[2] -ne 0x45 -or $b[3] -ne 0) { return "" }
+        # (big-endian 64-bit fields at 0x58 / 0x60: the control info's offset and size; the high halves are 0)
+        $be = { param($o) ([int64]$b[$o] -shl 24) -bor ([int64]$b[$o + 1] -shl 16) -bor ([int64]$b[$o + 2] -shl 8) -bor [int64]$b[$o + 3] }
+        $off = & $be 0x5C; $end = [math]::Min($off + (& $be 0x64), $n)
+        for ($i = $off; $i + 0x40 -le $end; $i++) {
+            if ($b[$i] -eq 0x4E -and $b[$i + 1] -eq 0x50 -and $b[$i + 2] -eq 0x44 -and $b[$i + 3] -eq 0) {
+                return ([Text.Encoding]::ASCII.GetString($b, $i + 0x10, 0x30)).Split([char]0)[0]
+            }
+        }
+    } catch {}
+    ""
+}
+
+# A PSN copy's content ID: its PARAM.SFO's CONTENT_ID, else its EBOOT's (Get-NpdContentId). $Dir: the game's folder
+# (USRDIR in it, or PS3_GAME\USRDIR). "" when neither says.
+function Get-PsnContentId([string]$Dir) {
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return "" }
+    foreach ($g in $Dir, (Join-Path $Dir "PS3_GAME")) {
+        $sfo = Join-Path $g "PARAM.SFO"
+        if (Test-Path -LiteralPath $sfo) { try { $c = [string](Read-Sfo $sfo)["CONTENT_ID"]; if ($c) { return $c } } catch {} }
+        $c = Get-NpdContentId (Join-Path $g "USRDIR\EBOOT.BIN")
+        if ($c) { return $c }
+    }
+    ""
 }
 
 # A digital (PSN) copy used to need a PS3_GAME folder made by hand (README before v0.5.6): PARAM.SFO,
@@ -396,6 +451,8 @@ function Get-GameSource([string]$Path, [string]$Rpcs3 = "") {
         }
         $o.Layout = if (Test-DigitalFolder $f) { "psn" } else { "disc" }
         try { $o.Sfo = Read-Sfo (Join-Path $gr "PARAM.SFO"); $o.Title = [string]$o.Sfo["TITLE_ID"] } catch { $o.Problem = "its PARAM.SFO can't be read" }
+        # a PSN copy's content ID names its license: PARAM.SFO's, else its EBOOT's (GitHub #173 #175)
+        if ($o.Title -like "NP*") { $o.ContentId = Get-PsnContentId $gr }
         return $o
     }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $o.Problem = "$Path is not there"; return $o }
@@ -569,7 +626,7 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
             $dver = if ($src.Kind -eq "folder" -and $sfo) { [string]$sfo["APP_VER"] } else { "" }
             if ($ownUpd) { Add $true "Digital game" "in game\dev_hdd0\game\$title" }
             elseif ($src.Kind -eq "folder" -and $dver -and $dver -ne "01.03") { Add $false "Digital game" "this PSN copy is version $dver; the port needs 01.03 (the PSN version's last update: install it in RPCS3, File > Install Packages, and choose RPCS3's $title folder)" }
-            $cid = if ($src.ContentId) { $src.ContentId } elseif ($sfo) { [string]$sfo["CONTENT_ID"] } elseif ($ownUpd) { [string](Read-Sfo (Join-Path $root "game\dev_hdd0\game\$title\PARAM.SFO"))["CONTENT_ID"] } else { "" }
+            $cid = if ($src.ContentId) { $src.ContentId } elseif ($sfo -and $sfo["CONTENT_ID"]) { [string]$sfo["CONTENT_ID"] } elseif ($ownUpd) { Get-PsnContentId (Join-Path $root "game\dev_hdd0\game\$title") } else { "" }
             $unlocked = Test-Path -LiteralPath (Join-Path $root "eboot\EBOOT_upd104.elf")
             if (-not $unlocked) { try { . (Join-Path $PSScriptRoot "decrypt.ps1"); if (Get-DecryptorTemplate) { $unlocked = $true } } catch {} }
             $lic = if ($rpOk -and $cid) { Find-DigitalLicense $Rpcs3 $cid } else { $null }
@@ -583,7 +640,8 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
             if ($unlocked) { Add $null "License (.rap)" "not needed: the game's code is unlocked already" }
             elseif ($canRap -ne $false -and $Rap -and (Test-Path -LiteralPath $Rap -PathType Leaf)) { Add $true "License (.rap)" "$(Split-Path -Leaf $Rap) (handed to ps3tool with the game's code)" }
             elseif ($canRap -ne $false -and $ownLic -and (Test-Path -LiteralPath $ownLic)) { Add $true "License (.rap)" "in game\gamedata\...\exdata ($cid.rap)" }
-            elseif ($lic) { Add $true "License (.rap)" "in RPCS3 ($(Split-Path -Leaf $lic)): RPCS3 unlocks the game's code with it" }
+            elseif ($lic -and $canRap -and (Split-Path -Leaf $lic) -notlike "$cid.*") { Add $null "License (.rap)" "RPCS3 has no $cid.rap, but it has $(Split-Path -Leaf $lic) (the same game under another code?). ps3tool tries it, and every other .rap there, and uses the one that unlocks the game; if none does, the build stops and says so" }
+            elseif ($lic) { Add $true "License (.rap)" "in RPCS3 ($(Split-Path -Leaf $lic)): $(if ($canRap) { 'ps3tool' } else { 'RPCS3' }) unlocks the game's code with it" }
             elseif ($canRap -eq $false) { Add $false "Digital game" (Get-PsnCant $title) }
             elseif ($canRap) { Add $false "License (.rap)" "the PSN version's code is unlocked with your license for it: choose your $(if ($cid) { "$cid.rap" } else { '.rap' }) file (the one RPCS3 or your PS3 uses for this game)" }
             else { Add $null "License (.rap)" "the PSN version's code is unlocked with your license for it. Whether this version can use a .rap file is checked when the port's tools are downloaded, before anything is copied; the file is asked for only if it can" }

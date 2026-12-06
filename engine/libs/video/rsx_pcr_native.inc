@@ -1300,7 +1300,7 @@ static int np_draw_common(int skin, u32 ix_off, u32 ix_fmt, u32 nidx)
     /* a draw of its own for the engine's per-draw caches (the texture units decoded once per draw, the programs
      * looked up once per draw): without it a recheck read the previous draw's units */
     if (++s_draw_serial == 0) s_draw_serial = 1;
-    if ((s_wide_box && s_hud_after) || !g.be->bind_vs_constants_range || (g.be->set_hud && s_fd_hud_block != 0) ||
+    if ((s_wide_box && s_hud_after) || !g.be->bind_vs_constants_range || s_fd_hud_block != 0 ||
         __atomic_load_n(&s_fd_skipfp, __ATOMIC_RELAXED) > 1 || s_dl_verify || s_fd_verify) { s_npn[0]++; return 0; }
     /* the material */
     np_mat* m = np_mat_slot(skin ? (np_mat_key() ^ nps_salt()) : np_mat_key(), 0);

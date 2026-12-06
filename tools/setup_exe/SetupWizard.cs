@@ -56,9 +56,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("inFAMOUS 2 Native PC Port (unofficial fan project)")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sami Enazi. MIT license.")]
 [assembly: AssemblyTrademark("inFAMOUS is a trademark of Sony Interactive Entertainment LLC. Not affiliated with Sony or Sucker Punch.")]
-[assembly: AssemblyVersion("0.6.4.8")]
-[assembly: AssemblyFileVersion("0.6.4.8")]
-[assembly: AssemblyInformationalVersion("0.6.4 refresh 8")]
+[assembly: AssemblyVersion("0.6.4.9")]
+[assembly: AssemblyFileVersion("0.6.4.9")]
+[assembly: AssemblyInformationalVersion("0.6.4 refresh 9")]
 
 namespace Inf2Setup
 {
@@ -125,12 +125,23 @@ namespace Inf2Setup
             return Math.Max(0.75f, s);
         }
 
+        // (GitHub #169) the whole exception goes to %TEMP%\inFAMOUS2-port-setup-crash.log, and the box says where
         static void Oops(Exception e)
         {
+            string file = null;
             try
             {
-                MessageBox.Show("Setup ran into a problem it did not expect:\n\n" + (e != null ? e.Message : "unknown error") +
-                    "\n\nPlease report it on GitHub (SamiEnazi/infamous2-port, Issues) with a screenshot of this message.",
+                file = Path.Combine(Path.GetTempPath(), "inFAMOUS2-port-setup-crash.log");
+                File.WriteAllText(file, string.Format("Setup.exe {0} {1:yyyy-MM-dd HH:mm}, Windows {2}\r\n{3}\r\n",
+                    Application.ProductVersion, DateTime.Now, Environment.OSVersion.Version, e != null ? e.ToString() : "unknown error"));
+            }
+            catch (Exception) { file = null; }
+            try
+            {
+                MessageBox.Show("Setup ran into a problem it did not expect:\n\n" + Util.Describe(e) +
+                    "\n\nPlease report it on GitHub (SamiEnazi/infamous2-port, Issues) with a screenshot of this message" +
+                    (file != null ? " and the text of the file " + file + "." : ".") +
+                    "\n\n(Ctrl+C copies this message.)",
                     MainForm.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch (Exception) { }
@@ -514,6 +525,56 @@ namespace Inf2Setup
             string e = Environment.GetEnvironmentVariable("PORT_SETUP_SCALE");
             return !string.IsNullOrEmpty(e) && double.TryParse(e, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) && v >= 0.5 && v <= 4
                 ? (float)v : dpi;
+        }
+
+        // (GitHub #169) What went wrong, in words that make the next bug report useful. A problem Setup expects (a
+        // file, the network, a stop) keeps its own words; anything else is a bug in Setup: its type and where it
+        // happened go with it (the top frame, and Setup's own first frame when the top one is inside .NET).
+        public static string Describe(Exception ex)
+        {
+            if (ex == null) return "unknown error";
+            if (ex is IOException || ex is UnauthorizedAccessException || ex is WebException || ex is OperationCanceledException) return ex.Message;
+            string where = Where(ex);
+            return "Setup ran into a bug (" + ex.GetType().Name + (where != null ? " in " + where : "") + "): " + ex.Message.TrimEnd('.', ' ') + ".";
+        }
+
+        static string Where(Exception ex)
+        {
+            try
+            {
+                StackFrame[] fs = new StackTrace(ex, false).GetFrames();
+                if (fs == null) return null;
+                string top = null, own = null;
+                foreach (StackFrame f in fs)
+                {
+                    MethodBase m = f.GetMethod();
+                    if (m == null) continue;
+                    string n = (m.DeclaringType != null ? m.DeclaringType.Name + "." : "") + m.Name;
+                    if (top == null) top = n;
+                    if (m.DeclaringType != null && m.DeclaringType.Namespace == "Inf2Setup") { own = n; break; }
+                }
+                return top == null ? null : own == null || own == top ? top : top + ", from " + own;
+            }
+            catch (Exception) { return null; }
+        }
+
+        // The whole exception (type, message, every frame, inner ones too) as log lines, for "Copy log".
+        public static string[] TraceLines(Exception ex)
+        {
+            if (ex == null) return new string[0];
+            string[] ls = ex.ToString().Replace("\r", "").Split('\n');
+            for (int i = 0; i < ls.Length; i++) ls[i] = "  | " + ls[i].TrimEnd();
+            return ls;
+        }
+
+        // PORT_SETUP_TEST_THROW=<place>: a NullReferenceException there, to test how Setup reports a bug (README.md).
+        public static void TestThrow(string place)
+        {
+            if (string.Equals(Environment.GetEnvironmentVariable("PORT_SETUP_TEST_THROW"), place, StringComparison.OrdinalIgnoreCase))
+            {
+                string s = null;
+                if (s.Length == 0) return;
+            }
         }
 
         public static bool HasPort(string dir)
@@ -1511,6 +1572,7 @@ namespace Inf2Setup
         {
             error = null;
             Blocked = false;
+            Trace = null;
             List<Row> rows = new List<Row>();
             try
             {
@@ -1549,9 +1611,12 @@ namespace Inf2Setup
                     rows.Add(r);
                 }
             }
-            catch (Exception ex) { error = ex.Message; }
+            catch (Exception ex) { error = Util.Describe(ex); Trace = Util.TraceLines(ex); }
             return rows;
         }
+
+        // the last RunOnce's exception, whole, for the log (GitHub #169)
+        public static volatile string[] Trace;
 
         static string Str(Dictionary<string, object> d, string k)
         {
@@ -1690,6 +1755,7 @@ namespace Inf2Setup
         {
             try
             {
+                if (update) Util.TestThrow("update");
                 Say("== [1/2] asking GitHub for the newest version");
                 string commit = Sha(Api("repos/" + Repo + "/commits/main"));
                 Say("  port " + commit + " (with its engine and port base)");
@@ -1716,7 +1782,9 @@ namespace Inf2Setup
             }
             catch (Exception ex)
             {
-                Say("error: " + (cancel ? "stopped" : ex.Message));
+                // (GitHub #169) the whole exception in the log first ("Copy log"), then its short form as the reason
+                if (!cancel) foreach (string l in Util.TraceLines(ex)) Say(l);
+                Say("error: " + (cancel ? "stopped" : Util.Describe(ex)));
                 exitCode = 1;
             }
             exited = true;
@@ -1890,9 +1958,11 @@ namespace Inf2Setup
             return string.IsNullOrEmpty(v) ? github : v.TrimEnd('/');
         }
 
-        HttpWebRequest Request(string url)
+        // direct: without the system's proxy (the second try after .NET itself failed, not the network: GitHub #169)
+        HttpWebRequest Request(string url, bool direct)
         {
             HttpWebRequest r = (HttpWebRequest)WebRequest.Create(url);
+            if (direct) r.Proxy = null;
             r.UserAgent = "inFAMOUS2-port-setup";
             r.Timeout = 60000; r.ReadWriteTimeout = 120000;
             return r;
@@ -1901,15 +1971,20 @@ namespace Inf2Setup
         // GitHub's API (no sign-in: 60 questions an hour per network, Setup asks 1)
         string Api(string path)
         {
+            bool direct = false;
             for (int attempt = 1; ; attempt++)
             {
                 try
                 {
-                    HttpWebRequest r = Request(Site("PORT_SETUP_API", "https://api.github.com") + "/" + path);
+                    Util.TestThrow("api");
+                    HttpWebRequest r = Request(Site("PORT_SETUP_API", "https://api.github.com") + "/" + path, direct);
                     r.Accept = "application/vnd.github+json";
                     using (WebResponse resp = r.GetResponse())
-                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                        return sr.ReadToEnd();
+                    using (Stream rs = resp.GetResponseStream())
+                    {
+                        if (rs == null) throw new IOException("GitHub sent an empty answer");
+                        using (StreamReader sr = new StreamReader(rs, Encoding.UTF8)) return sr.ReadToEnd();
+                    }
                 }
                 catch (WebException ex)
                 {
@@ -1918,6 +1993,17 @@ namespace Inf2Setup
                         throw new IOException("GitHub is limiting questions from this network right now. Wait a few minutes, then press Try again.");
                     if (attempt == 2 || cancel) throw new IOException("could not reach GitHub (" + ex.Message + "). Check the internet connection.");
                     Say("  GitHub: " + ex.Message + " -- trying once more");
+                    Thread.Sleep(3000);
+                }
+                catch (IOException) { throw; }
+                catch (Exception ex)
+                {
+                    // not the network's answer but .NET failing on the way (a broken proxy setting, a program that
+                    // filters connections): said with its type and stack, then tried once more without the proxy
+                    foreach (string l in Util.TraceLines(ex)) Say(l);
+                    if (attempt == 2 || cancel) throw new IOException("could not reach GitHub (" + Util.Describe(ex) + ") Check the internet connection, and any VPN, proxy or web filter.", ex);
+                    Say("  GitHub: " + Util.Describe(ex) + " -- trying once more, without the proxy");
+                    direct = true;
                     Thread.Sleep(3000);
                 }
             }
@@ -1934,12 +2020,13 @@ namespace Inf2Setup
         void Download(string url, string path, string what)
         {
             long start = doneBytes;
+            bool direct = false;
             for (int attempt = 1; ; attempt++)
             {
                 try
                 {
                     doneBytes = start;
-                    HttpWebRequest r = Request(url);
+                    HttpWebRequest r = Request(url, direct);
                     using (WebResponse resp = r.GetResponse())
                     using (Stream s = resp.GetResponseStream())
                     using (FileStream f = File.Create(path))
@@ -1965,8 +2052,10 @@ namespace Inf2Setup
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
-                    if (attempt == 2 || cancel) throw new IOException("downloading " + what + " failed (" + ex.Message + "). Check the internet connection.");
-                    Say("  " + what + ": " + ex.Message + " -- trying once more");
+                    bool bug = !(ex is IOException || ex is WebException || ex is UnauthorizedAccessException);
+                    if (bug) { foreach (string l in Util.TraceLines(ex)) Say(l); direct = true; }   // as in Api
+                    if (attempt == 2 || cancel) throw new IOException("downloading " + what + " failed (" + Util.Describe(ex) + "). Check the internet connection.", ex);
+                    Say("  " + what + ": " + Util.Describe(ex) + " -- trying once more" + (bug ? ", without the proxy" : ""));
                     Thread.Sleep(3000);
                 }
             }
@@ -2108,7 +2197,7 @@ namespace Inf2Setup
             }
             catch (Exception ex)
             {
-                Write(ref stderr, true, "Setup.exe: " + ex.Message);
+                Write(ref stderr, true, "Setup.exe: " + Util.Describe(ex));
                 Log("== stopped: " + ex);
                 return opt.Prepare || opt.Update ? BuildFailed : PlayFailed;
             }
@@ -2301,7 +2390,7 @@ namespace Inf2Setup
             if (File.Exists(Util.BuiltExe(dir)))
             {
                 try { backup = new SaveBackup(dir); Log("saves backed up to " + backup.Dir + " (" + backup.Files + " files, and the game as it is)"); }
-                catch (Exception ex) { return Stop(BuildFailed, "Setup could not back up your saves (" + ex.Message + "), so it changed nothing"); }
+                catch (Exception ex) { Log("== " + ex); return Stop(BuildFailed, "Setup could not back up your saves (" + Util.Describe(ex) + "), so it changed nothing"); }
             }
             Util.RefreshPath();
             Native.KeepAwake(true);
@@ -3550,6 +3639,9 @@ namespace Inf2Setup
                 FinishUpdate(false);
                 reason += " Your saves and the game you had are kept.";
             }
+            // (GitHub #169) a bug in Setup: how to report it, where the player looks
+            if (reason.IndexOf("Setup ran into a bug", StringComparison.Ordinal) >= 0 && reason.IndexOf("Copy log", StringComparison.Ordinal) < 0)
+                reason += " Press Copy log (below) and paste it into a GitHub issue.";
             failReason = reason;
             Native.KeepAwake(false);
             SetState(State.Failed);
@@ -3617,8 +3709,9 @@ namespace Inf2Setup
             {
                 SaveBackup b = null;
                 string err = null;
-                try { b = new SaveBackup(root); } catch (Exception ex) { err = ex.Message; }
-                Post(delegate { BackedUp(b, err); });
+                string[] tr = null;
+                try { b = new SaveBackup(root); } catch (Exception ex) { err = Util.Describe(ex); tr = Util.TraceLines(ex); }
+                Post(delegate { if (tr != null) foreach (string l in tr) AddLog(l); BackedUp(b, err); });
             });
         }
 
@@ -3722,9 +3815,11 @@ namespace Inf2Setup
                 int before = Checker.Unblocked;
                 List<Row> rows = Checker.Run(root, d1, r1, k1, p1, out err);
                 int unblocked = Checker.Unblocked - before;
+                string[] tr = err != null ? Checker.Trace : null;
                 Post(delegate
                 {
                     if (unblocked > 0) AddLog("Windows had marked " + unblocked + " of the port's files as downloaded from the internet: unblocked them");
+                    if (tr != null) foreach (string l in tr) AddLog(l);
                     Checked(rows, err);
                 });
             });
@@ -3812,7 +3907,7 @@ namespace Inf2Setup
             AddLog("> setup_build.ps1" + (opt.OnlyCache ? " (PORT_ONLY_CACHE=1, Windows-only PATH)" : ""));
             Job j = new Job();
             try { j.Start(Util.PowerShellExe(), cmd, repo, env); }
-            catch (Exception ex) { CloseLogFile(); Fail("Setup could not start PowerShell: " + ex.Message); return; }
+            catch (Exception ex) { foreach (string l in Util.TraceLines(ex)) AddLog(l); CloseLogFile(); Fail("Setup could not start PowerShell: " + Util.Describe(ex)); return; }
             job = j;
         }
 

@@ -413,7 +413,7 @@ static void page_display(Rows& R)
     { MRow& r = mrow_choice(R, "aspect", "Aspect ratio", vs({ "16:9", "Auto", "21:9", "32:9", "16:10", "4:3" }), s_ui.aspect,
                             [](int i) { s_ui.aspect = i; apply_setting(V_ASPECT, kAspect[i]); });
       if (s_ui.aspect < 0) { const char* e = getenv(kVar[V_ASPECT]); r.vtext = e ? e : "?"; }
-      r.d("Auto follows your screen. Ultrawide shows more of the city.").c(1).live(V_ASPECT);
+      r.d("Auto follows your screen. 4:3 narrows the view; ultrawide shows more of the city.").c(1).live(V_ASPECT);
       SDL_Window* w = (SDL_Window*)s_vk.sdl_window;
       int ww = 0, wh = 0; if (w && !s_census) SDL_GetWindowSize(w, &ww, &wh);
       const float rs = vk_postfx_render_scale(), ka = vk_postfx_aspect_k();
@@ -430,6 +430,13 @@ static void page_display(Rows& R)
     mrow_choice(R, "theme", "Menu theme", vs({ "Hero", "Infamous" }), vk_ov_theme_red(),
                 [](int i) { apply_setting(V_THEME, i ? "infamous" : "hero"); })
         .d("Blue or red menu colours.").c(0).live(V_THEME);
+    /* (GitHub #174) PS3RECOMP_HUD_SCALE: the game's HUD (meters, minimap, prompts, objective text) smaller or larger,
+     * each piece about its own corner or the middle (rsx_draw_engine.c eng_hs_*); the menus, the map and movies keep theirs */
+    { const bool have = ps3_setting_applier(kVar[V_HUD_SCALE]) != NULL;
+      MRow& r = mrow_slider(R, "hudscale", "HUD scale", (float)s_ui.hudscale, (float)kHudScaleMin, (float)kHudScaleMax, 5.0f,
+                            sfmt("%d%%", s_ui.hudscale),
+                            [](float v) { s_ui.hudscale = (int)v; char b[16]; snprintf(b, sizeof b, "%d", s_ui.hudscale); apply_setting(V_HUD_SCALE, b); });
+      r.d("The game's meters, minimap and prompts. 100% is the game's own size.").c(0).live(V_HUD_SCALE).off(!have); }
 }
 
 /* (lowend) the Graphics presets' card: this PC */

@@ -133,7 +133,10 @@ date, `stopafter:<s>` closes the game window after `<s>` s of each run (as a pla
 
 Pressing Install accepts Microsoft's license for the C++ files; the line under the button says so and
 links to it. **Details** (bottom left) shows the log, which is also written to `work\setup.log`. After a
-failure, **Copy log** copies it for a bug report.
+failure, **Copy log** copies it for a bug report (also written to `%TEMP%\inFAMOUS2-port-setup-failed.log`).
+A bug in Setup itself (an exception it did not expect) is said with its type and where it happened
+("Setup ran into a bug (NullReferenceException in ...)"), and its whole stack trace goes into the log;
+one that ends the window writes `%TEMP%\inFAMOUS2-port-setup-crash.log` (GitHub #169).
 
 ## Build it
 
@@ -195,6 +198,7 @@ about a new, unsigned file: the README's FAQ says what to click and links the re
 | `--launcher [--folder <port folder>]` | the game launcher (`Launcher.cs`, the desktop shortcut's target) for that folder or Setup.exe's own; the wizard when the game is not built there. Its art is extracted once from the player's videos into `work\launcher_art` (delete the folder to make it again) |
 | `--test-fail-build` | make the build fail on purpose at step 2 (no license flag), to check that the old game and the saves come back |
 | `PORT_SETUP_API`, `PORT_SETUP_CODELOAD` (environment) | a stand-in for `https://api.github.com` and `https://codeload.github.com` (e.g. `http://127.0.0.1:8765`), to test the download and the update with a local copy of a commit |
+| `PORT_SETUP_TEST_THROW=update` / `api` (environment) | a NullReferenceException in the update's download (`update`) or in the question to GitHub (`api`), to check how Setup reports a bug of its own |
 
 ## RecompLauncher: `--prepare` and `--play`
 

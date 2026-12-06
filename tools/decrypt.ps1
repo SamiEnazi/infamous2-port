@@ -117,11 +117,16 @@ function Invoke-DecryptorWith {
                 $script:Ps3ToolDecryptHelp = ""
                 try { $script:Ps3ToolDecryptHelp = (& $exe -I $tool decrypt --help 2>&1 | Out-String) } catch {}
             }
-            if ($script:Ps3ToolDecryptHelp -match '--rap\b') { $extra = " --rap `"$($script:Ps3ToolRap)`"" }
+            if ($script:Ps3ToolDecryptHelp -match '--rap\b') {
+                # (GitHub #173 #175) this ps3tool tries the file given first, then every .rap in the folders
+                # PS3_RAP_DIR names (setup_build.ps1: the port's exdata, RPCS3's), and keeps the one that unlocks it
+                $extra = " --rap `"$($script:Ps3ToolRap)`""
+                "  your license: $(Split-Path -Leaf $script:Ps3ToolRap) (ps3tool also tries the other .rap files in the port's and RPCS3's exdata folders)"
+            }
             else {
-                # no --rap option: the current ps3tool looks the license up itself, in the folder PS3_RAP_DIR names
+                # no --rap option: ps3tool looks the license up itself, in the folders PS3_RAP_DIR names
                 # (an older one ignores the variable and can't unlock a PSN copy: RPCS3 is then tried, when it is there)
-                $env:PS3_RAP_DIR = Split-Path -Parent $script:Ps3ToolRap
+                $env:PS3_RAP_DIR = (@((Split-Path -Parent $script:Ps3ToolRap)) + @(([string]$env:PS3_RAP_DIR) -split ';' | Where-Object { $_ })) -join ';'
                 "  your license: ps3tool looks for it in $($env:PS3_RAP_DIR)"
             }
         }
@@ -183,6 +188,8 @@ function Invoke-DecryptorWith {
                      $sig[2] -ne 0x4C -or $sig[3] -ne 0x46) {
         throw "The decryptor didn't produce a valid ELF ('$OutPath').`n$stdout`n$stderr"
     }
+    # ps3tool names the license that unlocked a PSN EBOOT (and says so when its file name is another content ID's)
+    foreach ($l in ($stdout -split "`r?`n")) { if ($l -match '^license:\s*(.+)$') { "  unlocked with your license: $($Matches[1])" } }
 }
 
 # Run directly for one file (rebuild_win.py uses this for the firmware modules)

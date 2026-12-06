@@ -15,19 +15,19 @@ in the session's scratchpad `wide/`), with what it is, why it changes and what r
 
 | Variable | Values | Read |
 |---|---|---|
-| `PS3RECOMP_ASPECT` | `16:9` (default = unset: the old path exactly), `auto`, `21:9`, `32:9`, `16:10`, `<w>:<h>`, `<w>x<h>`, a ratio (`2.39`); 6:5 .. 64:9 | once, at start |
+| `PS3RECOMP_ASPECT` | `16:9` (default = unset: the old path exactly), `auto`, `21:9`, `32:9`, `16:10`, `4:3`, `<w>:<h>`, `<w>x<h>`, a ratio (`2.39`); 6:5 .. 64:9 | once, at start |
 | `PS3RECOMP_VK_WINDOW_SIZE` | `<w>x<h>`: the window's client size at start (unset: 1280x720 as before, or the picture's shape at 720 high when it is wide) | at start |
 | `PS3_ASPECT_HUD_AFTER` | the title's final composite program(s); the port sets `136d0d1989147bd8` for this game when it widens the cameras | first draw |
 
 `auto` = the shape of the screen in fullscreen (`PS3RECOMP_VK_FULLSCREEN=1`, the primary display's mode,
 EnumDisplaySettingsW), else of `PS3RECOMP_VK_WINDOW_SIZE`; a plain windowed start (1280x720) is 16:9.
 `PS3_ASPECT` (the Metal port's name) is read when `PS3RECOMP_ASPECT` is unset.
-Menu: F2 > Display > Aspect ratio (16:9 / Auto / 21:9 / 32:9 / 16:10), "on restart": the cameras and
+Menu: F2 > Display > Aspect ratio (16:9 / Auto / 21:9 / 32:9 / 16:10 / 4:3), "on restart": the cameras and
 every render target are made at start. Any shape within 0.5% of 16:9 (1366x768, 1920x1080) is 16:9.
 
 Hor+: the vertical field of view is the game's, the horizontal one follows the shape: wider at 21:9 and
-32:9, a little narrower at 16:10 (90% of 16:9's width: Vert+ there would need a code change in SetFov,
-see below, not done).
+32:9, a little narrower at 16:10 (90% of 16:9's width) and narrower still at 4:3 (75%; GitHub #164).
+Vert+ there would need a code change in SetFov, see below, not done.
 
 ## The game's half (port `patches/port/0010-aspect-hor-plus-follows-the-toolkit.patch`, game_patches.cpp)
 
@@ -42,7 +42,7 @@ the five words below; another EBOOT is left alone (and the backend then stays 16
 | `0x009AF3EC` | the camera module's width entry, a pointer to `0x009D7218` | repointed to `0x0092FFF0` | only the constructor above: a scan of every D-form access through every TOC-loaded base register, and of lis/addi pairs, finds no other reader |
 | `0x009AF3F0` | its height entry, pointer to `0x009D7214` | none (checked) | only the constructor |
 | `0x009D7218` / `0x009D7214` | the ints 1280 / 720 | none (checked) | 13 other module tables point at them; 30 more reads in 16 other functions, see below |
-| `0x0092FFF0` | unused: between the text segment (ends `0x00928168`) and the data segment (`0x00930000`), zero | `round(720 * aspect)` (1680 at 21:9, 2560 at 32:9, 1152 at 16:10) | the constructor, through the repointed entry |
+| `0x0092FFF0` | unused: between the text segment (ends `0x00928168`) and the data segment (`0x00930000`), zero | `round(720 * aspect)` (1680 at 21:9, 2560 at 32:9, 1152 at 16:10, 960 at 4:3) | the constructor, through the repointed entry |
 | `0x0047D820` | SetFov: `tany = tan(fov * 0.5)` -> cam+0x2AC, `tanx = tany * cam+0x2A4` -> cam+0x2A8 | none | -- |
 
 27 functions load a float from +0x2A8 / +0x2AC of some object (not all of them the camera; among them the projection, the culling frustum, the renderer's camera copy
@@ -96,7 +96,7 @@ No SPU code, data or float path is touched, so the job-replay gate is not affect
     x's scale centred top to bottom when narrower). No stretch.
   - Bars: a frame of overlay alone (`set_hud 3`) gets black beside its 16:9 in the display image
     (`vk_wide_bars`: blits of an 8x8 black image after the frame's blit / tone pass): movies and menus
-    are pillarboxed (letterboxed at 16:10).
+    are pillarboxed (letterboxed at 16:10 and 4:3, kept in shape, not stretched).
   - Present: the frame goes into the window by its own shape, centred, the rest cleared black
     (`vk_wide_fit`, `vk_wide_window_black`, both present paths); AA / sharpening / FSR run at the
     fitted size. At 16:9 the whole window, as before.

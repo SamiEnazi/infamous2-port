@@ -12,7 +12,8 @@ info: what the pick is, as one JSON object: kind (folder | iso | pkg), layout (d
 modes: one line "modes: <word> <word> ..." with what this ps3tool offers, read from its own --help (pkg, pup,
   decrypt, iso, and an option as <mode>--<option>, e.g. iso--dkey), plus "psn-rap" when it can unlock a PSN copy
   with the player's license: the ps3tool that has the iso mode looks the .rap up itself (beside the file, in the
-  folder PS3_RAP_DIR names, in RPCS3's exdata; it has no --rap option), an older one can't. Setup asks before it
+  folders PS3_RAP_DIR names, in RPCS3's exdata; the newest also takes decrypt --rap and tries every .rap it finds),
+  an older one can't. Setup asks before it
   asks the player for a file and before it copies anything large: a file the tool can't use is never asked for.
 import: the game's files copied (a folder) or extracted (an image, a package) INTO game/disc, so the port's folder can
   be moved or copied anywhere and still plays (no link to the player's folder). A disc keeps its layout

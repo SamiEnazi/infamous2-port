@@ -178,6 +178,7 @@ enum {
     V_HDTEX,                  /* (hdtex) HD textures made on this PC (rsx_hdtex.c), live */
     V_CROWD,                  /* [crowd] the title's street crowd, percent (cheats.cpp), live */
     V_QUALITY,                /* [preset] the Quality preset last picked: low | medium | high | ultra | custom (menu only) */
+    V_HUD_SCALE,              /* (GitHub #174) the game's HUD size, percent (rsx_draw_engine.c eng_hs_*), live */
     V_N
 };
 static const char* const kVar[V_N] = {
@@ -201,6 +202,7 @@ static const char* const kVar[V_N] = {
     "PS3_HDTEX",                                      /* (hdtex) 1 = on */
     "PS3_CROWD_DENSITY",                              /* [crowd] 100 | 75 | 50 | 25 */
     "PS3_QUALITY_PRESET",                             /* [preset] vk_overlay_menu.inc kPreset; no module reads it */
+    "PS3RECOMP_HUD_SCALE",                            /* (GitHub #174) percent of the game's HUD size (100 = the game's) */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
  * main (zero-initialised storage exists before any of it runs). */
@@ -773,7 +775,7 @@ static const MGroup kGroups[] = {
     { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:mouse,3:sens,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
     { "Audio and language",   "audio",     2,            "2:vol,2:lang,2:voice,2:text" },
-    { "Interface",            "interface", 0,            "0:theme,11:discord,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu" },
+    { "Interface",            "interface", 0,            "0:theme,0:hudscale,11:discord,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu" },
     { "Mods",                 "mods",      TAB_MODS,     "7:*" },
     { "Cheats",               "cheats",    TAB_CHEATS,   "10:*" },
     { "Trophies",             "trophies",  TAB_TROPHIES, "9:*" },
@@ -1457,6 +1459,8 @@ static const char* const kUpTech[] = { "auto", "fsr1", "fsr3", "dlss" };   /* me
 static const char* const kDof[] = { "1", "play", "0" };
 /* (dofov) PS3_FOV: the field of view, percent of the game's own (the title's cheats.cpp; 100 = the game's) */
 enum { kFovMin = 70, kFovMax = 130 };
+/* (GitHub #174) PS3RECOMP_HUD_SCALE: the game's HUD size, percent (rsx_draw_engine.c eng_hs_*; 100 = the game's) */
+enum { kHudScaleMin = 60, kHudScaleMax = 120 };
 static const double kFovGameV = 0.9;   /* the free camera's vertical field of view in play, rad (NOTES.md) */
 /* [lod] PS3RECOMP_DETAIL_DISTANCE: how far the game's detailed models reach (the title's cheats.cpp; normal = the game's) */
 static const char* const kDetail[] = { "low", "normal", "high", "ultra" };
@@ -1476,6 +1480,7 @@ struct Ui {
     int dof;                  /* (dofov) the game's depth of field: index in kDof (rsx_draw_engine.c ENG_DOF_BLEND_FP) */
     bool edge_blur;           /* the game's own edge blur (the same pass) */
     int fov;                  /* (dofov) PS3_FOV: percent of the game's field of view (kFovMin..kFovMax) */
+    int hudscale;             /* (GitHub #174) PS3RECOMP_HUD_SCALE: percent (kHudScaleMin..kHudScaleMax) */
     int shadow_lod;           /* (deck) 0 = the game's far shadow detail, 1 = reduced (PS3RECOMP_SHADOW_LOD=20) */
     int detail;               /* [lod] percent of the game's LOD distances (kDetailMin..kDetailMax; 100 = the game's) */
     bool hdtex;               /* (hdtex) */
@@ -1521,6 +1526,12 @@ static void ui_load(void)
     { const char* e = getenv(kVar[V_FOV]);   /* (dofov) */
       int f = e && *e ? atoi(e) : 100;
       s_ui.fov = f < kFovMin ? kFovMin : f > kFovMax ? kFovMax : f; }
+    { const char* e = getenv(kVar[V_HUD_SCALE]);   /* (GitHub #174) percent; a multiplier (0.75) is read as one too */
+      const double d = e && *e ? atof(e) : 100.0;
+      int f = (int)((d > 0.0 && d <= 3.0 ? d * 100.0 : d) + 0.5);
+      if (f <= 0) f = 100;
+      f = (f + 2) / 5 * 5;
+      s_ui.hudscale = f < kHudScaleMin ? kHudScaleMin : f > kHudScaleMax ? kHudScaleMax : f; }
     { const char* e = getenv(kVar[V_DETAIL]);   /* [lod] */
       const int i = pick(e, kDetail, 4, -1);   /* a name (older settings.ini, the low-end preset) or a multiplier */
       int d = (!e || !*e) ? 100 : i >= 0 ? kDetailPct[i] : (int)(atof(e) * 100.0 + 0.5);

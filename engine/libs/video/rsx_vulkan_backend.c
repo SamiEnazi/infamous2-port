@@ -4788,6 +4788,14 @@ static void vk_shot_poll(void)
         }
         free(px);
         s_shot.n++;
+        /* (GitHub #174) PS3RECOMP_HUD_SCALE_SHOTS=<p>,<p>,...: test switch, after each game-side shot the HUD scale
+         * takes the list's next value (one run shows 100% / 75% / 120% in its shots) */
+        { static int hn = -1; static char hl[96]; static const char* hp;
+          if (hn < 0) { const char* e = getenv("PS3RECOMP_HUD_SCALE_SHOTS"); hn = e && *e; if (hn) { snprintf(hl, sizeof hl, "%s", e); hp = hl; } }
+          if (hn && hp && *hp) { char v[16]; size_t k = 0;
+              while (*hp && *hp != ',' && k < sizeof v - 1) v[k++] = *hp++;
+              v[k] = 0; if (*hp == ',') hp++;
+              ps3_setting_apply("PS3RECOMP_HUD_SCALE", v); } }
         if (!ok) vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] [shot] %s %ux%u FAILED\n", s_shot.out, w, h);
         __atomic_store_n(&s_shot.state, SHOT_IDLE, __ATOMIC_RELEASE);
         return;
