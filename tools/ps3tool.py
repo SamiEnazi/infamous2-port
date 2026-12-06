@@ -462,38 +462,93 @@ def rap_to_rif(rap, rap_key):
     return bytes(key)
 
 
-def find_rap(in_path, content_id):
-    """The player's own .rap, if it is next to the SELF or in RPCS3's exdata folder."""
-    d = os.path.dirname(os.path.abspath(in_path))
-    candidates = [
-        os.path.join(d, content_id + '.rap'),
-        os.path.join(d, os.path.basename(in_path) + '.rap'),
-    ]
+def _rap_dirs(in_path):
+    """The folders a PSN copy's license (.rap) is looked for in: beside the SELF, the folders PS3_RAP_DIR names
+    (one or several, separated like PATH), and RPCS3's exdata folders (every user) where RPCS3 usually lives,
+    plus the RPCS3 folder PS3_RPCS3_DIR names (on Windows RPCS3 keeps dev_hdd0 in its own folder)."""
+    dirs = [os.path.dirname(os.path.abspath(in_path))]
     env = os.environ.get('PS3_RAP_DIR')
     if env:
-        candidates.append(os.path.join(env, content_id + '.rap'))
+        dirs += [x for x in env.split(os.pathsep) if x]
     home = os.path.expanduser('~')
-    candidates += [
-        os.path.join(home, '.config', 'rpcs3', 'dev_hdd0', 'home', '00000001', 'exdata', content_id + '.rap'),
-        os.path.join(home, '.var', 'app', 'net.rpcs3.RPCS3', 'config', 'rpcs3', 'dev_hdd0', 'home',
-                     '00000001', 'exdata', content_id + '.rap'),
-        os.path.join(home, 'Library', 'Application Support', 'rpcs3', 'dev_hdd0', 'home',
-                     '00000001', 'exdata', content_id + '.rap'),
-    ]
-    appdata = os.environ.get('APPDATA')
-    if appdata:
-        candidates.append(os.path.join(appdata, 'rpcs3', 'dev_hdd0', 'home', '00000001', 'exdata',
-                                       content_id + '.rap'))
-    for p in candidates:
+    bases = [os.path.join(home, '.config', 'rpcs3'),
+             os.path.join(home, '.var', 'app', 'net.rpcs3.RPCS3', 'config', 'rpcs3'),
+             os.path.join(home, 'Library', 'Application Support', 'rpcs3')]
+    if os.environ.get('APPDATA'):
+        bases.append(os.path.join(os.environ['APPDATA'], 'rpcs3'))
+    if os.environ.get('PS3_RPCS3_DIR'):
+        bases.append(os.environ['PS3_RPCS3_DIR'])
+    for b in bases:
+        h = os.path.join(b, 'dev_hdd0', 'home')
         try:
-            if os.path.isfile(p):
-                with open(p, 'rb') as f:
-                    rap = f.read()
-                if len(rap) == 16:
-                    return rap
+            users = sorted(os.listdir(h))
         except OSError:
-            pass
+            continue
+        dirs += [os.path.join(h, u, 'exdata') for u in users]
+    out, seen = [], set()
+    for d in dirs:
+        k = os.path.normcase(os.path.abspath(d))
+        if k not in seen:
+            seen.add(k)
+            out.append(d)
+    return out
+
+
+def _read_rap(path):
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) == 16:
+            with open(path, 'rb') as f:
+                return f.read()
+    except OSError:
+        pass
     return None
+
+
+def rap_candidates(in_path, content_id, rap_files=(), dirs=None):
+    """Every .rap that may be this SELF's license, best first, as [(path, 16 bytes)]: the files given (--rap), a file
+    named after the SELF's content ID (or after the SELF itself), one for the same product (the same label after the
+    title ID, e.g. "_00-TRIALSHP06021747": a store can sell one game under two title IDs), one for the same title ID,
+    then every other .rap in the folders searched. Only a key that decrypts the SELF is used (Self.to_elf), so a
+    wrong one costs a try, never a wrong result. The same key under two names is tried once."""
+    cid = (content_id or '').upper()
+    title, label = cid[7:16], cid[16:]
+    ranked = []
+    for i, f in enumerate(rap_files or ()):
+        ranked.append((0, i, f))
+    stem = os.path.basename(in_path).upper() + '.RAP'
+    for d in (dirs if dirs is not None else _rap_dirs(in_path)):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            u = n.upper()
+            if not u.endswith('.RAP'):
+                continue
+            c = u[:-4]
+            if (cid and c == cid) or u == stem:
+                r = 1
+            elif len(label) > 3 and len(c) > 16 and c[16:] == label:
+                r = 2
+            elif len(title) == 9 and c[7:16] == title:
+                r = 3
+            else:
+                r = 4
+            ranked.append((r, len(ranked), os.path.join(d, n)))
+    out, seen = [], set()
+    for _r, _i, path in sorted(ranked):
+        rap = _read_rap(path)
+        if rap is None or rap in seen:
+            continue
+        seen.add(rap)
+        out.append((path, rap))
+    return out
+
+
+def find_rap(in_path, content_id):
+    """The best-named .rap for this content ID (the first of rap_candidates), or None."""
+    c = rap_candidates(in_path, content_id)
+    return c[0][1] if c else None
 
 
 def sce_metadata(d, off, header_len, info):
@@ -562,19 +617,24 @@ class Self:
         cid = ctrl[i + 0x10:i + 0x40].split(b'\0', 1)[0].decode('ascii', 'replace')
         return lic, cid
 
-    def klicensee(self, keys):
+    def klicensees(self, keys, rap_files=()):
+        """The keys to try for this SELF, as [(license file or None, klicensee or None)]."""
         n = self.npd()
         if n is None:
-            return None
+            return [(None, None)]
         lic, cid = n
         if lic == 3:
-            return keys.get('np_klic_free', 16)
+            return [(None, keys.get('np_klic_free', 16))]
         if lic in (1, 2):
-            rap = find_rap(self.path, cid)
-            if rap is None:
-                raise Ps3ToolError('this is a PSN (NPDRM) SELF; its .rap was not found. Put %s.rap '
-                                   'next to it or in RPCS3\'s exdata folder' % cid)
-            return rap_to_rif(rap, keys.get('rap_key', 16))
+            cands = rap_candidates(self.path, cid, rap_files)
+            if not cands:
+                raise Ps3ToolError(
+                    'this is a PSN (NPDRM) EBOOT: it is unlocked with your license for the game, the file %s.rap, '
+                    'and no .rap was found. RPCS3 keeps it in its own folder, in dev_hdd0\\home\\00000001\\exdata '
+                    '(it is copied there when the .rap is installed with File > Install Packages/Raps/Edats). '
+                    'Put it next to this file, or pass --rap <file>' % cid)
+            rap_key = keys.get('rap_key', 16)
+            return [(path, rap_to_rif(rap, rap_key)) for path, rap in cands]
         raise Ps3ToolError('NPDRM licence type %d is not known' % lic)
 
     def metadata(self, erk, riv, klic, keys):
@@ -588,13 +648,32 @@ class Self:
             info = cbc_decrypt(erk, riv, info)
         return sce_metadata(self.d, off, self.header_len, info)
 
-    def to_elf(self, keys):
+    def to_elf(self, keys, rap_files=()):
         if self.key_revision & KEY_REV_DEBUG:
             erk = riv = None
         else:
             erk, riv = keys.self_key(self.type_name, self.key_revision)
-        klic = self.klicensee(keys)
-        sections, dkeys = self.metadata(erk, riv, klic, keys)
+        # each candidate license in turn: the right key decrypts the metadata info to its 32 zero pad bytes
+        # (sce_metadata checks them), a wrong one does not, so the first that passes is the license
+        self.license_used = None
+        cands = self.klicensees(keys, rap_files)
+        last = None
+        for path, klic in cands:
+            try:
+                sections, dkeys = self.metadata(erk, riv, klic, keys)
+                self.license_used = path
+                break
+            except Ps3ToolError as e:
+                last = e
+        else:
+            if cands[0][0] is None:
+                raise last
+            cid = self.npd()[1]
+            names = [os.path.basename(p) for p, _k in cands]
+            raise Ps3ToolError(
+                'no license file tried unlocks this PSN (NPDRM) EBOOT (tried %d: %s). It needs %s.rap, the '
+                'license for this game; RPCS3 keeps it in its own folder, in dev_hdd0\\home\\00000001\\exdata'
+                % (len(names), ', '.join(names[:8]) + (', ...' if len(names) > 8 else ''), cid))
 
         out = bytearray()
 
@@ -670,7 +749,7 @@ def _write_file(path, data):
         raise Ps3ToolError('cannot write %s: %s' % (path, e))
 
 
-def decrypt_self(in_path, out_path, keys):
+def decrypt_self(in_path, out_path, keys, rap_files=()):
     if os.path.abspath(in_path) == os.path.abspath(out_path):
         raise Ps3ToolError('the input and output are the same file')
     try:
@@ -682,11 +761,16 @@ def decrypt_self(in_path, out_path, keys):
         _write_file(out_path, data)
         return
     s = Self(data, in_path)
-    elf = s.to_elf(keys)
+    elf = s.to_elf(keys, rap_files)
     bad = check_elf(elf, prx=in_path.lower().endswith(('.sprx', '.prx')))
     if bad:
         raise Ps3ToolError('the decrypted ELF does not look right (%s): wrong key?' % bad)
     _write_file(out_path, elf)
+    if s.license_used:
+        cid = s.npd()[1]
+        named = os.path.basename(s.license_used).upper() == (cid + '.rap').upper()
+        print('license: %s%s' % (s.license_used, '' if named else
+              ' (named for other content than %s, but its key unlocks this EBOOT)' % cid))
 
 
 # ---------------------------------------------------------------------------
@@ -1450,6 +1534,11 @@ def main(argv=None):
         p.add_argument('input', help='input file')
         p.add_argument('output', help='output file or folder')
         p.add_argument('--keys', help='key file (default: $PS3TOOL_KEYS or the standard locations)')
+        if mode == 'decrypt':
+            p.add_argument('--rap', action='append', default=[],
+                           help='a PSN copy\'s license file (.rap), tried first; can be given more than once. '
+                                'The .rap files beside the input, in the folders PS3_RAP_DIR names and in '
+                                'RPCS3\'s exdata folders are tried too, and the one that unlocks it is used')
     p = sub.add_parser('iso', help='game disc .iso -> folder (plain, 3K3Y, or with a .dkey/.ird)')
     p.add_argument('input', help='input .iso')
     p.add_argument('output', help='output folder (PS3_GAME/... in it)')
@@ -1461,7 +1550,7 @@ def main(argv=None):
     try:
         keys = Keys.load(a.keys)
         if a.mode == 'decrypt':
-            decrypt_self(a.input, a.output, keys)
+            decrypt_self(a.input, a.output, keys, a.rap)
         elif a.mode == 'pkg':
             extract_pkg(a.input, a.output, keys)
         elif a.mode == 'pup':
