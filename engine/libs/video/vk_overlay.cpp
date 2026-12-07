@@ -24,6 +24,7 @@
 #include "backends/imgui_impl_vulkan.h"
 #include "backends/imgui_impl_sdl3.h"
 
+#include "../../include/ps3emu/inf2_music.h"
 #include "../../include/ps3emu/ps3_settings.h"
 #include "../../include/ps3emu/ps3_liveab.h"   /* (ft1) PS3_LIVEAB=PS3_OVERLAY_HUD=<a>|<b>: the HUD flipped in-run */
 #include "../../include/ps3emu/ps3_title_view.h"   /* (dofov) the Depth of field page: does the title tell gameplay from cutscenes */
@@ -162,7 +163,7 @@ enum {
     V_FPS_CAP, V_PRESENT, V_FULLSCREEN, V_CAPTURE,
     V_AA, V_SHARPEN, V_RENDER_SCALE, V_ANISO, V_UPSCALE,
     V_DOF, V_EDGE_BLUR, V_MESH_TRIM, V_EDGE_VP,
-    V_VOLUME,
+    V_VOLUME, V_MUSIC_VOLUME,
     V_INPUT_MODE, V_BUTTON_ICONS, V_RUMBLE, V_RUMBLE_STRENGTH,
     V_HUD, V_HUD_CORNER, V_HUD_OPACITY, V_HUD_GRAPH, V_HUD_CPU,
     V_THEME,
@@ -185,7 +186,7 @@ static const char* const kVar[V_N] = {
     "PS3RECOMP_FPS_CAP", "PS3RECOMP_VK_PRESENT", "PS3RECOMP_VK_FULLSCREEN", "PS3RECOMP_VK_CAPTURE_FRIENDLY",
     "PS3RECOMP_AA", "PS3RECOMP_SHARPEN", "PS3RECOMP_RENDER_SCALE", "PS3RECOMP_ANISO", "PS3RECOMP_UPSCALE",
     "PS3RECOMP_DOF", "PS3RECOMP_EDGE_BLUR", "PS3RECOMP_MESH_TRIM", "PS3RECOMP_EDGE_VP",
-    "PS3_AUDIO_VOLUME",
+    "PS3_AUDIO_VOLUME", "PS3_MUSIC_VOLUME",
     "PS3_INPUT_MODE", "PS3_BUTTON_ICONS", "PS3_RUMBLE", "PS3_RUMBLE_STRENGTH",
     "PS3_OVERLAY_HUD", "PS3_OVERLAY_HUD_CORNER", "PS3_OVERLAY_HUD_OPACITY",
     "PS3_OVERLAY_HUD_GRAPH", "PS3_OVERLAY_HUD_CPU",

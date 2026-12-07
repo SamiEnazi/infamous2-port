@@ -1235,6 +1235,7 @@ static void* stats_main(void* arg) { (void)arg; stats_loop(); return NULL; }
 
 /* (freeze-events) PS3_SLOWFRAME: the world tick's running total (TSC), for main's slow-frame line */
 uint64_t inf2_dlogic_tick_tsc(void) { return S.t_total; }
+void inf2_music_install(void);
 void inf2_evbus_install(void);   /* inf2_evbus.c (the script event lists' probe; kept in the link through this call) */
 void inf2_physics_install(void);   /* inf2_physics.c (kept in the link through this call) */
 void inf2_critprobe_install(void);   /* inf2_critprobe.c (PS3_CRIT_PROBE; the same) */
@@ -1247,6 +1248,7 @@ void inf2_dlogic_install(void)
     inf2_physics_install();
     inf2_rthread_install();
     inf2_evbus_install();
+    inf2_music_install();
     const int all = env_flag("PS3_D", 1);
     const int chk = env_flag("PS3_D_CHECK", 0);
     s_tick = all && env_flag("PS3_D_TICK", 1);

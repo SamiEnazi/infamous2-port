@@ -117,3 +117,7 @@
            # [P+0x180] / [P+0x184] (48 B, +0x20 = walker); inf2_pop.c scales the ramp and counts live walkers
 002EEB14   # [spoons2] item 7: the frame light list's candidate refill (only caller 0x1BA6C4, before the records are
            # packed): inf2_lights.c points S+0x5F0 at a buffer for all N lights (PS3_LIGHTS_NEAR48)
+
+005BC554   # [music] Wwise loads the full bus definition
+005BD2DC   # [music] Wwise destroys the bus under the index mutex
+00579D94   # [music] Wwise EventManager tick

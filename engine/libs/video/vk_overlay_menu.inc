@@ -768,6 +768,12 @@ static void page_audio(Rows& R)
     mrow_slider(R, "vol", "Master volume", (float)s_ui.volume, 0.0f, 100.0f, 5.0f, sfmt("%d%%", s_ui.volume),
                 [](float v) { s_ui.volume = (int)v; cellAudio_host_set_volume(s_ui.volume); set_value(V_VOLUME, "%d", s_ui.volume); })
         .d("All game sound.").c(0).var(V_VOLUME);
+    if (inf2_music_available()) {
+        const int music = inf2_music_volume();
+        mrow_slider(R, "musicvol", "Music volume", (float)music, 0.0f, 100.0f, 1.0f, sfmt("%d%%", music),
+                    [](float v) { inf2_music_set_volume((int)v); set_value(V_MUSIC_VOLUME, "%d", (int)v); })
+            .d("Adjust the in-game score.").c(0).var(V_MUSIC_VOLUME);
+    }
     {   /* PS3_LANG: Automatic (the Windows display language) or one of this disc's */
         char cur[48];
         lang_choice(V_LANG, cur, sizeof cur);

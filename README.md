@@ -477,6 +477,7 @@ Story videos and cutscenes run at 30 fps in both, as on the PS3.
 - **Save manager:** every save with its picture, mission, completion and date; New Save Data, overwrite, delete.
 - **Trophies:** the game's 52 trophies unlock as on a PS3, with a popup and an F2 → Trophies page, and Playnite and
   RecompLauncher can read them.
+- **Music volume (Vulkan):** F2 → Audio and language → *Music volume* adjusts the in-game score live. The setting is saved in `settings.ini`. Music mixed into a prerecorded video follows the video's audio.
 - **Languages:** F2 → Audio and language → *Game language* picks voice and text separately, from what your disc has.
 - **Field of view slider, detail distance, depth of field switch, a frame rate cap, an fps counter (F1).**
 - **Discord:** shows the game, your karma rank and the time played (F2 → Interface → *Show on Discord*).
