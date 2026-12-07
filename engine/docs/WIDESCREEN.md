@@ -16,6 +16,7 @@ in the session's scratchpad `wide/`), with what it is, why it changes and what r
 | Variable | Values | Read |
 |---|---|---|
 | `PS3RECOMP_ASPECT` | `16:9` (default = unset: the old path exactly), `auto`, `21:9`, `32:9`, `16:10`, `4:3`, `<w>:<h>`, `<w>x<h>`, a ratio (`2.39`); 6:5 .. 64:9 | once, at start |
+| | `21:9`, `32:9` and `16:10` take the screen's own shape (fullscreen) or the window size's when it is within 6% (3440x1440 = 2.389, not 7:3; GitHub #182) | |
 | `PS3RECOMP_VK_WINDOW_SIZE` | `<w>x<h>`: the window's client size at start (unset: 1280x720 as before, or the picture's shape at 720 high when it is wide) | at start |
 | `PS3_ASPECT_HUD_AFTER` | the title's final composite program(s); the port sets `136d0d1989147bd8` for this game when it widens the cameras | first draw |
 

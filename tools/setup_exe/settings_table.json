@@ -146,6 +146,7 @@
      "heading": null,
      "rows": [
       "vol",
+      "musicvol",
       "lang",
       "voice",
       "text"
@@ -375,7 +376,7 @@
    "advanced": false,
    "label": "Aspect ratio",
    "kind": "choice",
-   "hint": "Auto follows your screen. Ultrawide shows more of the city.",
+   "hint": "Auto follows your screen. 4:3 narrows the view; ultrawide shows more of the city.",
    "ini": "PS3RECOMP_ASPECT",
    "game_only": false,
    "preset": false,
@@ -1639,6 +1640,24 @@
    "default": "100"
   },
   {
+   "key": "musicvol",
+   "page": "Audio and language",
+   "section": null,
+   "advanced": false,
+   "label": "Music volume",
+   "kind": "slider",
+   "hint": "Adjust the in-game score.",
+   "ini": "PS3_MUSIC_VOLUME",
+   "game_only": false,
+   "preset": false,
+   "min": 0,
+   "max": 100,
+   "step": 1,
+   "scale": 1,
+   "format": "%d",
+   "default": "100"
+  },
+  {
    "key": "lang",
    "page": "Audio and language",
    "section": null,
@@ -2048,21 +2067,15 @@
    "choices": [
     {
      "label": "All",
-     "writes": {
-      "null": "all"
-     }
+     "writes": {}
     },
     {
      "label": "Unlocked",
-     "writes": {
-      "null": "unlocked"
-     }
+     "writes": {}
     },
     {
      "label": "Locked",
-     "writes": {
-      "null": "locked"
-     }
+     "writes": {}
     }
    ],
    "default": "all"

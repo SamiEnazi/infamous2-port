@@ -167,7 +167,7 @@
       "id": "aspect",
       "label": "Aspect ratio",
       "group": "Display",
-      "help": "Auto follows your screen. Ultrawide shows more of the city.",
+      "help": "Auto follows your screen. 4:3 narrows the view; ultrawide shows more of the city.",
       "choices": [
         {"label": "16:9", "set": {"PS3RECOMP_ASPECT": "16:9"}},
         {"label": "Auto", "set": {"PS3RECOMP_ASPECT": "auto"}},
@@ -732,6 +732,14 @@
       "help": "All game sound.",
       "slider": {"key": "PS3_AUDIO_VOLUME", "min": 0, "max": 100, "step": 5, "format": "%d"},
       "defaults": {"PS3_AUDIO_VOLUME": "100"}
+    },
+    {
+      "id": "musicvol",
+      "label": "Music volume",
+      "group": "Audio and language",
+      "help": "Adjust the in-game score.",
+      "slider": {"key": "PS3_MUSIC_VOLUME", "min": 0, "max": 100, "step": 1, "format": "%d"},
+      "defaults": {"PS3_MUSIC_VOLUME": "100"}
     },
     {
       "id": "lang",

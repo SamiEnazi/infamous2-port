@@ -398,6 +398,22 @@ int ps3_aspect_wanted(unsigned* num, unsigned* den)
                 const double r = strtod(e, &end);
                 if (end && end != e && !*end && r > 0.0 && r < 100.0) { w = (unsigned)(r * 10000.0 + 0.5); h = 10000u; }
             }
+            /* (GitHub #182) "21:9" and "32:9" are marketing names: real ultrawides are 2.37-2.40 (3440x1440 = 2.389,
+             * 2560x1080 = 2.370) and 3.55-3.56 (5120x1440), not 7:3. A named preset takes the screen's (fullscreen)
+             * or the window's own shape when that is within 6% of it, so the picture fills the screen instead of
+             * leaving bars; anything farther off (a 16:9 screen with 21:9 picked on purpose) keeps the preset. */
+            if (w && h && (pfx_ieq(e, "21:9") || pfx_ieq(e, "32:9") || pfx_ieq(e, "16:10"))) {
+                unsigned sw = 0, sh = 0;
+                const char* fs = getenv("PS3RECOMP_VK_FULLSCREEN");
+                const char* ws = getenv("PS3RECOMP_VK_WINDOW_SIZE");
+                const char* sfrom = NULL;
+                if (fs && fs[0] && fs[0] != '0') { if (pfx_screen_size(&sw, &sh)) sfrom = "the screen"; }
+                else if (ws && pfx_parse_pair(ws, &sw, &sh)) sfrom = "PS3RECOMP_VK_WINDOW_SIZE";
+                if (sfrom && sw && sh) {
+                    const double want = (double)w / (double)h, have = (double)sw / (double)sh;
+                    if (fabs(have / want - 1.0) < 0.06) { w = sw; h = sh; from = sfrom; }
+                }
+            }
             if (w && h) { n = w; d = h; }
             else fprintf(stderr, "[aspect] %s=%s not understood (16:9, auto, 21:9, 32:9, 16:10, 4:3, <w>:<h>, <w>x<h> or a ratio): 16:9\n", name, e);
         }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <!-- Setup.exe's application manifest (build.cmd: /win32manifest). It runs as the player, never as admin. -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="0.6.4.12" name="SamiEnazi.inFAMOUS2NativePCPort.Setup"/>
+  <assemblyIdentity version="0.6.4.13" name="SamiEnazi.inFAMOUS2NativePCPort.Setup"/>
   <description>inFAMOUS 2 Native PC Port Setup</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>

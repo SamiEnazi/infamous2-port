@@ -122,6 +122,7 @@ INI = {
     "mapmouse":  dict(ini="PS3_MAP_MOUSE_SPEED", values=("slider", 0.01, "%.2f"), default="1.00"),
     # Audio and language
     "vol":       dict(ini="PS3_AUDIO_VOLUME", values=("slider", 1, "%d"), default="100"),
+    "musicvol":  dict(ini="PS3_MUSIC_VOLUME", values=("slider", 1, "%d"), default="100"),
     "lang":      dict(ini="PS3_LANG", values=("dynamic", "auto, then the kLang codes of the languages on this disc"), default="auto"),
     "voice":     dict(ini="PS3_VOICE_LANG", values=("dynamic", "same, then the kLang names of the dubs on this disc"), default="same"),
     "text":      dict(ini="PS3_TEXT_LANG", values=("dynamic", "same, then the kLang names of the text languages on this disc"), default="same"),

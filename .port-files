@@ -245,6 +245,7 @@ engine/include/ps3emu/endian.h
 engine/include/ps3emu/error_codes.h
 engine/include/ps3emu/guest_call.h
 engine/include/ps3emu/inf2_frame.h
+engine/include/ps3emu/inf2_music.h
 engine/include/ps3emu/log_first.h
 engine/include/ps3emu/milestone.h
 engine/include/ps3emu/module.h
@@ -343,6 +344,7 @@ engine/libs/game/inf2_farwork.c
 engine/libs/game/inf2_frame.c
 engine/libs/game/inf2_lights.c
 engine/libs/game/inf2_movie_skip.c
+engine/libs/game/inf2_music.c
 engine/libs/game/inf2_physics.c
 engine/libs/game/inf2_pop.c
 engine/libs/game/inf2_rthread.c
