@@ -779,7 +779,7 @@ static const MGroup kGroups[] = {
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
     { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:mouse,3:sens,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
-    { "Audio and language",   "audio",     2,            "2:vol,2:lang,2:voice,2:text" },
+    { "Audio and language",   "audio",     2,            "2:vol,2:musicvol,2:lang,2:voice,2:text" },
     { "Interface",            "interface", 0,            "0:theme,0:hudscale,11:discord,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu" },
     { "Mods",                 "mods",      TAB_MODS,     "7:*" },
     { "Cheats",               "cheats",    TAB_CHEATS,   "10:*" },
