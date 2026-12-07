@@ -106,6 +106,8 @@ extern "C" int vk_overlay_lowend_auto(unsigned vram_mb, int integrated, const ch
     return n;
 }
 
+extern "C" int vk_overlay_lowend_state(void) { return s_le_auto; }   /* (specs) the [specs] line */
+
 /* At attach: say so once. */
 static void lowend_attach(void)
 {

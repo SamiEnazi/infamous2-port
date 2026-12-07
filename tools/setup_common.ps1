@@ -672,3 +672,25 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
     Add $null "ps3tool" $(if (Test-Path -LiteralPath $ps3tool) { "tools\ps3tool.py (unpacks and decrypts your game's files)" } else { "downloaded from GitHub during the build (tools\ps3tool.py: unpacks and decrypts your game's files)" })
     , $rows
 }
+
+# (specs, 2026-12-07) How many compile jobs the build runs at once (PORT_JOBS), from what Windows reports, never a
+# timing: the physical cores (Win32_Processor NumberOfCores) and the memory free right now (Win32_OperatingSystem
+# FreePhysicalMemory, Windows' "available"). Each job is one clang compiling one lifted chunk of the game: the
+# largest (ppu_recomp_004.cpp, ~12 MB of C++) peaked at 740 MB, 789 MB in the PGO training build (measured once,
+# 2026-12-07, alone; a compile's memory follows the code, not the PC's load), so 1 GB a job is assumed, and 1.5 GB
+# stays for Windows, Setup and the build's driver. jobs = max(1, min(cores, floor((free MB - 1536) / 1024))).
+# Before: 8 on every PC (an 8 GB PC with 5 GB free could run 8 x 0.8 GB). PORT_JOBS set by the caller (or -Jobs)
+# wins. Returns @{ Jobs; Why }.
+function Get-BuildJobs([int]$Override = 0) {
+    $perJobMb = 1024; $reserveMb = 1536
+    if ($Override -gt 0) { return @{ Jobs = $Override; Why = "$Override (-Jobs)" } }
+    if ($env:PORT_JOBS -and [int]$env:PORT_JOBS -gt 0) { return @{ Jobs = [int]$env:PORT_JOBS; Why = "$($env:PORT_JOBS) (PORT_JOBS set)" } }
+    $cores = 0; $freeMb = 0; $totMb = 0
+    try { $cores = [int](@(Get-CimInstance Win32_Processor -ErrorAction Stop) | Measure-Object NumberOfCores -Sum).Sum } catch {}
+    if ($cores -le 0) { $cores = [math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
+    try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $freeMb = [int]($os.FreePhysicalMemory / 1024); $totMb = [int]($os.TotalVisibleMemorySize / 1024) } catch {}
+    $ramJobs = if ($freeMb -gt 0) { [math]::Max(1, [math]::Floor(($freeMb - $reserveMb) / $perJobMb)) } else { 4 }
+    $jobs = [int][math]::Max(1, [math]::Min($cores, $ramJobs))
+    @{ Jobs = $jobs; Why = ("{0} = min({1} physical cores, ({2:N1} GB free of {3:N1} GB - 1.5 GB) / 1 GB a job = {4}); PORT_JOBS=<n> overrides" -f
+                            $jobs, $cores, ($freeMb / 1024), ($totMb / 1024), $ramJobs) }
+}

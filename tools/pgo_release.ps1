@@ -10,8 +10,12 @@
 #      any other name = a checkpoint save in the main checkout's work\saves\<name>\gamedata (the game plays on from the save, no pad;
 #      a copy of the save, the library is never written). The counters are written every 15 s
 #      (PS3_PGO_DUMP_AT): the module's to LLVM_PROFILE_FILE, the engine's to PS3_PGO_ENGINE_FILE.
-#   3. llvm-profdata merge per binary, <Out>-mod.profdata and <Out>-eng.profdata, each scene weighted
-#      (-Weights) so every scene's total counts come out about equal. One merged profile for both binaries is
+#   3. llvm-profdata merge per binary, <Out>-mod.profdata and <Out>-eng.profdata, each scene weighted so every
+#      scene's total counts come out about equal. (specs, 2026-12-07) Default -Weights auto: the weights come from
+#      each scene's own counts (llvm-profdata show's "Total count", per binary): weight = 8 x the largest scene's
+#      total / this scene's total. Fixed weights (the old way, e.g. -Weights 2,4,4,16,3) were set for one run's
+#      lengths; how many frames a scene plays in its fixed seconds follows whatever else the PC is doing, so the
+#      mix drifted with the PC's load. Counts do not. One merged profile for both binaries is
 #      NOT used: the hot/cold cut comes from the whole profile's totals, and the engine's counts (~3x the
 #      module's in the opening) would make the module's game logic look colder.
 #   4. use build. -Use engine (the default: what a release ships): PORT_ENGINE_PGO=use:<Out>-eng.profdata only, the
@@ -28,7 +32,7 @@
 # run m08 played its full ~100 s like the others, so 4 would even it out (not measured yet).
 param(
     [string[]]$Scenes = @("opening", "m06-evolution", "m07-bertrand", "m08-bomb-scare", "ice-tower"),
-    [string[]]$Weights = @("2", "4", "4", "16", "3"),
+    [string[]]$Weights = @("auto"),
     [int]$Hold = 100,
     [string]$Out = "",
     [string]$ShaderCache = "",
@@ -40,8 +44,11 @@ $root = Split-Path -Parent $PSScriptRoot
 if ($Scenes.Count -eq 1 -and $Scenes[0] -match ',') { $Scenes = $Scenes[0] -split ',' }
 # (2026-12-01) through powershell -File a list arrives as one "2,4,4" string, like -Scenes
 if ($Weights.Count -eq 1 -and $Weights[0] -match ',') { $Weights = $Weights[0] -split ',' }
-$Weights = @($Weights | ForEach-Object { [int]$_ })
-if ($Weights.Count -ne $Scenes.Count) { throw "-Weights needs one weight per scene ($($Scenes.Count))" }
+$autoW = $Weights.Count -eq 1 -and $Weights[0] -eq "auto"
+if (-not $autoW) {
+    $Weights = @($Weights | ForEach-Object { [int]$_ })
+    if ($Weights.Count -ne $Scenes.Count) { throw "-Weights needs one weight per scene ($($Scenes.Count)), or auto" }
+}
 $pd = Join-Path $root "work\pgo"; New-Item -ItemType Directory -Force $pd | Out-Null
 if (-not $Out) { $Out = Join-Path $pd ("rel-{0:yyyyMMdd}" -f (Get-Date)) }
 # (2026-12-01) an absolute path: the use build runs from the build folder, where a relative -Out named nothing
@@ -104,7 +111,19 @@ if (-not $SkipTrain) {
 }
 
 foreach ($b in "mod", "eng") {
-    $in = @(for ($i = 0; $i -lt $Scenes.Count; $i++) { "--weighted-input=$($Weights[$i]),$(Join-Path $pd "$($Scenes[$i])-$b.profraw")" })
+    $files = @(for ($i = 0; $i -lt $Scenes.Count; $i++) { Join-Path $pd "$($Scenes[$i])-$b.profraw" })
+    if ($autoW) {
+        # (specs) equal totals per scene from the counts themselves (what ran), never from how long a scene ran
+        $tot = @(foreach ($f in $files) {
+            $m = (& $llp show $f | Select-String 'Total count:\s*(\d+)' | Select-Object -First 1)
+            if (-not $m) { throw "no total count in $f" }
+            [double]$m.Matches[0].Groups[1].Value
+        })
+        $mx = ($tot | Measure-Object -Maximum).Maximum
+        $w = @(foreach ($t in $tot) { [int][math]::Max(1, [math]::Min(1000, [math]::Round(8 * $mx / [math]::Max($t, 1)))) })
+        "  $b weights (auto, equal totals): " + ((0..($Scenes.Count - 1) | ForEach-Object { "$($Scenes[$_]) $($w[$_])" }) -join ", ")
+    } else { $w = $Weights }
+    $in = @(for ($i = 0; $i -lt $Scenes.Count; $i++) { "--weighted-input=$($w[$i]),$($files[$i])" })
     & $llp merge -o "$Out-$b.profdata" @in
     if ($LASTEXITCODE) { throw "merge $b failed" }
     "  $Out-$b.profdata: " + ((& $llp show "$Out-$b.profdata" | Select-String 'Total functions|Total count') -join '; ')

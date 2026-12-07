@@ -182,7 +182,7 @@ if not plan:
 est_all = sum(r["est"] for r in plan)
 times = {1: "", 2: " (twice)", 3: " (three times)"}.get(len(plan), f" ({len(plan)} times)")
 say(f"  player-note: The game now opens by itself for about {-(-est_all // 60)} minutes{times} "
-    "to learn how your PC runs it. The sound is off. Please don't touch it or close it.")
+    "to count which parts of the game's code run most (what runs, not how fast: other programs running do not spoil it). The sound is off. Please don't touch it or close it.")
 if not installed:
     say("  the game's HDD data is not installed yet: the first run installs it (a few minutes more)")
 

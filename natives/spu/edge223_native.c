@@ -913,11 +913,11 @@ static const SkinRun k_skin_run_y[2][2][2][4] = {
  * three quads A B C in a rotated layout: row 0 = (A0 B0 C0 | A3), row 1 = (C1 A1 B1 | B3), row 2 = (B2 C2 A2 | C3).
  * PS3_PC_GPUSKIN=2 (check): the kernel runs as always; the inputs are kept before it and the model is compared with
  * its result per vertex ([gpuskin-chk] line every 4096 segments: segments, vertices, max position / stream error,
- * vertices over 1e-3 relative). Non-uniform (r105, cofactor) streams are counted, not compared. */
+ * vertices over 1e-3 relative). Every stream is compared, the cofactor one too (GitHub #178). */
 #define GKADD(v, n) __atomic_fetch_add(&(v), (unsigned long long)(n), __ATOMIC_RELAXED)
 static int g_gskin = -1;
 static unsigned long long g_gk_seg, g_gk_v, g_gk_bad, g_gk_r105, g_gk_multi, g_gk_pal[4];   /* palettes <= 14 / 32 / 64 / more */
-static uint32_t g_gk_maxm;
+static uint32_t g_gk_maxm, g_gk_said;
 static uint32_t g_gk_ep, g_gk_es;   /* max errors as float bits (positive floats order as ints) */
 static inline float lsf(const uint8_t* ls, uint32_t a) { const uint32_t w = be32(ls + (a & LSM)); float f; memcpy(&f, &w, 4); return f; }
 /* the blended 3x4 matrix of vertex v, rows host order, from the converted palette at M */
@@ -1115,14 +1115,31 @@ static int edge_skin_core(u128* gpr, uint8_t* ls)
             const float d = ref > got ? ref - got : got - ref;
             ep = d > ep ? d : ep; mag = (ref < 0 ? -ref : ref) > mag ? (ref < 0 ? -ref : ref) : mag;
         }
-        float es = 0;
-        for (int i = (r105 ? 1 : 0); i < nst && i < 3; i++) {
-            const uint32_t a = st[i] + 16 * v;
+        /* (GitHub #178) every stream: the cofactor one (s60 of a non-uniform type, as the twin computes it: rows'
+         * cross products) and all 3x3 ones (st[0] included; it was skipped for non-uniform types) */
+        float es = 0; int ws = -2;
+        for (int i = (r105 ? -1 : 0); i < nst && i < 3; i++) {
+            const uint32_t a = (i < 0 ? s60 : st[i]) + 16 * v;
             const float sx = lsf(in, a), sy = lsf(in, a + 4), sz = lsf(in, a + 8);
             float o[3];
-            for (int r = 0; r < 3; r++) o[r] = m[r][0] * sx + m[r][1] * sy + m[r][2] * sz;
+            if (i < 0) {
+                const float* r0 = m[0]; const float* r1 = m[1]; const float* r2 = m[2];
+                o[0] = (r1[1] * r2[2] - r1[2] * r2[1]) * sx + (r1[2] * r2[0] - r1[0] * r2[2]) * sy + (r1[0] * r2[1] - r1[1] * r2[0]) * sz;
+                o[1] = (r2[1] * r0[2] - r2[2] * r0[1]) * sx + (r2[2] * r0[0] - r2[0] * r0[2]) * sy + (r2[0] * r0[1] - r2[1] * r0[0]) * sz;
+                o[2] = (r0[1] * r1[2] - r0[2] * r1[1]) * sx + (r0[2] * r1[0] - r0[0] * r1[2]) * sy + (r0[0] * r1[1] - r0[1] * r1[0]) * sz;
+            } else for (int r = 0; r < 3; r++) o[r] = m[r][0] * sx + m[r][1] * sy + m[r][2] * sz;
             if (renorm) { const float l = sqrtf(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]); if (l > 0) for (int r = 0; r < 3; r++) o[r] /= l; }
-            for (int r = 0; r < 3; r++) { const float d = fabsf(o[r] - lsf(ls, a + 4 * r)); es = d > es ? d : es; }
+            float e1 = 0;
+            for (int r = 0; r < 3; r++) { const float d = fabsf(o[r] - lsf(ls, a + 4 * r)); e1 = d > e1 ? d : e1; }
+            if (e1 > 1e-2f && ws == -2) ws = i;
+            es = e1 > es ? e1 : es;
+        }
+        if (ws > -2 && __atomic_fetch_add(&g_gk_said, 1, __ATOMIC_RELAXED) < 40) {
+            const uint32_t a = (ws < 0 ? s60 : st[ws]) + 16 * v;
+            fprintf(stderr, "[gpuskin-chk] segment type %u fmt %u numv %u s60 %05X nst %d st %05X %05X %05X: vertex %u stream %d (%s) "
+                    "in (%.4f %.4f %.4f %.4f) out (%.4f %.4f %.4f %.4f) err %.3g\n", type, s0._u32[1] & 0xFF, numv, s60, nst,
+                    nst > 0 ? st[0] : 0, nst > 1 ? st[1] : 0, nst > 2 ? st[2] : 0, v, ws, ws < 0 ? "cofactor" : "3x3",
+                    lsf(in, a), lsf(in, a + 4), lsf(in, a + 8), lsf(in, a + 12), lsf(ls, a), lsf(ls, a + 4), lsf(ls, a + 8), lsf(ls, a + 12), es);
         }
         if (ep / mag > 1e-3f || es > 1e-2f) bad++;
         gk_err(&g_gk_ep, ep / mag); gk_err(&g_gk_es, es);

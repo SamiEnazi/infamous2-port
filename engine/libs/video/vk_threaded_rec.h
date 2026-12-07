@@ -762,10 +762,9 @@ static void vk_tq_install(void)
       const char* sp = getenv("PS3RECOMP_VK_TQ_SPIN_US"); const char* wk = getenv("PS3RECOMP_VK_TQ_WAKE_KB");
       const double spin_us = sp ? atof(sp) : 20.0;
       const long wake_kb = wk ? atol(wk) : (vk_bt_env() ? 0L : 64L);
-      LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
-      const u64 c0 = __rdtsc();
-      do { QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 1000000 < f.QuadPart * 2000);   /* 2 ms */
-      const double ticks_per_us = (double)(__rdtsc() - c0) * (double)f.QuadPart / ((double)(b.QuadPart - a.QuadPart) * 1e6);
+      /* (specs, 2026-12-07) the TSC's rate from what the CPU / OS report (host_place.c), no longer timed for 2 ms here */
+      extern double ps3_host_tsc_per_us(void);
+      const double ticks_per_us = ps3_host_tsc_per_us();
       s_tq_spin_ticks = (u64)(spin_us * ticks_per_us);
       s_tq_wake_bytes = wake_kb > 0 ? (u64)wake_kb << 10 : 0;
       fprintf(stderr, "[RSX vulkan] recording worker: idle spin %.0f us, wake at %ld KB (PS3RECOMP_VK_TQ_SPIN_US / _WAKE_KB)\n",

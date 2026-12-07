@@ -100,7 +100,7 @@ if ($want -contains "save") {
 if (-not $plan.Count) { Why "nothing to train on (-Runs $Runs)" }
 $estAll = 0; foreach ($r in $plan) { $estAll += $r.Est }
 $min = [int][math]::Ceiling($estAll / 60.0)
-"  player-note: The game now opens by itself for about $min minutes$(if ($plan.Count -gt 1) { ' (twice)' }) to learn how your PC runs it. The sound is off. Please don't touch it or close it."
+"  player-note: The game now opens by itself for about $min minutes$(if ($plan.Count -gt 1) { ' (twice)' }) to count which parts of the game's code run most (what runs, not how fast: other programs running do not spoil it). The sound is off. Please don't touch it or close it."
 if (-not $installed) { "  the game's HDD data is not installed yet: the first run installs it (a few minutes more)" }
 
 # The settings the player plays with (a copy per run; what a run writes stays in it): the caller's

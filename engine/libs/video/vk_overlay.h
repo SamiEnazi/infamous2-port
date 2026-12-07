@@ -135,6 +135,8 @@ extern volatile int g_vk_overlay_on_worker;
  * with the menu's "Low-end PC" values for the settings the player has not
  * chosen (vk_overlay_lowend.inc). Returns how many it changed. */
 int  vk_overlay_lowend_auto(unsigned vram_mb, int integrated, const char* gpu_name);
+/* (specs) the decision vk_overlay_lowend_auto made: -1 not asked (headless), 0 standard, 1 low-end */
+int  vk_overlay_lowend_state(void);
 
 /* Window teardown (device alive and idle): frees everything. */
 void vk_overlay_shutdown(void);

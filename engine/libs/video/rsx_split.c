@@ -824,13 +824,10 @@ static int sp_init(void)
         s_sp.a->mgen = &s_sp.mgen;
         s_sp.a->limit_hook = rec_limit;
     }
-    {   /* rdtsc ticks per microsecond, over 2 ms */
-        LARGE_INTEGER f, a, b;
-        QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
-        const u64 c0 = __rdtsc();
-        do { QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 500 < f.QuadPart);
-        const double us = (double)(b.QuadPart - a.QuadPart) * 1e6 / (double)f.QuadPart;
-        s_sp.ticks_us = (u64)((double)(__rdtsc() - c0) / us);
+    {   /* rdtsc ticks per microsecond: (specs, 2026-12-07) from what the CPU / OS report (host_place.c), no longer
+         * timed for 2 ms here -- a preemption in that window made the 20 / 30 us spins up to ~50% off */
+        extern double ps3_host_tsc_per_us(void);
+        s_sp.ticks_us = (u64)(ps3_host_tsc_per_us() + 0.5);
         if (!s_sp.ticks_us) s_sp.ticks_us = 3000;
     }
     s_sp_w = s_sp_r = 0;

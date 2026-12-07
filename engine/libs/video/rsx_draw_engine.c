@@ -4870,6 +4870,88 @@ static int eng_skin_cpu(const rsx_vertex_layout_plan* layout, u32 e0, u32 n)
     }
     return 1;
 }
+/* (GitHub #178) PS3_PC_GPUSKIN_VERIFY=1 with PS3_PC_GPUSKIN=1 (the job skins too, the block is kept): every GPU-skinned
+ * draw's model (eng_skin_one, the twin's maths) against the job's own output that the draw's raw arrays hold (float3
+ * position, CMP streams decoded), per vertex. [gpuskin-verify] lines: the first mismatching draws with the vertex and
+ * what the output matches instead (the other stream, the unskinned input, the negation), a summary every 600 frames. */
+static int s_skv = -1;
+static u64 s_skv_n[8];   /* draws, vertices, bad pos, bad A, bad B, draws with a bad vertex */
+static u32 s_skv_said;
+static u64 s_skv_vp;
+static int eng_skv_on(void)
+{
+    if (__builtin_expect(s_skv < 0, 0)) { const char* e = getenv("PS3_PC_GPUSKIN_VERIFY"); s_skv = e && *e == '1'; }
+    return s_skv;
+}
+static const float* eng_skv_attr(int slot, u32 v)
+{
+    if (slot < 0 || !dc.raw) return NULL;
+    const rsx_be_raw_attr* ra = &dc.raw_attr[slot];
+    if (ra->type != 2 || ra->size < 3) return NULL;
+    return (const float*)(dc.raw_buf + ra->offset + (size_t)v * ra->stride);
+}
+static float eng_skv_d(const float* a, const float* b, float sgn)
+{
+    float m = 0.0f;
+    for (int i = 0; i < 3; i++) { const float d = fabsf(a[i] - sgn * b[i]); m = d > m ? d : m; }
+    return m;
+}
+static void eng_skin_verify(const rsx_vertex_layout_plan* layout, u32 e0, u32 n, u64 vp_id)
+{
+    const pcr_skin* sk = g_pcr_skin;
+    if (!sk || (sk->pad & 1u) || (u64)e0 + n > sk->numv) return;
+    const u32 key = g_pcr_skin_key;
+    const u32 at[3] = { key & 15u, (key >> 4) & 15u, (key >> 8) & 15u };
+    int slot[3];
+    for (int i = 0; i < 3; i++) slot[i] = at[i] < 15u ? layout->slot_by_attr[at[i]] : -1;
+    u32 bad[3] = { 0, 0, 0 }, first = ~0u, fs = 0;
+    float worst[3] = { 0, 0, 0 };
+    for (u32 v = 0; v < n; v++) {
+        float m[3][3];
+        eng_skin_one(sk, e0 + v, m[0], m[1], m[2]);
+        for (int i = 0; i < 3; i++) {
+            const float* o = eng_skv_attr(slot[i], v);
+            if (!o) continue;
+            float d = eng_skv_d(o, m[i], 1.0f);
+            if (i == 0) { const float mag = fmaxf(fmaxf(fabsf(m[0][0]), fabsf(m[0][1])), fmaxf(fabsf(m[0][2]), 1e-3f)); d /= mag; }
+            const float tol = i == 0 ? 1e-3f : 0.02f;
+            worst[i] = d > worst[i] ? d : worst[i];
+            if (d > tol) { bad[i]++; if (first == ~0u) { first = v; fs = (u32)i; } }
+        }
+    }
+    s_skv_n[0]++; s_skv_n[1] += n; s_skv_n[2] += bad[0]; s_skv_n[3] += bad[1]; s_skv_n[4] += bad[2];
+    if (first == ~0u) return;
+    s_skv_n[5]++;
+    if (s_skv_said >= 60) return;
+    s_skv_said++;
+    const u32 v = first;
+    float m[3][3];
+    eng_skin_one(sk, e0 + v, m[0], m[1], m[2]);
+    const float* vr = g_pcr_skin_vtx + (size_t)(e0 + v) * 16u;
+    const float* o[3] = { eng_skv_attr(slot[0], v), eng_skv_attr(slot[1], v), eng_skv_attr(slot[2], v) };
+    static const float z3[3] = { 0, 0, 0 };
+    for (int i = 0; i < 3; i++) if (!o[i]) o[i] = z3;
+    u32 bi, bw; memcpy(&bi, &vr[12], 4); memcpy(&bw, &vr[13], 4);
+    fprintf(stderr, "[gpuskin-verify] vp %016llx key %08X numv %u npal %u e0 %u n %u: bad pos %u A %u B %u (worst %.3g %.3g %.3g), "
+            "first v %u (stream %u) bones %08X w %08X\n", (unsigned long long)vp_id, key, sk->numv, sk->npal, e0, n,
+            bad[0], bad[1], bad[2], worst[0], worst[1], worst[2], v, fs, bi, bw);
+    fprintf(stderr, "[gpuskin-verify]   pos out (%.4g %.4g %.4g) model (%.4g %.4g %.4g) in (%.4g %.4g %.4g)\n",
+            o[0][0], o[0][1], o[0][2], m[0][0], m[0][1], m[0][2], vr[0], vr[1], vr[2]);
+    for (int i = 1; i < 3; i++)
+        fprintf(stderr, "[gpuskin-verify]   %c attr %u out (%.4f %.4f %.4f) model (%.4f %.4f %.4f) in (%.4f %.4f %.4f) | out vs model %.3f, "
+                "-model %.3f, other model %.3f, in %.3f, other in %.3f\n", i == 1 ? 'A' : 'B', at[i],
+                o[i][0], o[i][1], o[i][2], m[i][0], m[i][1], m[i][2], vr[4 * i], vr[4 * i + 1], vr[4 * i + 2],
+                eng_skv_d(o[i], m[i], 1.0f), eng_skv_d(o[i], m[i], -1.0f), eng_skv_d(o[i], m[3 - i], 1.0f),
+                eng_skv_d(o[i], vr + 4 * i, 1.0f), eng_skv_d(o[i], vr + 4 * (3 - i), 1.0f));
+}
+static void eng_skin_verify_report(void)
+{
+    if (!s_skv_n[0]) return;
+    fprintf(stderr, "[gpuskin-verify] frame %u: %llu draws (%llu with a bad vertex), %llu vertices: bad position %llu, stream A %llu, stream B %llu\n",
+            g.frames, (unsigned long long)s_skv_n[0], (unsigned long long)s_skv_n[5], (unsigned long long)s_skv_n[1],
+            (unsigned long long)s_skv_n[2], (unsigned long long)s_skv_n[3], (unsigned long long)s_skv_n[4]);
+    memset(s_skv_n, 0, sizeof s_skv_n);
+}
 static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
                             const rsx_be_render_state* rs,
                             rsx_be_format rt_fmt, u32 rt_count, int* out_fixed)
@@ -5024,6 +5106,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     if (depth_export_on < 0) { const char* e = getenv("PS3RECOMP_ENG_DEPTH_EXPORT"); depth_export_on = e ? atoi(e) : 1; }
     const u32 fp_ctrl_key = fp_ctrl & (depth_export_on ? (0x40u | RSX_FP_CTRL_DEPTH_EXPORT) : 0x40u);
     const u64 in_vp = fixed ? 0 : vp->hash, in_fp = fixed ? 0 : fp->structural;
+    s_skv_vp = in_vp;   /* (GitHub #178) eng_skin_verify's log */
     if (!fixed && !in_fp) return 0;
     const u32 ucp = fixed ? 0 : eng_user_clip_key();
     const u32 dbz = fixed ? 0 : s_dbz.unit;   /* depth-bounds emulation: the copy's unit + 1 */
@@ -6923,6 +7006,7 @@ static void eng_raw_report(void)
                 g.frames, s_skin.n_on / f, s_skin.n_cpu / f, s_skin.n_lost / f, s_skin.own_n / f, s_skin.own_fast / f,
                 s_skin.own_n ? s_skin.own_ns / 1e3 / (double)s_skin.own_n : 0.0, s_skin.own_ns / 1e6 / f);
         s_skin.n_on = s_skin.n_cpu = s_skin.n_lost = 0; s_skin.own_n = s_skin.own_fast = s_skin.own_ns = 0; }
+    eng_skin_verify_report();
 }
 static int eng_raw_try(const rsx_vertex_layout_plan* layout, const eng_vc_entry* ve, u64 vc_content)
 {
@@ -10652,6 +10736,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         g.be->draw_vbuf(g.be->user, topology, dc.vbuf, uploaded, layout.stride,
                         g.indices, n_draw);
     else if (dc.raw) {   /* (pcr) PS3_PC_RENDER bit 32: the guest's formats, converted by the GPU */
+        if (s_skin.on && eng_skv_on()) eng_skin_verify(&layout, s_skin.e0, s_skin.n, s_skv_vp);   /* (GitHub #178) */
         if (!s_skin.on && g_pcr_skin && (g_pcr_skin->pad & 1u)) {   /* (m4) =3: the job did not skin; nor will the GPU */
             if (eng_skin_cpu(&layout, s_skin.e0, s_skin.n)) s_skin.n_cpu++; else s_skin.n_lost++;
         }

@@ -114,7 +114,10 @@ static uint32_t edge_skin_key(const EdgeConv* c, uint32_t blk_key)
     if (pa > 15) return 0;
     /* a stream the output has must be one the block has */
     if ((a12 <= 15 && ((blk_key >> 4) & 15u) == 15u) || (a16 <= 15 && ((blk_key >> 8) & 15u) == 15u)) return 0;
-    return 0x80000000u | (blk_key & 0x7000u) | pa | (a12 & 15u) << 4 | (a16 & 15u) << 8;
+    /* (GitHub #178) a stream the output lacks is attribute 15 (none). It was a12 & 15 = 0: a position-only output (the
+     * 12-byte float3 format: hair cards, glasses lenses, beards, parts of Cole) had its stream A and B results written
+     * over attribute 0, the position, and the mesh collapsed to unit vectors around the origin. */
+    return 0x80000000u | (blk_key & 0x7000u) | pa | (a12 > 15u ? 15u : a12) << 4 | (a16 > 15u ? 15u : a16) << 8;
 }
 static void edge_fmt_census(const EdgeConv* c)
 {

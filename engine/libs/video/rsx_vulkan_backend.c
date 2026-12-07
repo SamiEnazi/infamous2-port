@@ -13565,6 +13565,13 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     }
     VK_LOG("GPU memory: %u MB (heap %d)%s\n", vk_vram_device_local_mb(), s_vram.dl_heap,
            s_vram.budget_ok ? ", budget numbers on (VK_EXT_memory_budget)" : ", no budget numbers");
+    {   /* (specs, 2026-12-07) one [specs] line: the machine as the OS / CPU / driver report it, and what follows */
+        extern void ps3_host_specs_line(const char*, unsigned, int, unsigned, int, int);
+        VkPhysicalDeviceProperties sp;
+        pvkGetPhysicalDeviceProperties(s_vk.phys, &sp);
+        ps3_host_specs_line(sp.deviceName, sp.vendorID, sp.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                            vk_vram_device_local_mb(), s_vram.budget_ok, vk_overlay_lowend_state());
+    }
     if (vk_load_device_functions()) return -1;
     vk_ms_device_ready();                         /* [aa] the sample count in effect */
     if (s_vk.windowed && vk_load_wsi_device_functions())

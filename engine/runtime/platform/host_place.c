@@ -363,7 +363,19 @@ static int bud_logical(void)
     return c;
 }
 int ps3_host_cpus(void)  { return bud_logical(); }
-int ps3_host_cores(void) { const int n = bud_logical(); return n > 1 ? n / 2 : 1; }   /* SMT assumed */
+/* (specs, 2026-12-07) physical cores = the distinct (package, core id) pairs /sys lists for the CPUs in the affinity
+ * mask (ps3_host_fast_cores counts them: fast + efficiency), as Windows counts them from its CPU sets. Before, half
+ * the logical CPUs ("SMT assumed"): right on the Steam Deck (4C/8T), but an 8-core CPU without SMT counted as 4 and
+ * so as scarce. Only when /sys says nothing: half the logical CPUs, as before. */
+static int s_lx_total = -1;
+int ps3_host_fast_cores(void);
+int ps3_host_cores(void)
+{
+    if (__atomic_load_n(&s_lx_total, __ATOMIC_ACQUIRE) < 0) (void)ps3_host_fast_cores();
+    const int t = __atomic_load_n(&s_lx_total, __ATOMIC_ACQUIRE);
+    if (t > 0) return t;
+    const int n = bud_logical(); return n > 1 ? n / 2 : 1;   /* SMT assumed */
+}
 /* (spoons2) fast cores from /sys: physical cores (package, core id) in the affinity mask; on a hybrid Intel CPU
  * only those listed in /sys/devices/cpu_core/cpus (the P-cores) */
 #include <stdio.h>
@@ -414,7 +426,8 @@ int ps3_host_fast_cores(void)
     }
     (void)hybrid;
 #endif
-    if (n <= 0) n = ps3_host_cores();
+    __atomic_store_n(&s_lx_total, n > 0 ? n + s_lx_slow : 0, __ATOMIC_RELEASE);   /* (specs) ps3_host_cores */
+    if (n <= 0) { const int l = bud_logical(); n = l > 1 ? l / 2 : 1; s_lx_slow = 0; }   /* SMT assumed (not ps3_host_cores: it asks here) */
     __atomic_store_n(&s_fc, n, __ATOMIC_RELEASE);
     return n;
 }
@@ -680,4 +693,242 @@ int ps3_host_small_cpu(void)
     fprintf(stderr, "[place] small CPU: %s (%d fast + %d efficiency cores in the mask%s; the far-work cuts follow it)\n",
             v ? "yes" : "no", fc, sc, forced ? ", forced by PS3_SMALL_CPU" : "; line: 6 fast cores or fewer, an E-core counts half");
     return v;
+}
+
+/* ---- (specs, 2026-12-07) the machine as the CPU and the OS report it -- never a timing ------------------------
+ * The maintainer's rule (work/maps/specs-not-gauges/AUDIT.md): a choice about the machine comes from what the OS or
+ * the CPU reports, not from timing something at start-up (a busy PC makes any timing follow whatever else runs).
+ *
+ * ps3_host_tsc_per_us: the TSC's rate, for the spin-then-sleep waits that count TSC ticks (rsx_split.c,
+ * vk_threaded_rec.h). Each used to time it against QueryPerformanceCounter for 2 ms at start-up; one preemption in
+ * that window put it up to ~50% off, and every spin length with it. Now, in order:
+ *   1. CPUID leaf 15h, when it names the crystal (Intel from Ice Lake / Alder Lake on): exact;
+ *   2. Windows: the processor's ~MHz in the registry (HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0, written
+ *      by Windows at boot: the nominal clock, which an invariant TSC runs at on Intel and AMD);
+ *      Linux: /sys/devices/system/cpu/cpu0/cpufreq/base_frequency (intel_pstate) when it is there;
+ *   3. CPUID leaf 16h (the base MHz, Intel);
+ *   4. the brand string's "@ 3.50GHz" (Intel);
+ *   5. 3000 ticks/us, said as "assumed".
+ * PS3_TSC_CALIB=1: the old timed 2 ms instead (comparison only).
+ *
+ * ps3_host_specs_line: one "[specs]" line on stderr (the session's stderr.log): what was read and what follows from
+ * it. The Vulkan backend calls it once the GPU is known. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#  define HS_X86 1
+#  if defined(_MSC_VER)
+#    include <intrin.h>
+static void hs_cpuid(unsigned leaf, unsigned sub, unsigned r[4])
+{ int x[4]; __cpuidex(x, (int)leaf, (int)sub); r[0] = (unsigned)x[0]; r[1] = (unsigned)x[1]; r[2] = (unsigned)x[2]; r[3] = (unsigned)x[3]; }
+#  else
+#    include <cpuid.h>
+#    include <x86intrin.h>
+static void hs_cpuid(unsigned leaf, unsigned sub, unsigned r[4]) { __cpuid_count(leaf, sub, r[0], r[1], r[2], r[3]); }
+#  endif
+static unsigned long long hs_rdtsc(void) { return __rdtsc(); }
+#endif
+#ifdef _WIN32
+#  include <winreg.h>
+#  include <winioctl.h>
+#  pragma comment(lib, "advapi32.lib")
+#else
+#  include <fcntl.h>
+#  include <unistd.h>
+#  include <sys/stat.h>
+#  ifdef __linux__
+#    include <sys/sysinfo.h>
+#    include <sys/sysmacros.h>
+#  endif
+#endif
+
+#ifdef HS_X86
+static unsigned hs_max_leaf(unsigned base) { unsigned r[4]; hs_cpuid(base, 0, r); return r[0]; }
+static void hs_brand(char out[49])
+{
+    out[0] = 0;
+    if (hs_max_leaf(0x80000000u) < 0x80000004u) return;
+    unsigned r[12];
+    for (unsigned i = 0; i < 3; i++) hs_cpuid(0x80000002u + i, 0, r + 4 * i);
+    memcpy(out, r, 48); out[48] = 0;
+    char* s = out; while (*s == ' ') s++;
+    if (s != out) memmove(out, s, strlen(s) + 1);
+    for (size_t n = strlen(out); n && out[n - 1] == ' '; n--) out[n - 1] = 0;
+}
+#endif
+
+static double s_hs_tsc;                /* ticks per microsecond; 0 = not read yet */
+static const char* volatile s_hs_tsc_src = "";
+static int s_hs_tsc_inv = -1;          /* CPUID 80000007h EDX bit 8: invariant TSC (-1 unknown) */
+
+static double hs_tsc_timed(void)       /* PS3_TSC_CALIB=1 only: the old way */
+{
+#if defined(HS_X86) && defined(_WIN32)
+    LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
+    const unsigned long long c0 = hs_rdtsc();
+    do { QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 500 < f.QuadPart);
+    const double us = (double)(b.QuadPart - a.QuadPart) * 1e6 / (double)f.QuadPart;
+    return us > 0 ? (double)(hs_rdtsc() - c0) / us : 0.0;
+#elif defined(HS_X86)
+    struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
+    const unsigned long long c0 = hs_rdtsc();
+    do { clock_gettime(CLOCK_MONOTONIC, &b); } while ((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec) < 2000000ll);
+    const double us = ((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)) / 1000.0;
+    return us > 0 ? (double)(hs_rdtsc() - c0) / us : 0.0;
+#else
+    return 0.0;
+#endif
+}
+
+double ps3_host_tsc_per_us(void)
+{
+    double v; __atomic_load(&s_hs_tsc, &v, __ATOMIC_ACQUIRE);
+    if (v > 0) return v;
+    const char* src = "assumed";
+    const char* e = getenv("PS3_TSC_CALIB");
+    if (e && e[0] == '1') { v = hs_tsc_timed(); if (v > 0) src = "timed 2 ms, PS3_TSC_CALIB=1"; }
+#ifdef HS_X86
+    if (s_hs_tsc_inv < 0 && hs_max_leaf(0x80000000u) >= 0x80000007u) { unsigned r[4]; hs_cpuid(0x80000007u, 0, r); s_hs_tsc_inv = (r[3] >> 8) & 1; }
+    const unsigned maxl = hs_max_leaf(0);
+    if (v <= 0 && maxl >= 0x15) {
+        unsigned r[4]; hs_cpuid(0x15, 0, r);   /* eax denominator, ebx numerator, ecx crystal Hz */
+        if (r[0] && r[1] && r[2]) { v = (double)r[2] * (double)r[1] / (double)r[0] / 1e6; src = "CPUID 15h"; }
+    }
+#endif
+#ifdef _WIN32
+    if (v <= 0) {
+        DWORD mhz = 0, sz = sizeof mhz;
+        if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "~MHz",
+                         RRF_RT_REG_DWORD, NULL, &mhz, &sz) == ERROR_SUCCESS && mhz >= 200 && mhz <= 20000) {
+            v = (double)mhz; src = "Windows ~MHz";
+        }
+    }
+#elif defined(__linux__)
+    if (v <= 0) {
+        FILE* f = fopen("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency", "r");   /* kHz */
+        if (f) { long k = 0; if (fscanf(f, "%ld", &k) == 1 && k >= 200000 && k <= 20000000) { v = k / 1000.0; src = "/sys base_frequency"; } fclose(f); }
+    }
+#endif
+#ifdef HS_X86
+    if (v <= 0 && maxl >= 0x16) {
+        unsigned r[4]; hs_cpuid(0x16, 0, r);
+        if ((r[0] & 0xFFFF) >= 200) { v = (double)(r[0] & 0xFFFF); src = "CPUID 16h"; }
+    }
+    if (v <= 0) {
+        char b[49]; hs_brand(b);
+        const char* at = strstr(b, "@ ");
+        double g = 0;
+        if (at && sscanf(at + 2, "%lfGHz", &g) == 1 && g > 0.2 && g < 20) { v = g * 1000.0; src = "brand string"; }
+    }
+#endif
+    if (v <= 0) { v = 3000.0; src = "assumed"; }
+    s_hs_tsc_src = src;
+    __atomic_store(&s_hs_tsc, &v, __ATOMIC_RELEASE);   /* a race writes the same value */
+    return v;
+}
+
+/* the disk class of a folder's volume, from the OS: 1 solid state, 2 hard disk, 0 unknown (as ppu_fs_cache.h) */
+static int hs_disk_class(const char* dir)
+{
+    if (!dir || !*dir) return 0;
+#ifdef _WIN32
+    HANDLE h = CreateFileA(dir, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    wchar_t p[MAX_PATH + 8];
+    const DWORD n = GetFinalPathNameByHandleW(h, p, MAX_PATH, VOLUME_NAME_GUID);
+    CloseHandle(h);
+    if (!n || n >= MAX_PATH || wcsncmp(p, L"\\\\?\\Volume{", 11) != 0) return 0;
+    wchar_t* end = wcschr(p + 11, L'}');
+    if (!end) return 0;
+    end[1] = 0;
+    p[2] = L'.';
+    HANDLE v = CreateFileW(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (v == INVALID_HANDLE_VALUE) return 0;
+    STORAGE_PROPERTY_QUERY q; memset(&q, 0, sizeof q);
+    q.PropertyId = StorageDeviceSeekPenaltyProperty; q.QueryType = PropertyStandardQuery;
+    DEVICE_SEEK_PENALTY_DESCRIPTOR d; memset(&d, 0, sizeof d); DWORD got = 0;
+    const BOOL ok = DeviceIoControl(v, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &got, NULL);
+    CloseHandle(v);
+    if (!ok || got < sizeof d) return 0;
+    return d.IncursSeekPenalty ? 2 : 1;
+#elif defined(__linux__)
+    struct stat st;
+    if (stat(dir, &st) != 0) return 0;
+    for (int up = 0; up < 2; up++) {
+        char path[128];
+        snprintf(path, sizeof path, up ? "/sys/dev/block/%u:%u/../queue/rotational" : "/sys/dev/block/%u:%u/queue/rotational",
+                 major(st.st_dev), minor(st.st_dev));
+        FILE* f = fopen(path, "r");
+        if (!f) continue;
+        int r = -1;
+        if (fscanf(f, "%d", &r) != 1) r = -1;
+        fclose(f);
+        if (r == 0) return 1;
+        if (r == 1) return 2;
+    }
+    return 0;
+#else
+    return 0;
+#endif
+}
+
+static void hs_ram_mb(unsigned long long* total, unsigned long long* avail)
+{
+    *total = *avail = 0;
+#ifdef _WIN32
+    MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
+    if (GlobalMemoryStatusEx(&ms)) { *total = ms.ullTotalPhys >> 20; *avail = ms.ullAvailPhys >> 20; }
+#elif defined(__linux__)
+    struct sysinfo si;
+    if (sysinfo(&si) == 0) { *total = ((unsigned long long)si.totalram * si.mem_unit) >> 20; *avail = ((unsigned long long)si.freeram * si.mem_unit) >> 20; }
+#endif
+}
+
+static const char* hs_vendor_name(unsigned id)
+{
+    switch (id) {
+    case 0x10DE: return "NVIDIA";
+    case 0x1002: case 0x1022: return "AMD";
+    case 0x8086: return "Intel";
+    case 0x5143: return "Qualcomm";
+    case 0x106B: return "Apple";
+    case 0x13B5: return "ARM";
+    default: return "other vendor";
+    }
+}
+
+void ps3_host_specs_line(const char* gpu, unsigned vendor_id, int integrated, unsigned vram_mb, int budget_ok, int lowend)
+{
+    static int s_done;
+    if (__atomic_exchange_n(&s_done, 1, __ATOMIC_ACQ_REL)) return;
+    char cpu[49] = "", isa[64] = "";
+#ifdef HS_X86
+    hs_brand(cpu);
+    { unsigned r[4], r7[4] = { 0, 0, 0, 0 };
+      hs_cpuid(1, 0, r);
+      if (hs_max_leaf(0) >= 7) hs_cpuid(7, 0, r7);
+      snprintf(isa, sizeof isa, "SSE4.2 %s, AVX2 %s, AVX-512 %s", (r[2] >> 20) & 1 ? "yes" : "no",
+               (r7[1] >> 5) & 1 ? "yes" : "no", (r7[1] >> 16) & 1 ? "yes" : "no"); }
+#else
+    snprintf(isa, sizeof isa, "not x86");
+#endif
+    const int lg = ps3_host_cpus(), ph = ps3_host_cores(), fc = ps3_host_fast_cores(), sc = ps3_host_slow_cores();
+    const int scarce = ps3_host_core_scarce(), small = ps3_host_small_cpu();
+    unsigned long long ram = 0, ramfree = 0; hs_ram_mb(&ram, &ramfree);
+    const int disk = hs_disk_class(getenv("PS3_VFS_ROOT"));
+    const double tpu = ps3_host_tsc_per_us();
+    fprintf(stderr,
+            "[specs] CPU \"%s\" (%s), %d logical / %d cores in the mask (%d fast + %d efficiency); RAM %.1f GB (%.1f GB free); "
+            "GPU \"%s\" (%s, %s), %u MB own memory%s; game disk %s; TSC %.1f ticks/us (%s%s) -> cores %s, small CPU %s "
+            "(far-work cuts %s), low-end GPU defaults %s, spin waits counted at that TSC rate. All read from the OS / CPU, no timing.\n",
+            cpu[0] ? cpu : "?", isa, lg, ph, fc, sc, ram / 1024.0, ramfree / 1024.0,
+            gpu && *gpu ? gpu : "?", hs_vendor_name(vendor_id), integrated ? "integrated" : "discrete", vram_mb,
+            budget_ok ? ", budget numbers on" : "",
+            disk == 1 ? "solid state" : disk == 2 ? "hard disk" : "unknown", tpu, s_hs_tsc_src,
+            s_hs_tsc_inv == 1 ? ", invariant" : s_hs_tsc_inv == 0 ? ", NOT invariant" : "",
+            scarce ? "scarce (waits block, high QoS + priority)" : "plenty (waits spin first)", small ? "yes" : "no",
+            small ? "on" : "off", lowend < 0 ? "not asked (headless)" : lowend ? "yes" : "no");
 }

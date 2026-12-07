@@ -20,7 +20,7 @@
 #      a changed tool and rebuilds only what changed, in minutes. -NoBuildCache (or PORT_BUILD_CACHE=0: Setup.exe
 #      --prepare, for RecompLauncher) deletes them too.
 #   tools\setup_build.ps1 -Source <game folder | .iso | .pkg> [-DiscKey <file>] [-Rap <file>] [-Rpcs3 <RPCS3 folder>]
-#                         [-NoShortcut] [-Cleanup] [-NoBuildCache] [-Pgo] [-KeepGameLink] [-NoAsk]
+#                         [-NoShortcut] [-Cleanup] [-NoBuildCache] [-Pgo] [-KeepGameLink] [-NoAsk] [-Jobs <n>]
 # -Disc is the old name of -Source (Setup.exe 0.5.x, which runs this script when it updates an install in place, and
 # Setup.cmd); -AcceptMsvcLicense is taken and ignored (nothing of Microsoft's is downloaded any more).
 # The step numbers stay those of v0.5.x (10, or 12 with -Pgo), so a Setup.exe 0.5.x reads this script's progress.
@@ -50,7 +50,8 @@ param(
     [switch]$NoBuildCache,
     [switch]$Pgo,
     [switch]$KeepGameLink,
-    [switch]$NoAsk
+    [switch]$NoAsk,
+    [int]$Jobs = 0              # compile jobs at once; 0 = from the cores and free memory (setup_common.ps1 Get-BuildJobs)
 )
 $ErrorActionPreference = "Stop"
 # Setup.exe reads these lines through a pipe, in UTF-8 (a console keeps its own code page)
@@ -455,6 +456,10 @@ $env:PORT_LIFT_REUSE = "1"
 $env:PORT_ENGINE_EXE = $slim.Engine
 $env:PORT_LLVM = $slim.Llvm
 $env:PORT_PYTHON = $py
+# (specs) compile jobs from the cores and the free memory Windows reports (Get-BuildJobs); -Jobs / PORT_JOBS override
+$bj = Get-BuildJobs $Jobs
+$env:PORT_JOBS = [string]$bj.Jobs
+"  build jobs: $($bj.Why)"
 foreach ($k in "PORT_TK", "PORT_DIR", "PORT_BUILD", "PORT_ENGINE_BUILD", "PORT_ENGINE_PGO", "PORT_PGO") { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
 $playerSteps = "inputs,port,firmware,ppu,spu,jobs,compile"
 $exe = Join-Path $root "work\port\build\Infamous2Recomp.exe"

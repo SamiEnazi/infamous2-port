@@ -15,7 +15,7 @@
 #                Default: rpcs3 on PATH, an rpcs3*.AppImage in ~/Applications (EmuDeck), else the Flatpak.
 #   --no-rpcs3   do not look for RPCS3 at all
 #   --eboot      an already decrypted 1.04 EBOOT.elf instead
-#   --jobs       compile jobs (default: half the CPU threads, at most 8: each lifted file is large)
+#   --jobs       compile jobs (default: from the physical cores and the free memory, about 1 GB a job; PORT_JOBS too)
 #   --link-game  use your game folder where it is (game/disc is a link to it): no copy, 15 GB less on this disk; the
 #                folder (and the SD card or drive it is on) has to be there whenever you play. Nothing is ever written
 #                into it (the game's update, its HDD data, saves and settings are in this folder either way).
@@ -59,14 +59,30 @@
 set -eu   # (no pipefail: 'ldconfig -p | grep -q' would fail on grep's early exit)
 root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 disc=""; rpcs3=""; rpcs3bin=""; eboot=""; desktop=1; norpcs3=0; pgo=0; gamemode=""
-jobs=$(( $(nproc) / 2 )); [ $jobs -gt 8 ] && jobs=8; [ $jobs -lt 1 ] && jobs=1
+# (specs, 2026-12-07) compile jobs from what Linux reports, never a timing: the physical cores (distinct package +
+# core id in /sys, for the CPUs this process may use) and MemAvailable. One job = one clang on one lifted chunk: the
+# largest peaked at 740 MB (789 MB in the PGO training build; measured once, 2026-12-07, on Windows: a compile's memory
+# follows the code), so 1 GB a job, and 1.5 GB kept for the system. jobs = max(1, min(cores, (MemAvailable - 1.5 GB) /
+# 1 GB)). Before: half the threads, at most 8. --jobs <n> or PORT_JOBS=<n> overrides.
+jobs_cores=$(for c in $(awk '/^Cpus_allowed_list/{print $2}' /proc/$$/status 2>/dev/null | tr ',' ' ' | xargs -n1 2>/dev/null | awk -F- '{ if (NF == 2) for (i = $1; i <= $2; i++) print i; else print $1 }'); do
+                 t=/sys/devices/system/cpu/cpu$c/topology
+                 [ -r "$t/core_id" ] && echo "$(cat "$t/physical_package_id" 2>/dev/null || echo 0):$(cat "$t/core_id")"
+             done | sort -u | wc -l)
+[ "$jobs_cores" -ge 1 ] 2>/dev/null || jobs_cores=$(( $(nproc) / 2 ))
+[ "$jobs_cores" -ge 1 ] || jobs_cores=1
+jobs_free_mb=$(awk '/MemAvailable/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || true)
+[ "${jobs_free_mb:-0}" -gt 0 ] 2>/dev/null || jobs_free_mb=5632   # not reported: as if 4 jobs' worth were free
+jobs_ram=$(( (${jobs_free_mb:-0} - 1536) / 1024 )); [ "$jobs_ram" -lt 1 ] && jobs_ram=1
+jobs=$jobs_cores; [ "$jobs_ram" -lt "$jobs" ] && jobs=$jobs_ram
+jobs_why="$jobs = min($jobs_cores physical cores, ($jobs_free_mb MB free - 1.5 GB) / 1 GB a job = $jobs_ram)"
+if [ -n "${PORT_JOBS:-}" ] && [ "$PORT_JOBS" -ge 1 ] 2>/dev/null; then jobs=$PORT_JOBS; jobs_why="$jobs (PORT_JOBS set)"; fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --disc) disc="$2"; shift ;;
         --rpcs3) rpcs3="$2"; shift ;;
         --rpcs3-bin) rpcs3bin="$2"; shift ;;
         --eboot) eboot="$2"; shift ;;
-        --jobs) jobs="$2"; shift ;;
+        --jobs) jobs="$2"; jobs_why="$2 (--jobs)"; shift ;;
         --no-desktop) desktop=0 ;;
         --no-rpcs3) norpcs3=1 ;;
         --pgo) pgo=1 ;;
@@ -742,6 +758,7 @@ echo "  deps ready"
 
 # ------------------------------------------------------------------------------------------------
 export PORT_JOBS="$jobs" PORT_LIFT_JOBS="$jobs"
+echo "  build jobs: $jobs_why"
 exe="$root/work/port/build/Infamous2Recomp"
 # The engine is configured and compiled anew when the compiler set changed (step 2; the game module's objects stay:
 # it links nothing but itself)

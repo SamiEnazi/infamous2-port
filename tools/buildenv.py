@@ -18,8 +18,10 @@
         a small pkg-config over the .pc files of PORT_PKG_ROOT (a devroot folder) only, for CMake's
         FindPkgConfig: --version, --exists / "<module> >= <version>", --modversion, --variable=,
         --cflags[-only-I|-only-other], --libs[-only-l|-only-L|-only-other], --static (ignored); -I and -L
-        paths get the folder in front, as pkg-config's sysroot does. A query for a module that is not
-        there goes to this system's pkg-config, when it has one
+        paths get the folder in front, as pkg-config's sysroot does; a space in them gets a backslash in
+        front, as pkg-config does (GitHub #179: a port folder such as "/home/deck/infamous 2" split every -I path in
+        two and SDL3's CMake stopped: "Found relative path while evaluating include directories"). A query
+        for a module that is not there goes to this system's pkg-config, when it has one
 
 Only Python's standard library (3.14 reads the zstd packages Ubuntu makes; xz and gzip ones work everywhere).
 """
@@ -326,7 +328,9 @@ def pkgconfig(args):
                 res += [t for t in f if t.startswith("-L")]
             else:
                 res += [t for t in f if not t.startswith(("-l", "-L"))]
-    print(" ".join(res))
+    # (GitHub #179) CMake's FindPkgConfig splits the answer with separate_arguments(UNIX_COMMAND): a path with a space
+    # (the port's folder, which every -I / -L and --variable path here starts with) stays one word only escaped
+    print(" ".join(t.replace("\\", "\\\\").replace(" ", "\\ ") for t in res))
     return 0
 
 

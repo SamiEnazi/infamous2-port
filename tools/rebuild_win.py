@@ -1117,6 +1117,12 @@ def linux_compile_flags(build, jobs, pgo="", lto="0", profdata=None, lift_opt=No
         c_rel += " " + extra; cxx_rel += " " + extra
         print(f"  engine flags + {extra}")
     link_rel = "-fuse-ld=lld"   # the symbol table stays in the ELF (= /DEBUG's public symbols)
+    # (GitHub #179) the libraries the program links are not checked for symbols the sysroot's older glibc lacks: when
+    # SDL3 cannot be built here, tools/setup.sh links this system's libSDL3.so.0, and on SteamOS / Arch (glibc 2.38+)
+    # it asks for e.g. __isoc23_strtol@GLIBC_2.38, which lld refused against the sysroot's glibc 2.35 ("undefined
+    # reference ... disallowed by --no-allow-shlib-undefined": the build failed). That library runs on this system's
+    # own glibc, which has them; the program itself is still checked (tools/buildenv.py elf --max-glibc).
+    link_rel += " -Wl,--allow-shlib-undefined"
     if pgo:
         names = os.environ.get("PORT_PGO_NAMES") or (pgo_profile_names(pgo[4:], profdata) if pgo.startswith("use:") else "base")
         if names not in ("base", "path"):

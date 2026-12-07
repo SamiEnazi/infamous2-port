@@ -73,6 +73,11 @@ int  ps3_host_place_rsx_sibling(void);      /* (deck, Linux rsxcore) this thread
 /* (main1, ft1; Linux rsxcore, bench only) PS3_CPU_PLACE_MAIN while the game runs: 0 off, 1 core, 2 cpu (host_place.c);
  * PS3_LIVEAB (runtime/diag/ps3_liveab.c) calls it at its flips. Returns the mode in force afterwards. */
 int  ps3_host_place_main_live(int mode);
+/* (specs, 2026-12-07) never a timing (work/maps/specs-not-gauges/AUDIT.md): the TSC's ticks per microsecond from
+ * CPUID 15h / the OS's nominal MHz / CPUID 16h / the brand string (PS3_TSC_CALIB=1: the old timed 2 ms), and the one
+ * "[specs]" start-up line (the Vulkan backend calls it once it knows the GPU; lowend -1 = not asked). */
+double ps3_host_tsc_per_us(void);
+void ps3_host_specs_line(const char* gpu, unsigned vendor_id, int integrated, unsigned vram_mb, int budget_ok, int lowend);
 
 #ifdef __cplusplus
 }

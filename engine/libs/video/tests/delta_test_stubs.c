@@ -6,6 +6,7 @@
 void (*g_vm_host_io_hook)(uint32_t ea, uint32_t len, int end);
 void gcm_split_run(uint32_t kind, uint32_t a, uint32_t b, uint32_t c) { (void)kind; (void)a; (void)b; (void)c; }
 void ps3_host_place_self_once(int role) { (void)role; }
+double ps3_host_tsc_per_us(void) { return 3000.0; }   /* (specs) rsx_split.c's spin lengths */
 int ps3_limits_format(char* buf, int len, int size) { (void)buf; (void)size; return len; }
 int ps3_limits_take_frame(char* buf, int len, int size) { (void)buf; (void)size; return len; }
 int ps3_limits_pending(void) { return 0; }
