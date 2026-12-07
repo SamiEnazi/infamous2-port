@@ -12,7 +12,7 @@ and where already downloaded files are looked for; default work/sony-downloads, 
 
 What it gets, all checked before use:
   update    a disc's updates 1.01, 1.03 and 1.04 (247 MB), unpacked in that order like a PS3 installs them.
-            1.02 holds only an EBOOT.BIN that 1.03 replaces (checked on all four discs), so it is skipped.
+            1.02 holds only an EBOOT.BIN that 1.03 replaces (checked on four of the five discs), so it is skipped.
             Each package's SHA-1 is pinned below (Sony's own: <title>-ver.xml, over the file without its
             last 32 bytes, which hold that same digest). The result is checked: PARAM.SFO says 01.04, the
             EBOOT.BIN and patch1/3/4.psarc_s are there.
@@ -76,6 +76,16 @@ UPDATES = {
          "http://b0.ww.np.dl.playstation.net/tppkg/np/BCUS98125/BCUS98125_T24/53b9709ebcdaded3/UP9000-BCUS98125_00-P003SHIP08231456-A0103-V0100-PE.pkg"),
         ("01.04", 112134048, "53279626bd9fb037ecb271420207a01cbb5b148e",
          "http://b0.ww.np.dl.playstation.net/tppkg/np/BCUS98125/BCUS98125_T24/53b9709ebcdaded3/UP9000-BCUS98125_00-P004SHIP10171526-A0104-V0100-PE.pkg"),
+    ],
+    # Asia (GitHub #32): the same packages as Europe's (same sizes; every unpacked data file and the decrypted
+    # 1.04 EBOOT's PPU hash identical to BCES01143's, checked 2026-12-07); only Sony's signatures differ.
+    "BCAS20181": [
+        ("01.01", 111696752, "4837e502e1b1764c026c22ae3cffaf2054dddc92",
+         "http://b0.ww.np.dl.playstation.net/tppkg/np/BCAS20181/BCAS20181_T16/3e589b24635dbe25/HP9000-BCAS20181_00-P001SHIP05252213-A0101-V0100-PE.pkg"),
+        ("01.03", 23580256, "e2f56165f1420a7ce5f1a1b2f735d381e84baecb",
+         "http://b0.ww.np.dl.playstation.net/tppkg/np/BCAS20181/BCAS20181_T16/3e589b24635dbe25/HP9000-BCAS20181_00-P003SHIP08231456-A0103-V0100-PE.pkg"),
+        ("01.04", 112134048, "f7e8d40c7e8c3bda9d9581d2fe1823cf313eb135",
+         "http://b0.ww.np.dl.playstation.net/tppkg/np/BCAS20181/BCAS20181_T16/3e589b24635dbe25/HP9000-BCAS20181_00-P004SHIP10171526-A0104-V0100-PE.pkg"),
     ],
 }
 UPDATE_FILES = ("USRDIR/EBOOT.BIN", "USRDIR/patch/psarc/patch1.psarc_s", "USRDIR/patch/psarc/patch3.psarc_s",
@@ -309,7 +319,7 @@ def get_update(root, title, py, ps3tool, dl, prog):
         return 0
     if title not in UPDATES:
         raise Fail(f"{title}: Setup knows Sony's update packages for the disc versions only (BCES01143, BCES01144, "
-                   f"BCES01229, BCUS98125). For the digital version, install the game in RPCS3 and run Setup again")
+                   f"BCES01229, BCUS98125, BCAS20181). For the digital version, install the game in RPCS3 and run Setup again")
     pkgs = UPDATES[title]
     stage = os.path.join(root, "work", "sony-unpack")
     for ver, size, sha1, url in pkgs:

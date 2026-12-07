@@ -5,7 +5,12 @@
  *
  * The game's slice (0x000B1388, called once a frame by the main loop 0x1EF000):
  *     deadline = mftb + f * (timebase / 30)      f = [0x009A14A8] = 0.1 (or [0x009A14B0] = 0.9 while the float
- *                                                [[0x009A14EC]] is 0.0, which never happened in any run)
+ *                                                [[0x009A14A4] + 0x48] is 0.0, with NO early exit)
+ * (#171, 2026-12-07, from the lifted code; the IDA pseudo-C's [[0x009A14EC]] is not what the code reads) The float is
+ * the clock object 0xA2C500's (which game states make it 0.0 is not mapped yet; the 30.0 ms "longest" of the #171
+ * player's log sits in a second with draws=1, a fade into a loading screen). A slice in that mode reads [0x009A14B0],
+ * so PS3_LOAD_SLICE_* below (which write [0x009A14A8]) do not reach it. The counters now keep the clock-stopped calls
+ * next to world frames apart from play.
  *     0xB5274 (bucket flush); 0xB31B0 (one step of the five stream queues)
  *     while mftb < deadline and a queue is not empty ([w+976], [w+984], [w+992]): yield, 0xB31B0
  * so 3.33 ms a frame, a PS3 30 fps frame's tenth, at any frame rate. The loop leaves at once when the queues are
@@ -97,8 +102,8 @@ int inf2_frame_loading(void) { const double w = s_world_ms; return w <= 0.0 || n
 /* ---- the slice ------------------------------------------------------------------------------------------------------- */
 static int s_play_on, s_screen_on;
 static uint32_t s_f_orig;                          /* [0x009A14A8] as the game has it (0.1) */
-static volatile long long s_c_play, s_c_play_left, s_c_screen, s_c_screen_left;
-static volatile double s_c_max_ms, s_c_screen_ms, s_c_play_ms;
+static volatile long long s_c_play, s_c_play_left, s_c_screen, s_c_screen_left, s_c_stop;
+static volatile double s_c_max_ms, s_c_screen_ms, s_c_play_ms, s_c_stop_ms, s_c_stop_max;
 static ppu_hook_fn s_prev_slice, s_prev_world;
 
 static inline int stream_pending(uint32_t w)
@@ -136,6 +141,13 @@ static void hook_slice(ppu_context* c, ppu_hook_body b)
     }
     s_last_wait_us = wus;
     const int loading = inf2_frame_loading();
+    /* (#171) the game's own mode, read as 0xB1388 reads it (lifted code: [[0x009A14A4] + 0x48], the clock object
+     * 0xA2C500's float, against 0.0): 0 = the game gives the loader 0.9 x 1/30 s = 30 ms with NO early exit; else
+     * 0.1 (3.33 ms) with one. Such a slice in the 250 ms after the last world frame was counted as play: the
+     * "longest 30.0 ms" of a player's log (#171) sits in a second with draws=1 (a fade into a loading screen), most
+     * likely this mode rather than a loader step in play. Counted apart now, so the next log tells. */
+    const uint32_t clk = R32(0x009A14A4u);
+    const int stopped = clk >= 0x10000u && clk < 0xC0000000u && (R32(clk + 0x48u) & 0x7FFFFFFFu) == 0u;
     const uint32_t w = (uint32_t)c->gpr[3];
     double slice = -1.0;   /* < 0 = the game's own */
     if (loading) { if (s_screen_on) slice = target; }
@@ -157,6 +169,7 @@ static void hook_slice(ppu_context* c, ppu_hook_body b)
     s_last_start = t0; s_last_slice = d;
     const int left = w >= 0x10000u && w < 0xC0000000u && stream_pending(w);
     if (loading) { s_c_screen++; s_c_screen_ms += d; s_c_screen_left += left; }
+    else if (stopped) { s_c_stop++; s_c_stop_ms += d; if (d > s_c_stop_max) s_c_stop_max = d; }   /* (#171) */
     else { s_c_play++; s_c_play_ms += d; s_c_play_left += left; if (d > s_c_max_ms) s_c_max_ms = d; }
 }
 
@@ -169,9 +182,10 @@ static void hook_world(ppu_context* c, ppu_hook_body b)
 static void print_line(const char* when)
 {
     fprintf(stderr, "[spoons2] loader %s: play frames %lld, left with loads queued %lld, %.0f ms in slices, longest %.1f ms; "
-            "loading-screen calls %lld (left queued %lld), %.0f ms; target %.2f ms, work %.2f ms\n",
+            "loading-screen calls %lld (left queued %lld), %.0f ms; clock-stopped calls next to world frames %lld, %.0f ms, "
+            "longest %.1f ms (the game's 30 ms mode); target %.2f ms, work %.2f ms\n",
             when, s_c_play, s_c_play_left, s_c_play_ms, s_c_max_ms, s_c_screen, s_c_screen_left, s_c_screen_ms,
-            s_target_ms, inf2_frame_work_ms());
+            s_c_stop, s_c_stop_ms, s_c_stop_max, s_target_ms, inf2_frame_work_ms());
 }
 #ifdef _WIN32
 static DWORD WINAPI stats_main(LPVOID a) { (void)a; for (;;) { Sleep(30000); print_line("30s"); } return 0; }

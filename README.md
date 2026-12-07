@@ -520,7 +520,9 @@ session's later unlocks Casual. Picking or saving a spot and the Lightning colou
 ## What you need
 
 - **Your copy of inFAMOUS 2.** Confirmed by players: the Europe disc (BCES01143), the Turkey disc (BCES01229) and
-  the US disc (BCUS98125), and the digital (PSN) version 01.03 (NPUA80638 / NPEA00318). In one of these forms:
+  the US disc (BCUS98125), and the digital (PSN) version 01.03 (NPUA80638 / NPEA00318). The second Europe disc
+  (BCES01144) and the Asia disc (BCAS20181) have the same 1.04 code and Setup takes them, but no player has reported
+  on them yet. In one of these forms:
   - the game's **folder** (the one that holds `PS3_GAME`, or the PSN version's own folder)
   - a **disc image** (`.iso`)
   - a **PSN package** (`.pkg`)

@@ -23,8 +23,13 @@
 #                         [-NoShortcut] [-Cleanup] [-NoBuildCache] [-Pgo] [-KeepGameLink] [-NoAsk] [-Jobs <n>]
 # -Disc is the old name of -Source (Setup.exe 0.5.x, which runs this script when it updates an install in place, and
 # Setup.cmd); -AcceptMsvcLicense is taken and ignored (nothing of Microsoft's is downloaded any more).
-# The step numbers stay those of v0.5.x (10, or 12 with -Pgo), so a Setup.exe 0.5.x reads this script's progress.
-# -Pgo ("Optimise for this PC", Setup.exe's checkbox): profile-guided optimisation trained on this PC, 12 steps
+# The step numbers stay those of v0.5.x (10, or 12 with a training run), so a Setup.exe 0.5.x reads this script's progress.
+# PGO without a training run here (2026-12-07, work\maps\static-pgo\DESIGN.md): the game module is compiled with the
+# release's module profile, trained once on the port's PC (tools\pgo_release.ps1) and shipped inside the prebuilt
+# engine's zip (Infamous2Game.proftext, SHA-256 checked with it; tools\module_profile.py). Every supported copy has
+# the same 1.04 code, so the profile fits the player's lift. Nothing of the game runs during Setup; -Pgo ("Optimise
+# for this PC") changes nothing any more. PORT_SHIPPED_PGO=0 = a build without the profile.
+# PORT_TRAIN_PGO=1 with -Pgo = the old profile-guided optimisation trained on this PC (kept behind the switch), 12 steps
 # (steps 1-7 as above):
 #   8. translate the game, then compile a training build (instrumented) -> work\port\build-train
 #   9. train it: the game plays by itself in a window for a few minutes, sound off (tools\pgo_train.ps1)
@@ -62,7 +67,9 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "slim_tools.ps1")
 . (Join-Path $PSScriptRoot "shortcut.ps1")
 $sw = [Diagnostics.Stopwatch]::StartNew()
-$nSteps = if ($Pgo) { 12 } else { 10 }
+# the training run on this PC only with PORT_TRAIN_PGO=1 (the old way); else the release's shipped module profile
+$trainPgo = $Pgo -and ($env:PORT_TRAIN_PGO -eq "1")
+$nSteps = if ($trainPgo) { 12 } else { 10 }
 function Step([int]$n, [string]$text) { "== [$n/$nSteps] $text   ($([int]$sw.Elapsed.TotalMinutes) min so far)" }
 # Native tools (python, robocopy) write progress and warnings to stderr; under "Stop" with the output redirected to
 # Setup's log, Windows PowerShell would turn the first such line into a failure. Run them under "Continue", keep
@@ -149,33 +156,8 @@ foreach ($sub in @(@("engine", "CMakeLists.txt"), @("base", "infamous2-lle\CMake
     }
     "  $($sub[0]): ok"
 }
-# A Setup.exe of v0.4.2 or older updates by copying the new version over the old one, never deleting. A file the new
-# engine\ or base\ no longer has is deleted here (.port-files, from the public repository). Not in a git clone, never
-# through a link.
-$portFiles = Join-Path $root ".port-files"
-if ((Test-Path -LiteralPath $portFiles) -and -not (Test-Path -LiteralPath (Join-Path $root ".git"))) {
-    $want = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($l in [IO.File]::ReadAllLines($portFiles)) { if ($l.Trim()) { [void]$want.Add($l.Trim().Replace('/', '\')) } }
-    $stale = New-Object System.Collections.Generic.List[string]
-    foreach ($top in "engine", "base") {
-        $stack = New-Object System.Collections.Stack
-        $stack.Push((Get-Item -LiteralPath (Join-Path $root $top) -Force))
-        while ($stack.Count) {
-            $d = $stack.Pop()
-            foreach ($e in $d.GetFileSystemInfos()) {
-                if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                if ($e -is [IO.DirectoryInfo]) { if ($e.Name -ne "__pycache__") { $stack.Push($e) }; continue }
-                $rel = $e.FullName.Substring($root.Length + 1)
-                if (-not $want.Contains($rel)) { $stale.Add($e.FullName) }
-            }
-        }
-    }
-    if ($want.Count -lt 100) { "  note: .port-files lists only $($want.Count) files: nothing deleted" }
-    elseif ($stale.Count) {
-        foreach ($f in $stale) { Remove-Item -LiteralPath $f -Force }
-        "  engine\ and base\: $($stale.Count) file(s) from an earlier version deleted (this version has no such files)"
-    }
-}
+# Files of an earlier version this one has not (Setup.exe's update and a zip unpacked over the folder delete nothing
+# outside engine\ and base\): tools\after_update.py, in step 2, once the port's Python is there.
 "  your game: $Source ($($src.Kind)$(if ($src.Layout) { ', ' + $src.Layout })$(if ($src.Title) { ', ' + $src.Title }))"
 $rows = Get-SetupChecks -Disc $Source -Rpcs3 $Rpcs3 -DiscKey $DiscKey -Rap $Rap
 foreach ($r in $rows) { "  {0,-5} {1}: {2}" -f $(if ($r.Ok -eq $true) { "ok" } elseif ($r.Ok -eq $false) { "MISS" } else { "note" }), $r.Name, $r.Detail }
@@ -210,6 +192,13 @@ $crypto = Test-Path -LiteralPath (Join-Path (Get-SlimDir python) "Lib\site-packa
 "  engine: $($slim.Engine)"
 "  clang + lld: $($slim.Llvm)"
 "  Python: $py$(if ($crypto) { ' (with pycryptodome)' } else { ' (no pycryptodome: unpacking Sony''s files takes a few minutes longer)' })"
+# After an update (Setup.exe on this folder, F2 > Update, RecompLauncher): what an older version left that would change
+# how this one builds or plays -- port files it no longer has, the old training's profiles, test lines in settings.ini
+# that a later version made pointless -- cleaned or taken out, once, each said in one line (tools\after_update.py).
+# The player's saves, chosen settings, game copy, HD pack, mods and input.toml stay. Never a reason to stop.
+$eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+try { & $py -I (Join-Path $PSScriptRoot "after_update.py") --root $root 2>&1 | ForEach-Object { "$_" } }
+catch { "  after-update: note: not run ($_)" } finally { $ErrorActionPreference = $eap }
 
 Step 3 "your game into the port's folder; the game's update and the PS3 firmware files (from RPCS3 when it has them, else from Sony's servers)"
 # links an older Setup made into an RPCS3 that is gone now (GitHub #89): removed before anything is put there
@@ -468,11 +457,40 @@ $dll = Join-Path $root "work\port\build\Infamous2Game.dll"
 function Test-Module([string]$Dir) { (Test-Path -LiteralPath (Join-Path $Dir "Infamous2Game.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "Infamous2Game_v2.dll")) }
 $buildFailed = "the build failed: see work\logs\ (python -I tools\build_errors.py work\logs\module.log)"
 $rebuild = Join-Path $PSScriptRoot "rebuild_win.py"
-if (-not $Pgo) {
+if (-not $trainPgo) {
+    # the release's module profile (text, beside the engine) -> work\pgo-setup\release-<sha>.profdata, the form clang
+    # reads; a new name for new counts, so a changed profile compiles the module again
+    $mp = Join-Path (Split-Path -Parent $slim.Engine) "Infamous2Game.proftext"
+    $usePgo = $null; $why = $null
+    if ($env:PORT_SHIPPED_PGO -eq "0") { $why = "PORT_SHIPPED_PGO=0" }
+    elseif (-not (Test-Path -LiteralPath $mp)) { $why = "this release's engine has no module profile" }
+    elseif (-not $slim.Profdata) { $why = "the port's clang has no llvm-profdata.exe" }
+    else {
+        $pdir = Join-Path $root "work\pgo-setup"
+        $pd = Join-Path $pdir ("release-{0}.profdata" -f (Get-FileHash -LiteralPath $mp -Algorithm SHA256).Hash.Substring(0, 12))
+        if (-not (Test-Path -LiteralPath $pd)) {
+            Invoke-Native { & $py -I (Join-Path $PSScriptRoot "module_profile.py") prepare --text $mp --out $pd --llvm-profdata $slim.Profdata }
+            if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $pd)) { $why = "its module profile could not be read"; Remove-Item -LiteralPath $pd -ErrorAction SilentlyContinue }
+        }
+        if (-not $why) {
+            $usePgo = "use:$pd"
+            Get-ChildItem -LiteralPath $pdir -Filter "release-*.profdata" -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -ne $pd } | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    }
     Step 8 "translating the game and compiling it (the long part: about 10 minutes)"
     "  compile log: work\logs\module.log"
-    Invoke-Native { & $py -I -X utf8 $rebuild --only $playerSteps }
-    if ($LASTEXITCODE) { throw $buildFailed }
+    if ($usePgo) { $env:PORT_PGO = $usePgo }
+    try { Invoke-Native { & $py -I -X utf8 $rebuild --only $playerSteps }; $rc = $LASTEXITCODE }
+    finally { Remove-Item env:PORT_PGO -ErrorAction SilentlyContinue }
+    if ($rc -and $usePgo) {   # PGO never makes Setup fail
+        "  note: compiling with the release's module profile did not work: compiling the game the normal way"
+        $why = "the compile with it failed (work\logs\module.log)"; $usePgo = $null
+        Invoke-Native { & $py -I -X utf8 $rebuild --only compile }; $rc = $LASTEXITCODE
+    }
+    if ($rc) { throw $buildFailed }
+    if ($usePgo) { "  pgo: used (the release's profile, trained once on the port's PC; nothing ran here)" }
+    else { "  pgo: not used: $why" }
 } else {
     # rebuild_win.py with PORT_PGO / PORT_BUILD set for this one call; its lines go on to Setup and into $script:rbOut
     function Invoke-Rebuild([string[]]$RbArgs, [string]$PgoMode, [string]$BuildDir) {

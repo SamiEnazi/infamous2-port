@@ -214,6 +214,17 @@ if [ ! -f "$root/work/settings-moved-in.txt" ]; then
     [ -n "$took" ] && echo "Your settings are kept in this folder now: copied in$took (those files stay where they were)."
     mkdir -p "$root/work" && echo "$(date '+%F %T')$took" > "$root/work/settings-moved-in.txt"
 fi
+# (update-clean) the after-update settings rules (tools/after_update.py: test lines a later version made pointless), when
+# work/after-update.txt says they have not run for this settings.ini yet (one that came in after setup: a launcher's
+# copy of the player's files, or the ~/.config one just above). Two small file reads otherwise.
+if [ -z "${PS3_OVERLAY_INI+x}" ] && [ -f "$root/settings.ini" ] && [ -f "$root/tools/after_update.py" ]; then
+    au_have=$(sed -n 's/^settings_level=\([0-9]*\).*/\1/p' "$root/work/after-update.txt" 2>/dev/null | head -n 1)
+    au_want=$(sed -n 's/^LEVEL = \([0-9]*\).*/\1/p' "$root/tools/after_update.py" | head -n 1)
+    au_py="$root/tools-cache/python/bin/python3"
+    if [ "${au_have:-0}" -lt "${au_want:-0}" ] 2>/dev/null && [ -x "$au_py" ]; then
+        "$au_py" -I "$root/tools/after_update.py" --root "$root" --settings-only || true
+    fi
+fi
 [ -n "${PS3_OVERLAY_INI+x}" ] || export PS3_OVERLAY_INI="$root/settings.ini" PS3_CHEATS_SPOTS="$root/spots.ini" PS3_GAME_MODS_STATE="$root/mods.ini"
 [ -n "${PS3RECOMP_VK_SHADER_CACHE+x}" ] || export PS3RECOMP_VK_SHADER_CACHE="$root/work/shader_cache"
 if ! grep -qw sse4_2 /proc/cpuinfo 2>/dev/null; then   # (cpu-compat) no AVX2 is fine: the v2 build runs there

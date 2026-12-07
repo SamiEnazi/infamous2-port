@@ -22,6 +22,9 @@
 #   --copy-game  copy your game folder into game/disc (the default): from then on the port needs nothing outside its
 #                folder. The choice is remembered (work/setup-game); switching to --link-game deletes the copy only
 #                when every file in it is also in your game folder with the same size.
+#   (2026-12-07) Setup never runs the game: step 7 compiles the game module with the release's PGO profile (trained once
+#                on the port's PC; a release asset, tools/module_profile.py) and says "  pgo: used (the release's
+#                profile ...)". --pgo below is ignored unless PORT_TRAIN_PGO=1 (developers: the old training).
 #   --pgo        "Optimise for this PC" (Setup.exe's checkbox; tools/setup_build.ps1 -Pgo): profile-guided
 #                optimisation trained on this PC, 10 steps instead of 8 (steps 1-6 as below):
 #                 7. translate the game, then compile a training build (instrumented: PORT_PGO=gen) -> work/port/build-train
@@ -133,6 +136,9 @@ vfs_dir() {
     printf '%s' "${first%/}"
 }
 t0=$(date +%s)
+# (2026-12-07) setup never runs the game: the game module is compiled with the release's profile (trained once on the
+# port's PC, see step 7); --pgo trains here only with PORT_TRAIN_PGO=1 (developers)
+[ $pgo = 1 ] && [ "${PORT_TRAIN_PGO:-0}" != 1 ] && pgo=0
 nsteps=8; [ $pgo = 1 ] && nsteps=10
 step() { echo "== [$1/$nsteps] $2   ($(( ($(date +%s) - t0) / 60 )) min so far)"; }
 # Something that moves while a long, silent command runs: a line every 5 seconds until tick_stop
@@ -224,7 +230,7 @@ else
     disc="$(readlink -f "$disc")"; title=$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE_ID)
     case "$title" in
         BCES01143|BCES01229|BCUS98125|NPUA80638|NPEA00318) ok ok "Game" "$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE) [$title] (tested)" ;;
-        BCES01144) ok note "Game" "$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE) [$title] (please report how it goes)" ;;
+        BCES01144|BCAS20181) ok note "Game" "$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE) [$title] (please report how it goes)" ;;
         *) ok MISS "Game" "[$title] is not inFAMOUS 2" ;;
     esac
 fi
@@ -303,6 +309,12 @@ done
 if [ $miss != 0 ]; then
     fail "fix the MISS items above first"
 fi
+# After an update (a new zip unpacked over this folder, or setup run again): what an older version left that would change
+# how this one builds or plays -- port files it no longer has (the engine's CMake compiles every engine/libs and
+# engine/runtime file it finds), the old training's profiles, test lines in settings.ini that a later version made
+# pointless -- cleaned or taken out, once, each said in one line (tools/after_update.py, shared with Windows' Setup).
+# The player's saves, chosen settings, game copy, HD pack, mods and input.toml stay. Never a reason to stop.
+"$PORT_PY" -I "$root/tools/after_update.py" --root "$root" || echo "  after-update: note: not run"
 
 # ------------------------------------------------------------------------------------------------
 step 2 "the build tools (into tools-cache/, nothing is installed) and the Python tools"
@@ -466,6 +478,20 @@ echo "  cmake $PORT_CMAKE, ninja $PORT_NINJA"
 venv="$root/work/venv"
 if ! { [ -x "$venv/bin/python" ] && grep -qxF "home = $cache/python/bin" "$venv/pyvenv.cfg" 2>/dev/null && "$venv/bin/python" -c "import sys" 2>/dev/null; }; then
     rm -rf "$venv"; "$PORT_PY" -m venv "$venv" || fail "making work/venv failed"
+fi
+# pycryptodome (PyPI's own wheel, the same 4.3.0 as Setup.exe's; pinned by its SHA-256): Sony's update and firmware
+# unpack in seconds with it instead of minutes (GitHub #169's log: "this Python has no pycryptodome", 5 minutes for
+# the update). Optional: without it (no PyPI here) tools/ps3tool.py uses its own slower AES.
+if ! "$venv/bin/python" -I -c "import Crypto.Cipher.AES" 2>/dev/null; then
+    whl="pycryptodome-4.3.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+    if lh_get "pycryptodome 4.3.0" 96bf142ef25544a221a2b4a8f5d449cb07c1736be71b4ea057749318a2cd402c "$dl/$whl" \
+           "https://files.pythonhosted.org/packages/af/1b/b0f5f020bd43351932df9d16857330d3304715c4b1f7f783dc6e58cb7919/$whl" \
+       && "$venv/bin/python" -I -m pip install -q --disable-pip-version-check --no-index --no-deps "$dl/$whl" > "$cache/pycryptodome.log" 2>&1 \
+       && "$venv/bin/python" -I -c "import Crypto.Cipher.AES" 2>/dev/null; then
+        echo "  pycryptodome 4.3.0: in work/venv (Sony's files unpack fast)"
+    else
+        echo "  note: pycryptodome could not be added to work/venv (unpacking Sony's files takes several minutes without it)"
+    fi
 fi
 echo "  Python tools: work/venv"
 
@@ -680,9 +706,10 @@ repo_tgz KhronosGroup/glslang 15.1.0 "$deps/glslang-src"
 # release as the Windows build's SDL3.dll. Its headers are what the engine compiles against; the library is built here
 # from it (tools/buildenv.sh be_sdl3: every video / sound driver SDL finds headers for, each loaded at run time) and put
 # beside the game program (work/port/build/libSDL3.so.0, found through the program's RUNPATH $ORIGIN). The headers of
-# PulseAudio, PipeWire, ALSA, X11 and its extensions, D-Bus and udev come with it (Ubuntu 22.04's -dev packages, 2.3 MB,
-# pinned: be_sdl3_dev), so no -dev package has to be installed (SteamOS, Bazzite); Wayland's are this PC's own when it
-# has them. A PC where SDL3 cannot be built at all uses the system's libSDL3.so.0 instead.
+# PulseAudio, PipeWire, ALSA, X11 and its extensions, Wayland, xkbcommon, EGL, libdecor, D-Bus and udev come with it
+# (Ubuntu 22.04's -dev packages, 3.0 MB, pinned: be_sdl3_dev), and with the sysroot toolchain they are the only ones it
+# sees (not this PC's /usr/include or pkg-config: SteamOS has .pc files without headers, GitHub #169), so no -dev package
+# has to be installed (SteamOS, Bazzite). A PC where SDL3 cannot be built at all uses the system's libSDL3.so.0 instead.
 # (Another SDL3 for one session: SDL_DYNAMIC_API=/path/to/libSDL3.so.0 tools/play.sh, the same version or newer)
 sdlver=3.4.22
 if [ ! -f "$deps/sdl3-src/include/SDL3/SDL.h" ] || [ "$(cat "$deps/sdl3-src/.source" 2>/dev/null)" != "SDL3 $sdlver" ]; then
@@ -771,7 +798,38 @@ fi
 buildfailed="the build failed: see work/logs/ (python3 -I tools/build_errors.py work/logs/compile.log)"
 if [ $pgo = 0 ]; then
     step 7 "translating and compiling the game (the long part: 15-60 minutes; each part says what it is and how far it is)"
-    "$venv/bin/python" -I "$root/tools/rebuild.py" || fail "$buildfailed"
+    # The release's module profile (tools/module_profile.py): PGO counts trained ONCE on the port's PC, shipped as a
+    # release asset (SHA-256 checked) and given Linux's function names here; nothing runs the game. PORT_MODULE_PROFILE=
+    # <.proftext[.gz]> takes a local one (tests), PORT_SHIPPED_PGO=0 none.
+    mp=""; mpwhy="this version has no module profile"; mptext="${PORT_MODULE_PROFILE:-}"
+    if [ "${PORT_SHIPPED_PGO:-1}" = 0 ]; then mpwhy="PORT_SHIPPED_PGO=0"; mptext=""
+    elif [ -z "$mptext" ]; then
+        read -r mpurl mpsha mpname <<<"$("$venv/bin/python" -I "$root/tools/module_profile.py" asset 2>/dev/null)" || true
+        if [ -n "${mpname:-}" ]; then
+            mptext="$dl/$mpname"
+            if [ ! -f "$mptext" ] || [ "$(sha256sum "$mptext" | cut -c1-64)" != "$mpsha" ]; then
+                echo "  downloading the release's module profile ($mpname)"
+                if curl -fsSL --retry 2 --connect-timeout 30 -A "inFAMOUS2-port-setup" -o "$mptext.part" "$mpurl" \
+                   && [ "$(sha256sum "$mptext.part" | cut -c1-64)" = "$mpsha" ]; then mv -f "$mptext.part" "$mptext"
+                else rm -f "$mptext.part"; mptext=""; mpwhy="its download failed ($mpurl)"; fi
+            fi
+        fi
+    fi
+    if [ -n "$mptext" ]; then
+        mp="$root/work/pgo-setup/release-$(sha256sum "$mptext" | cut -c1-12).profdata"
+        for f in "$root"/work/pgo-setup/release-*.profdata; do [ "$f" = "$mp" ] || rm -f "$f"; done
+        "$venv/bin/python" -I "$root/tools/module_profile.py" prepare --text "$mptext" --out "$mp" --abi itanium \
+            --llvm-profdata "$cache/llvm/bin/llvm-profdata" || { mp=""; mpwhy="this LLVM could not read it"; }
+    fi
+    if [ -n "$mp" ] && PORT_PGO="use:$mp" "$venv/bin/python" -I "$root/tools/rebuild.py"; then
+        echo "  pgo: used (the release's profile, trained once on the port's PC; nothing ran here)"
+        echo "used (the release's profile)" > "$root/work/setup-pgo"
+    else
+        if [ -n "$mp" ]; then mpwhy="the compile with it failed (work/logs/module.log)"; echo "  $mpwhy: compiling the game the normal way"; fi
+        "$venv/bin/python" -I "$root/tools/rebuild.py" || fail "$buildfailed"
+        echo "  pgo: not used: $mpwhy"
+        rm -f "$root/work/setup-pgo"
+    fi
 else
     # --pgo: tools/setup_build.ps1 -Pgo's steps 8-10, the same rules. On Linux the ENGINE is trained too (it is compiled
     # here anyway; Windows' comes prebuilt with the release, so Windows trains the game module only). rb <module PGO>

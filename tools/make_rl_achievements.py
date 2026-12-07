@@ -23,7 +23,7 @@ import struct
 import sys
 
 GAME_ID = "infamous2-port"           # RecompLauncher's id for this recomp: check with them
-COPIES = ["BCES01143", "BCUS98125", "NPUA80638", "NPEA00318"]
+COPIES = ["BCES01143", "BCES01144", "BCES01229", "BCUS98125", "BCAS20181", "NPUA80638", "NPEA00318"]   # one 1.04 code
 POINTS = {"B": 5, "S": 10, "G": 25}  # their 5/10/25/50 scale by grade
 ONLINE_ONLY = {48, 49, 50, 51}       # the UGC trophies: the mission service is gone (README, offline UGC)
 WIN = {5, 6}                         # the good and the evil ending: either one is Beaten

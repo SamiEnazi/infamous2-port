@@ -7,9 +7,9 @@
     {
       "id": "game",
       "label": "Your inFAMOUS 2: its game folder (the one that holds PS3_GAME, or the digital version's NPUA80638 / NPEA00318 folder), its disc image (.iso) or its PSN package (.pkg)",
-      "help": "The Europe disc (BCES01143 or BCES01144), Turkey's (BCES01229), the US disc (BCUS98125) or the digital version 01.03. No RPCS3 is needed. Setup copies the game into the port's folder, so it plays without your copy afterwards. On Linux: the game folder.",
+      "help": "The Europe disc (BCES01143 or BCES01144), Turkey's (BCES01229), the US disc (BCUS98125), the Asia disc (BCAS20181) or the digital version 01.03. No RPCS3 is needed. Setup copies the game into the port's folder, so it plays without your copy afterwards. On Linux: the game folder.",
       "formats": [{"type": "folder"}, {"type": "file", "extensions": ["iso", "pkg"]}],
-      "check": {"ids": ["BCES01143", "BCES01144", "BCES01229", "BCUS98125", "NPUA80638", "NPEA00318"]}
+      "check": {"ids": ["BCES01143", "BCES01144", "BCES01229", "BCUS98125", "BCAS20181", "NPUA80638", "NPEA00318"]}
     },
     {
       "id": "rap",
@@ -33,16 +33,7 @@
     "args": ["--prepare", "--game={input:game}", "--rap={input:rap}", "--disc-key={input:disckey}"],
     "label": "Building the game from your copy: about 15 minutes, with about 110 MB of the port's tools downloaded from GitHub and the game's update and the PS3 firmware files from Sony's servers. Nothing is installed",
     "done": ["{install}/work/launcher-built-with.txt"],
-    "keeps_copy": true,
-    "options": [
-      {
-        "id": "pgo",
-        "label": "Optimise for this PC",
-        "note": "The new game plays by itself in a window for about 7 minutes (sound off), then it is built again, faster on this PC: about 25 minutes more in all. Leave the PC alone meanwhile.",
-        "args": ["--pgo"],
-        "default": false
-      }
-    ]
+    "keeps_copy": true
   },
   "start": {"program": ["Setup.exe", "setup.sh"], "args": ["--play"]},
   "system": {
@@ -104,7 +95,7 @@
     "69": "Setup is already running for this game (in its own window, or another setup). Let it finish, then try again.",
     "70": "The port's files are missing from the game's folder. Install it again from the launcher.",
     "71": "That folder isn't a PS3 game folder. Pick the folder that holds PS3_GAME.",
-    "72": "That copy isn't one this port supports: the Europe disc (BCES01143, BCES01144), Turkey's (BCES01229) or the US disc (BCUS98125) with the 1.04 update, or the digital version 01.03.",
+    "72": "That copy isn't one this port supports: the Europe disc (BCES01143, BCES01144), Turkey's (BCES01229) the US disc (BCUS98125) or the Asia disc (BCAS20181) with the 1.04 update, or the digital version 01.03.",
     "73": "The digital version's license could not be found. Put your <CONTENT_ID>.rap file next to the game's folder, then pick your copy again.",
     "74": "The PS3 firmware files could not be downloaded from Sony's servers. Check the internet connection, then pick your copy again.",
     "75": "The game's 1.04 update is missing: setup could not get it from Sony's servers. Check the internet connection, then pick your copy again.",

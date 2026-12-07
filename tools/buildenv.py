@@ -10,7 +10,7 @@
         prints what an ELF file needs at run time ("needs: <libraries>" and "glibc: <the newest version it asks
         for>"); with the options, exit 1 and a "why:" line when it needs a newer glibc or one of those libraries
     python -I tools/buildenv.py devroot <folder> <package.deb>...
-        unpacks -dev packages (headers, pkg-config files) for SDL3's build (tools/buildenv.sh be_sdl3_dev): no
+        unpacks -dev packages (headers, pkg-config files, wayland-scanner) for SDL3's build (tools/buildenv.sh be_sdl3_dev): no
         static libraries; each lib*.so development link points at this system's own library of that name
         (SDL only takes the name it loads at run time from it), and a package whose library this system does
         not have loses its .so link and .pc file (SDL then leaves that driver out)
@@ -20,8 +20,8 @@
         --cflags[-only-I|-only-other], --libs[-only-l|-only-L|-only-other], --static (ignored); -I and -L
         paths get the folder in front, as pkg-config's sysroot does; a space in them gets a backslash in
         front, as pkg-config does (GitHub #179: a port folder such as "/home/deck/infamous 2" split every -I path in
-        two and SDL3's CMake stopped: "Found relative path while evaluating include directories"). A query
-        for a module that is not there goes to this system's pkg-config, when it has one
+        two and SDL3's CMake stopped: "Found relative path while evaluating include directories"). A module
+        that is not there is not found (never this system's pkg-config: GitHub #169)
 
 Only Python's standard library (3.14 reads the zstd packages Ubuntu makes; xz and gzip ones work everywhere).
 """
@@ -176,7 +176,7 @@ PC_DIRS = (DEV_LIB + "/pkgconfig", "usr/share/pkgconfig")
 def devroot(dest, debs):
     """-dev packages for SDL3's build: headers and .pc files; lib*.so -> the system's library (else dropped)."""
     global KEEP
-    KEEP = KEEP + ("usr/share/pkgconfig/",)
+    KEEP = KEEP + ("usr/share/pkgconfig/", "usr/bin/wayland-scanner")
     for deb in debs:
         unpack_deb(dest, deb)
     lib = os.path.join(dest, DEV_LIB)
@@ -273,12 +273,9 @@ def pkgconfig(args):
                 return False
         return True
 
-    if any(find(n) is None for n, _, _ in reqs):
-        # not one of the -dev packages' (Wayland, xkbcommon, EGL, ...): this system's own pkg-config answers
-        import shutil
-        sysp = shutil.which("pkg-config") or shutil.which("pkgconf")
-        if sysp:
-            os.execv(sysp, [sysp] + args)
+    # (GitHub #169) never this system's own pkg-config: a module that is not one of the -dev packages' is not there. On
+    # SteamOS the system's .pc files come without their headers (Wayland's: SDL3 turned its Wayland driver on, then
+    # "wayland-cursor.h file not found"), and elsewhere they describe headers newer than the sysroot's glibc
     mods = {}
     for name, op, ver in reqs:
         pc = find(name)

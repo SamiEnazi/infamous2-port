@@ -52,11 +52,16 @@ BE_GCC_VER=12
 BE_SDL3_VER=3.4.22
 
 # The development files SDL3's drivers are built from, so a PC without -dev / -devel packages still gets SDL3 with
-# sound (PulseAudio, PipeWire, ALSA), X11 and its extensions, D-Bus and udev: Ubuntu 22.04 (jammy) -dev packages,
-# amd64 (or all), same row format as the sysroot's (+ "all" for an architecture-independent package). Only their
-# headers and .pc files are used (tools/buildenv.py devroot): SDL loads every one of these libraries at run time, the
-# system's own. libpulse-dev's libglib2.0-dev and libx11-dev's xcb / Xau / Xdmcp / xtrans packages are not needed by
-# the headers SDL includes. 2.3 MB of packages.
+# sound (PulseAudio, PipeWire, ALSA), X11 and its extensions, Wayland (+ xkbcommon, EGL, libdecor), D-Bus and udev:
+# Ubuntu 22.04 (jammy) -dev packages, amd64 (or all), same row format as the sysroot's (+ "all" for an
+# architecture-independent package). Only their headers and .pc files are used (tools/buildenv.py devroot), and
+# libwayland-bin's wayland-scanner when it runs here: SDL loads every one of these libraries at run time, the
+# system's own. libpulse-dev's libglib2.0-dev and libx11-dev's Xau / Xdmcp / xtrans packages are not needed by the
+# headers SDL includes (libxcb1-dev is: Vulkan's header includes <xcb/xcb.h> in SDL's X11 + Vulkan code). These are
+# the ONLY development files SDL3 is built from with the sysroot toolchain (no /usr/include, no pkg-config of this
+# system): SteamOS ships its libraries' .pc files without their headers
+# (GitHub #169: its pkg-config said Wayland was there, SDL3 then stopped on "wayland-cursor.h file not found"), and a
+# newer distribution's headers mixed into jammy's glibc are a gamble. 3.0 MB of packages.
 be_sdl3_dev_table() {
     cat <<'EOF'
 libpulse-dev 1:15.99.1+dfsg1-1ubuntu1 768af0abf0b65cb79b6663898a5b9a590b00959376d180737ab0371af0954cda main/p/pulseaudio
@@ -75,6 +80,13 @@ libxcursor-dev 1:1.2.0-2build4 7f45bdccf60c15056a08aaac5ce46a88f415ccb20a1b78d93
 libxrandr-dev 2:1.5.2-1build1 c1a8e74cb5eac5c6d641fc3d366316143834a6bfdc486268546b0dc7faa17822 main/libx/libxrandr
 libxss-dev 1:1.2.3-1build2 272d5c1d600630b4f047e9b6981fbd5b8dceb267deb007e442ca5e9f961d6c0c main/libx/libxss
 libxtst-dev 2:1.2.3-1build4 4408b4d99d4afd6dfbdf26d2201c3a0ffaaa50bcc28a3d521b48d7102aa635a3 main/libx/libxtst
+libxcb1-dev 1.14-3ubuntu3 ca0c2bb04bd1e21a9087f03b28ff9f3aa8f77eb7294dc5be867bc9336c8bc9cc main/libx/libxcb
+libwayland-dev 1.20.0-1 43bd3587601d8ab0cd05325905244d847394246d8446fce6dc15c1b45c3ae3b8 main/w/wayland
+libwayland-bin 1.20.0-1 247f2e05f272fe39c3142bef178ebc3020acfeb629f3aedb7cd58704d4e734f3 main/w/wayland
+libxkbcommon-dev 1.4.0-1 91e5558fabc92f671146e5022256dd4334e095c910589d579c5cd33fe61a42ac main/libx/libxkbcommon
+libegl-dev 1.4.0-1 2a1f5391086b08e84eafdc60243e49795e6182c3fe170b28c8abc4cd7026a2b1 main/libg/libglvnd
+libgl-dev 1.4.0-1 6cda0891ca38204ab3a9a2a9279ecb99989ab100d6e48101306efce28f0759a2 main/libg/libglvnd
+libdecor-0-dev 0.1.0-3build1 cb343b184e06f54e2fee380a54efc801b38f95866c2b30395505ffe951083755 main/libd/libdecor-0
 EOF
 }
 
@@ -153,7 +165,8 @@ be_sdl3_drivers() {
 }
 
 # be_sdl3_headers: which of the headers SDL3's drivers are built from this system has (they come with its -dev / -devel
-# packages; SDL builds the drivers it finds headers for). A change (a -dev package installed since) builds SDL again.
+# packages; with this system's compiler SDL builds the drivers it finds headers for). A change (a -dev package
+# installed since) builds SDL again.
 be_sdl3_headers() {
     local h out=""
     for h in X11/Xlib.h X11/extensions/Xext.h X11/extensions/XInput2.h X11/extensions/Xrandr.h X11/Xcursor/Xcursor.h \
@@ -162,6 +175,32 @@ be_sdl3_headers() {
         [ -f "/usr/include/$h" ] && out="$out $h"
     done
     printf '%s' "${out# }"
+}
+
+# be_sdl3_libs: which of the libraries SDL3's drivers load this system has (tools/buildenv.py devroot keeps the
+# development files of those only, so with the sysroot toolchain they decide what SDL gets; one installed since, or
+# gone, builds SDL again)
+be_sdl3_libs() {
+    local l d out=""
+    for l in libX11.so.6 libXext.so.6 libXcursor.so.1 libXi.so.6 libXrandr.so.2 libXfixes.so.3 libXrender.so.1 \
+             libXss.so.1 libXtst.so.6 libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libxkbcommon.so.0 \
+             libEGL.so.1 libdecor-0.so.0 libpulse.so.0 libpipewire-0.3.so.0 libasound.so.2 libudev.so.1 libdbus-1.so.3; do
+        for d in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /lib64 /usr/lib /lib; do
+            [ -e "$d/$l" ] && { out="$out $l"; break; }
+        done
+    done
+    printf '%s' "${out# }"
+}
+
+# be_sdl3_scanner <sdl3-dev folder>: the wayland-scanner SDL3's Wayland driver is generated with: jammy's (libwayland-bin,
+# the same version as the headers) when it runs here (it needs libxml2.so.2 and libexpat.so.1), else this system's own;
+# nothing when neither (SDL3 then has no Wayland driver: X11 only, which Wayland desktops run through Xwayland)
+be_sdl3_scanner() {
+    if [ -x "$1/usr/bin/wayland-scanner" ] && "$1/usr/bin/wayland-scanner" --version >/dev/null 2>&1; then
+        printf '%s' "$1/usr/bin/wayland-scanner"
+    else
+        command -v wayland-scanner 2>/dev/null || true
+    fi
 }
 
 # be_sdl3_dev <tools-cache>: tools-cache/sdl3-dev = the -dev packages above, unpacked for this system (made again each
@@ -185,21 +224,29 @@ be_sdl3_dev() {
     return 0
 }
 
+# be_sdl3_id <sdl3-dev folder>: what a built SDL3 depends on here (tools-cache/sdl3/.ready)
+be_sdl3_id() {
+    local have
+    if [ "${PORT_TOOLCHAIN:-}" = sysroot ]; then have="libs:$(be_sdl3_libs | cksum | cut -d' ' -f1) scanner:$(be_sdl3_scanner "$1")"
+    else have="$(be_sdl3_headers)"; fi
+    printf '%s' "$BE_SDL3_VER $PORT_TOOLCHAIN $have dev:$(be_sdl3_dev_table | cksum | cut -d' ' -f1)"
+}
+
 # be_sdl3 <tools-cache> <SDL3 source folder>: PORT_SDL3_RUNTIME = tools-cache/sdl3/libSDL3.so.0 (built here). Needs
 # PORT_CMAKE, PORT_NINJA, PORT_LLVM and PORT_TOOLCHAIN (tools/setup.sh step 2). With the sysroot toolchain SDL is
-# compiled against the sysroot's glibc 2.35 (so it links into the game like the rest) and finds the X11 / Wayland /
-# PulseAudio / PipeWire / ALSA headers in /usr/include after the sysroot's own (-idirafter); with the system's
-# toolchain, with the system's compiler and headers; either way the -dev packages of be_sdl3_dev come after those
-# (a header this PC has wins), with their .pc files. Every driver is a "shared" one: SDL loads its library at run time
-# when the PC has it, so the library needs only glibc to start. Fails (BE_WHY) when it could not be built or has no
-# video driver at all (no X11 or Wayland headers here); BE_SDL3_HAS names the drivers it has.
+# compiled against the sysroot's glibc 2.35 (so it links into the game like the rest) and the -dev packages of
+# be_sdl3_dev only (their headers and .pc files: nothing of /usr/include or of this system's pkg-config, GitHub #169),
+# so it is built the same way on every distribution; with the system's toolchain, with the system's compiler and
+# headers, then those -dev packages (a header this PC has wins). Every driver is a "shared" one: SDL loads its library
+# at run time when the PC has it, so the library needs only glibc to start. Fails (BE_WHY) when it could not be built
+# or has no video driver at all (no X11 or Wayland headers here); BE_SDL3_HAS names the drivers it has.
 # SDL3's CMake stops on Linux when an optional X11 extension (Xcursor, Xrandr, XTest, ...) has no headers or no
 # development library (it names the -D<option>=OFF to skip it); each one it names is turned off and it is configured
 # again, so a PC with only part of the X11 development files still gets an X11 driver (without that extension).
 be_sdl3() {
     local cache="$1" src="$2" d="$1/sdl3" b="$1/sdl3.build" log="$1/sdl3-build.log" id so cc cflags ldflags off="" opt n=0
-    local dev="$1/sdl3-dev" devargs=() devinc=""
-    id="$BE_SDL3_VER $PORT_TOOLCHAIN $(be_sdl3_headers) dev:$(be_sdl3_dev_table | cksum | cut -d' ' -f1)"
+    local dev="$1/sdl3-dev" devargs=() devinc="" scan
+    id="$(be_sdl3_id "$dev")"
     if [ "$(cat "$d/.ready" 2>/dev/null)" = "$id" ] && [ -f "$d/libSDL3.so.0" ]; then
         BE_SDL3_HAS="$(be_sdl3_drivers "$d/libSDL3.so.0")"
         PORT_SDL3_RUNTIME="$d/libSDL3.so.0"; export PORT_SDL3_RUNTIME; return 0
@@ -209,11 +256,14 @@ be_sdl3() {
         devinc=" -idirafter \"$dev/usr/include\""
         devargs=(-DPKG_CONFIG_EXECUTABLE="$dev/pkg-config" -DCMAKE_INCLUDE_PATH="$dev/usr/include"
                  -DCMAKE_LIBRARY_PATH="$dev/usr/lib/x86_64-linux-gnu")
+        scan="$(be_sdl3_scanner "$dev")"
+        [ -z "$scan" ] || devargs+=(-DWAYLAND_SCANNER="$scan")
     else
         echo "  note: $BE_WHY; SDL3 is built from this PC's own development files"
     fi
     if [ "${PORT_TOOLCHAIN:-}" = sysroot ]; then
-        cc="$PORT_LLVM/bin/clang"; cflags="-idirafter /usr/include$devinc"; ldflags="-fuse-ld=lld"
+        cc="$PORT_LLVM/bin/clang"; cflags="${devinc# }"; ldflags="-fuse-ld=lld"
+        [ -n "$cflags" ] || cflags="-idirafter /usr/include"   # (no -dev packages: this system's headers, as before)
     else
         cc="$(command -v cc || command -v gcc || command -v clang || true)"; cflags="${devinc# }"; ldflags=""
         [ -n "$cc" ] || { cc="$PORT_LLVM/bin/clang"; ldflags="-fuse-ld=lld"; }
@@ -244,7 +294,7 @@ be_sdl3() {
         *) rm -rf "$b" "$d.tmp"; BE_WHY="SDL3 was built without a video driver (this PC has no X11 or Wayland headers)"; return 1 ;;
     esac
     rm -rf "$d" && mkdir -p "$d" && cp -f "$so" "$d/libSDL3.so.0" && rm -rf "$b" "$d.tmp"
-    echo "$id" > "$d/.ready"
+    be_sdl3_id "$dev" > "$d/.ready"   # (after be_sdl3_dev: its wayland-scanner is there now)
     PORT_SDL3_RUNTIME="$d/libSDL3.so.0"; export PORT_SDL3_RUNTIME
     echo "  SDL3: tools-cache/sdl3 ($BE_SDL3_VER, built here; drivers: $BE_SDL3_HAS)"
     [ -z "$off" ] || echo "        without (no development files here):$(printf '%s' "$off" | sed 's/-DSDL_//g; s/=OFF//g')"

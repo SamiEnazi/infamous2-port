@@ -2185,6 +2185,7 @@ static int pad_key_bound(unsigned vk)
 static volatile int  s_win_focus = -1;      /* -1: the watcher has not run yet */
 static volatile UINT_PTR s_win_hkl;
 static HANDLE s_win_watch;
+static void pad_rk_watch(int focus_back);   /* (#171) the raw keys' upkeep: below */
 static void pad_win_watch_once(void)
 {
     HWND fg = GetForegroundWindow();
@@ -2198,7 +2199,12 @@ static void pad_win_watch_once(void)
 static DWORD WINAPI pad_win_watch_main(LPVOID unused)
 {
     (void)unused;
-    for (;;) { pad_win_watch_once(); Sleep(50); }
+    for (;;) {
+        const int was = __atomic_load_n(&s_win_focus, __ATOMIC_ACQUIRE);
+        pad_win_watch_once();
+        pad_rk_watch(was == 0 && __atomic_load_n(&s_win_focus, __ATOMIC_ACQUIRE) > 0);
+        Sleep(50);
+    }
     return 0;
 }
 static int pad_win_watch_on(void)
@@ -2264,7 +2270,7 @@ static const unsigned char kWinVkMac[][2] = {
  * ms). Only while a window of this process has the focus and no menu is
  * open; only the keys some control uses are asked for. */
 static volatile uint32_t s_rk_scan[16], s_rk_vk[8];   /* (input064) C3, PS3_PAD_RAW_KEYS: below */
-static volatile int s_rk_failed;
+static volatile int s_rk_failed, s_rk_ready;           /* (#171) ready: the host thread registered the keyboard */
 static int pad_raw_keys_on(void);
 static int pad_rk_vk(unsigned vk);
 static int pad_rk_scan(unsigned sc);
@@ -2275,17 +2281,21 @@ static void pad_win_keys(uint32_t keys[4], const PadInputMap* map)
     for (int c = 0; c < PIM_N_CONTROLS; c++)
         for (int w = 0; w < 4; w++) want[w] |= map->key[c][w];
     if (!(want[0] | want[1] | want[2] | want[3])) return;
-    const int rk = pad_raw_keys_on() && !__atomic_load_n(&s_rk_failed, __ATOMIC_ACQUIRE);   /* (input064) C3 */
+    /* (input064) C3; (#171) on by default: until the host thread has registered the keyboard, and if the
+     * registration is lost, the keys are asked from Windows as before */
+    const int rk = __atomic_load_n(&s_rk_ready, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s_rk_failed, __ATOMIC_ACQUIRE);
 #define PAD_KEY_DOWN(vk) (rk ? pad_rk_vk(vk) : (GetAsyncKeyState(vk) & 0x8000) != 0)
     static HKL s_hkl;
     static int s_hkl_set;
     static unsigned char s_scan_vk[PAD_N_SCAN_KEYS];
-    const HKL hkl = pad_win_watch_on() ? (HKL)__atomic_load_n(&s_win_hkl, __ATOMIC_ACQUIRE)   /* (input064) C1 */
-                                       : GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), NULL));
-    if (!s_hkl_set || hkl != s_hkl) {
-        for (int i = 0; i < PAD_N_SCAN_KEYS; i++)
-            s_scan_vk[i] = (unsigned char)MapVirtualKeyExW(kWinScanMac[i][0], MAPVK_VSC_TO_VK_EX, hkl);
-        s_hkl = hkl; s_hkl_set = 1;
+    if (!rk) {   /* (#171) raw keys are by scan code: no layout and no MapVirtualKeyEx (a window-manager call) */
+        const HKL hkl = pad_win_watch_on() ? (HKL)__atomic_load_n(&s_win_hkl, __ATOMIC_ACQUIRE)   /* (input064) C1 */
+                                           : GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), NULL));
+        if (!s_hkl_set || hkl != s_hkl) {
+            for (int i = 0; i < PAD_N_SCAN_KEYS; i++)
+                s_scan_vk[i] = (unsigned char)MapVirtualKeyExW(kWinScanMac[i][0], MAPVK_VSC_TO_VK_EX, hkl);
+            s_hkl = hkl; s_hkl_set = 1;
+        }
     }
 #define PAD_WANT(mac) (want[(mac) >> 5] >> ((mac) & 31) & 1u)
 #define PAD_SET(mac)  (keys[(mac) >> 5] |= 1u << ((mac) & 31))
@@ -2367,17 +2377,30 @@ static void pad_host_raw_mouse(const RAWMOUSE* m)
         __atomic_add_fetch(&g_pad_mouse_wheel, (int32_t)(short)m->usButtonData * 16 / WHEEL_DELTA, __ATOMIC_RELAXED);
 }
 
-/* (input064, C3 in work/maps/input-latency.md) PS3_PAD_RAW_KEYS=1, off by default: the keys
- * from raw input on this thread (RIDEV_INPUTSINK keyboard) into two bitmaps -- by scan code
- * (set 1, 0x100 = the E0 prefix) and by virtual key -- that the game's pad read loads, instead
- * of ~70 GetAsyncKeyState system calls per read on the game's main thread. Keys by position
- * need no layout lookup at all (the scan code IS the position). Off by default: a key held
- * while the raw input registration starts is seen only at its next change, and other
- * programs that take raw keyboard input for the whole session (some overlays) can hide it. */
+/* (input064, C3 in work/maps/input-latency.md) PS3_PAD_RAW_KEYS: the keys from raw input on this
+ * thread (RIDEV_INPUTSINK keyboard) into two bitmaps -- by scan code (set 1, 0x80 = the E0 prefix)
+ * and by virtual key -- that the game's pad read loads, instead of ~70 GetAsyncKeyState system
+ * calls per read on the game's main thread. Keys by position need no layout lookup at all (the
+ * scan code IS the position).
+ * (#171, 2026-12-07) ON by default (PS3_PAD_RAW_KEYS=0: the old GetAsyncKeyState reads). A player's
+ * logs (i5-14600KF) caught the main thread inside cellPadGetInfo2 -> NtUserGetAsyncKeyState for
+ * 182-333 ms in 31 of 285 hitches: system-wide window-manager stalls that every win32k call waits
+ * out; with this the pad read makes none. What kept it off is handled:
+ *   - a key held while the keyboard is registered, or while the window had no focus (a release
+ *     the secure desktop swallowed: Ctrl+Alt+Del, UAC, the lock screen): the bitmaps are seeded
+ *     from GetAsyncKeyState on THIS thread after the registration and whenever the game window
+ *     gets the focus back (the focus watcher posts PAD_RK_RESEED), in order with the WM_INPUTs;
+ *   - another raw keyboard registration in this process (an injected overlay; one window per
+ *     process can have it) would silence the bitmaps: the focus watcher checks the registration
+ *     every second and, if it is not ours any more, the pad read asks Windows as before (logged);
+ *   - injected keys without a scan code (SendInput by virtual key): the scan code from the layout.
+ * Mouse buttons are raw input already (pad_host_raw_mouse). */
+#define PAD_RK_RESEED (WM_APP + 0x171)
+static HWND s_host_hwnd;
 static int pad_raw_keys_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("PS3_PAD_RAW_KEYS"); on = e && *e && *e != '0'; }
+    if (on < 0) { const char* e = getenv("PS3_PAD_RAW_KEYS"); on = !(e && e[0] == '0'); }
     return on;
 }
 static void pad_rk_set(volatile uint32_t* m, unsigned i, int down)
@@ -2385,17 +2408,65 @@ static void pad_rk_set(volatile uint32_t* m, unsigned i, int down)
     if (down) __atomic_or_fetch(&m[i >> 5], 1u << (i & 31), __ATOMIC_RELAXED);
     else      __atomic_and_fetch(&m[i >> 5], ~(1u << (i & 31)), __ATOMIC_RELAXED);
 }
+static HKL pad_rk_hkl(void)
+{
+    const HKL h = (HKL)__atomic_load_n(&s_win_hkl, __ATOMIC_ACQUIRE);
+    return h ? h : GetKeyboardLayout(0);
+}
+/* (#171) the whole keyboard's state now, on the host thread (only here: never the game's threads) */
+static void pad_rk_seed(void)
+{
+    uint32_t vkm[8] = { 0 }, scm[16] = { 0 };
+    const HKL hkl = pad_rk_hkl();
+    for (unsigned vk = 8; vk < 255; vk++) {   /* (1-7: mouse buttons, raw mouse input's) */
+        if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) continue;   /* the sided ones count */
+        if (!(GetAsyncKeyState((int)vk) & 0x8000)) continue;
+        vkm[vk >> 5] |= 1u << (vk & 31);
+        const UINT sc = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, hkl);
+        const unsigned s = (sc & 0x7Fu) | (((sc >> 8) & 0xFFu) == 0xE0u ? 0x80u : 0u);
+        if (sc & 0x7Fu) scm[s >> 5] |= 1u << (s & 31);
+    }
+    for (int i = 0; i < 8; i++)  __atomic_store_n(&s_rk_vk[i], vkm[i], __ATOMIC_RELAXED);
+    for (int i = 0; i < 16; i++) __atomic_store_n(&s_rk_scan[i], scm[i], __ATOMIC_RELAXED);
+}
+/* (#171) the focus watcher, every 50 ms: the focus came back -> reseed (on the host thread);
+ * every second: is the process's raw keyboard registration still ours? */
+static void pad_rk_watch(int focus_back)
+{
+    if (!__atomic_load_n(&s_rk_ready, __ATOMIC_ACQUIRE) || __atomic_load_n(&s_rk_failed, __ATOMIC_ACQUIRE)) return;
+    if (focus_back && s_host_tid) PostThreadMessageW(s_host_tid, PAD_RK_RESEED, 0, 0);
+    static unsigned tick;
+    if (++tick % 20u) return;
+    RAWINPUTDEVICE devs[16];
+    UINT n = 16;
+    const UINT got = GetRegisteredRawInputDevices(devs, &n, sizeof devs[0]);
+    if (got == (UINT)-1) return;   /* (more than 16 registrations: not ours to judge) */
+    HWND kb = NULL; int have = 0;
+    for (UINT i = 0; i < got; i++)
+        if (devs[i].usUsagePage == 0x01 && devs[i].usUsage == 0x06) { have = 1; kb = devs[i].hwndTarget; }
+    if (!have || kb != s_host_hwnd) {
+        __atomic_store_n(&s_rk_failed, 1, __ATOMIC_RELEASE);
+        fprintf(stderr, "[cellPad] PS3_PAD_RAW_KEYS: the raw keyboard registration is %s: keys from GetAsyncKeyState from now on\n",
+                have ? "another window's now" : "gone");
+    }
+}
 static void pad_host_raw_key(const RAWKEYBOARD* k)
 {
-    if (k->MakeCode == 0 || k->MakeCode > 0x7F) return;   /* fake keys (e.g. 0xFF: the Pause sequence's part) */
+    unsigned mk = k->MakeCode;
+    int e0 = (k->Flags & RI_KEY_E0) != 0;
+    if (mk == 0 && k->VKey > 7 && k->VKey < 255) {   /* (#171) injected by virtual key: the layout's scan code */
+        const UINT sc = MapVirtualKeyExW(k->VKey, MAPVK_VK_TO_VSC_EX, pad_rk_hkl());
+        mk = sc & 0xFFu; e0 = ((sc >> 8) & 0xFFu) == 0xE0u;
+    }
+    if (mk == 0 || mk > 0x7F) return;   /* fake keys (e.g. 0xFF: the Pause sequence's part) */
     const int down = !(k->Flags & RI_KEY_BREAK);
-    const unsigned scan = (unsigned)k->MakeCode | ((k->Flags & RI_KEY_E0) ? 0x80u : 0u);
+    const unsigned scan = mk | (e0 ? 0x80u : 0u);
     pad_rk_set(s_rk_scan, scan, down);
     unsigned vk = k->VKey;
     /* the generic modifiers as the sided ones GetAsyncKeyState reports */
-    if (vk == VK_SHIFT)   vk = k->MakeCode == 0x36 ? VK_RSHIFT : VK_LSHIFT;
-    if (vk == VK_CONTROL) vk = (k->Flags & RI_KEY_E0) ? VK_RCONTROL : VK_LCONTROL;
-    if (vk == VK_MENU)    vk = (k->Flags & RI_KEY_E0) ? VK_RMENU : VK_LMENU;
+    if (vk == VK_SHIFT)   vk = mk == 0x36 ? VK_RSHIFT : VK_LSHIFT;
+    if (vk == VK_CONTROL) vk = e0 ? VK_RCONTROL : VK_LCONTROL;
+    if (vk == VK_MENU)    vk = e0 ? VK_RMENU : VK_LMENU;
     if (vk < 256) pad_rk_set(s_rk_vk, vk, down);
     ilp_host_event(pad_now_us());   /* (input064) the probe */
 }
@@ -2438,14 +2509,22 @@ static DWORD WINAPI pad_host_thread_main(LPVOID arg)
             kb.usUsagePage = 0x01; kb.usUsage = 0x06;   /* generic desktop: keyboard */
             kb.dwFlags = RIDEV_INPUTSINK; kb.hwndTarget = hwnd;
             const int ok = RegisterRawInputDevices(&kb, 1, sizeof kb) != 0;
-            fprintf(stderr, "[cellPad] PS3_PAD_RAW_KEYS: keys from raw input %s\n", ok ? "on" : "unavailable (GetAsyncKeyState as before)");
+            fprintf(stderr, "[cellPad] PS3_PAD_RAW_KEYS: keys from raw input %s\n",
+                    ok ? "on (the pad read makes no window-manager call; PS3_PAD_RAW_KEYS=0: GetAsyncKeyState)"
+                       : "unavailable (GetAsyncKeyState as before)");
             if (!ok) __atomic_store_n(&s_rk_failed, 1, __ATOMIC_RELEASE);
+            else {   /* (#171) the keys already down, then the bitmaps count */
+                s_host_hwnd = hwnd;
+                pad_rk_seed();
+                __atomic_store_n(&s_rk_ready, 1, __ATOMIC_RELEASE);
+            }
         }
     }
     if (!pad_sdl_off()) pad_sdl_init_subsystem();
     SetEvent(s_host_ready);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.hwnd == NULL && msg.message == PAD_RK_RESEED) { pad_rk_seed(); continue; }   /* (#171) the focus is back */
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -2471,6 +2550,28 @@ static void pad_host_thread_start(void)
             w == WAIT_OBJECT_0 ? "" : " (still starting after 15 s)");
 }
 #endif /* _WIN32 && PAD_BACKEND_SDL */
+#ifdef _WIN32
+/* (#171) for other readers on the game's threads (libs/game/inf2_movie_skip.c): a key by virtual key from
+ * the raw input bitmaps, and the focus from the watcher -- no window-manager call. -1 = not available
+ * (raw keys off or lost, the watcher off, the XInput build): the caller asks Windows itself. Not named
+ * cellPad_*: tools/gen_hle_nids.py would register them as HLE exports. */
+int ps3_pad_host_vk_down(unsigned vk)
+{
+#if PAD_BACKEND_SDL
+    if (__atomic_load_n(&s_rk_ready, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s_rk_failed, __ATOMIC_ACQUIRE))
+        return pad_rk_vk(vk);
+#endif
+    (void)vk;
+    return -1;
+}
+int ps3_pad_host_focused(void)
+{
+#if PAD_BACKEND_SDL
+    if (pad_win_watch_on()) return __atomic_load_n(&s_win_focus, __ATOMIC_ACQUIRE) > 0;
+#endif
+    return -1;
+}
+#endif
 
 static void pad_poll_keys(int merge)
 {

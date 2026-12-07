@@ -70,6 +70,7 @@ static uint32_t loader_vscr_default(void)
 extern "C" uint32_t ppu_prof_resolve_host(void* ra);
 extern "C" uint32_t g_ps3_sdk_version;    /* sys_process_get_sdk_version */
 extern "C" int32_t  g_ppu_primary_prio;   /* main thread priority (sys_ppu_thread.c) */
+extern "C" void ps3_stderr_relay_flush(unsigned ms);   /* runtime/platform/stderr_relay.c (open-stall) */
 
 /* Resolve the GUEST function on the host stack (closest lifted entry below
  * each frame) -- the same trick the [BLOCK] profiler uses. */
@@ -4921,7 +4922,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
     {
         const int rc = spu_jobreplay_main();
 #ifdef _WIN32
-        if (rc >= 0) { fflush(stdout); fflush(stderr); ExitProcess((UINT)rc); }
+        if (rc >= 0) { fflush(stdout); fflush(stderr); ps3_stderr_relay_flush(2000); ExitProcess((UINT)rc); }
 #else
         if (rc >= 0) { fflush(stdout); fflush(stderr); _exit(rc); }   /* no atexit/destructors, as ExitProcess */
 #endif

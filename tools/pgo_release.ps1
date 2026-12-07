@@ -1,6 +1,11 @@
-﻿# Dev-side PGO training for both halves of the game (inf2-perf, 2026-11-27): the ENGINE profile can go into a
-# release's prebuilt engine (PORT_ENGINE_PGO: ours, no game code in it); the MODULE profile is game-derived and
-# stays on this PC (players make their own: Setup's "Optimise for this PC", tools\pgo_train.ps1).
+﻿# (2026-12-07, work/maps/static-pgo/DESIGN.md) The MODULE profile ships too now: players' Setup never trains. After the
+# merge this script writes <Out>-mod.proftext (tools\module_profile.py export: names, control-flow hashes and counts
+# only), which goes into the engine zip: make_slim_assets.py ... --module-profile <Out>-mod.proftext. Train on the
+# release's final lift (the players' lift is the same, byte for byte). PORT_TRAIN_PGO=0 = no training: the plain
+# engine -> work\port\build-rel-eng and no module profile.
+# Dev-side PGO training for both halves of the game (inf2-perf, 2026-11-27): the ENGINE profile can go into a
+# release's prebuilt engine (PORT_ENGINE_PGO: ours, no game code in it); the MODULE profile (counts only) goes into
+# the engine zip since 2026-12-07 (above; before, players trained their own: tools\pgo_train.ps1, now PORT_TRAIN_PGO=1).
 #   powershell -File tools\pgo_release.ps1 [-Scenes opening,m06-evolution,...] [-Weights 2,4,...] [-Hold 100]
 #                                          [-Out work\pgo\<name>] [-Use engine|both] [-SkipGen] [-SkipTrain] [-SkipUse]
 #   Scene "flight" (2026-12-01): the thrusters flight route on a test save (main checkout work\scratch_rtfix\fly-test-1128.steps)
@@ -54,7 +59,8 @@ if (-not $Out) { $Out = Join-Path $pd ("rel-{0:yyyyMMdd}" -f (Get-Date)) }
 # (2026-12-01) an absolute path: the use build runs from the build folder, where a relative -Out named nothing
 $Out = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Out))
 if (-not $ShaderCache) { $ShaderCache = Join-Path $root "work\scratch\vk_cache_run" }
-if (-not (Test-Path $ShaderCache)) { throw "no shader cache copy at $ShaderCache (copy one there; never point this at the player's cache)" }
+$trainPgo = $env:PORT_TRAIN_PGO -ne "0"
+if ($trainPgo -and -not (Test-Path $ShaderCache)) { throw "no shader cache copy at $ShaderCache (copy one there; never point this at the player's cache)" }
 $llp = Join-Path ([string](& python -I -c "import sys; sys.path.insert(0, r'$PSScriptRoot'); import port_paths; print(port_paths.get('llvm'))")).Trim() "bin\llvm-profdata.exe"
 # the game lock, fast.ps1 and the checkpoint saves of the MAIN checkout (a worktree's own work\game.lock locks nothing others see)
 $main = Split-Path -Parent ([string](& git -C $root rev-parse --path-format=absolute --git-common-dir)).Trim()
@@ -71,6 +77,12 @@ function Invoke-Build([string]$Dir, [string]$Pgo, [string]$EnginePgo) {
     if ($LASTEXITCODE) { throw "build $Dir failed" }
 }
 
+if (-not $trainPgo) {
+    "pgo_release: no training (PORT_TRAIN_PGO=0): the plain engine, and players' Setup gets no module profile"
+    if (-not $SkipUse) { Invoke-Build "build-rel-eng" "" "" }
+    "  done: $root\work\port\build-rel-eng\Infamous2Recomp.exe -> python -I tools\make_slim_assets.py --engine-dir work\port\build-rel-eng --module work\port\build-rel-eng\Infamous2Game.dll ..."
+    exit 0
+}
 if (-not $SkipGen) { Invoke-Build "build-gen" "gen" "gen" }
 $exe = Join-Path $root "work\port\build-gen\Infamous2Recomp.exe"
 
@@ -129,7 +141,11 @@ foreach ($b in "mod", "eng") {
     "  $Out-$b.profdata: " + ((& $llp show "$Out-$b.profdata" | Select-String 'Total functions|Total count') -join '; ')
 }
 
+# (2026-12-07) the module profile players get, in text form (checked: names, hashes, counts only)
+& python -I (Join-Path $PSScriptRoot "module_profile.py") export --profdata "$Out-mod.profdata" --out "$Out-mod.proftext" --llvm-profdata $llp
+if ($LASTEXITCODE) { throw "module profile export failed" }
 if ($Use -eq "both") { $useDir = "build-pgo"; $modPgo = "use:$Out-mod.profdata" } else { $useDir = "build-pgo-eng"; $modPgo = "" }
 if (-not $SkipUse) { Invoke-Build $useDir $modPgo "use:$Out-eng.profdata" }
 "  done: $root\work\port\$useDir\Infamous2Recomp.exe (profiles $Out-mod.profdata / -eng.profdata)"
+"  release assets: python -I tools\make_slim_assets.py --engine-dir work\port\$useDir --module work\port\$useDir\Infamous2Game.dll --module-profile $Out-mod.proftext ..."
 

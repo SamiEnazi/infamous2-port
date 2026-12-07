@@ -354,6 +354,20 @@ if (-not (Test-Path -LiteralPath $migrated) -and -not $RecordRoute) {
     if ($took.Count) { "Your settings are kept in this folder now: copied in $($took -join ', ') from $old (those files stay there too)." }
     try { New-Item -ItemType Directory -Force (Split-Path -Parent $migrated) | Out-Null; Set-Content -LiteralPath $migrated -Value "$(Get-Date -Format s) $($took -join ', ')" } catch {}
 }
+# (update-clean) the after-update settings rules (tools\after_update.py: test lines a later version made pointless), when
+# work\after-update.txt says they have not run for this settings.ini yet: one that came in after Setup (RecompLauncher
+# copies the player's files into each new install, or the %APPDATA% one just above). Two small file reads otherwise.
+if ($null -eq $env:PS3_OVERLAY_INI -and -not $RecordRoute -and (Test-Path -LiteralPath $settingsIni)) {
+    try {
+        $auPy = Join-Path $root "tools\after_update.py"
+        $auHave = 0; $auWant = 0
+        $auStamp = Join-Path $root "work\after-update.txt"
+        if (Test-Path -LiteralPath $auStamp) { foreach ($l in [IO.File]::ReadAllLines($auStamp)) { if ($l -match '^settings_level=(\d+)') { $auHave = [int]$Matches[1] } } }
+        if (Test-Path -LiteralPath $auPy) { foreach ($l in [IO.File]::ReadAllLines($auPy)) { if ($l -match '^LEVEL = (\d+)') { $auWant = [int]$Matches[1]; break } } }
+        $auExe = Join-Path $root "tools-cache\slim\python\python.exe"
+        if ($auHave -lt $auWant -and (Test-Path -LiteralPath $auExe)) { & $auExe -I $auPy --root $root --settings-only 2>&1 | ForEach-Object { "$_" } }
+    } catch {}
+}
 if ($null -ne $env:PS3_OVERLAY_INI) { $settingsIni = $env:PS3_OVERLAY_INI }
 else {
     $vars["PS3_OVERLAY_INI"] = $settingsIni

@@ -110,6 +110,8 @@ def sources(port, tk, host, isa="v3"):
     if host == "windows":
         out.append(("mod", os.path.join(gm, "ps3_module_crt_win.c")))
         out.append(("mod", os.path.join(gm, "ps3_module_imports.c")))
+    elif os.path.isfile(os.path.join(gm, "ps3_module_slots_linux.c")):   # the import slots (ps3_module_direct.h)
+        out.append(("mod", os.path.join(gm, "ps3_module_slots_linux.c")))
     if not any(g == "ppu" and "recompiled" in p for g, p in out):
         die("no lifted code in %s (recompiled/*.cpp): run the lift first (tools/rebuild_win.py)" % port)
     return out
@@ -151,14 +153,14 @@ def win_flags(group, port, tk, a):
         pre = pre + ["/FI" + eng("runtime", "game_module", "ps3_module_direct.h")]
     if group == "ppu":
         f = ["/DWIN32", "/D_WINDOWS", "/EHsc", "/O2", "/Ob2", "/DNDEBUG", "-std:c++20", "-MD"] + common
-        f += ["/w", "/bigobj", "/clang:-ffp-contract=off"] + [x for x in a.lift_opt.split(";") if x]
+        f += quiet(a, "/w") + ["/bigobj", "/clang:-ffp-contract=off"] + [x for x in a.lift_opt.split(";") if x]
     else:
         f = ["/DWIN32", "/D_WINDOWS", "/O2", "/Ob2", "/DNDEBUG", "/std:c17", "-MD"] + common
-        f += ["-O2", "/clang:-ffp-contract=off"] + [x for x in a.spu_arch.split(";") if x] + ["/w"]
+        f += ["-O2", "/clang:-ffp-contract=off"] + [x for x in a.spu_arch.split(";") if x] + quiet(a, "/w")
         defs += ["-DSPU_USE_DISPATCH_MT"]
         if group == "mod":
             defs += ['-DPS3_MODULE_KIT="%s"' % a.kit]
-    f += pgo_flags(a, "windows")
+    f += pgo_flags(a, "windows") if a.pgo else static_flags(a, group)
     if a.xdata:
         pre = pre + ["/FI" + a.xdata]
         defs += ["-DPS3_MODULE_DATA_IMPORT=1"]
@@ -183,15 +185,19 @@ def linux_flags(group, port, tk, a, src=""):
               "-fPIC", "-fvisibility=hidden", "-fno-plt"] + tls
     defs = ["-DPS3RECOMP_RSX_VULKAN", "-DSDL_MAIN_HANDLED", "-DPS3_GAME_MODULE=1"]
     if group == "ppu":
-        f = ["-x", "c++", "-std=gnu++20", "-O2", "-DNDEBUG"] + common + ["-w", "-ffp-contract=off"]
+        f = ["-x", "c++", "-std=gnu++20", "-O2", "-DNDEBUG"] + common + quiet(a, "-w") + ["-ffp-contract=off"]
         f += [x for x in a.lift_opt.split(";") if x]
+        # the import slots, as on Windows (2026-12-07): the same IR, so the Windows-trained module profile matches
+        direct = eng("runtime", "game_module", "ps3_module_direct.h")
+        if not getattr(a, "no_direct", False) and os.path.isfile(os.path.join(eng("runtime", "game_module"), "ps3_module_slots_linux.c")):
+            f = ["-include", direct] + f
     else:
         f = ["-x", "c", "-std=gnu17", "-O2", "-DNDEBUG"] + common + ["-O2", "-ffp-contract=off"]
-        f += [x for x in a.spu_arch.split(";") if x] + ["-w"]
+        f += [x for x in a.spu_arch.split(";") if x] + quiet(a, "-w")
         defs += ["-DSPU_USE_DISPATCH_MT"]
         if group == "mod":
             defs += ['-DPS3_MODULE_KIT="%s"' % a.kit]
-    f += pgo_flags(a, "linux")
+    f += pgo_flags(a, "linux") if a.pgo else static_flags(a, group)
     if getattr(a, "xdata", None):
         f = ["-include", a.xdata] + f
         defs += ["-DPS3_MODULE_DATA_IMPORT=1"]
@@ -228,6 +234,20 @@ def xdata_header(tk, out):
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
     return path
+
+
+def quiet(a, flag):
+    """The lifted code's "no warnings" flag. A build with a trained profile keeps one kind on (2026-12-07): IR PGO's
+    "hash mismatch" (-Wbackend-plugin), the function whose code changed since the training. With /w it was hidden and
+    rebuild_win.py's pgo_mismatch_summary said "every compiled function matched" even when one had not."""
+    return ["-Wno-everything", "-Wbackend-plugin"] if str(getattr(a, "pgo", "")).startswith("use:") else [flag]
+
+
+def static_flags(a, group):
+    """Static PGO (tools/static_pgo.py): the compile flags a lift with static guidance names in
+    recompiled/static_pgo.json (loop-hot call sites inlined with the -O3 budget), for the lifted code
+    (ppu, spu groups); none with a trained profile (--pgo) or for a lift without the file."""
+    return list(getattr(a, "static", None) or []) if group in ("ppu", "spu") else []
 
 
 def pgo_flags(a, host):
@@ -407,6 +427,9 @@ def main():
             die("--isa v2: PORT_LIFT_OPT / PORT_SPU_ARCH name no ISA to swap (%s | %s)" % (a.lift_opt, a.spu_arch))
         out = out + "-v2"   # its own objects: a v3 and a v2 build never rebuild each other
     a.kit = kit_version(a.engine)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from static_pgo import compile_flags as static_compile_flags
+    a.static = [] if a.pgo else static_compile_flags(a.port)
     a.xdata = xdata_header(a.engine, out) if a.data_import else None
     cc, ld, bindir = find_llvm(a.host, a.llvm)
     env_msvc = None
@@ -438,7 +461,7 @@ def main():
     todo.sort(key=lambda w: -os.path.getsize(w[1]))     # the big lifted chunks first
     print(f"[module] {len(work)} translation units, {len(todo)} to compile, {a.jobs} at once "
           f"({os.path.basename(cc)}, {a.host}{', MSVC headers' if a.msvc_env else (', shim headers' if a.host == 'windows' else '')}"
-          f"{', PGO ' + a.pgo.split(':')[0] if a.pgo else ''}; kit {a.kit}; x86-64-{a.isa})", flush=True)
+          f"{', PGO ' + a.pgo.split(':')[0] if a.pgo else (', static PGO' if a.static else '')}; kit {a.kit}; x86-64-{a.isa})", flush=True)
     t0 = time.time()
     failed = []
     os.makedirs(out, exist_ok=True)
@@ -503,7 +526,7 @@ def main():
     mb = os.path.getsize(dst) / 1048576
     print(f"[module] linked {dst} ({mb:.1f} MB) in {tl:.1f}s; total {time.time() - t0:.1f}s", flush=True)
     with open(os.path.join(out, "module.json"), "w", encoding="utf-8") as f:
-        json.dump({"file": dst, "kit": a.kit, "host": a.host, "isa": a.isa, "pgo": a.pgo, "msvc_env": a.msvc_env,
+        json.dump({"file": dst, "kit": a.kit, "host": a.host, "isa": a.isa, "pgo": a.pgo, "static_pgo": bool(a.static), "msvc_env": a.msvc_env,
                    "compiler": cc, "units": len(work), "compiled": len(todo), "compile_s": round(tc, 1),
                    "link_s": round(tl, 1), "MB": round(mb, 2), "built": time.strftime("%Y-%m-%d %H:%M:%S")},
                   f, indent=1)

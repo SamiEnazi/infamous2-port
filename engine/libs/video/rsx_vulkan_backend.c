@@ -13682,6 +13682,7 @@ static void vk_init_failed_message(int had_lib, int had_inst, int had_phys, cons
 #ifdef _WIN32
     const char* quiet = getenv("PS3_NO_MSGBOX");
     if (!(quiet && *quiet == '1')) MessageBoxA(NULL, msg, "inFAMOUS 2 port", MB_OK | MB_ICONERROR);
+    { extern void ps3_stderr_relay_flush(unsigned ms); ps3_stderr_relay_flush(1000); }   /* (open-stall) the lines above reach the log */
     ExitProcess(5);
 #else
     fprintf(stderr, "%s\n", msg);

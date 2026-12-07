@@ -182,13 +182,27 @@ static int ms_cancel(const ms_movie* m, uint32_t* frame)
 }
 
 #ifdef _WIN32
+int ps3_pad_host_vk_down(unsigned vk);   /* libs/input/cellPad.c (#171): -1 = not available */
+int ps3_pad_host_focused(void);
 static int ms_keys_down(void)   /* MS_G_ENTER / ESC / SPACE, or -1 */
 {
-    HWND fg = GetForegroundWindow();
-    DWORD pid = 0;
-    if (!fg) return -1;
-    GetWindowThreadProcessId(fg, &pid);
-    if (pid != GetCurrentProcessId()) return -1;
+    /* (#171) on the pad read (the main thread): the focus watcher's value and the raw input keys when
+     * there are, so no window-manager call here (a system-wide stall caught such calls for 200-300 ms) */
+    const int f = ps3_pad_host_focused();
+    if (!f) return -1;
+    if (f < 0) {
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (!fg) return -1;
+        GetWindowThreadProcessId(fg, &pid);
+        if (pid != GetCurrentProcessId()) return -1;
+    }
+    if (ps3_pad_host_vk_down(VK_RETURN) >= 0) {
+        if (ps3_pad_host_vk_down(VK_RETURN) > 0) return MS_G_ENTER;
+        if (ps3_pad_host_vk_down(VK_ESCAPE) > 0) return MS_G_ESC;
+        if (ps3_pad_host_vk_down(VK_SPACE) > 0) return MS_G_SPACE;
+        return -1;
+    }
     if (GetAsyncKeyState(VK_RETURN) & 0x8000) return MS_G_ENTER;
     if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) return MS_G_ESC;
     if (GetAsyncKeyState(VK_SPACE) & 0x8000) return MS_G_SPACE;

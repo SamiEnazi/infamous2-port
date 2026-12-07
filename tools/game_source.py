@@ -37,7 +37,8 @@ import time
 
 KNOWN = {
     "BCES01143": ("Europe", "disc"), "BCES01144": ("Europe", "disc"), "BCES01229": ("Turkey", "disc"),
-    "BCUS98125": ("USA", "disc"), "NPUA80638": ("USA", "psn"), "NPEA00318": ("Europe", "psn"),
+    "BCUS98125": ("USA", "disc"), "BCAS20181": ("Asia", "disc"),
+    "NPUA80638": ("USA", "psn"), "NPEA00318": ("Europe", "psn"),
 }
 SECTOR = 2048
 # (said wherever an encrypted image is refused: tools/setup_common.ps1 and setup_build.ps1 have the same words)

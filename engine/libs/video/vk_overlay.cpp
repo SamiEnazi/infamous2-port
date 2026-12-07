@@ -297,8 +297,11 @@ static void default_ini_path(char* out, size_t n)
 #ifdef _WIN32
 static std::vector<wchar_t> s_env0;   /* the environment block at start */
 static std::wstring s_cwd0;
+extern "C" void  ps3_stderr_relay_flush(unsigned ms);   /* runtime/platform/stderr_relay.c */
+extern "C" void* ps3_stderr_relay_original(void);
 static int relaunch_self(void)
 {
+    ps3_stderr_relay_flush(1000);   /* (open-stall) this game's lines first */
     static wchar_t exe[32768];
     const DWORD n = GetModuleFileNameW(NULL, exe, 32768);
     if (!n || n >= 32768 || s_env0.empty()) return 0;
@@ -319,6 +322,7 @@ static int relaunch_self(void)
     std::vector<wchar_t> cmd(GetCommandLineW(), GetCommandLineW() + wcslen(GetCommandLineW()) + 1);
     /* the same stdout/stderr when they are files or pipes (a log); a console is shared anyway */
     HANDLE hs[3] = { GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE) };
+    if (void* se = ps3_stderr_relay_original()) hs[2] = (HANDLE)se;   /* (open-stall) the log itself, not our relay's pipe */
     bool redirected = false;
     HANDLE list[3];
     int nl = 0;

@@ -7,9 +7,8 @@
 #   ./setup.sh --disc <folder> [tools/setup.sh options]   say where your game folder is (the one holding PS3_GAME)
 #   ./setup.sh --link-game        use your game folder where it is (no copy, 15 GB less; it has to be there to play)
 #   ./setup.sh --copy-game        copy it into the port's folder (the default); the choice is remembered
-#   ./setup.sh --pgo              build "optimised for this PC": a new game plays itself in a window for about 7 minutes
-#                                 (about 25 minutes more in all; tools/setup.sh --pgo). Remembered for later builds
-#                                 (updates); --no-pgo builds the normal way again
+#   ./setup.sh --pgo              (2026-12-07: ignored; every build is optimised with the release's profile and nothing
+#                                 plays by itself. PORT_TRAIN_PGO=1 ./setup.sh --pgo = the old training on this PC)
 #   ./setup.sh --find-disc        print the game folder setup would use (an earlier setup's, or RPCS3's game list)
 #   ./setup.sh --prepare --disc <folder> [--dry-run]   for launchers (recomplauncher.json, as Setup.exe --prepare):
 #                                 build only, no message boxes, no desktop entry, Setup.exe's exit codes
@@ -45,7 +44,7 @@ find_disc() {
         [ -f "$y" ] || continue
         while IFS= read -r line; do
             case "$line" in
-                BCES01143:*|BCES01144:*|BCES01229:*|BCUS98125:*)
+                BCES01143:*|BCES01144:*|BCES01229:*|BCUS98125:*|BCAS20181:*)
                     path="${line#*:}"; path="${path#"${path%%[![:space:]]*}"}"
                     path="${path%\"}"; path="${path#\"}"; path="${path%\'}"; path="${path#\'}"; path="${path%/}"
                     if [ -f "$path/PS3_GAME/PARAM.SFO" ]; then printf '%s\n' "$path"; return 0; fi ;;

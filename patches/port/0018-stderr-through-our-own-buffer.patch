@@ -1,0 +1,30 @@
+From: SamiEnazi <85966743+SamiEnazi@users.noreply.github.com>
+Subject: [PATCH] stderr through our own buffer (fix/open-stall)
+
+play.ps1 and the test runner read the game's stderr through a ~4 KB pipe and copy it to disk. When that
+reader stalls (busy disk, antivirus, a loaded PC), the thread printing blocks in WriteFile: the present,
+printing its 600-frame reports, sat 12.6 s (suite r064r10, open route) and the main thread with it.
+main() now starts the engine's stderr relay (engine/runtime/platform/stderr_relay.c) right after the
+sampler; PS3_STDERR_RELAY=0 leaves stderr as before. Applies on top of 0017.
+diff --git a/main.cpp b/main.cpp
+--- a/main.cpp
++++ b/main.cpp
+@@ -82,6 +82,7 @@
+ void     ppu_fs_register(void);               /* cellFs over the real game directory */
+ void     lv2_init_syscalls(void);             /* the lv2 syscall table */
+ void     cellPad_host_sdl_preinit(void);      /* Linux: SDL input before any other thread (#120) */
++void     ps3_stderr_relay_start(void);        /* stderr through our own buffer (runtime/platform/stderr_relay.c) */
+ void     cellGame_init_from_paramsfo(const char* sfo_path);  /* libs/system/cellGame.c */
+ int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
+ /* toolkit ppu_loader.cpp (ppu-mem): the guest window's reservation, the hot ranges in large pages
+@@ -715,6 +716,10 @@
+     /* PS3_SAMPLE=<ms>: the runtime's sampling profiler (ppu_loader.cpp), which
+      * only the toolkit's boot harness ever started. No-op when unset. */
+     { extern void ps3_sampler_start(void); ps3_sampler_start(); }
++    /* A slow reader of the log (play.ps1 / the test runner copy stderr to disk through a ~4 KB
++     * pipe) blocked the thread printing -- the present, 12.6 s on a busy PC (open-stall). Now
++     * stderr goes through our own buffer; PS3_STDERR_RELAY=0: as before. */
++    ps3_stderr_relay_start();
+ #endif
+ 
+     printf("=== ps3recomp game runner ===\n");

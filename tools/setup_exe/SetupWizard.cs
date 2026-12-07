@@ -15,8 +15,8 @@
 //      Its lines "== [n/10] <step>" (12 steps with -Pgo), "  progress: <n>% <what>", "== FAILED: <why>",
 //      "  needs: disc-key" / "  needs: rap <id>" drive the bar; "  compile log: <file>" names the log whose
 //      "[k/N]" lines to follow, "  player-note: <text>" is shown under the bar for that step, "  pgo: used (...)" /
-//      "  pgo: not used: <why>" end the Done line. -Pgo = the "Optimise for this PC" box (on by default,
-//      remembered per folder in work\setup-no-pgo); it never makes Setup fail.
+//      "  pgo: not used: <why>" end the Done line. -Pgo: always passed since 2026-12-07 (the box is gone: the module
+//      is compiled with the release's shipped profile, no training run); it never makes Setup fail.
 //   4. A big Play button.
 // Nothing is installed on Windows; nothing of Microsoft's is downloaded any more (the engine comes prebuilt).
 //
@@ -56,9 +56,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("inFAMOUS 2 Native PC Port (unofficial fan project)")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sami Enazi. MIT license.")]
 [assembly: AssemblyTrademark("inFAMOUS is a trademark of Sony Interactive Entertainment LLC. Not affiliated with Sony or Sucker Punch.")]
-[assembly: AssemblyVersion("0.6.4.10")]
-[assembly: AssemblyFileVersion("0.6.4.10")]
-[assembly: AssemblyInformationalVersion("0.6.4 refresh 10")]
+[assembly: AssemblyVersion("0.6.4.11")]
+[assembly: AssemblyFileVersion("0.6.4.11")]
+[assembly: AssemblyInformationalVersion("0.6.4 refresh 11")]
 
 namespace Inf2Setup
 {
@@ -409,7 +409,7 @@ namespace Inf2Setup
 
     static class Util
     {
-        public static readonly string[] Titles = { "BCES01143", "BCES01144", "BCES01229", "BCUS98125", "NPUA80638", "NPEA00318" };
+        public static readonly string[] Titles = { "BCES01143", "BCES01144", "BCES01229", "BCUS98125", "BCAS20181", "NPUA80638", "NPEA00318" };
 
         // Re-read PATH from the registry (Machine + User), so the checks see what the PC has now.
         public static void RefreshPath()
@@ -1379,6 +1379,7 @@ namespace Inf2Setup
                 case "BCES01143": case "BCES01144": return "Europe disc";
                 case "BCES01229": return "Turkey disc";
                 case "BCUS98125": return "USA disc";
+                case "BCAS20181": return "Asia disc";
                 case "NPUA80638": return "USA, PSN";
                 case "NPEA00318": return "Europe, PSN";
             }
@@ -3126,10 +3127,11 @@ namespace Inf2Setup
             pgoBox.Checked = !o.NoPgo && !(repo != null && File.Exists(NoPgoMark(repo)));
             pgoNote = new Label();
             pgoNote.AutoSize = true; pgoNote.UseMnemonic = false; pgoNote.Font = Theme.Small; pgoNote.ForeColor = Theme.Dim;
-            pgoNote.Text = "a faster game; adds about 10 min: Setup plays it by itself once";
+            // (2026-12-07) no box any more: the game module is always compiled with the release's profile (trained once on
+            // the port's PC, shipped with the engine), so nothing plays by itself here and there is nothing to choose
+            pgoNote.Text = "Optimised build: always on, nothing plays by itself during Setup";
             pgoBox.Location = new Point(S(px0 + 14), S(332));
-            pgoNote.Location = new Point(S(px0 + 46), S(358));
-            pgoNote.Click += delegate { pgoBox.Checked = !pgoBox.Checked; };
+            pgoNote.Location = new Point(S(px0 + 14), S(340));
 
             // (hdtex) "HD texture pack": use the pack in <port>\hdtex (a separate download); the sign says what this PC can do
             hdBox = new ComicCheck();
@@ -3353,12 +3355,13 @@ namespace Inf2Setup
             if (s == State.Start) { line.Text = Intro; line.ForeColor = Theme.Dim; }
             if (s == State.Done)
             {
-                line.Text = (pgoUsed ? "Ready to play, optimised for this PC." : "Ready to play.") + PgoLine() +
+                line.Text = (pgoUsed ? "Ready to play, optimised." : "Ready to play.") + PgoLine() +
                             (gitClone ? " (A git clone: git pull gets the newest code.)" : "");
                 line.ForeColor = Theme.Dim;
             }
             license.Visible = s == State.Start || s == State.Failed;
-            pgoBox.Visible = pgoNote.Visible = s == State.Start || s == State.Failed;
+            pgoBox.Visible = false;   // (2026-12-07) always on: no box
+            pgoNote.Visible = s == State.Start || s == State.Failed;
             hdBox.Visible = hdNote.Visible = hdPack.Visible = !work;   // (GitHub #166) on an existing install's page too
             HdShow();
             dcBox.Visible = upBox.Visible = s == State.Start || s == State.Failed;
@@ -3614,7 +3617,7 @@ namespace Inf2Setup
         string PgoLine()
         {
             if (pgoUsed || string.IsNullOrEmpty(pgoWhy)) return "";
-            return " Optimise for this PC didn't work this time (" + pgoWhy.TrimEnd('.') + "), so the game was built the normal way.";
+            return " The optimised build didn't work this time (" + pgoWhy.TrimEnd('.') + "), so the game was built the normal way.";
         }
 
         // The "Optimise for this PC" choice, kept in the game folder for the next Install or Update.
@@ -3882,7 +3885,7 @@ namespace Inf2Setup
             }
             else Util.RefreshPath();
             // pressing Install accepts Microsoft's license (the line under the button says so)
-            bool pgo = pgoBox.Checked;
+            bool pgo = true;   // (2026-12-07) always: -Pgo now only names the shipped profile's build (no training run)
             RememberPgo(pgo);
             string cmd = Util.PowerShellFile(script, false) + " -Source " + Util.Arg(disc) + (rpcs3 != null ? " -Rpcs3 " + Util.Arg(rpcs3) : "") +
                          (discKey != null ? " -DiscKey " + Util.Arg(discKey) : "") + (rap != null ? " -Rap " + Util.Arg(rap) : "") +
@@ -4179,7 +4182,7 @@ namespace Inf2Setup
                 HdCheck.IniSet(repo, "PS3_DISCORD", dcBox.Checked);        // (privacy) the two choices, the same way
                 HdCheck.IniSet(repo, "PS3_UPDATE_CHECK", upBox.Checked);
                 SetState(State.Done);
-                if (opt.Update) line.Text = "Updated" + (string.IsNullOrEmpty(opt.To) ? "" : " to " + opt.To) + (pgoUsed ? ", optimised for this PC" : "") +
+                if (opt.Update) line.Text = "Updated" + (string.IsNullOrEmpty(opt.To) ? "" : " to " + opt.To) + (pgoUsed ? ", optimised" : "") +
                                             ". Your saves, settings, mods and controls are kept." + PgoLine();
                 if (hdZip != null) { AddHd(hdZip); return; }   // (GitHub #166) the pack's zip given before the port was here
                 if (opt.ExitWhenDone) CloseSoon();

@@ -2,12 +2,12 @@
 # The double-click installer (Linux, Steam Deck Desktop Mode): the program "Install inFAMOUS 2" in the port's folder
 # (tools/launcher/launcher.c: GNOME's file manager runs programs, not .desktop files from a folder) runs this, and so
 # does "Play inFAMOUS 2" before the game is built; so does `bash tools/install_gui.sh`. The same build as ./setup.sh (tools/setup.sh), in dialogs: zenity, else kdialog; in a terminal without them.
-#   1. what it does, with the checkbox "Optimise for this PC (PGO)" (unticked; tools/setup.sh --pgo)
+#   1. what it does (the game module is always compiled with the release's PGO profile; nothing plays by itself)
 #   2. your game folder: the one an earlier setup used or RPCS3's game list has (asked to confirm), else a folder picker;
 #      then how to use it: from where it is (the default: no copy, the folder has to stay there) or copied into this folder
 #   3. a progress window with setup's steps (Cancel stops it; everything it says is in work/logs/install.log)
 #   4. the end: Play now (later: the program "Play inFAMOUS 2" in this folder starts tools/play.sh)
-# Started again once the game is built: Play / Rebuild / Optimise for this PC (or Train again) / Add to Steam.
+# Started again once the game is built: Play / Rebuild / Add to Steam.
 # Add to Steam (tools/steam_shortcut.py): a non-Steam shortcut that starts tools/play.sh (Game Mode), with artwork from the
 # game's own ICON0/PIC1; it only ever ADDS an entry, writes only while Steam is closed (it asks to close it), backs the
 # file up first. Tests: PORT_STEAM_ROOT=<a copy of a Steam folder>, PORT_STEAM_CMD=<a stand-in for the steam program>,
@@ -27,7 +27,6 @@ done
 title="inFAMOUS 2 Setup"
 exe="$here/work/port/build/Infamous2Recomp"
 log="$here/work/logs/install.log"
-pgo_note="about 15 minutes more, 7-9 % faster on a Steam Deck"
 gb() { echo $(( ($1 + 536870912) / 1073741824 )); }   # bytes -> GB, rounded
 
 ui=tty
@@ -81,7 +80,7 @@ menu() {   # menu <text> <tag> <label> [<tag> <label> ...]: prints the chosen ta
         *) printf '%s\n' "$text" >&2; read -r -p "Choose 1-$i: " r; [ "$r" -ge 1 ] 2>/dev/null && [ "$r" -le $i ] && printf '%s\n' "${tags[$((r - 1))]}" ;;
     esac
 }
-first_screen() {   # the intro with the checkboxes: prints the ticked ones ("pgo", "steam"), one a line; 1 = cancelled
+first_screen() {   # the intro with the checkbox: prints the ticked ones ("steam"), one a line; 1 = cancelled
     local text="This builds inFAMOUS 2 from your own copy of the game, in this folder:
 $here
 
@@ -91,19 +90,25 @@ it copy your game into this folder: you choose after picking your game folder). 
 its own build tools (about 2 GB, into this folder). Nothing is installed on the system, it works the
 same on every Linux, and your game folder is never changed.
 
-Optimise for this PC: the game and its engine are compiled once more with what they learn while a
-new game plays by itself in a window for about 7 minutes (the opening and the tutorial on the pier;
-sound off; please don't touch it). On a Steam Deck that made the game 7-9 % faster. If it fails,
-you still get the normal build." opt="Optimise for this PC (PGO): $pgo_note" r
-    local z=(FALSE pgo "$opt") kd=(pgo "$opt" off)   # unticked: ~25 minutes more and a window that plays by itself
+The game is compiled optimised, with what the port learned once on its own PC: nothing plays by
+itself here." r
+    local z=() kd=()
     if [ -n "$steam_users" ]; then z+=(TRUE steam "$steam_label"); kd+=(steam "$steam_label" on); fi
+    if [ ${#z[@]} = 0 ]; then   # nothing to tick: just Install
+        case $ui in
+            zenity) zenity --question --title="$title" --text="$(esc "$text")" --width=700 --ok-label=Install 2>/dev/null || return 1 ;;
+            kdialog) kdialog --title "$title" --yesno "$text" 2>/dev/null || return 1 ;;
+            *) printf '\n%s\n' "$text" >&2; ask "Install" yes no || return 1 ;;
+        esac
+        return 0
+    fi
     case $ui in
         zenity) r="$(zenity --list --checklist --title="$title" --text="$(esc "$text")" --width=700 --height=400 --ok-label=Install \
                     --column="" --column=tag --column="" --hide-column=2 --print-column=2 --hide-header "${z[@]}" 2>/dev/null)" || return 1
                 printf '%s\n' "$r" | tr '|' '\n' ;;
         kdialog) r="$(kdialog --title "$title" --checklist "$text" "${kd[@]}" 2>/dev/null)" || return 1
                  printf '%s\n' "$r" | tr -d '"' | tr ' ' '\n' ;;
-        *) printf '\n%s\n' "$text" >&2; ask "$opt" yes no && echo pgo
+        *) printf '\n%s\n' "$text" >&2
            [ -n "$steam_users" ] && ask "$steam_label" yes no && echo steam; return 0 ;;
     esac
 }
@@ -339,30 +344,24 @@ pgo_state="$(cat "$here/work/setup-pgo" 2>/dev/null)"
 args=()
 if [ $built = 1 ]; then
     now="Built the normal way."
-    case "$pgo_state" in "used ("*) now="Optimised for this PC (${pgo_state#used (}"; now="${now%)})." ;;
-                         "not used: "*) now="Built the normal way: Optimise for this PC didn't work last time
-(${pgo_state#not used: })." ;; esac
-    opt=(pgo "Optimise for this PC (PGO): $pgo_note")
-    case "$pgo_state" in "used ("*) opt=(retrain "Train again: optimise anew for this PC (about 45 minutes)") ;; esac
+    case "$pgo_state" in "used ("*) now="Built optimised (${pgo_state#used (}"; now="${now%)})." ;; esac
     upd=""
-    [ "$(cat "$here/work/setup-built-from" 2>/dev/null)" != "$current" ] && upd="A new version of the port is in this folder: Rebuild or Optimise builds it (your saves and settings stay).
+    [ "$(cat "$here/work/setup-built-from" 2>/dev/null)" != "$current" ] && upd="A new version of the port is in this folder: Rebuild builds it (your saves and settings stay).
 "
     st=(); [ -n "$steam_users" ] && st=(steam "Add to Steam (a shortcut to play it in Game Mode)")
     choice="$(menu "inFAMOUS 2 is installed in this folder.
 $now
 ${upd}What now?" \
-              play "Play" rebuild "Rebuild the normal way (after an update, or to repair it)" "${opt[@]}" ${st[@]+"${st[@]}"})" || exit 0
+              play "Play" rebuild "Rebuild (after an update, or to repair it)" ${st[@]+"${st[@]}"})" || exit 0
     case "$choice" in
         play) play ;;
         steam) mkdir -p "$here/work/logs"; steam_ask_name && steam_add; exit 0 ;;
         rebuild) args=(--no-pgo) ;;
-        pgo) args=(--pgo) ;;
-        retrain) rm -f "$here"/work/pgo-setup/setup-*.profdata "$here"/work/pgo-setup/engine-*.profdata; args=(--pgo) ;;
         *) exit 0 ;;
     esac
 else
     sel="$(first_screen)" || exit 0
-    if printf '%s\n' "$sel" | grep -qx pgo; then args=(--pgo); else args=(--no-pgo); fi
+    args=(--no-pgo)
     if printf '%s\n' "$sel" | grep -qx steam; then steam_ask_name || true; fi
 fi
 
@@ -430,8 +429,8 @@ if run_setup --disc "$disc" "${args[@]}"; then
     pgo_line="$(sed -n 's/^  pgo: \(used (.*\|not used: .*\)$/\1/p' "$log" | tail -n 1)"
     mins="$(sed -n 's/^== done in \([0-9]*\) min.*/\1/p' "$log" | tail -n 1)"
     case "$pgo_line" in
-        "used ("*) how="Ready to play, optimised for this PC." ;;
-        "not used: "*) how="Ready to play. Optimise for this PC didn't work this time (${pgo_line#not used: }), so the game was built the normal way." ;;
+        "used ("*) how="Ready to play, optimised." ;;
+        "not used: "*) how="Ready to play. The optimised build didn't work this time (${pgo_line#not used: }), so the game was built the normal way." ;;
         *) how="Ready to play." ;;
     esac
     linked=""

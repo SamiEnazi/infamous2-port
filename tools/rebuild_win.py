@@ -360,7 +360,8 @@ LIFT_ENV_SKIP = {"PORT_JOBS", "PORT_BUILD", "PORT_PGO", "PORT_PGO_NAMES", "PORT_
                  "PORT_SETUP_API", "PORT_SETUP_CODELOAD",   # (Setup.exe's test stand-in for GitHub)
                  "PORT_SETUP_RELEASES", "PORT_SLIM_ASSETS", "PORT_SONY_DOWNLOADS", "PORT_SETUP_NO_ASK",
                  "PORT_SETUP_NO_RPCS3", "PORT_REAL_ROOT", "PORT_DESKTOP",   # (where things come from, not what a lift writes)
-                 "PORT_PGO_TEST", "PORT_PGO_TRAIN", "PORT_PGO_KEEP_TRAIN"}   # (setup_build.ps1 -Pgo's test switches)
+                 "PORT_PGO_TEST", "PORT_PGO_TRAIN", "PORT_PGO_KEEP_TRAIN",   # (setup_build.ps1 -Pgo's test switches)
+                 "PORT_TRAIN_PGO"}   # (setup_build.ps1 / pgo_release.ps1: the old training run, static PGO's switch)
 _lifted = set()                           # the lift steps that ran in this invocation
 
 
@@ -424,6 +425,7 @@ def fingerprint(step):
     if step == "ppu":
         for f in ("hooks.txt", "patches.txt"):
             _hash_file(h, f, os.path.join(CHEATS, f))
+        _hash_file(h, "static_pgo.py", os.path.join(ROOT, "tools", "static_pgo.py"))
     if step in ("spu", "jobs"):
         _hash_file(h, "natives", SPU_NATIVES)
         _hash_file(h, "spu_patches", SPU_PATCHES)
@@ -886,6 +888,22 @@ def step_module():
                             raise StepError(f"{d} is in use by another program, so the new one cannot replace it. Is the "
                                             "game still open (Infamous2Recomp.exe in Task Manager)? Close it, then try again.")
                         time.sleep(0.5)
+        # (update-clean, 2026-12-07) a prebuilt engine (Setup: the release's) is the whole set: an engine file an earlier
+        # release put here that this engine has not (SDL2.dll from before SDL3, an upscaler's DLL a later engine drops)
+        # goes, so the folder is what a fresh install has. (Kept inside this NOT_LIFT function: a name at the top of
+        # this file would change every lift's fingerprint.)
+        if os.environ.get("PORT_ENGINE_EXE"):
+            gone = []
+            for n in ENGINE_FILES + (("SDL2.dll",) if IS_WIN else ("libSDL2-2.0.so.0",)):
+                d = os.path.join(build, n)
+                if not os.path.isfile(os.path.join(src, n)) and os.path.isfile(d) and not os.path.islink(d):
+                    try:
+                        os.remove(d)
+                        gone.append(n)
+                    except OSError as e:
+                        print(f"  note: could not delete {d} ({e})", flush=True)
+            if gone:
+                print("  engine files of an earlier version deleted beside the game (this engine has none): " + ", ".join(gone), flush=True)
     pgo = os.environ.get("PORT_PGO", "")
     cmd = [sys.executable, "-I", "-X", "utf8", os.path.join(ROOT, "tools", "build_module.py"), "--port", PORT, "--engine", TK,
            "--out", os.path.join(build, "module-obj"), "--dll-dir", build,
@@ -1351,6 +1369,21 @@ def step_ppu():
                 # e.g. the Linux test server, keeps it to a few)
                 "--jobs", os.environ.get("PORT_LIFT_JOBS") or str(os.cpu_count() or 8),
                 "--output", "recompiled/"], env_defaults=fast)
+    # Static PGO (2026-12-07, tools/static_pgo.py, work/maps/static-pgo/DESIGN.md): the PS3 compiler's branch hints
+    # (the bc `at` bits) as __builtin_expect on the lifted gotos, and recompiled/static_pgo.json, whose compile flags
+    # tools/build_module.py adds (loop-hot call sites inlined with the -O3 budget). Read from the EBOOT, no run;
+    # OPT-IN (PORT_STATIC_PGO=1): measured equal to no PGO (DESIGN.md), and players now get the release's trained
+    # module profile (tools/module_profile.py), which needs the plain lift it was trained on. It never stops a
+    # build: when it fails, the lift stays plain.
+    if os.environ.get("PORT_STATIC_PGO", "0") == "1":
+        try:
+            run("ppu", [PY, "-I", os.path.join(ROOT, "tools", "static_pgo.py"), "apply", "--port", PORT, "--elf", ELF])
+        except StepError as e:
+            print(f"  static PGO: not used ({e}): the lift stays plain", flush=True)
+            try:
+                os.remove(os.path.join(PORT, "recompiled", "static_pgo.json"))
+            except OSError:
+                pass
 
 
 def step_spu():
