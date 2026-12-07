@@ -964,6 +964,12 @@ static _Thread_local uint32_t t_gk_pend_seq;
 int edge_gskin_default(void);   /* edge223_lists_native.c: PS3_PC_GPUSKIN unset -> 4 or 0 */
 int edge_gskin_on(void) { return g_gskin == 1 || g_gskin >= 3; }
 static _Thread_local int t_gk_noskin;   /* =3: the kernel converts the palette and keeps its bookkeeping, no skinning */
+/* (GitHub #178, mesh trimming) this thread's segment was NOT skinned on the CPU (PS3_PC_GPUSKIN 3/4: the GPU skins it):
+ * its positions in LS are still the bind pose when the job's triangle culling (0xA798) runs next, so mesh trimming
+ * (PS3RECOMP_MESH_TRIM=1, either Edge viewport) would cull the wrong triangles. edge_entry runs that cull as the
+ * no-culling path (r4 = 0, what Mesh trimming Off does) instead. Set by edge_skin_gpu, cleared at the next segment's
+ * vertex decompression (0x4448) and by the cull that reads it. */
+static _Thread_local int t_gk_seg_gpu;
 /* the pending block of this thread's segment (0 = none), taken once */
 const pcr_skin* edge_gskin_take(uint32_t* seq)
 {
@@ -1046,6 +1052,7 @@ static int edge_skin_gpu(u128* gpr, uint8_t* ls)
     const int ok = edge_skin_core_inner(gpr, ls);
     t_gk_noskin = 0;
     if (!ok) return 0;
+    t_gk_seg_gpu = g_gskin >= 3;   /* (GitHub #178) the positions stay unskinned: no trimming for this segment */
     bk->pad = g_gskin >= 3 ? 1u : 0u;
     /* the palette after the kernel's conversion (rotated A B C layout, gk_matrix) as plain rows */
     float* pr = (float*)((uint8_t*)bk + bk->pal_off);
@@ -1674,6 +1681,10 @@ typedef struct {
 static int g_gpu, g_tsc;
 static unsigned long long g_cs_calls, g_cs_nt, g_cs_kept, g_cs_zero, g_cs_xf_cyc, g_cs_run_cyc, g_cs_gpu_cull;
 static unsigned long long g_cs_mode[4];
+/* (GitHub #178) culls of GPU-skinned segments run untrimmed (r4 -> 0); with PS3_PC_GPUSKIN_TRIM=1 (diagnostic: the old
+ * behaviour, the cull on bind-pose positions) counted as culled on the bind pose instead */
+static unsigned long long g_cs_skin_untrim, g_cs_skin_bad;
+static int g_skin_trim_old;
 #define CSADD(v, n) __atomic_fetch_add(&(v), (unsigned long long)(n), __ATOMIC_RELAXED)
 static inline uint32_t be16(const uint8_t* p) { return (uint32_t)p[0] << 8 | p[1]; }
 
@@ -3041,6 +3052,8 @@ static void edge_init(void)
               g_gpu == 2 ? "whole segments off one frustum plane dropped, no per-triangle culling" :
               g_gpu == 3 ? "DIAGNOSTIC: the job keeps only the back faces it would drop" : "the job culls (PS3 design)"); }
     { const char* et = getenv("PS3RECOMP_EDGE_TSC"); g_tsc = et && et[0] == '1'; }
+    { const char* st = getenv("PS3_PC_GPUSKIN_TRIM"); g_skin_trim_old = st && st[0] == '1';
+      if (g_skin_trim_old) fprintf(stderr, "[edge-cull] PS3_PC_GPUSKIN_TRIM=1 (diagnostic): GPU-skinned segments culled on their bind pose (GitHub #178's bug)\n"); }
     { const char* dl = getenv("PS3RECOMP_EDGE_DEC_LAYOUT"); g_dec_layout = dl ? atoi(dl) != 0 : 1; }
     _Static_assert(sizeof k_env / sizeof k_env[0] == NKERN, "one switch per kernel");
     for (int i = 0; i < NKERN; i++) {
@@ -3073,7 +3086,18 @@ static void edge_report_now(void);
 static int edge_entry(spu_context* ctx, EdgeKernel* k)
 {
     if (unlikely(__atomic_load_n(&s_init, __ATOMIC_ACQUIRE) < 0)) edge_init();
-    if (k->core == edge_dec_core) edge_gskin_forget();   /* (m4) a new segment */
+    if (k->core == edge_dec_core) { edge_gskin_forget(); t_gk_seg_gpu = 0; }   /* (m4) a new segment */
+    else if (k->core == edge_cull_core && t_gk_seg_gpu) {
+        /* (GitHub #178) the GPU skins this segment: its LS positions are the bind pose, so a trimming cull (r4 != 0)
+         * tests the wrong triangles (holes, broken characters) -- and with PS3_PC_GPUSKIN=4 the owned mesh learnt from
+         * that run kept the culled index list for good (until a restart, whatever the setting). The no-culling path
+         * instead, for the native cull and the lifted one alike (0xA7C0's brnz reads r4); the GPU draws them all. */
+        t_gk_seg_gpu = 0;
+        if (ctx->gpr[4]._u32[0]) {
+            if (g_skin_trim_old) CSADD(g_cs_skin_bad, 1);
+            else { ctx->gpr[4]._u32[0] = ctx->gpr[4]._u32[1] = ctx->gpr[4]._u32[2] = ctx->gpr[4]._u32[3] = 0; CSADD(g_cs_skin_untrim, 1); }
+        }
+    }
     if (!k->mode) return 0;
     const unsigned long long t0 = g_tsc ? __rdtsc() : 0;
     const int ok = k->core(ctx->gpr, ctx->ls);
@@ -3107,8 +3131,10 @@ static void edge_report_now(void)
     if (g_ememo_hit || g_ememo_miss)   /* (sz2) */
         fprintf(stderr, "[edge] (sz2) PS3_DBG_EDGE_SKIP memo: %llu hits, %llu misses, %llu MB kept, %llu not kept (full)\n",
                 g_ememo_hit, g_ememo_miss, g_ememo_bytes >> 20, g_ememo_full);
-    fprintf(stderr, "[edge] cull stage: %llu calls, %llu triangles in, %llu kept (%.1f%%), %llu segments dropped whole, %llu by the GPU switch\n",
-            g_cs_calls, g_cs_nt, g_cs_kept, g_cs_nt ? 100.0 * g_cs_kept / g_cs_nt : 0.0, g_cs_zero, g_cs_gpu_cull);
+    fprintf(stderr, "[edge] cull stage: %llu calls, %llu triangles in, %llu kept (%.1f%%), %llu segments dropped whole, %llu by the GPU switch; "
+                    "GPU-skinned segments untrimmed %llu, culled on the bind pose %llu\n",
+            g_cs_calls, g_cs_nt, g_cs_kept, g_cs_nt ? 100.0 * g_cs_kept / g_cs_nt : 0.0, g_cs_zero, g_cs_gpu_cull,
+            g_cs_skin_untrim, g_cs_skin_bad);
     if (g_tsc) {
         fprintf(stderr, "[edge-tsc] cycles per kernel:");
         for (int i = 0; i < NKERN; i++) fprintf(stderr, " %s=%llu", g_kern[i].name, g_kern[i].ns_nat);

@@ -9035,6 +9035,8 @@ static __attribute__((noinline)) void eng_jlog_draw(const rsx_be_render_state* r
  * the comb edges and the trailing seen in motion. s_gf counts the composites (the end of a game
  * frame's picture); every scene draw after one belongs to the next game frame. */
 static u32 s_jit_comp_frame = ~0u;   /* the present the last composite was drawn in */
+static u32 s_jit_hud_frame = ~0u, s_jit_hud_off = ~0u;   /* (GitHub #178) the last composite's present and target */
+static unsigned long long s_jit_hud_n;                   /* depth-on HUD draws left unjittered ([upjit] line) */
 static u32 s_gf, s_gf_late_at = ~0u, s_gf_late, s_gf_logged;
 static int s_gf_comp;                /* the last picked draw was the composite (one count per run of them) */
 static float s_jit_last[2];
@@ -9121,6 +9123,8 @@ static __attribute__((noinline)) void eng_jitter_xf(float* xf, const rsx_be_rend
         for (int k = 0; k < s_comp_n && fk; k++) if (fk == s_comp_fp[k]) comp = 1;
         if (comp) {
             if (!s_gf_comp) { s_gf_comp = 1; s_gf++; s_jit_comp_frame = g.frames; }
+            s_jit_hud_frame = g.frames;   /* (GitHub #178) the buffer the HUD goes to until it is presented */
+            s_jit_hud_off = n_targets ? g.surfaces[targets[0]].offset : ~0u;
             return;
         }
     }
@@ -9128,12 +9132,23 @@ static __attribute__((noinline)) void eng_jitter_xf(float* xf, const rsx_be_rend
     if (!n_targets || !(rs->depth_test || rs->depth_write)) return;
     const eng_surface* s = &g.surfaces[targets[0]];
     if (s->keep || s->w != g.width || s->h != g.height) return;
+    /* (GitHub #178) ... unless it goes into the composite's own buffer before that buffer's present: that is the HUD
+     * (the game clears the scene depth after its composite and draws HUD parts with the depth test on), drawn after
+     * the temporal upscaler at the window's size, so a jitter there is never resolved: the HUD shook by up to half an
+     * internal pixel every frame with FSR 2/3 or DLSS (not FSR 1: no jitter). The next game frame's head draws into
+     * the other display buffer (or the G-buffer) and keeps its jitter. PS3RECOMP_UP_HUD_JITTER=1: as before (A/B). */
+    if (s_jit_hud_frame == g.frames && s->offset == s_jit_hud_off) {
+        static int old = -1;
+        if (old < 0) { const char* e = getenv("PS3RECOMP_UP_HUD_JITTER"); old = e && *e == '1'; }
+        if (!old) { s_jit_hud_n++; return; }
+    }
     s_gf_comp = 0;
     if (s_jit_comp_frame == g.frames && s_gf_late_at != s_gf) { s_gf_late_at = s_gf; s_gf_late++; }
     { static int lg = -1;   /* PS3RECOMP_UP_CAMLOG=1: how often a game frame starts before the present */
       if (lg < 0) { const char* e = getenv("PS3RECOMP_UP_CAMLOG"); lg = e && *e == '1'; }
       if (lg && s_gf >= s_gf_logged + 600u) {
-          fprintf(stderr, "[upjit] game frames %u, presents %u, frames begun before their present %u\n", s_gf, g.frames, s_gf_late);
+          fprintf(stderr, "[upjit] game frames %u, presents %u, frames begun before their present %u, depth-on HUD draws kept unjittered %llu\n",
+                  s_gf, g.frames, s_gf_late, s_jit_hud_n);
           s_gf_logged = s_gf;
       } }
     s_jit_ok = 1;

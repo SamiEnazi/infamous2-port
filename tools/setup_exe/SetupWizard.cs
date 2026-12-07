@@ -56,9 +56,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("inFAMOUS 2 Native PC Port (unofficial fan project)")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sami Enazi. MIT license.")]
 [assembly: AssemblyTrademark("inFAMOUS is a trademark of Sony Interactive Entertainment LLC. Not affiliated with Sony or Sucker Punch.")]
-[assembly: AssemblyVersion("0.6.4.11")]
-[assembly: AssemblyFileVersion("0.6.4.11")]
-[assembly: AssemblyInformationalVersion("0.6.4 refresh 11")]
+[assembly: AssemblyVersion("0.6.4.12")]
+[assembly: AssemblyFileVersion("0.6.4.12")]
+[assembly: AssemblyInformationalVersion("0.6.4 refresh 12")]
 
 namespace Inf2Setup
 {
