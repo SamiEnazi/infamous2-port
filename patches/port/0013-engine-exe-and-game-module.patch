@@ -63,7 +63,7 @@ index 0dd6150..9a23981 100644
 +    COMMAND "${Python3_EXECUTABLE}" -I "${PS3RECOMP_DIR}/tools/ppu_engine_header.py" "${ENGINE_PPU_HEADER}"
 +    DEPENDS "${PS3RECOMP_DIR}/tools/ppu_engine_header.py" "${PS3RECOMP_DIR}/tools/ppu_lifter.py"
 +            "${PS3RECOMP_DIR}/tools/ppu_fastpath.py"
-+    COMMENT "Writing the engine's ppu_recomp.h")
++    COMMENT "Writing the engine's ppu_recomp.h" VERBATIM)
 +if(NOT EXISTS "${ENGINE_PPU_HEADER}")   # configure time too: the first build's scan needs it
 +    execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${PS3RECOMP_DIR}/tools/ppu_engine_header.py" "${ENGINE_PPU_HEADER}")
  endif()

@@ -665,7 +665,7 @@ if(UNIX)
             DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_hle_nids.py"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tools/nid_database.py"
                     ${HLE_LIB_SOURCES}
-            COMMENT "Generating the HLE NID -> handler table")
+            COMMENT "Generating the HLE NID -> handler table" VERBATIM)
 
         add_executable(ps3recomp_boot_smoke
             runtime/ppu/tests/boot_main.cpp

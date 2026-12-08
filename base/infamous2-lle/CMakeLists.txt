@@ -101,7 +101,7 @@ else()
         DEPENDS "${PS3RECOMP_DIR}/tools/gen_hle_nids.py"
                 "${PS3RECOMP_DIR}/tools/nid_database.py"
                 ${HLE_LIB_SOURCES}
-        COMMENT "Generating the HLE NID -> handler table")
+        COMMENT "Generating the HLE NID -> handler table" VERBATIM)
     message(STATUS "HLE NID table:   generated (every module)")
 endif()
 

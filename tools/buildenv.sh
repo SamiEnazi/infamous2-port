@@ -243,7 +243,26 @@ be_sdl3_id() {
 # SDL3's CMake stops on Linux when an optional X11 extension (Xcursor, Xrandr, XTest, ...) has no headers or no
 # development library (it names the -D<option>=OFF to skip it); each one it names is turned off and it is configured
 # again, so a PC with only part of the X11 development files still gets an X11 driver (without that extension).
+# be_sdl3 builds through a link with a plain name when the port's folder name has a character the shell reads, like
+# the ( ) of a second download "inFAMOUS2-port-v0.6.4-Linux-x64 (1)" (GitHub #179): SDL3's CMake writes its Wayland
+# protocol rules without VERBATIM, so Ninja escapes only spaces and /bin/sh stops on the "(". The link goes away after.
 be_sdl3() {
+    local root="${1%/*}" link rc
+    case "$root" in
+        *[!A-Za-z0-9/._+-]*) ;;
+        *) be_sdl3_build "$@"; return ;;
+    esac
+    link="${XDG_CACHE_HOME:-$HOME/.cache}/inf2-port-build/$(printf '%s' "$root" | cksum | cut -d' ' -f1)"
+    case "$link" in *[!A-Za-z0-9/._+-]*) link="/tmp/inf2-port-build-$(id -u)-$(printf '%s' "$root" | cksum | cut -d' ' -f1)" ;; esac
+    if ! { mkdir -p "${link%/*}" && ln -sfn "$root" "$link"; }; then be_sdl3_build "$@"; return; fi
+    case "$2" in "$root"/*) set -- "$link/${1#"$root"/}" "$link/${2#"$root"/}" ;; *) set -- "$link/${1#"$root"/}" "$2" ;; esac
+    be_sdl3_build "$@"; rc=$?
+    case "${PORT_SDL3_RUNTIME:-}" in "$link"/*) PORT_SDL3_RUNTIME="$root/${PORT_SDL3_RUNTIME#"$link"/}"; export PORT_SDL3_RUNTIME ;; esac
+    rm -f "$link"
+    return $rc
+}
+
+be_sdl3_build() {
     local cache="$1" src="$2" d="$1/sdl3" b="$1/sdl3.build" log="$1/sdl3-build.log" id so cc cflags ldflags off="" opt n=0
     local dev="$1/sdl3-dev" devargs=() devinc="" scan
     id="$(be_sdl3_id "$dev")"
