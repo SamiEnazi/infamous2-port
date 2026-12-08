@@ -514,9 +514,34 @@ int trophy_rpcs3_home(const char* given, char* out, size_t n)
         snprintf(out, n, "%s", base);                                 /* a home/<user> with no trophies yet */
         return 1;
     }
-    /* RPCS3's folder (or its portable/ one): its active user, else 00000001 */
+    /* RPCS3's folder (or its portable/ one): its active user, else 00000001; dev_hdd0 where its config/vfs.yml
+     * puts it ("/dev_hdd0/: D:/PS3/dev_hdd0/", "$(EmulatorDir)" = that folder), else beside it */
     static const char* const roots[] = { "", "/portable" };
     for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
+        char hdd[1024];
+        snprintf(hdd, sizeof hdd, "%s%s/dev_hdd0", base, roots[i]);
+        snprintf(p, sizeof p, "%s%s/config/vfs.yml", base, roots[i]);
+        FILE* y = fopen(p, "r");
+        if (y) {
+            char line[1100];
+            while (fgets(line, sizeof line, y)) {
+                char* s = line;
+                while (*s == ' ' || *s == '\t' || *s == '"' || *s == '\'') s++;
+                if (strncmp(s, "/dev_hdd0", 9) && strncmp(s, "dev_hdd0", 8)) continue;
+                char* v = strchr(s, ':');
+                if (!v) continue;
+                v++;
+                while (*v == ' ' || *v == '\t' || *v == '"' || *v == '\'') v++;
+                size_t vl = strlen(v);
+                while (vl && strchr(" \t\r\n\"'/\\", v[vl - 1])) v[--vl] = 0;
+                if (!vl) break;                                       /* empty: the default */
+                if (!strncmp(v, "$(EmulatorDir)", 14)) snprintf(hdd, sizeof hdd, "%s%s/%s", base, roots[i], v + 14);
+                else if (v[0] == '/' || v[0] == '\\' || (vl > 1 && v[1] == ':')) snprintf(hdd, sizeof hdd, "%s", v);
+                else snprintf(hdd, sizeof hdd, "%s%s/%s", base, roots[i], v);
+                break;
+            }
+            fclose(y);
+        }
         char user[16] = "00000001", line[256];
         snprintf(p, sizeof p, "%s%s/GuiConfigs/persistent_settings.dat", base, roots[i]);
         FILE* f = fopen(p, "r");
@@ -537,12 +562,33 @@ int trophy_rpcs3_home(const char* given, char* out, size_t n)
             }
             fclose(f);
         }
-        snprintf(p, sizeof p, "%s%s/dev_hdd0/home/%s", base, roots[i], user);
+        snprintf(p, sizeof p, "%s/home/%s", hdd, user);
         if (is_dir(p)) { snprintf(out, n, "%s", p); return 1; }
     }
     snprintf(p, sizeof p, "%s/home/00000001", base);                 /* its dev_hdd0 */
     if (is_dir(p)) { snprintf(out, n, "%s", p); return 1; }
     return 0;
+}
+
+int trophy_rpcs3_default_dirs(char (*out)[1024], int max)
+{
+    int k = 0;
+#ifdef _WIN32
+    static const char* const vars[] = { "APPDATA", "LOCALAPPDATA" };
+    for (size_t i = 0; i < sizeof vars / sizeof vars[0] && k < max; i++) {
+        const char* v = getenv(vars[i]);
+        if (v && *v) snprintf(out[k++], 1024, "%s/rpcs3", v);
+    }
+#else
+    const char* x = getenv("XDG_CONFIG_HOME");
+    const char* h = getenv("HOME");
+    if (x && *x && k < max) snprintf(out[k++], 1024, "%s/rpcs3", x);
+    if (h && *h) {
+        static const char* const subs[] = { "/.config/rpcs3", "/.var/app/net.rpcs3.RPCS3/config/rpcs3", "/.local/share/rpcs3" };
+        for (size_t i = 0; i < sizeof subs / sizeof subs[0] && k < max; i++) snprintf(out[k++], 1024, "%s%s", h, subs[i]);
+    }
+#endif
+    return k;
 }
 
 /* The pack for <commId>_<nn>: PS3_GAME/TROPDIR under the disc root, else a game

@@ -3786,6 +3786,11 @@ volatile unsigned g_ps3_input_pace_us;
  * working", 136-200 fps at a 120 cap) the game's frame thread does not call GetInfo2 each frame, so no beat was
  * kept anywhere; vk_frame_limit keeps it at the present while this count stands still. */
 volatile unsigned g_ps3_input_paced;
+/* (#171, cap smoothing) the last capped read: its moment (pad_now_us: QueryPerformanceCounter microseconds) and a
+ * count of them; rsx_vulkan_backend.c vk_cap_smooth keeps the present's beat even from these */
+volatile unsigned long long g_ps3_pace_read_us;
+volatile unsigned g_ps3_pace_read_n;
+unsigned long long cellPad_pace_now_us(void) { return pad_now_us(); }
 volatile unsigned g_ps3_flip_calls;   /* _cellGcmSetFlipCommand: one per frame the game builds */
 static volatile unsigned long s_flip_tid;   /* the thread that writes the flips: the game's main loop */
 
@@ -4021,6 +4026,11 @@ static void pad_front_pace(void)
         if (!next || now > next + per) next = now;   /* first frame, or late: a new beat */
         else next += per;
         pad_sleep_until(next);
+        /* (#171, cap smoothing) this read's beat for the present's even beat (vk_cap_smooth: the next read comes at
+         * this + the period, at the earliest): time first, then the count, so a present that sees the new count also
+         * sees this frame's beat */
+        __atomic_store_n(&g_ps3_pace_read_us, next, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_ps3_pace_read_n, 1u, __ATOMIC_RELEASE);
     }
     if (mode == 2) pad_c4_pace();
 }

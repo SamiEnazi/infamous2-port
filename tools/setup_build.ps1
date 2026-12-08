@@ -197,7 +197,9 @@ $crypto = Test-Path -LiteralPath (Join-Path (Get-SlimDir python) "Lib\site-packa
 # that a later version made pointless -- cleaned or taken out, once, each said in one line (tools\after_update.py).
 # The player's saves, chosen settings, game copy, HD pack, mods and input.toml stay. Never a reason to stop.
 $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-try { & $py -I (Join-Path $PSScriptRoot "after_update.py") --root $root 2>&1 | ForEach-Object { "$_" } }
+# (GitHub #58) RPCS3's folder too: it looks there for inFAMOUS 1's trophies ("Continue your story")
+$auArgs = @("--root", $root); if ($Rpcs3) { $auArgs += @("--rpcs3", $Rpcs3) }
+try { & $py -I (Join-Path $PSScriptRoot "after_update.py") @auArgs 2>&1 | ForEach-Object { "$_" } }
 catch { "  after-update: note: not run ($_)" } finally { $ErrorActionPreference = $eap }
 
 Step 3 "your game into the port's folder; the game's update and the PS3 firmware files (from RPCS3 when it has them, else from Sony's servers)"
@@ -600,8 +602,14 @@ if (-not $trainPgo) {
         }
     } else { "  pgo: not used: $why" }
 }
-if (-not (Test-Path -LiteralPath $exe)) { throw "no $exe after the build" }
-if (-not (Test-Module (Split-Path $dll))) { throw "no game module (work\port\build\Infamous2Game*.dll) after the build" }
+# (GitHub #40) the game program and its module are there and not empty: here, and again at the very end
+function Assert-GameFiles {
+    $gone = @(Get-MissingGameFiles (Split-Path $exe))
+    if (-not $gone.Count) { return }
+    foreach ($l in (Get-MissingGameHelp $realRoot $gone) -split "`n") { "  $l" }
+    throw "antivirus: the game was built, but $($gone -join ' and ') $(if ($gone.Count -gt 1) { 'are' } else { 'is' }) gone from work\port\build: most likely your antivirus removed it. Add the port's folder ($realRoot) as an exclusion in Windows Security (Virus & threat protection > Manage settings > Exclusions), restore it from Protection history if it is there, then run Setup again"
+}
+Assert-GameFiles
 
 Step ($nSteps - 1) "desktop shortcut"
 if (-not $NoShortcut) {
@@ -613,5 +621,10 @@ if (-not $NoShortcut) {
 Step $nSteps "cleaning up"
 if ($Cleanup) { & (Join-Path $PSScriptRoot "setup_cleanup.ps1") -KeepBuildCache:(-not $NoBuildCache -and $env:PORT_BUILD_CACHE -ne "0") }
 else { "  kept the build tools and files (no -Cleanup): tools\setup_cleanup.ps1 deletes them" }
+# (GitHub #40) last: the game is still there a few seconds later (antivirus removes a new program shortly after it is
+# written; Setup said "ready to play" once while it was already gone)
+Start-Sleep -Seconds 5
+Assert-GameFiles
+"  the game: work\port\build\Infamous2Recomp.exe and its game module are there"
 "== done in $([int]$sw.Elapsed.TotalMinutes) min: play with the desktop shortcut or 'Play inFAMOUS 2.cmd'. Everything the game needs is in this folder (copy or move it anywhere)."
 exit 0

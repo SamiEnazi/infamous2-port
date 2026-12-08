@@ -314,7 +314,8 @@ fi
 # engine/runtime file it finds), the old training's profiles, test lines in settings.ini that a later version made
 # pointless -- cleaned or taken out, once, each said in one line (tools/after_update.py, shared with Windows' Setup).
 # The player's saves, chosen settings, game copy, HD pack, mods and input.toml stay. Never a reason to stop.
-"$PORT_PY" -I "$root/tools/after_update.py" --root "$root" || echo "  after-update: note: not run"
+# (GitHub #58) with RPCS3's folder: it looks there for inFAMOUS 1's trophies ("Continue your story")
+"$PORT_PY" -I "$root/tools/after_update.py" --root "$root" ${rpcs3:+--rpcs3 "$rpcs3"} || echo "  after-update: note: not run"
 
 # ------------------------------------------------------------------------------------------------
 step 2 "the build tools (into tools-cache/, nothing is installed) and the Python tools"
@@ -998,5 +999,18 @@ Categories=Game;
 EOF
     echo "  $apps/infamous2-port.desktop"
 else echo "  skipped (--no-desktop)"; fi
+# (GitHub #40) last: the game program and its module still there and not empty a few seconds later (on Windows an
+# antivirus removed a freshly built game after Setup said it was ready; the same check here)
+gone_files() {
+    local g=""
+    [ -s "$exe" ] && [ -x "$exe" ] || g="Infamous2Recomp (the game program)"
+    [ -s "$root/work/port/build/libInfamous2Game.so" ] || [ -s "$root/work/port/build/libInfamous2Game_v2.so" ] \
+        || g="${g:+$g and }libInfamous2Game.so (the game itself)"
+    printf '%s' "$g"
+}
+sleep 3
+g="$(gone_files)"
+[ -z "$g" ] || fail "the game was built, but $g is missing or empty in work/port/build: something removed it (a security tool, or a disk that is full or failing). Allow the port's folder ($root) in that tool, check the disk, then run ./setup.sh again"
+echo "  the game: work/port/build/Infamous2Recomp and its game module are there"
 echo "== done in $(( ($(date +%s) - t0) / 60 )) min: play with tools/play.sh (or the desktop launcher). RPCS3 is not needed (the game's update and firmware files are in game/)."
 if [ -L "$game/disc" ]; then echo "  your game is used from $(readlink "$game/disc"): it has to be there whenever you play"; fi

@@ -5260,6 +5260,93 @@ int vk_backend_window_full(void)
  * flips and labels, follows the beat: the game runs at the cap, not just shows it.
  * The wait is a high-resolution waitable timer to ~1 ms before the deadline and a
  * spin for the rest. */
+/* (#171, fix/stutter-171b) PS3_CAP_SMOOTH (on; =0 off): the present's even beat under a frame cap.
+ * With a cap, PS3_INPUT_PACE keeps the beat at the game's pad read (cellPad.c, C2) and the present follows each
+ * frame's own build: a frame built X ms slower than the one before reaches the screen X ms late, then the next one
+ * X ms early -- one long frame and one short one. A player's 60-cap logs (#171, i5-14600KF + RTX 5070, refresh 11/12)
+ * show exactly that: single 25-30 ms frames about once a second while moving through the city (n25 1-2 a second,
+ * p50 16.7, never two long frames in a row), all gone the moment he set the cap to Unlimited.
+ * Here the present waits for the last present + the period - d (d = PS3_CAP_SMOOTH_DRAIN_US per second of drain,
+ * default 1500, taken per frame), so after a build spike the present carries that delay and gives it back slowly:
+ * the next spikes up to that size land on the beat instead of showing. Bounds: never past the next read's beat
+ * minus PS3_CAP_SMOOTH_MARGIN_US (default 1500; so never a whole frame of extra lag) and only when exactly one
+ * capped read came since the last present (else the frame is already a read behind: it goes at once). The read is
+ * not moved, so what the game samples and when is as before; in calm play the delay drains to 0 and C2's short
+ * read-to-screen time is back. A spike after a calm stretch still shows once (there is no delay to hide it in). */
+static void vk_wait_until_us(unsigned long long t_us)
+{
+    extern unsigned long long cellPad_pace_now_us(void);
+#ifdef _WIN32
+    static HANDLE timer;
+    if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+    for (;;) {
+        const unsigned long long now = cellPad_pace_now_us();
+        if (now >= t_us) break;
+        const unsigned long long left = t_us - now;
+        if (left > 1500 && timer) {          /* > 1.5 ms: sleep to ~1 ms short, then spin */
+            LARGE_INTEGER due; due.QuadPart = -(LONGLONG)((left - 1000) * 10);
+            if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 100);
+            else Sleep(1);
+        } else {
+            YieldProcessor();
+        }
+    }
+#else
+    unsigned long long now;
+    while ((now = cellPad_pace_now_us()) < t_us) {
+        const unsigned long long left = t_us - now;
+        if (left > 1000) { struct timespec ts = { 0, (long)((left - 500) * 1000) }; nanosleep(&ts, NULL); }
+    }
+#endif
+}
+static void vk_cap_smooth(double period_s)
+{
+    extern volatile unsigned long long g_ps3_pace_read_us;
+    extern volatile unsigned g_ps3_pace_read_n;
+    extern unsigned long long cellPad_pace_now_us(void);
+    static int on = -1;
+    static unsigned long long drain = 1500, margin = 1500, last, st_t;
+    static unsigned last_n;
+    static unsigned long long st_f, st_held, st_held_us, st_max, st_behind;
+    if (on < 0) {
+        const char* e = getenv("PS3_CAP_SMOOTH");
+        on = !(e && e[0] == '0');
+        const char* d = getenv("PS3_CAP_SMOOTH_DRAIN_US"); if (d && *d) drain = strtoull(d, NULL, 10);
+        const char* m = getenv("PS3_CAP_SMOOTH_MARGIN_US"); if (m && *m) margin = strtoull(m, NULL, 10);
+        if (on) vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap smoothing (#171): on -- under a frame cap the present keeps an even "
+                                          "beat, carrying a build spike's delay and draining it at %llu us a second (at most up to "
+                                          "the next read less %llu us; PS3_CAP_SMOOTH=0 off)\n", drain, margin);
+        else vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap smoothing: off (PS3_CAP_SMOOTH=0)\n");
+    }
+    unsigned long long now = cellPad_pace_now_us();
+    const unsigned n = __atomic_load_n(&g_ps3_pace_read_n, __ATOMIC_ACQUIRE);
+    const unsigned long long rd = __atomic_load_n(&g_ps3_pace_read_us, __ATOMIC_RELAXED);
+    const unsigned adv = n - last_n;
+    last_n = n;
+    if (!on || period_s <= 0.0) { last = 0; return; }
+    const unsigned long long per = (unsigned long long)(period_s * 1e6);
+    const unsigned long long d = drain * per / 1000000ull;
+    st_f++;
+    if (last && adv == 1 && rd && rd <= now) {
+        unsigned long long target = last + per - (d < per ? d : per);
+        const unsigned long long lim = rd + per > margin ? rd + per - margin : 0;
+        if (target > lim) target = lim;
+        if (target > now && target - now < per) {
+            const unsigned long long w = target - now;
+            vk_wait_until_us(target);
+            st_held++; st_held_us += w; if (w > st_max) st_max = w;
+            now = cellPad_pace_now_us();
+        }
+    } else if (last && adv != 1) st_behind++;
+    last = now;
+    if (!st_t) st_t = now;
+    else if (now - st_t >= 30000000ull) {
+        vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap smoothing 30 s: %llu frames, held %llu (mean %.2f ms, longest %.2f ms), "
+                                  "went at once a read behind %llu\n", st_f, st_held,
+                      st_held ? st_held_us / 1000.0 / st_held : 0.0, st_max / 1000.0, st_behind);
+        st_f = st_held = st_held_us = st_max = st_behind = 0; st_t = now;
+    }
+}
 static void vk_frame_limit(void)
 {
     static double period_s = -1.0;
@@ -5286,7 +5373,7 @@ static void vk_frame_limit(void)
             const unsigned pc = __atomic_load_n(&g_ps3_input_paced, __ATOMIC_ACQUIRE);
             if (pc != seen) { seen = pc; quiet = 0; }
             else if (quiet < 8u) quiet++;
-            if (!s_sc_minimized && quiet < 8u) return;    /* minimized: no reads to pace (the game may stop polling) */
+            if (!s_sc_minimized && quiet < 8u) { vk_cap_smooth(period_s); return; }   /* minimized: no reads to pace (the game may stop polling) */
             if (period_s > 0.0 && !s_sc_minimized && told < 4) {
                 told++;
                 fprintf(stderr, "[RSX vulkan] frame cap: the game's pad read is not on its frame thread here; the present keeps the cap\n");
@@ -13839,6 +13926,9 @@ static struct {
     double draw_sum;                    /* guest draws of the frames in dt[] */
     int    mark;
     double hitch_s;                     /* PS3RECOMP_PLAYLOG_HITCH_MS (default 50) */
+    double dip_s, dip_next;             /* (#171) PS3RECOMP_PLAYLOG_DIP_MS (default 25; 0 off): DIP lines, at most 2 a second */
+    double dip_ema;                     /* the frame time smoothed: a 30 fps movie/loading screen is its pace, not a dip */
+    u32    dip_n;                       /* DIP lines written (at most 3000 a session) */
     int    lim_pending;                 /* (rsx5) a limit event this second: one LIMIT line */
 } s_pl;
 /* (freeze-events) the play log's own cost (vk_playlog_frame, below) */
@@ -14026,6 +14116,8 @@ static void vk_playlog_frame_(void)
             s_pl.t0 = vk_pl_now();
             const char* hm = getenv("PS3RECOMP_PLAYLOG_HITCH_MS");
             s_pl.hitch_s = (hm && atof(hm) > 0.0) ? atof(hm) / 1000.0 : 0.050;
+            const char* dm = getenv("PS3RECOMP_PLAYLOG_DIP_MS");
+            s_pl.dip_s = (dm && *dm) ? atof(dm) / 1000.0 : 0.025;
             fprintf(s_pl.f, "#t_s	fps	p50_ms	p99_ms	max_ms	n17	n25	n33	n50	draws_per_frame\n");
             fflush(s_pl.f);
             s_aio.f[VK_AIO_PL] = s_pl.f;     /* (rsx5) the log writer owns the file from here */
@@ -14040,6 +14132,8 @@ static void vk_playlog_frame_(void)
     if (s_pl.last == 0.0) { s_pl.last = s_pl.sec_start = now; vk_playlog_attr(0, 0.0); return; }
     const double dt = now - s_pl.last;
     s_pl.last = now;
+    const double dip_ema = s_pl.dip_ema;   /* (#171) before this frame */
+    s_pl.dip_ema = s_pl.dip_ema * 0.95 + 0.05 * (dt < 0.1 ? dt : 0.1);
     if (s_pl.n < sizeof s_pl.dt / sizeof s_pl.dt[0]) {
         s_pl.dt[s_pl.n++] = (float)(dt * 1000.0);
         /* the draw engine's count is per frame (the last presented one), not a
@@ -14051,6 +14145,17 @@ static void vk_playlog_frame_(void)
      * tab-separated name=value fields; tools/playlog_report.py reads the first 3) */
     if (dt > s_pl.hitch_s) {
         plb_printf("HITCH	%.2f	%.1f", now - s_pl.t0, dt * 1000.0);
+        vk_playlog_attr(1, dt * 1000.0);
+        plb_printf("\n");
+    } else if (s_pl.dip_s > 0.0 && dt > s_pl.dip_s && dt > dip_ema * 1.4 && now >= s_pl.dip_next && s_pl.dip_n < 3000u) {
+        /* (#171) DIP <t> <ms> main=<work>/<slice>: a frame between the dip and the hitch threshold (the small
+         * stutters a player feels, which no HITCH line covered; at most 2 a second): the same fields as HITCH,
+         * plus the game's own last frame on main (its work and its loader slice, ms; inf2_frame.c). */
+        extern double inf2_frame_last_ms(double* slice_ms);
+        double sl = 0.0;
+        const double wk = inf2_frame_last_ms(&sl);
+        s_pl.dip_next = now + 0.5; s_pl.dip_n++;
+        plb_printf("DIP	%.2f	%.1f	main=%.1f/%.1f", now - s_pl.t0, dt * 1000.0, wk, sl);
         vk_playlog_attr(1, dt * 1000.0);
         plb_printf("\n");
     } else {

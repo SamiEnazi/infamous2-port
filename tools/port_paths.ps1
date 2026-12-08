@@ -147,3 +147,29 @@ function Get-DlcTitleDirs([string]$Game) {
     Get-ChildItem -LiteralPath (Join-Path $Game "dev_hdd0\game") -Directory -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notlike "*_INSTALL" -and (Test-Path -LiteralPath (Join-Path $_.FullName "USRDIR\EBOOT.BIN")) }
 }
+
+# --- the built game is there (GitHub #40) ----------------------------------------------------------
+# Setup said "ready to play" but work\port\build\Infamous2Recomp.exe was gone: antivirus deletes or quarantines a
+# program it has never seen, often a few seconds after it is written. Setup checks at its very end (twice, a few
+# seconds apart) and play.ps1 at each start, and both say the same thing in plain words.
+# What is missing or empty in <Build>: the game program and its game module (Infamous2Game.dll, or the _v2 one a
+# processor without AVX2 gets). Wrap in @().
+function Get-MissingGameFiles([string]$Build) {
+    $bad = @()
+    $exe = Get-Item -LiteralPath (Join-Path $Build "Infamous2Recomp.exe") -Force -ErrorAction SilentlyContinue
+    if (-not $exe -or $exe.Length -eq 0) { $bad += "Infamous2Recomp.exe (the game program)" }
+    $mods = @(Get-ChildItem -LiteralPath $Build -File -Force -ErrorAction SilentlyContinue |
+              Where-Object { ($_.Name -eq "Infamous2Game.dll" -or $_.Name -eq "Infamous2Game_v2.dll") -and $_.Length -gt 0 })
+    if (-not $mods.Count) { $bad += "Infamous2Game.dll (the game itself)" }
+    $bad
+}
+# The plain words for it: what is missing, why (antivirus, most likely), what to do.
+function Get-MissingGameHelp([string]$Root, [string[]]$Missing) {
+    "The game is not there: work\port\build\$($Missing -join ' and ') $(if ($Missing.Count -gt 1) { 'are' } else { 'is' }) missing in $Root.`n" +
+    "Most likely your antivirus removed it right after Setup made it: a program built on your own PC is new to it.`n" +
+    "To fix it:`n" +
+    "  1. Open Windows Security > Virus & threat protection > Manage settings > Exclusions > Add or remove exclusions > Add an exclusion > Folder, and choose the port's folder: $Root`n" +
+    "  2. If it was quarantined: Windows Security > Virus & threat protection > Protection history, pick the item and choose Restore (or Allow on device).`n" +
+    "  3. Run Setup.exe in that folder again and press Install (or Update): it builds the game again.`n" +
+    "Another antivirus (Avast, AVG, Norton, Bitdefender...) has the same kind of exclusion list and quarantine in its own settings."
+}

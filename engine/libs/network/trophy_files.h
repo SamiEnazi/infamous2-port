@@ -140,9 +140,16 @@ int trophy_folder_write_usr(const char* dir, const trophy_set* s, const uint8_t*
                             const uint64_t* unix_secs, int merge);
 /* Where RPCS3 keeps one user's trophies, from what a player may give: the RPCS3
  * folder (the one with dev_hdd0, or its portable/ folder), its dev_hdd0, a
- * home/<user> folder or that user's trophy folder. 1 = `out` is the home/<user>
+ * home/<user> folder or that user's trophy folder. An RPCS3 folder's dev_hdd0 is
+ * where its config/vfs.yml puts it, else beside it. 1 = `out` is the home/<user>
  * folder (it exists). */
 int trophy_rpcs3_home(const char* given, char* out, size_t n);
+/* RPCS3's data folders where it keeps them with no folder given (GitHub #58): Windows
+ * %APPDATA%\rpcs3 and %LOCALAPPDATA%\rpcs3 (RPCS3 is usually portable there, its
+ * dev_hdd0 beside rpcs3.exe: Setup finds that one); Linux $XDG_CONFIG_HOME/rpcs3,
+ * ~/.config/rpcs3 (AppImage, EmuDeck), the Flatpak's and ~/.local/share/rpcs3.
+ * Returns how many were put in `out` (they may not exist). */
+int trophy_rpcs3_default_dirs(char (*out)[1024], int max);
 /* The pack of trophy folder `folder` ("NPWR01730_00"): <disc_root>/PS3_GAME/TROPDIR/
  * <folder>/TROPHY.TRP (or <disc_root>/TROPDIR/...), else <hdd0_root>/game/<any>/
  * TROPDIR/<folder>/TROPHY.TRP. 1 = found, its path in `out`. */

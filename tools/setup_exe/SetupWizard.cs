@@ -56,9 +56,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("inFAMOUS 2 Native PC Port (unofficial fan project)")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sami Enazi. MIT license.")]
 [assembly: AssemblyTrademark("inFAMOUS is a trademark of Sony Interactive Entertainment LLC. Not affiliated with Sony or Sucker Punch.")]
-[assembly: AssemblyVersion("0.6.4.13")]
-[assembly: AssemblyFileVersion("0.6.4.13")]
-[assembly: AssemblyInformationalVersion("0.6.4 refresh 13")]
+[assembly: AssemblyVersion("0.6.4.14")]
+[assembly: AssemblyFileVersion("0.6.4.14")]
+[assembly: AssemblyInformationalVersion("0.6.4 refresh 14")]
 
 namespace Inf2Setup
 {
@@ -611,6 +611,39 @@ namespace Inf2Setup
         }
 
         public static string BuiltExe(string repo) { return Path.Combine(repo, "work\\port\\build\\Infamous2Recomp.exe"); }
+
+        // (GitHub #40) The game program and its module (Infamous2Game.dll, or the _v2 one of a processor without AVX2)
+        // missing or empty: antivirus removed them after the build (tools\port_paths.ps1 Get-MissingGameFiles).
+        public static List<string> MissingGameFiles(string repo)
+        {
+            List<string> gone = new List<string>();
+            string b = Path.GetDirectoryName(BuiltExe(repo));
+            Func<string, bool> ok = delegate(string n)
+            {
+                try { FileInfo f = new FileInfo(Path.Combine(b, n)); return f.Exists && f.Length > 0; } catch (Exception) { return false; }
+            };
+            if (!ok("Infamous2Recomp.exe")) gone.Add("Infamous2Recomp.exe");
+            if (!ok("Infamous2Game.dll") && !ok("Infamous2Game_v2.dll")) gone.Add("Infamous2Game.dll");
+            return gone;
+        }
+
+        // The plain words for it: short (one line under the button) or the steps (a message box)
+        public static string MissingGameHelp(string repo, List<string> gone, bool steps)
+        {
+            string what = string.Join(" and ", gone.ToArray()) + (gone.Count > 1 ? " are" : " is");
+            if (!steps)
+                return "The game was built, but " + what + " gone from work\\port\\build: most likely your antivirus removed it. " +
+                       "Add the port's folder as an exclusion in Windows Security, restore the file from Protection history if it is there, then press Try again.";
+            return "The game was built, but " + what + " gone from work\\port\\build in\n" + repo + "\n\n" +
+                   "Most likely your antivirus removed it right after Setup made it: a program built on your own PC is new to it.\n\n" +
+                   "To fix it:\n" +
+                   "1. Windows Security > Virus & threat protection > Manage settings > Exclusions > Add or remove exclusions > " +
+                   "Add an exclusion > Folder, and choose the port's folder:\n   " + repo + "\n" +
+                   "2. If it was quarantined: Windows Security > Virus & threat protection > Protection history, pick it and choose " +
+                   "Restore (or Allow on device).\n" +
+                   "3. Run Setup again (Try again): it builds the game again.\n\n" +
+                   "Another antivirus (Avast, AVG, Norton, Bitdefender...) has the same kind of exclusion list and quarantine in its own settings.";
+        }
 
         // An install Setup made before, where DefaultTarget would put it (no folder is created here).
         public static string ExistingInstall(string exeDir)
@@ -2419,7 +2452,11 @@ namespace Inf2Setup
                 Thread.Sleep(250);
             }
             Log("[exit code " + j.ExitCode + "]");
-            bool built = j.ExitCode == 0 && p.SawDone && File.Exists(Util.BuiltExe(dir));
+            // (GitHub #40) the game program and its module there and not empty (antivirus may remove them)
+            List<string> gone = Util.MissingGameFiles(dir);
+            bool built = j.ExitCode == 0 && p.SawDone && gone.Count == 0;
+            if ((j.ExitCode == 0 && p.SawDone) || (p.FailReason != null && p.FailReason.StartsWith("antivirus:", StringComparison.Ordinal)))
+                if (gone.Count > 0) p.FailReason = Util.MissingGameHelp(dir, gone, false);
             if (backup != null)
             {
                 try { if (built) backup.DropGame(); else Log(backup.RestoreGame()); }
@@ -2658,7 +2695,10 @@ namespace Inf2Setup
                               Environment.GetEnvironmentVariable("RECOMPLAUNCHER_VERSION") ?? "-", Environment.GetEnvironmentVariable("RECOMPLAUNCHER_MODE") ?? "-"));
             // RecompLauncher updates this copy from the releases itself: play.ps1 then asks GitHub nothing (update_check.ps1)
             Environment.SetEnvironmentVariable("PS3_PORT_LAUNCHER", "recomplauncher");
-            if (!File.Exists(Util.BuiltExe(repo))) return Stop(NotBuilt, "the game is not built yet (" + Util.BuiltExe(repo) + ")");
+            List<string> goneNow = Util.MissingGameFiles(repo);
+            if (goneNow.Count > 0)   // (GitHub #40) built once (Setup's stamp), gone now: antivirus, most likely
+                return Stop(NotBuilt, File.Exists(BuiltStamp(repo)) ? Util.MissingGameHelp(repo, goneNow, false)
+                                                                    : "the game is not built yet (" + Util.BuiltExe(repo) + ")");
             // an update of the port arrived after this game was built: it still plays, the log says so
             try
             {
@@ -4173,6 +4213,19 @@ namespace Inf2Setup
         void BuildEnded(int code)
         {
             Native.KeepAwake(false);
+            // (GitHub #40) built, but the game is gone (setup_build.ps1 checks at its end too: "antivirus: ..."): never
+            // "Ready to play" without it. An update gets the game it had back (Fail -> FinishUpdate(false)).
+            if ((code == 0 && sawDone) || (failReason != null && failReason.StartsWith("antivirus:", StringComparison.Ordinal)))
+            {
+                List<string> gone = Util.MissingGameFiles(repo);
+                if (gone.Count > 0)
+                {
+                    AddLog("game files missing after the build: " + string.Join(", ", gone.ToArray()));
+                    Fail(Util.MissingGameHelp(repo, gone, false));
+                    if (!opt.ExitWhenDone) MessageBox.Show(this, Util.MissingGameHelp(repo, gone, true), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
             if (code == 0 && sawDone)
             {
                 bar.Value = 1;
@@ -4267,6 +4320,15 @@ namespace Inf2Setup
             if (repo == null) return;
             string ps1 = Path.Combine(repo, "tools\\play.ps1");
             if (!File.Exists(ps1)) { MessageBox.Show(this, "tools\\play.ps1 is missing in " + repo + ".", Title); return; }
+            List<string> gone = Util.MissingGameFiles(repo);   // (GitHub #40) removed since "Ready to play"
+            if (gone.Count > 0)
+            {
+                MessageBox.Show(this, Util.MissingGameHelp(repo, gone, true), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                SetState(State.Failed);
+                line.Text = Util.MissingGameHelp(repo, gone, false);
+                line.ForeColor = Theme.Bad;
+                return;
+            }
             try
             {
                 // the console starts minimized through the start info (as -WindowStyle Minimized did)

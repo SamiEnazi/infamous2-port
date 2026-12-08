@@ -55,6 +55,7 @@ static wchar_t s_sdk_dir[1024];
 static const wchar_t* s_paths[2];
 static NVSDK_NGX_FeatureCommonInfo s_common;
 static volatile int s_ngx_log_left;
+static volatile int s_ngx_log_probes;   /* (#171) NGX's per-feature model-cache probes left out of the log */
 
 static const char* ngx_result_name(NVSDK_NGX_Result r)
 {
@@ -87,6 +88,17 @@ static void NVSDK_CONV dlss_ngx_log(const char* msg, NVSDK_NGX_Logging_Level lvl
     (void)lvl; (void)src;
     if (!msg || s_ngx_log_left <= 0) return;
     if (lvl < NVSDK_NGX_LOGGING_LEVEL_VERBOSE && strstr(msg, "[NGXLoadConfig")) return;   /* ~40 lines of other apps' ids */
+    /* (#171) at its init NGX looks, for EVERY feature it knows (dlss, dldenoiser, dlinpainting, dlisr, dlssg, ...), for
+     * a model update NVIDIA made for this application id ("Feature X failed to load (cmsid N) from cache"), and says
+     * whether the feature is denied for it ("IsFeatureDenied ... denial value 0"). A custom project id never has such
+     * updates, so every one of those "failed" lines is normal and says nothing about DLSS; NGX then uses the DLSS
+     * DLL beside the exe or the driver's own copy (the "snippet" lines). Left out unless PS3RECOMP_DLSS_LOG=2; one
+     * line says how many. Whether DLSS works is the "NGX result" / "NGX ready" lines. */
+    if (lvl < NVSDK_NGX_LOGGING_LEVEL_VERBOSE &&
+        ((strstr(msg, "failed to load") && strstr(msg, "from cache")) || strstr(msg, "IsFeatureDenied"))) {
+        s_ngx_log_probes++;
+        return;
+    }
     s_ngx_log_left--;
     const size_t n = strlen(msg);
     fprintf(stderr, "[RSX vulkan] [dlss] ngx: %s%s", msg, (n && msg[n - 1] == '\n') ? "" : "\n");
@@ -274,6 +286,9 @@ extern "C" int vk_dlss_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev
         return 0;
     }
     s_ngx_log_left = 0;   /* NGX's own lines only while it starts */
+    if (s_ngx_log_probes)
+        DLSS_LOG("(%d NGX lines left out: its look for per-app model updates of each feature it knows -- \"failed to load ... "
+                 "from cache\" -- normal for this game, not a DLSS failure; PS3RECOMP_DLSS_LOG=2 shows them)\n", s_ngx_log_probes);
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&D.params))) { DLSS_LOG("no parameter map\n"); return 0; }
     D.ok = 1;
     DLSS_LOG("NGX ready, DLSS available\n");

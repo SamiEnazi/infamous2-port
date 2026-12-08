@@ -35,7 +35,13 @@ What it does:
     backed up first (settings.ini.bak, or settings.ini.<time>.bak when that name is taken) and the line is kept in the
     file as a comment that says why, so the player can see it and put it back. Lines the in-game menu (F2) writes
     are the player's choices and are never touched; the menu writes only the settings the player changed.
- 4. work/after-update.txt: the level of the settings rules done here and the port version last seen. tools/play.ps1
+ 4. (GitHub #58) inFAMOUS 1's trophies in RPCS3: inFAMOUS 2's "Continue your story" bonuses come from them. When an
+    RPCS3 folder (--rpcs3, the one Setup found; else RPCS3's default data folders) has a user with
+    trophy/NPWR00660_00/TROPUSR.DAT, settings.ini gets PS3_TROPHY_RPCS3_READ=<that home/<user> folder>, which the game
+    only reads (engine/libs/network/sceNpTrophy.c). Never when settings.ini already names PS3_TROPHY_RPCS3_READ or
+    PS3_TROPHY_RPCS3_DIR (a line of the player's, or one commented out). At every Setup run (a few file checks), and
+    once at a start for installs whose settings level is below 2.
+ 5. work/after-update.txt: the level of the settings rules done here and the port version last seen. tools/play.ps1
     and play.sh run the settings rules (--settings-only) at a start when that level is below this script's: a
     settings.ini that came in after Setup (RecompLauncher copies the player's files into each new install; an older
     version's %APPDATA% or ~/.config one is copied in at the first start).
@@ -51,10 +57,11 @@ reads an older input.toml itself).
 import argparse
 import datetime
 import os
+import re
 import shutil
 import sys
 
-LEVEL = 1                         # the newest settings rule's level (bump with each new rule set)
+LEVEL = 2                         # the newest settings rule's level (bump with each new rule set; 2: the trophy step)
 STAMP = os.path.join("work", "after-update.txt")
 LOG = os.path.join("work", "logs", "after-update.log")
 # the trees the build reads whole (see 1. above); only those .port-files names files of are cleaned
@@ -289,6 +296,113 @@ def migrate_settings(root, done, dry):
     return len(changed)
 
 
+IF1_SET = "NPWR00660_00"          # inFAMOUS 1's trophy set (GitHub #58)
+TROPHY_KEYS = ("PS3_TROPHY_RPCS3_READ", "PS3_TROPHY_RPCS3_DIR")
+VFS_HDD0 = re.compile(r"""^\s*["']?/?dev_hdd0/?["']?\s*:\s*(.*?)\s*$""")
+
+
+def rpcs3_data_dirs(given):
+    """RPCS3's data folders: the given ones (Windows: rpcs3.exe's folder, RPCS3 is portable), then its defaults"""
+    cands = [g for g in given if g]
+    if os.name == "nt":
+        cands += [os.path.join(os.environ[v], "rpcs3") for v in ("APPDATA", "LOCALAPPDATA") if os.environ.get(v)]
+    else:
+        home = os.path.expanduser("~")
+        cands += [os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "rpcs3"),
+                  os.path.join(home, ".var", "app", "net.rpcs3.RPCS3", "config", "rpcs3"),
+                  os.path.join(home, ".local", "share", "rpcs3")]
+    out, seen = [], set()
+    for d in cands:
+        k = os.path.normcase(os.path.abspath(d))
+        if k not in seen and os.path.isdir(d):
+            seen.add(k)
+            out.append(d)
+    return out
+
+
+def rpcs3_hdd0s(d):
+    """its dev_hdd0: where config/vfs.yml puts it ("/dev_hdd0/: D:/PS3/dev_hdd0/"), then beside it (and portable/)"""
+    hdds = []
+    for base in (d, os.path.join(d, "portable")):
+        yml = os.path.join(base, "config", "vfs.yml")
+        if os.path.isfile(yml):
+            with open(yml, encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    m = VFS_HDD0.match(ln)
+                    if not m:
+                        continue
+                    v = m.group(1).strip().strip("\"'").strip()
+                    if v:
+                        if v.startswith("$(EmulatorDir)"):
+                            v = os.path.join(base, v[len("$(EmulatorDir)"):].lstrip("/\\"))
+                        elif not os.path.isabs(v):
+                            v = os.path.join(base, v)
+                        hdds.append(os.path.normpath(v))
+                    break
+        hdds.append(os.path.join(base, "dev_hdd0"))
+    return hdds
+
+
+def rpcs3_active_user(d):
+    p = os.path.join(d, "GuiConfigs", "persistent_settings.dat")
+    if os.path.isfile(p):
+        users = False
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                s = ln.strip()
+                if s.startswith("["):
+                    users = s.startswith("[Users]")
+                elif users and s.startswith("active_user") and "=" in s:
+                    v = s.split("=", 1)[1].strip()
+                    if len(v) == 8 and v.isdigit():
+                        return v
+    return "00000001"
+
+
+def find_if1_trophies(given):
+    """the RPCS3 home/<user> folder holding inFAMOUS 1's trophies (its active user first), or None"""
+    for d in rpcs3_data_dirs(given):
+        act = rpcs3_active_user(d)
+        for hdd in rpcs3_hdd0s(d):
+            home = os.path.join(hdd, "home")
+            if not os.path.isdir(home):
+                continue
+            users = sorted(u for u in os.listdir(home) if len(u) == 8 and u.isdigit())
+            users.sort(key=lambda u: u != act)
+            for u in users:
+                if os.path.isfile(os.path.join(home, u, "trophy", IF1_SET, "TROPUSR.DAT")):
+                    return os.path.normpath(os.path.abspath(os.path.join(home, u)))
+    return None
+
+
+def if1_trophies(root, rpcs3, dry):
+    """settings.ini's PS3_TROPHY_RPCS3_READ (see 4. above)"""
+    ini = os.path.join(root, "settings.ini")
+    if is_link(ini):
+        return
+    raw = b""
+    if os.path.isfile(ini):
+        with open(ini, "rb") as f:
+            raw = f.read()
+    text = raw.decode("utf-8", errors="replace")
+    for ln in text.splitlines():
+        if ln.strip().lstrip("#;").strip().split("=", 1)[0].strip() in TROPHY_KEYS:
+            return   # the player's (or one Setup wrote before, or one the player commented out): kept as it is
+    found = find_if1_trophies(rpcs3)
+    if not found:
+        return
+    say("settings.ini: %s %s=%s (RPCS3 has your inFAMOUS 1 trophies there: inFAMOUS 2's \"Continue your story\" "
+        "gives their bonuses; the game only reads them)" % ("would add" if dry else "added", TROPHY_KEYS[0], found))
+    if dry:
+        return
+    nl = "\r\n" if "\r\n" in text else "\n"
+    add = ("" if not text or text.endswith(("\n", "\r")) else nl) + \
+        "# Setup found inFAMOUS 1's trophies in RPCS3 here (read only, for \"Continue your story\"; =0: never look)" + nl + \
+        "%s=%s%s" % (TROPHY_KEYS[0], found, nl)
+    with open(ini, "ab") as f:
+        f.write(add.encode("utf-8"))
+
+
 def port_version(root):
     p = os.path.join(root, "port-version.txt")
     if not os.path.isfile(p):
@@ -301,6 +415,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     ap.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
+    ap.add_argument("--rpcs3", action="append", default=[],
+                    help="RPCS3's folder Setup found (rpcs3.exe's on Windows, its data folder on Linux); repeatable")
     ap.add_argument("--settings-only", action="store_true",
                     help="only the settings rules, and only when work/after-update.txt says they did not run yet "
                          "(tools/play.ps1 and play.sh at a start)")
@@ -317,7 +433,8 @@ def main():
     steps = (("port files", lambda: stale_port_files(root, a.dry_run)),
              ("build left-overs", lambda: pgo_leftovers(root, a.dry_run)),
              ("moved folder", lambda: moved_build_caches(root, a.dry_run)),
-             ("settings", lambda: migrate_settings(root, done, a.dry_run)))
+             ("settings", lambda: migrate_settings(root, done, a.dry_run)),
+             ("inFAMOUS 1 trophies", lambda: if1_trophies(root, a.rpcs3, a.dry_run)))
     if a.settings_only:
         if done >= LEVEL:
             return 0

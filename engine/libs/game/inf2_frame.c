@@ -94,6 +94,9 @@ static double s_work[8]; static int s_work_i, s_work_n;
 static volatile double s_work_max;                 /* max of the last 8 */
 static volatile double s_over_ema;                 /* smoothed (frame - waits) / target */
 double inf2_frame_work_ms(void) { return s_work_n ? s_work_max : 0.0; }
+/* (#171) the last frame alone: the game's own work (ms) and, into *slice_ms, its loader slice (the play log's DIP lines) */
+static volatile double s_last_work;
+double inf2_frame_last_ms(double* slice_ms) { if (slice_ms) *slice_ms = s_last_slice; return s_last_work; }
 int inf2_frame_over_target(void) { return s_work_n >= 8 && s_over_ema > 1.02; }
 
 static volatile double s_world_ms;                 /* the last world frame (0x1BA6C4) */
@@ -134,6 +137,7 @@ static void hook_slice(ppu_context* c, ppu_hook_body b)
         if (work < 0.0) work = 0.0;
         if (T < 250.0) {   /* (a longer gap is a load or a pause, not a frame) */
             s_work[s_work_i] = work; s_work_i = (s_work_i + 1) & 7; if (s_work_n < 8) s_work_n++;
+            s_last_work = work;
             double m = 0.0; for (int i = 0; i < s_work_n; i++) if (s_work[i] > m) m = s_work[i];
             s_work_max = m;
             s_over_ema = s_over_ema * 0.9 + 0.1 * ((T - wait) / target);

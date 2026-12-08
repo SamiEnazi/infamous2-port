@@ -243,7 +243,9 @@ slower. 1000-1200 MHz were about the same.
 - **New cheats:** *All karmic boosts* (all six at once, whatever your karma; [#85](../../issues/85), from bungholio's
   patch), and *Unlock all powers* now survives saves and reloads ([#102](../../issues/102)).
 - **inFAMOUS 1's trophies count for "Continue your story"** when its unlocks are on your PC: a
-  `trophies/NPWR00660.json`, or an RPCS3 trophy folder ([#49](../../issues/49), from 3941701's patch).
+  `trophies/NPWR00660.json`, or an RPCS3 trophy folder ([#49](../../issues/49), from 3941701's patch). The game finds
+  RPCS3's by itself: Setup writes `PS3_TROPHY_RPCS3_READ=<folder>` into `settings.ini` when the RPCS3 it finds has
+  them, and the game also looks in RPCS3's usual folders. It only reads them there ([#58](../../issues/58)).
 - **Older processors:** the port now runs on CPUs without AVX2 (Sandy Bridge, Ivy Bridge, AMD FX and similar). Setup
   sees it and builds a version for them: slower than on an AVX2 CPU, but it plays ([#15](../../issues/15)). Tested
   by making the test PC act as such a CPU; no real one yet, so reports are welcome.
@@ -643,9 +645,15 @@ warn about it, as they can for any new, unsigned file. On the Windows message, c
 anyway**. The source is open (`tools/setup_exe/` in this repository), and here is the VirusTotal scan of this
 release's `Setup.exe`: https://www.virustotal.com/gui/file/648c45ed01ec7c697f95e1e789790badfca6c42ed236c5d66f3bd5c4756731ac
 
+**Setup said it was ready, but Play does nothing / the game is missing.**
+Your antivirus most likely removed the game right after Setup built it (`work\port\build\Infamous2Recomp.exe` or
+`Infamous2Game.dll`): a program built on your own PC is new to it. Setup and Play now say so. Add the port's folder
+as an exclusion (Windows Security → Virus & threat protection → Manage settings → Exclusions → Add an exclusion →
+Folder), restore the file from Protection history if it is there, then run Setup again ([#40](../../issues/40)).
+
 **The game runs but there is no sound (Windows).**
 Some antivirus programs block the game's sound output until they trust it. Add `Infamous2Recomp.exe` (in the port's
-`work\portuild` folder) to your antivirus' exclusions, then start the game again. Also check F2 → Audio and language: the
+`work\port\build` folder) to your antivirus' exclusions, then start the game again. Also check F2 → Audio and language: the
 master volume and the output device.
 
 **Does DLC work?**

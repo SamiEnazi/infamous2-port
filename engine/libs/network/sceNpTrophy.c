@@ -68,6 +68,8 @@ typedef struct {
     u8                       unlocked[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
     u64                      unlock_time[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
     u32                      total_trophies;
+    int                      read_only;   /* another title's set read from a TROPUSR.DAT: never saved as our .json
+                                           * (read again at each start, so later unlocks in RPCS3 count too) */
 } TrophyContext;
 
 typedef struct {
@@ -115,6 +117,7 @@ static void trophy_save(TrophyContext* ctx)
     FILE* fp;
     int first = 1;
 
+    if (ctx->read_only) return;
     trophy_ensure_dir();
     trophy_get_filepath(&ctx->commId, filepath, sizeof(filepath));
 
@@ -398,8 +401,37 @@ static void trophy_home(char* out, size_t n)
  * already installed. So a set of another title counts as installed when its unlocks are on disk, from (first found):
  *   <gamedata>/trophies/<commId>.json            (this port's own format)
  *   <home>/trophy/<commId>/TROPUSR.DAT           (an RPCS3 trophy folder copied beside the port's saves)
- *   <PS3_TROPHY_RPCS3_DIR's home>/trophy/<commId>/TROPUSR.DAT   (RPCS3's own folder)
+ * and RPCS3's own folders (GitHub #58: players with inFAMOUS 1's trophies in RPCS3 never got the bonuses), each
+ * <RPCS3 home/<user>>/trophy/<commId>/TROPUSR.DAT, RPCS3's active user first, then its other users:
+ *   PS3_TROPHY_RPCS3_DIR    (the player's: the port also merges its own unlocks into that RPCS3)
+ *   PS3_TROPHY_RPCS3_READ   (Setup writes it into settings.ini when an RPCS3 it found has the set: read only)
+ *   RPCS3's default folders (trophy_rpcs3_default_dirs: %APPDATA%\rpcs3, ~/.config/rpcs3, the Flatpak's ...)
+ * Only read there, never written. PS3_TROPHY_RPCS3_READ=0: none of RPCS3's folders unless PS3_TROPHY_RPCS3_DIR.
  * PS3_TROPHY_FOREIGN=0: never (the old behaviour: the game skips the import). */
+static int trophy_foreign_usr(TrophyContext* ctx, const char* home, const char* where)
+{
+    char fp[1200];
+    snprintf(fp, sizeof fp, "%s/trophy/%.9s_%02u/TROPUSR.DAT", home, ctx->commId.data, (unsigned)ctx->commId.num);
+    size_t len = 0;
+    uint8_t* b = trophy_read_file(fp, &len);
+    if (!b) return 0;
+    static tropusr_state st[TROPHY_FILES_MAX];
+    const int n = tropusr_parse(b, len, st, TROPHY_FILES_MAX);
+    free(b);
+    if (n < 0) { printf("[sceNpTrophy] set of another title: %s does not read as a TROPUSR.DAT, skipped\n", fp); return 0; }
+    int got = 0;
+    for (int k = 0; k < n && k < TROPHY_FILES_MAX; k++) {
+        if (!st[k].state || st[k].id >= SCE_NP_TROPHY_MAX_NUM_TROPHIES) continue;
+        ctx->unlocked[st[k].id] = 1;
+        ctx->unlock_time[st[k].id] = trophy_unix_from_tick(st[k].time1);
+        got++;
+    }
+    ctx->registered = 1;
+    ctx->read_only = 1;
+    printf("[sceNpTrophy] set of another title %.9s: %d unlock(s) from %s (%s)\n", ctx->commId.data, got, fp, where);
+    return 1;
+}
+
 static void trophy_foreign_load(TrophyContext* ctx)
 {
     if (trophy_env_off("PS3_TROPHY_FOREIGN")) return;
@@ -413,32 +445,41 @@ static void trophy_foreign_load(TrophyContext* ctx)
         printf("[sceNpTrophy] set of another title %.9s: its unlocks from %s\n", ctx->commId.data, fp);
         return;
     }
-    char homes[2][1024]; int nh = 0;
-    trophy_home(homes[nh], sizeof homes[nh]); nh++;
+    enum { NH = 8 };
+    char homes[NH][1024];
+    const char* where[NH];
+    int nh = 0;
+    trophy_home(homes[nh], sizeof homes[nh]); where[nh++] = "the port's own trophy folder";
     const char* r = getenv("PS3_TROPHY_RPCS3_DIR");
-    if (r && *r && trophy_rpcs3_home(r, homes[nh], sizeof homes[nh])) nh++;
-    for (int h = 0; h < nh; h++) {
-        snprintf(fp, sizeof fp, "%s/trophy/%.9s_%02u/TROPUSR.DAT", homes[h], ctx->commId.data, (unsigned)ctx->commId.num);
-        size_t len = 0;
-        uint8_t* b = trophy_read_file(fp, &len);
-        if (!b) continue;
-        static tropusr_state st[TROPHY_FILES_MAX];
-        const int n = tropusr_parse(b, len, st, TROPHY_FILES_MAX);
-        free(b);
-        if (n < 0) { printf("[sceNpTrophy] set of another title: %s does not read as a TROPUSR.DAT, skipped\n", fp); continue; }
-        int got = 0;
-        for (int k = 0; k < n && k < TROPHY_FILES_MAX; k++) {
-            if (!st[k].state || st[k].id >= SCE_NP_TROPHY_MAX_NUM_TROPHIES) continue;
-            ctx->unlocked[st[k].id] = 1;
-            ctx->unlock_time[st[k].id] = trophy_unix_from_tick(st[k].time1);
-            got++;
-        }
-        ctx->registered = 1;
-        printf("[sceNpTrophy] set of another title %.9s: %d unlock(s) from %s\n", ctx->commId.data, got, fp);
-        return;
+    if (r && *r && trophy_rpcs3_home(r, homes[nh], sizeof homes[nh])) where[nh++] = "RPCS3, PS3_TROPHY_RPCS3_DIR";
+    const char* rd = getenv("PS3_TROPHY_RPCS3_READ");
+    if (!(rd && !strcmp(rd, "0"))) {
+        if (rd && *rd && trophy_rpcs3_home(rd, homes[nh], sizeof homes[nh])) where[nh++] = "RPCS3, PS3_TROPHY_RPCS3_READ (found by Setup)";
+        char defs[4][1024];
+        const int nd = trophy_rpcs3_default_dirs(defs, 4);
+        for (int d = 0; d < nd && nh < NH; d++)
+            if (trophy_rpcs3_home(defs[d], homes[nh], sizeof homes[nh])) where[nh++] = "RPCS3's default folder";
     }
-    printf("[sceNpTrophy] set of another title %.9s: no unlocks on disk (its .json, or %s/trophy/%.9s_%02u/TROPUSR.DAT)\n",
-           ctx->commId.data, homes[0], ctx->commId.data, (unsigned)ctx->commId.num);
+    for (int h = 0; h < nh; h++) {
+        if (trophy_foreign_usr(ctx, homes[h], where[h])) return;
+        /* an RPCS3 home/<user>: that RPCS3's other users too (the set may be another profile's) */
+        const size_t l = strlen(homes[h]);
+        if (!h || l < 9 || strspn(homes[h] + l - 8, "0123456789") != 8) continue;
+        for (unsigned u = 1; u <= 16; u++) {
+            char other[1024];
+            snprintf(other, sizeof other, "%.*s%08u", (int)(l - 8), homes[h], u);
+            if (strcmp(other, homes[h]) && trophy_foreign_usr(ctx, other, where[h])) return;
+        }
+    }
+    char looked[2048] = "";
+    for (int h = 0; h < nh; h++) {
+        const size_t used = strlen(looked);
+        snprintf(looked + used, sizeof looked - used, "%s%s", h ? ", " : "", homes[h]);
+    }
+    printf("[sceNpTrophy] set of another title %.9s: no unlocks on disk (no %s.json; no trophy/%.9s_%02u/TROPUSR.DAT in %s%s)\n",
+           ctx->commId.data, ctx->commId.data, ctx->commId.data, (unsigned)ctx->commId.num, looked,
+           nh > 1 ? "" : rd && !strcmp(rd, "0") ? "; RPCS3's folders not looked in: PS3_TROPHY_RPCS3_READ=0"
+                       : "; no RPCS3 user folder found: PS3_TROPHY_RPCS3_READ=<RPCS3's folder> in settings.ini points to one");
 }
 
 /* The folder(s) from our state. at_start: the pack's files too. */

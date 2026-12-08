@@ -15,6 +15,7 @@ extern "C" {
 #endif
 double inf2_frame_target_ms(void);   /* 1000 / (cap or refresh); 16.67 until known */
 double inf2_frame_work_ms(void);     /* the game's own work last frame (the max of the last 8), 0 = not measured yet */
+double inf2_frame_last_ms(double* slice_ms);   /* (#171) the last frame alone: its work, and its loader slice into *slice_ms */
 int    inf2_frame_over_target(void); /* 1 = the frame is over its target (smoothed); 0 also when not measured */
 int    inf2_frame_loading(void);     /* 1 = no camera ran for 250 ms: a loading screen (or a movie), no world drawn */
 void   inf2_frame_install(void);     /* engine/libs/game/inf2_frame.c; called from inf2_dlogic_install */

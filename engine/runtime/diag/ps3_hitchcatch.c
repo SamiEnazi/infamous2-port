@@ -88,6 +88,15 @@ static double   s_after_s;   /* (mainperf) PS3RECOMP_HITCHCATCH_AFTER_S: only fr
 static size_t   s_buf_bytes = 16u << 20;
 static const uint64_t s_file_cap = 256ull << 20;
 static unsigned s_sys_ms = 5;   /* (dips) PS3RECOMP_HITCHCATCH_SYS_MS: a whole-system snapshot this often while sampling */
+/* (#171) the small class: PS3RECOMP_HITCHCATCH_SMALL=<start ms>,<keep ms>,<gap s>,<max> (default 20,25,3,60; 0 = off).
+ * A frame that reaches <start> is sampled and kept from <keep> on (HITCH line's 9th field "small"), at most one such
+ * frame every <gap> seconds and <max> a session: the 25-50 ms stutters, which the 40/80 ms class never sampled, get
+ * a few stacks each at ~0.3 ms of sampler time a pass -- not every one, so the cost stays small. */
+static double   s_small_start_s = 0.020, s_small_keep_s = 0.025, s_small_gap_s = 3.0, s_small_last = -1e9;
+static unsigned s_small_max = 60, s_small_kept;
+static double   s_rec_s = 0.040;   /* frames this long get their exact end recorded (the lower start) */
+static volatile double s_dt_ema = 1.0;   /* the presenting thread's frame time, smoothed (s): a 30 fps movie or loading
+                                            screen (33 ms frames) is its normal pace, not a stutter: no small class there */
 
 static unsigned hc_env_u(const char* name, unsigned def, unsigned lo, unsigned hi)
 {
@@ -120,6 +129,24 @@ static void hc_config(void)
     s_depth       = hc_env_u("PS3RECOMP_HITCHCATCH_DEPTH", 24, 1, HC_MAXDEPTH);
     { const char* af = getenv("PS3RECOMP_HITCHCATCH_AFTER_S"); s_after_s = af ? atof(af) : 0.0; }   /* (mainperf) profiles of play, not the load */
     s_sys_ms      = hc_env_u("PS3RECOMP_HITCHCATCH_SYS_MS", 5, 0, 1000);   /* (dips) SYS lines; 0 = off */
+    {   /* (#171) the small class */
+        const char* sm = getenv("PS3RECOMP_HITCHCATCH_SMALL");
+        if (sm && *sm) {
+            double v[4] = { -1.0, -1.0, -1.0, -1.0 };
+            char* q = (char*)sm;
+            for (int i = 0; i < 4 && *q; i++) { v[i] = strtod(q, &q); if (*q == ',') q++; else break; }
+            if (v[0] <= 0.0) s_small_max = 0;
+            else {
+                s_small_start_s = v[0] / 1000.0;
+                if (v[1] > 0.0) s_small_keep_s = v[1] / 1000.0;
+                if (v[2] >= 0.0) s_small_gap_s = v[2];
+                if (v[3] >= 0.0) s_small_max = (unsigned)v[3];
+            }
+        }
+        if (s_small_keep_s < s_small_start_s) s_small_keep_s = s_small_start_s;
+        if (s_small_max && s_small_start_s >= s_start_s) s_small_max = 0;   /* nothing below the main class: off */
+        s_rec_s = s_small_max && s_small_start_s < s_start_s ? s_small_start_s : s_start_s;
+    }
     InterlockedExchange(&s_cfg, 2);
 }
 static int hc_on(void) { if (s_cfg != 2) hc_config(); return s_on; }
@@ -432,9 +459,10 @@ void ps3_hc_session(const char* playlog_path, double t0)
     hc_utf8(wexe, exe, sizeof exe);
     hc_pdb_info(pdb, sizeof pdb, guid, sizeof guid, &age);
     hc_out("#hitchcatch\tv1\texe=%s\tpdb=%s\tpdbguid=%s\tpdbage=%u\tpid=%lu\tstart_ms=%.1f\tkeep_ms=%.1f"
-           "\tperiod_us=%u\tdepth=%u\tmax=%u\tbuf_mb=%u\n",
+           "\tperiod_us=%u\tdepth=%u\tmax=%u\tbuf_mb=%u\tsmall=%.1f,%.1f,%.1f,%u\n",
            exe, pdb, guid, age, (unsigned long)GetCurrentProcessId(), s_start_s * 1000.0, s_keep_s * 1000.0,
-           s_period_us, s_depth, s_max_hitches, (unsigned)(s_buf_bytes >> 20));
+           s_period_us, s_depth, s_max_hitches, (unsigned)(s_buf_bytes >> 20),
+           s_small_start_s * 1000.0, s_small_keep_s * 1000.0, s_small_gap_s, s_small_max);
     hc_flush();
     __atomic_store_n(&s_session, 1, __ATOMIC_RELEASE);
     hc_start_thread();
@@ -446,7 +474,8 @@ void ps3_hc_frame(double now)
     if (!s_rsx_reg) { s_rsx_reg = 1; ps3_hc_thread_begin(PS3_HC_RSX, 0, "present", NULL); }
     const double prev = s_prev_frame;
     s_prev_frame = now;
-    if (prev > 0.0 && now - prev >= s_start_s) {   /* exact end of a long frame for the watchdog */
+    if (prev > 0.0) { const double d = now - prev; s_dt_ema = s_dt_ema * 0.95 + 0.05 * (d < 0.1 ? d : 0.1); }
+    if (prev > 0.0 && now - prev >= s_rec_s) {     /* exact end of a long frame for the watchdog */
         const LONG k = s_long_n & 15;
         __atomic_store_n(&s_long[k].start, hc_d2u(prev), __ATOMIC_RELAXED);
         __atomic_store_n(&s_long[k].end, hc_d2u(now), __ATOMIC_RELAXED);
@@ -815,13 +844,13 @@ static void hc_sys_snapshot(double st, double now)
     s_sys_last = now;
 }
 
-static void hc_commit(double st, double end, double first)
+static void hc_commit(double st, double end, double first, int small)
 {
     const uint64_t w0 = hc_ns();
     s_kept++;
     hc_modules();
-    hc_out("HITCH\t%u\t%.4f\t%.4f\t%.1f\t%.1f\t%u\t%s\n", s_kept, st - s_t0, end - s_t0, (end - st) * 1000.0,
-           first * 1000.0, s_f_passes, s_f_cut ? "cut" : "-");
+    hc_out("HITCH\t%u\t%.4f\t%.4f\t%.1f\t%.1f\t%u\t%s%s\n", s_kept, st - s_t0, end - s_t0, (end - st) * 1000.0,
+           first * 1000.0, s_f_passes, s_f_cut ? "cut" : "-", small ? "\tsmall" : "");
     for (int i = 0; i < HC_SLOTS; i++) {
         hc_ss* ss = &s_ss[i];
         const hc_slot* s = &s_slot[i];
@@ -886,7 +915,7 @@ static void hc_commit(double st, double end, double first)
     s_st.frames_kept++;
 }
 
-static void hc_sample_frame(double st)
+static void hc_sample_frame(double st, int small_ok)
 {
     s_st.frames_sampled++;
     s_gen++;
@@ -924,8 +953,12 @@ static void hc_sample_frame(double st)
     if (s_sys_have) hc_sys_snapshot(st, hc_now());   /* (dips) the frame's last stretch */
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     const double end = hc_frame_end(st);
-    if (end - st >= s_keep_s && s_kept < s_max_hitches && s_st.bytes_written < s_file_cap)
-        hc_commit(st, end, first);
+    const int big = end - st >= s_keep_s;
+    const int small = !big && small_ok && end - st >= s_small_keep_s;   /* (#171) */
+    if ((big || small) && s_kept < s_max_hitches && s_st.bytes_written < s_file_cap) {
+        if (small) s_small_kept++;
+        hc_commit(st, end, first, small);
+    }
 }
 
 /* What a suspend + GetThreadContext + resume costs a sleeping thread in its own
@@ -993,10 +1026,14 @@ static DWORD WINAPI hc_main(LPVOID p)
         if (st <= 0.0) { hc_wait_us(20000.0); continue; }
         if (st == done) { hc_wait_us(20000.0); continue; }
         const double age = hc_now() - st;
-        if (age < s_start_s) { hc_wait_us((s_start_s - age) * 1e6 + 100.0); continue; }
+        const int small_ok = s_small_kept < s_small_max && st - s_small_last >= s_small_gap_s   /* (#171) */
+                             && s_dt_ema * 1.4 < s_small_keep_s;
+        const double start = small_ok ? s_small_start_s : s_start_s;
+        if (age < start) { hc_wait_us((start - age) * 1e6 + 100.0); continue; }
         if (s_kept >= s_max_hitches || s_st.bytes_written >= s_file_cap) { done = st; continue; }
         if (st - s_t0 < s_after_s) { done = st; hc_wait_us(20000.0); continue; }   /* (mainperf) _AFTER_S */
-        hc_sample_frame(st);
+        if (small_ok) s_small_last = st;   /* (#171) one small-class frame per gap, kept or not */
+        hc_sample_frame(st, small_ok);
         done = st;
     }
 }

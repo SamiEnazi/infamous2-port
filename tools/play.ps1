@@ -75,8 +75,22 @@ $root = Split-Path -Parent $PSScriptRoot
 # functions can't take (another alphabet, GitHub #34), the one Setup built through (tools\safe_paths.ps1)
 $realRoot = $root
 try { $root = Get-BuildRoot $realRoot -Create } catch { $root = $realRoot }
+$exeGiven = [bool]$Exe
 if (-not $Exe) { $Exe = Join-Path $root "work\port\build\Infamous2Recomp.exe" }
-if (-not (Test-Path -LiteralPath $Exe)) { throw "not built yet: $Exe (python -I tools\rebuild_win.py)" }
+if ($exeGiven -and -not (Test-Path -LiteralPath $Exe)) { throw "no such game program: $Exe" }
+# (GitHub #40) the game program or its module missing or empty: never built, or (built once) removed by antivirus.
+# Plain words, also in a box that closes by itself after 2 minutes (this window is minimized or hidden).
+$gone = if ($exeGiven) { @() } else { @(Get-MissingGameFiles (Split-Path $Exe)) }
+if ($gone.Count) {
+    # built here before: Setup's log, RecompLauncher's stamp, or the translated game's files
+    $built = (Test-Path -LiteralPath (Join-Path $root "work\setup.log")) -or (Test-Path -LiteralPath (Join-Path $root "work\launcher-built.txt")) -or
+             (Test-Path -LiteralPath (Join-Path $root "work\port\.lift"))
+    $msg = if ($built) { Get-MissingGameHelp $realRoot $gone }
+           else { "inFAMOUS 2 isn't built yet in $realRoot.`nRun Setup.exe in that folder and press Install: it builds the game from your copy (about 10 minutes)." }
+    $msg
+    if ($env:PORT_SETUP_NO_BOX -ne "1") { try { [void](New-Object -ComObject WScript.Shell).Popup($msg, 120, "inFAMOUS 2", 0x30) } catch {} }
+    exit 1
+}
 $game = Join-Path $root "game"
 
 # --- this PC (a copied folder may start on another one) ---------------------------------------

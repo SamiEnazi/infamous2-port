@@ -52,6 +52,7 @@ def main():
     secs, hitches, marks = [], [], []
     limit_lines, limits_final = [], None   # (rsx5) PS3RECOMP_LIMITS: LIMIT <t> <summary> / LIMITS <summary> at exit
     hitch_fields, displays = {}, []           # (rsx5) a HITCH line's name=value causes; DISPLAY <t> on|off|dimmed
+    dips = []                                 # (#171) DIP <t> <ms> <fields>: 25-50 ms frames, at most 2 a second
     slows = []                                # (freeze-events) SLOW <t> <ms> <fields>: main's slow frames (PS3_SLOWFRAME)
     with open(os.path.join(d, "playlog.tsv")) as f:
         for line in f:
@@ -61,6 +62,8 @@ def main():
             if r[0] == "HITCH":
                 hitches.append((float(r[1]), float(r[2])))
                 hitch_fields[(float(r[1]), float(r[2]))] = dict(kv.split("=", 1) for kv in r[3:] if "=" in kv)
+            elif r[0] == "DIP" and len(r) >= 3:   # (#171) a 25-50 ms frame: the HITCH fields + main=<work>/<slice>
+                dips.append((float(r[1]), float(r[2]), dict(kv.split("=", 1) for kv in r[3:] if "=" in kv)))
             elif r[0] == "DISPLAY" and len(r) >= 3:   # (rsx5) the display's power state changed
                 displays.append((float(r[1]), r[2]))
             elif r[0] == "MARK":
@@ -104,6 +107,19 @@ def main():
         say("longest hitches (time s, ms, main cause):")
         for t, ms in sorted(hitches, key=lambda h: -h[1])[:10]:
             say(f"  {t:7.1f} s  {ms:6.1f} ms  {hitch_cause(hitch_fields.get((t, ms), {}), ms)}")
+    if dips:   # (#171) the small stutters: whose side the frame was on
+        say("")
+        def _f(x):
+            try: return float(x)
+            except ValueError: return 0.0
+        mainw = [_f(f.get("main", "0/0").split("/")[0]) for _, _, f in dips]
+        say(f"small stutters (DIP lines, 25-50 ms frames, at most 2 a second): {len(dips)}; longest (time s, ms, main's"
+            " work/loader slice, the draw side's cause):")
+        for t, ms, f in sorted(dips, key=lambda x: -x[1])[:10]:
+            say(f"  {t:7.1f} s  {ms:6.1f} ms  main {f.get('main', '?')}  {hitch_cause(f, ms)}")
+        if mainw:
+            mainw.sort()
+            say(f"  main's work in those frames: median {mainw[len(mainw) // 2]:.1f} ms, max {mainw[-1]:.1f} ms")
     if slows:   # (freeze-events) main's side of the slow frames (include/ps3emu/ps3_slowframe.h)
         say("")
         say(f"main thread's slow frames (PS3_SLOWFRAME): {len(slows)}; longest (time s, ms, main's own / job waits / jobs it ran /"

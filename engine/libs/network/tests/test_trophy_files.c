@@ -44,6 +44,10 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
+uint64_t spu_lockline_mask_range(uint32_t ea, uint32_t len) { (void)ea; (void)len; return 0; }
+void spu_lockline_lock_mask(uint64_t mask) { (void)mask; }
+void spu_lockline_unlock_mask(uint64_t mask) { (void)mask; }
+void spu_coh_notify_write_from_ppu(uint32_t addr) { (void)addr; }
 ps3_guest_caller_fn g_ps3_guest_caller;
 const char* ppu_vfs_root = ".";
 s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8]) { (void)opd; (void)args; return CELL_OK; }
@@ -200,6 +204,7 @@ static uint64_t unix_of(uint64_t us) { return us / 1000000ull - 62135596800ull; 
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);   /* the HLE's lines before a failed assert */
     char root[512], disc[600], trp_dir[800], trp[900], dir[900], rpcs3[700], rdir[900];
     snprintf(root, sizeof root, "%s/ps3recomp-trophy-%d",
 #ifdef _WIN32
@@ -382,6 +387,74 @@ int main(void)
     buf[got] = 0;
     fclose(fp);
     assert(strstr(buf, "\"id\": 0") && strstr(buf, "\"id\": 1") && strstr(buf, "\"id\": 2") && strstr(buf, "\"id\": 3"));
+
+    /* 8. (GitHub #58) another title's set (inFAMOUS 1's, for inFAMOUS 2) read from RPCS3's folders, read only:
+     *    a. PS3_TROPHY_RPCS3_READ (Setup's): an RPCS3 whose vfs.yml moved dev_hdd0, the set under a user that is
+     *       not the active one; b. RPCS3's default folder (%APPDATA%\rpcs3, ~/.config/rpcs3); c. =0: none */
+    {
+        uint8_t fu[TROPHY_FILES_MAX] = { 0 };
+        uint64_t fs[TROPHY_FILES_MAX] = { 0 };
+        fu[1] = 1; fs[1] = 1700000000;
+        fu[3] = 1; fs[3] = 1700000500;
+        char rp[700], moved[800], fdir[1000], appd[700], ddir[1000];
+        snprintf(rp, sizeof rp, "%s/rpcs3-moved", root);
+        snprintf(moved, sizeof moved, "%s/other-disk/ps3 hdd", root);
+        snprintf(p, sizeof p, "%s/config", rp);
+        assert(trophy_mkdirs(p) == 0);
+        snprintf(p, sizeof p, "%s/config/vfs.yml", rp);
+        fp = fopen(p, "w");
+        assert(fp);
+        fprintf(fp, "$(EmulatorDir): \"\"\n/dev_hdd0/: %s/\n/dev_flash/: \"\"\n", moved);
+        fclose(fp);
+        snprintf(p, sizeof p, "%s/GuiConfigs", rp);
+        assert(trophy_mkdirs(p) == 0);
+        snprintf(p, sizeof p, "%s/GuiConfigs/persistent_settings.dat", rp);
+        fp = fopen(p, "w");
+        assert(fp);
+        fputs("[Users]\nactive_user=00000001\n", fp);
+        fclose(fp);
+        snprintf(p, sizeof p, "%s/home/00000001", moved);              /* the active user: no set */
+        assert(trophy_mkdirs(p) == 0);
+        snprintf(fdir, sizeof fdir, "%s/home/00000003/trophy/NPWR88888_00", moved);
+        assert(trophy_mkdirs(fdir) == 0);
+        assert(trophy_folder_write_usr(fdir, &en, fu, fs, 0) == 1);   /* RPCS3's own file format */
+        snprintf(want, sizeof want, "%s/home/00000001", moved);
+        assert(trophy_rpcs3_home(rp, home, sizeof home) && !strcmp(home, want));   /* vfs.yml followed */
+        snprintf(appd, sizeof appd, "%s/appdata", root);
+        snprintf(ddir, sizeof ddir, "%s/rpcs3/dev_hdd0/home/00000001/trophy/NPWR88888_00", appd);
+        assert(trophy_mkdirs(ddir) == 0);
+        fu[2] = 1; fs[2] = 1700000900;
+        assert(trophy_folder_write_usr(ddir, &en, fu, fs, 0) == 1);   /* three unlocks there */
+#ifdef _WIN32
+        test_setenv("APPDATA", appd);
+        test_setenv("LOCALAPPDATA", appd);
+#else
+        test_setenv("XDG_CONFIG_HOME", appd);
+        test_setenv("HOME", appd);
+#endif
+        test_setenv("PS3_TROPHY_RPCS3_DIR", NULL);
+        memcpy(vm_base + 0x500, "NPWR88888", 10);
+        const char* reads[] = { rp, NULL, "0" };
+        const int wants[] = { 2, 3, 0 };
+        for (int c = 0; c < 3; c++) {
+            test_setenv("PS3_TROPHY_RPCS3_READ", reads[c]);
+            assert(sceNpTrophyInit(NULL, 0, 0, 0) == CELL_OK);
+            assert(sceNpTrophyCreateContext((void*)0x510, (void*)0x500, NULL, 0) == CELL_OK);
+            const TrophyContext* fc = &s_contexts[vm_read32(0x510)];
+            int got = 0;
+            for (int k = 0; k < SCE_NP_TROPHY_MAX_NUM_TROPHIES; k++) got += fc->unlocked[k];
+            assert(got == wants[c] && fc->registered == (wants[c] > 0));
+            if (wants[c]) assert(fc->unlocked[1] && fc->unlocked[3] && fc->unlock_time[1] == 1700000000);
+            assert(sceNpTrophyTerm() == CELL_OK);
+        }
+        test_setenv("PS3_TROPHY_RPCS3_READ", NULL);
+        /* read only: no copy as our own .json (read again next start), RPCS3's file is as it was */
+        snprintf(p, sizeof p, "%s/NPWR88888.json", store);
+        assert(!trophy_read_file(p, &n));
+        usr = read_usr(fdir, &n);
+        assert(usr && pa_read(usr, n, pa) == 4 && !find_rec(pa, 4, 2)->unlocked && find_rec(pa, 4, 1)->unlocked);
+        free(usr);
+    }
 
     /* 7. a cheat used: one CASUAL event; one marked NO_CASUAL or switched off: none */
     {
