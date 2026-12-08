@@ -1333,6 +1333,7 @@ natives/spu/bench/vfix_test.h
 natives/spu/bench/vtest_fix_frest.c
 natives/spu/edge223_lists_native.c
 natives/spu/edge223_native.c
+natives/spu/gen/inline_lift.py
 natives/spu/gen/promote.py
 natives/spu/job204_native.c
 natives/spu/job204_native_win.c
@@ -1341,6 +1342,9 @@ natives/spu/job216_bsp_native.c
 natives/spu/job216_lift_gen213.inc
 natives/spu/job216_lift_gen216.inc
 natives/spu/job216_lift_native.c
+natives/spu/job217_lift_gen.inc
+natives/spu/job217_lift_native.c
+natives/spu/job217_vec.inc
 natives/spu/job218_clip_native.c
 natives/spu/job218_native.c
 natives/spu/job220_native.c

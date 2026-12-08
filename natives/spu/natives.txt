@@ -80,3 +80,8 @@ jobmod_8fd02a060da4_ef430 0x103B8 0x10C88
 # object's 48 nearest of the frame's lights into the job's 48-record block, then the lifted loops run
 # (engine/libs/game/inf2_lights.c, PS3_LIGHTS_NEAR48; never takes the function)
 jobmod_3af9ed8fe0d4_e14ff0 0xA4A8
+#
+# image 217 (jobmod_a8878f357356_e58a0): the arc / sprite particle job (one job per emitter; L2's drain and pulse spawn
+# many): 0x46D0 particles, 0x6740 arc segments, 0x5E58 -- the lift with its small callees inlined and the registers in
+# C locals (job217_lift_native.c, natives/spu/gen/inline_lift.py; exact: LS and all registers). GitHub #15.
+jobmod_a8878f357356_e58a0 0x46D0 0x6740 0x5E58
