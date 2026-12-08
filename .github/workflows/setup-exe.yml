@@ -49,11 +49,13 @@ jobs:
           $exe = Get-Item -LiteralPath Setup.exe
           $vi = $exe.VersionInfo
           $version = $vi.ProductVersion
-          if ($version -notmatch '^\d+\.\d+\.\d+$') {
-            "::error::Setup.exe's product version is '$version': set AssemblyInformationalVersion at the top of tools/setup_exe/SetupWizard.cs"
+          # "0.6.4" or "0.6.4 refresh 14" (a release refreshed in place keeps its tag)
+          if ($version -notmatch '^(\d+\.\d+\.\d+)( refresh \d+)?$') {
+            "::error::Setup.exe's product version is '$version': set AssemblyInformationalVersion at the top of tools/setup_exe/SetupWizard.cs (X.Y.Z or 'X.Y.Z refresh N')"
             exit 1
           }
-          if ($env:TAG -and $env:TAG.TrimStart('v') -ne $version) {
+          $base = $Matches[1]
+          if ($env:TAG -and $env:TAG.TrimStart('v') -ne $base) {
             "::warning::Setup.exe says version $version, the release is $($env:TAG): set the version at the top of tools/setup_exe/SetupWizard.cs and in setup.manifest"
           }
           $sha = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLower()
