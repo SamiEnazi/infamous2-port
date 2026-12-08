@@ -7881,6 +7881,7 @@ typedef struct vk_eng_pipe {
     char*               pa_text[3];
     volatile u64        pa_want, pa_done;
     volatile u64        pa_want2, pa_done2;   /* [aa] the same for the MSAA variants (vk_idx 4..7) */
+    volatile u64        pa_want3, pa_done3;   /* (#171) the draw_raw twins (variant_raw), bit topo * 8 + vk_idx: workers only */
     u32                 pa_prev, pa_next;
     u64                 gvp, gfp;             /* (shader064) the guest VP hash / FP structural hash (recipes) */
 } vk_eng_pipe;
@@ -8771,6 +8772,7 @@ static VkFormat vk_raw_format(u32 type, u32 size)
 }
 static u64 s_raw_n[8];   /* (pcr) raw draws; expanded: no device, pipeline kind, unbatched; twins built, failed; expanded, no twin yet */
 static void vk_ev_from(const vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, int neg, vk_ev_in* in);
+static int vk_pa_raw_async(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx);   /* (#171) vk_pipe_async.inc */
 u32 g_vk_frame_serial;   /* frames presented: the raw twins' build budget */
 static VkPipeline vk_eng_variant_raw(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
 {
@@ -8778,6 +8780,8 @@ static VkPipeline vk_eng_variant_raw(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
     VkPipeline* slotp = &P->variant_raw[topo_idx][vk_idx];
     const VkPipeline have = __atomic_load_n(slotp, __ATOMIC_ACQUIRE);
     if (have) return have;
+    /* (#171) the twin from a pipeline worker: the draw is expanded until it is there (the same picture) */
+    if (vk_pa_raw_async(P, topo_idx, vk_idx)) return VK_NULL_HANDLE;
     if (s_raw_built_frame != g_vk_frame_serial) { s_raw_built_frame = g_vk_frame_serial; s_raw_built_n = 0; }
     if (s_raw_built_n >= 2u) return VK_NULL_HANDLE;
     vk_ev_in in;
@@ -11134,7 +11138,7 @@ static void vk_eng_draw_vbuf_ib(void* user, rsx_topology topology, u32 vb, u32 v
 /* ---- (pcr) PS3_PC_RENDER bit 32: draw_raw ---------------------------------------
  * The engine hands the draw's vertices as the guest wrote them (byte order swapped, one array per attribute,
  * rsx_be_raw_attr) and the GPU converts them: the bound pipeline's twin with dynamic vertex input
- * (vk_eng_variant_raw) reads each attribute in its own format. No twin yet (two are built a frame), a pipeline
+ * (vk_eng_variant_raw) reads each attribute in its own format. No twin yet (a pipeline worker builds it; #171), a pipeline
  * that draws twice or copies targets, or no batching: the vertices are expanded here to the float4 layout the
  * pipeline reads and drawn as always (vk_raw_expand), so every draw is drawn. [pcr-raw] counts. */
 static u8* s_raw_xbuf;

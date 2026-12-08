@@ -297,7 +297,14 @@ try {
         "DLC: $(if ($dlcHave.Count) { "$($dlcHave.Count) unlock file(s)" } else { 'none' }) in game\dev_hdd0\game\$($td.Name)\USRDIR\dlc" +
             $(if ($nNew) { " ($nNew new from the dlc folder)" }) +
             $(if (-not $dlcHave.Count) { " (optional: put your DLC's *.edat files in the dlc folder)" }) +
-            $(if ($dlcLic) { "; $dlcLic need their license (.rap): not supported yet" })
+            $(if ($dlcLic) { " ($dlcLic bound to a license (.rap): they unlock as they are, no need to decrypt them)" })
+        # (GitHub #183) the skins' models are in the update's archives: without them a picked skin is invisible
+        $badArc = @(Get-BadUpdateArchives $td.FullName)
+        if ($dlcHave.Count -and $badArc.Count) {
+            "DLC: game\dev_hdd0\game\$($td.Name)\USRDIR\patch\psarc lacks a readable $($badArc -join ', '): the game's update is " +
+                "incomplete. Most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s; picked without it, Cole is " +
+                "invisible. Install the game's last update (RPCS3: File > Install Packages) and run Setup again."
+        }
     }
 } catch { "DLC: the dlc folder could not be read ($_): the game starts without it" }
 

@@ -664,7 +664,7 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
                        $(if ($dDrop.Count) { "$(& $nf $dDrop.Count) in the dlc folder" }),
                        $(if ($dOwn.Count) { "$(& $nf $dOwn.Count) in the port's folder already" })) | Where-Object { $_ }
             $lic = Get-DlcNeedLicense (@($dRp) + @($dSrc) + @($dDrop) + @($dOwn))
-            if ($parts) { Add $true "DLC" "$($parts -join '; ')$(if ($lic) { '. Some of this DLC needs its license (.rap): not supported yet' })" }
+            if ($parts) { Add $true "DLC" "$($parts -join '; ')$(if ($lic) { '. Some of it is bound to a license (.rap): it unlocks as it is, no need to decrypt it' })" }
             else { Add $null "DLC" "none (optional: install your DLC in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)" }
         } catch {}
     }

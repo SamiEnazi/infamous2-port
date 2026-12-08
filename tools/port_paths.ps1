@@ -88,8 +88,9 @@ function Get-DlcFiles([string]$Dir) {
     Get-ChildItem -LiteralPath $Dir -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\.edat$' }
 }
 
-# The license kind in an unlock file's header: 3 = free (works as it is), 1 or 2 = bound to a license (.rap) the
-# port can't use yet, 0 = not such a file.
+# The license kind in an unlock file's header: 3 = free, 1 or 2 = bound to a license (.rap), 0 = not such a file
+# (a decrypted one). (GitHub #183) The kind doesn't matter to the game: it unlocks a DLC when its file is there and
+# opens (cellFsStat + sceNpDrmIsAvailable + cellFsOpen, 0x4617A4) and never reads it, so all three kinds unlock.
 function Get-DlcLicense([string]$File) {
     $h = New-Object byte[] 12; $n = 0
     try { $s = [IO.File]::OpenRead($File); try { $n = $s.Read($h, 0, 12) } finally { $s.Close() } } catch { return 0 }
@@ -146,6 +147,20 @@ function New-DlcDropFolder([string]$Root) {
 function Get-DlcTitleDirs([string]$Game) {
     Get-ChildItem -LiteralPath (Join-Path $Game "dev_hdd0\game") -Directory -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notlike "*_INSTALL" -and (Test-Path -LiteralPath (Join-Path $_.FullName "USRDIR\EBOOT.BIN")) }
+}
+
+# (GitHub #183) The skins' models are in the game's archives, not in the DLC: Kessler and the gold amp in
+# install1, Kevin Butler, Reaper and the Samurai sword / Caveman club / Sly cane amps in the update's patch1.psarc_s.
+# With the unlock file there but patch1 missing (or not a PSARC: still encrypted, cut short) the skin row offers
+# the skin and Cole loads without a model: invisible, and the checkpoint reload after the pick goes wrong. The
+# update's archives in a title folder that are missing or not a PSARC (the first 4 bytes). Wrap in @().
+function Get-BadUpdateArchives([string]$TitleDir) {
+    foreach ($n in "patch1", "patch3", "patch4") {
+        $p = Join-Path $TitleDir "USRDIR\patch\psarc\$n.psarc_s"
+        $h = New-Object byte[] 4; $k = 0
+        try { $s = [IO.File]::OpenRead($p); try { $k = $s.Read($h, 0, 4) } finally { $s.Close() } } catch {}
+        if ($k -lt 4 -or $h[0] -ne 0x50 -or $h[1] -ne 0x53 -or $h[2] -ne 0x41 -or $h[3] -ne 0x52) { "$n.psarc_s" }
+    }
 }
 
 # --- the built game is there (GitHub #40) ----------------------------------------------------------

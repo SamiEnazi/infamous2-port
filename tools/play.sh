@@ -188,8 +188,19 @@ for td in "$game"/dev_hdd0/game/*/; do
     line="DLC: none in game/dev_hdd0/game/$(basename "$td")/USRDIR/dlc (optional: put your DLC's *.edat files in the dlc folder)"
     [ $have -gt 0 ] && line="DLC: $have unlock file(s) in game/dev_hdd0/game/$(basename "$td")/USRDIR/dlc"
     [ $nnew -gt 0 ] && line="$line ($nnew new from the dlc folder)"
-    [ $lic -gt 0 ] && line="$line; $lic need their license (.rap): not supported yet"
+    [ $lic -gt 0 ] && line="$line ($lic bound to a license (.rap): they unlock as they are, no need to decrypt them)"
     echo "$line"
+    # (GitHub #183) the skins' models are in the update's archives (tools/port_paths.ps1, Get-BadUpdateArchives):
+    # without a readable patch1.psarc_s a picked skin is invisible
+    bad=""
+    for n in patch1 patch3 patch4; do
+        [ "$(head -c 4 "$td/USRDIR/patch/psarc/$n.psarc_s" 2>/dev/null)" = PSAR ] || bad="${bad:+$bad, }$n.psarc_s"
+    done
+    if [ $have -gt 0 ] && [ -n "$bad" ]; then
+        echo "DLC: game/dev_hdd0/game/$(basename "$td")/USRDIR/patch/psarc lacks a readable $bad: the game's update is incomplete." \
+             "Most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s; picked without it, Cole is invisible." \
+             "Install the game's last update (RPCS3: File > Install Packages) and run setup again."
+    fi
 done
 
 flash="$game/dev_flash"

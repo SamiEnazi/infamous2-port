@@ -10,5 +10,6 @@ dev_hdd0/game/<your game's ID>/USRDIR/dlc/ulf folder (<your game's ID> is BCES01
 BCAS20181, NPUA80638 ...). If RPCS3 is on this PC you need nothing here: Setup copies them by itself, on
 install and on every update.
 
-The DLC has to be for the same version (region) of the game as your copy. DLC that needs a
-license file (.rap) is not supported yet.
+The DLC has to be for the same version (region) of the game as your copy. Use the files as they
+are: ones bound to a license file (.rap) work too, so there is no need to decrypt them. Keep their
+names (unlock_....edat): the game looks for each one by its name.

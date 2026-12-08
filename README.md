@@ -663,7 +663,9 @@ already in the game. A game copy that carries them (a PSN folder with the DLC in
 v0.6.1 Setup also copies them from RPCS3 when it is on your PC and has the DLC installed, on install and on every
 update (added DLC to RPCS3 later? run Setup again). And there is a `dlc` folder in the port's folder: put the
 `.edat` files there and they are picked up the next time the game starts. The DLC must be for the same version
-(region) of the game as your copy. DLC that needs a license (`.rap`) is not supported yet.
+(region) of the game as your copy. Use the files as they are, with their own names: ones bound to a license
+(`.rap`) work too, there's no need to decrypt them. The skins' models come with the game's update
+(`patch1.psarc_s`), so a skin shows an invisible Cole when the update is incomplete.
 
 **Where are my saves and settings?**
 All in the port's folder. Saves: `game\gamedata\dev_hdd0\home\00000001\savedata`, backed up to `saves-backup\`

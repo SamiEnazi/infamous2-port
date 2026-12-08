@@ -740,6 +740,14 @@ LINUX_ONLY_REWRITES = {
 }
 # Windows' own copies while the Linux versions above are out: job204_native_win.c = job 204 as in v0.6.3.
 WINDOWS_ONLY_REWRITES = {"job204_native_win.c"}
+# (GitHub #165, 2026-12-08) job204_native_win.c is also the one with the PC renderer's native draw lists
+# (PS3_PC_RENDER bit 4, M2: its own jobs and the lifted ones' streams as lists for the native executor), which
+# PR #119's job204_native.c never got. A Linux module with the Deck's job 204 hands the executor ~100 draws a
+# frame instead of ~9,000-12,000, so every draw takes the whole engine path on the two RSX threads and Detail
+# distance above 100% runs them out (R5 3600: 60 -> 40-45 fps, those two threads near 75%). Linux builds the
+# Windows file too now (built and link-checked on Linux: every symbol it imports is one the Linux module's
+# other natives import); PORT_J204_DECK=1 builds the Deck's job 204 instead, as before.
+J204_DECK = "job204_native.c"
 
 
 def rewrite_wrapper(path, linux=None):
@@ -767,8 +775,10 @@ def spu_rewrites():
     cs = sorted(f for f in os.listdir(src) if f.endswith(".c")) if os.path.isdir(src) else []
     if IS_WIN and not os.environ.get("PORT_SPU_NATIVES_ALL"):
         cs = [f for f in cs if f not in LINUX_ONLY_REWRITES]   # their hooks fall back to the lifted job
-    else:
+    elif os.environ.get("PORT_J204_DECK") == "1":
         cs = [f for f in cs if f not in WINDOWS_ONLY_REWRITES]
+    else:                                                      # (#165) one job 204 native: the one with lists
+        cs = [f for f in cs if f != J204_DECK]
     if not hooked or os.environ.get("PORT_SPU_NATIVES", "1") == "0":
         cs = []
     want = {"zz_native_" + os.path.splitext(f)[0]: f for f in cs}

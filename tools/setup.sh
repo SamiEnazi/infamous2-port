@@ -578,7 +578,14 @@ if [ "$n_dlc" -gt 0 ]; then
     [ "$n_drop" -gt 0 ] && from="${from:+$from, }$n_drop copied from the dlc folder"
     echo "  DLC: $n_dlc unlock file(s) in game/dev_hdd0/game/$title/USRDIR/dlc${from:+ ($from)}"
     n_lic=$(dlc_need_license "$dlcdst")
-    [ "$n_lic" -gt 0 ] && echo "  note: $n_lic of the DLC files need their license (.rap): not supported yet (the game will not show that DLC)"
+    # (GitHub #183) the game only checks that an unlock file is there and opens: a license-bound one unlocks too
+    [ "$n_lic" -gt 0 ] && echo "  note: $n_lic of the DLC files are bound to a license (.rap): they unlock as they are, no need to decrypt them"
+    # the skins' models are in the update's archives: without a readable patch1.psarc_s a picked skin is invisible
+    bad=""
+    for n in patch1 patch3 patch4; do
+        [ "$(head -c 4 "$game/dev_hdd0/game/$title/USRDIR/patch/psarc/$n.psarc_s" 2>/dev/null)" = PSAR ] || bad="${bad:+$bad, }$n.psarc_s"
+    done
+    [ -n "$bad" ] && echo "  note: game/dev_hdd0/game/$title/USRDIR/patch/psarc lacks a readable $bad: most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s, so with it missing Cole is invisible in them. Install the game's last update in RPCS3 and run setup again"
 else
     echo "  DLC: none found (optional: install it in RPCS3 and run setup again, or put its unlock files, *.edat, in the port's dlc folder)"
 fi

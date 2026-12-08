@@ -642,6 +642,11 @@ static struct {
 
     u32 frames;
     u64 texture_use_serial;
+    /* (#171) eng_tex_lru_victim: the least recently used entries of the last scan, oldest first (index and the
+     * serial it had then), and the next one to try */
+    u32 tv_idx[64];
+    u64 tv_ser[64];
+    u32 tv_n, tv_at;
     u32 guest_draws;
     u32 last_guest_draws;
     u32 last_present_surface;
@@ -3363,6 +3368,7 @@ static void eng_tex_drop(u32 i)
     }
     memset(&g.textures[last], 0, sizeof g.textures[last]);
     g.n_textures--;
+    g.tv_n = g.tv_at = 0;                     /* (#171) an entry moved: the victim list's indices are stale */
     if (h) g.be->texture_release(g.be->user, h);
 }
 /* Make room for `need` more bytes under the limit (a miss, before its entry).
@@ -3397,6 +3403,49 @@ static void eng_tex_make_room(u32 need)
         cand[b] = x;
     }
     for (u32 a = 0; a < take; a++) eng_tex_drop(cand[a]);
+}
+/* (#171) The entry a miss replaces once the cache is full: the least recently used one, as the scan over all
+ * 4096 entries found it on every miss before (~128 KB of the entries read per miss; a street's worth of new
+ * textures in one frame -- 100-140 misses while flying over the city -- read the whole table that many times on
+ * the frame's own thread). Now one scan keeps the 64 oldest, sorted; later misses take them in order, each still
+ * holding the serial it had at the scan (one used since has a newer serial than every entry of the list, so the
+ * first one that still matches IS the oldest of the cache: the same choice as the full scan). eng_tex_drop
+ * (moves an entry) and a cleared engine (memset of g) start the list again. The entry is left at the head until
+ * it is replaced: a failed creation keeps it, and the next miss finds it again, as the scan did.
+ * PS3RECOMP_ENG_TEX_LRU_LIST=0: the full scan on every miss, as before. */
+static u32 eng_tex_lru_victim(void)
+{
+    static int on = -1;
+    if (__builtin_expect(on < 0, 0)) {
+        const char* e = getenv("PS3RECOMP_ENG_TEX_LRU_LIST");
+        on = !(e && *e == '0');
+        fprintf(stderr, "[rsx engine] texture cache victims: %s (PS3RECOMP_ENG_TEX_LRU_LIST)\n",
+                on ? "the 64 oldest per scan, taken in order" : "a scan of the whole cache per miss");
+    }
+    if (!on) {
+        u32 index = 0;
+        for (u32 i = 1; i < g.n_textures; i++)
+            if (g.textures[i].last_use_serial < g.textures[index].last_use_serial)
+                index = i;
+        return index;
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        for (; g.tv_at < g.tv_n; g.tv_at++) {
+            const u32 i = g.tv_idx[g.tv_at];
+            if (i < g.n_textures && g.textures[i].last_use_serial == g.tv_ser[g.tv_at]) return i;
+        }
+        const u32 cap = (u32)(sizeof g.tv_idx / sizeof g.tv_idx[0]);
+        u32 nc = 0;
+        for (u32 i = 0; i < g.n_textures; i++) {   /* the cap oldest, oldest first (ties: the lower index first, as the scan) */
+            const u64 s = g.textures[i].last_use_serial;
+            if (nc == cap && s >= g.tv_ser[nc - 1u]) continue;
+            u32 k = nc < cap ? nc++ : nc - 1u;
+            while (k && g.tv_ser[k - 1u] > s) { g.tv_idx[k] = g.tv_idx[k - 1u]; g.tv_ser[k] = g.tv_ser[k - 1u]; k--; }
+            g.tv_idx[k] = i; g.tv_ser[k] = s;
+        }
+        g.tv_n = nc; g.tv_at = 0;
+    }
+    return 0;   /* not reached with entries in the cache */
 }
 void rsx_draw_engine_tex_stats(unsigned* entries, unsigned long long* bytes)
 {
@@ -3656,10 +3705,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
         appended = 1;
         s_tex_ws++;
     } else {
-        index = 0;
-        for (u32 i = 1; i < g.n_textures; i++)
-            if (g.textures[i].last_use_serial < g.textures[index].last_use_serial)
-                index = i;
+        index = eng_tex_lru_victim();
         evicted = g.textures[index].handle;
         s_tex_ws++;
         /* (rsx5) PS3RECOMP_LIMITS: the victim was bound in the last ~2 s --

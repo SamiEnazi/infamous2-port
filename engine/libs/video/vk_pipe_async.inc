@@ -145,6 +145,10 @@ static struct {
     /* stats: workers (atomic) */
     unsigned long long bg_pipes, bg_pipe_ns, bg_pipe_worst, bg_xl, bg_xl_ns;
     volatile u32 bg_pc_new;         /* worker pipelines the driver had to build (> 1 ms) */
+    /* (#171) draw_raw twins: PS3RECOMP_VK_RAW_ASYNC; asked of the workers (backend thread), built / failed and
+     * their time (workers, atomic) */
+    int  raw_async;
+    unsigned long long raw_asked, raw_built, raw_failed, raw_ns, raw_worst;
 } s_pa;
 
 /* ---- recipes and the prewarm ---- */
@@ -692,8 +696,35 @@ static void vk_pa_run(vk_eng_pipe* P, u32* spv, char* log, u32 log_size, int bg)
     for (;;) {
         vk_pa_lock();
         const u64 todo1 = P->pa_want & ~P->pa_done, todo2 = P->pa_want2 & ~P->pa_done2;   /* [aa] */
-        if (!todo1 && !todo2) { P->pa_job = 0; vk_pa_unlock(); return; }
+        const u64 todo3 = P->pa_want3 & ~P->pa_done3;   /* (#171) raw twins: a worker's, never the draw thread's */
+        if (!todo1 && !todo2) {
+            if (!todo3) { P->pa_job = 0; vk_pa_unlock(); return; }
+            if (!bg) { vk_pa_enqueue_locked(P); vk_pa_unlock(); return; }   /* stolen: the twins back to the workers */
+        }
         vk_pa_unlock();
+        if (bg) for (u32 b = 0; b < VK_ENG_TOPOLOGIES * 8u; b++) {   /* (#171) the draw_raw twins asked of it */
+            if (!(todo3 & (1ull << b))) continue;
+            const u32 t = b / 8u, k = b % 8u;
+            VkPipeline* slotp = &P->variant_raw[t][k];
+            if (!__atomic_load_n(slotp, __ATOMIC_ACQUIRE) && !__atomic_load_n(&P->pa_fail, __ATOMIC_ACQUIRE)) {
+                const u64 t0 = ps3_ft_now();
+                vk_ev_in in;
+                vk_ev_from(P, t, k, 0, &in);
+                in.vi_dyn = 1;
+                VkPipeline p = VK_NULL_HANDLE;
+                if (in.vs && in.fs && vk_eng_variant_build(&in, &p, 1) == VK_SUCCESS && p) {
+                    __atomic_store_n(slotp, p, __ATOMIC_RELEASE);
+                    __atomic_add_fetch(&s_pa.raw_built, 1ull, __ATOMIC_RELAXED);
+                } else {
+                    __atomic_add_fetch(&s_pa.raw_failed, 1ull, __ATOMIC_RELAXED);
+                }
+                const u64 d = ps3_ft_now() - t0;
+                __atomic_add_fetch(&s_pa.raw_ns, d, __ATOMIC_RELAXED);
+                unsigned long long w = __atomic_load_n(&s_pa.raw_worst, __ATOMIC_RELAXED);
+                while (d > w && !__atomic_compare_exchange_n(&s_pa.raw_worst, &w, d, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+            }
+            __atomic_fetch_or(&P->pa_done3, 1ull << b, __ATOMIC_ACQ_REL);
+        }
         for (u32 bb = 0; bb < 80u; bb++) {
             const u32 wd = bb / 40u, b = bb % 40u;
             const u64 todo = wd ? todo2 : todo1;
@@ -795,6 +826,8 @@ static void vk_pa_cfg_read(void)
       if (ms < 0) ms = 0;
       if (ms > 5000) ms = 5000;
       s_pa.hold_ns = s_pa.mode == 1 ? (u64)ms * 1000000ull : 0; }
+    e = getenv("PS3RECOMP_VK_RAW_ASYNC");                 /* (#171) draw_raw twins on the workers */
+    s_pa.raw_async = !(e && *e == '0');
     e = getenv("PS3RECOMP_VK_PIPE_KEEP_DAYS");
     if (e && *e) s_pw_keep_days = (u32)(atoi(e) < 0 ? 0 : atoi(e));
     e = getenv("PS3RECOMP_VK_PIPE_THREADS");
@@ -874,6 +907,8 @@ static void vk_pa_start(void)
            "blended draws without a depth test too: %s (PS3RECOMP_VK_PIPE_SKIP_BLEND); "
            "a frame missing a pass is held back for at most %llu ms (PS3RECOMP_VK_PIPE_HOLD_MS)\n",
            s_pa.skipw ? "yes" : "no", s_pa.skipb ? "yes" : "no", (unsigned long long)(s_pa.hold_ns / 1000000ull));
+    VK_LOG("pipelines: draw_raw twins built by the workers, the draw expanded meanwhile: %s (PS3RECOMP_VK_RAW_ASYNC)\n",
+           s_pa.raw_async && s_pa.mode >= 1 ? "on" : "off");
 }
 
 /* Draws that can be left out a frame without leaving garbage behind. */
@@ -1096,6 +1131,31 @@ static VkPipeline vk_pa_variant(vk_eng_pipe* P, u32 t, u32 k, int neg, VkPipelin
     return VK_NULL_HANDLE;
 }
 
+/* (#171) vk_eng_variant_raw: a draw_raw twin not built yet. It used to be built right there, at most two a
+ * frame: ~0.1 ms with the driver's cache warm, but 15-25 ms each for a material the driver has never seen -- a
+ * player's two big stutters in a long flight (RTX 5070, refresh 14: frames of 72 and 59 ms, "pipe=2/44.5" and
+ * "2/39.4", both twins). Now a pipeline worker builds it (behind the queue's front, which a held frame's passes
+ * take) and the draw is expanded to the float4 layout meanwhile (vk_raw_expand: the same picture, a little more
+ * CPU for those draws until the twin is there). 1 = the draw goes the expanded way now; 0 = build it here (no
+ * workers, or PS3RECOMP_VK_RAW_ASYNC=0: the old way). A twin a worker could not build stays expanded. */
+static int vk_pa_raw_async(vk_eng_pipe* P, u32 t, u32 k)
+{
+    vk_pa_start();
+    if (!s_pa.raw_async || s_pa.mode < 1 || __atomic_load_n(&s_pa.nrun, __ATOMIC_ACQUIRE) <= 0) return 0;
+    const u64 bit = 1ull << (t * 8u + k);
+    if (P->pa_want3 & bit) return 1;                      /* asked before: being built, or it failed */
+    if (__atomic_load_n(&P->pa_fail, __ATOMIC_ACQUIRE)) return 0;
+    /* the render passes a worker reads (it never makes one) */
+    if (!vk_eng_render_pass(P->rt_count)) return 0;
+    if ((k & 4u) && (s_ms.n < 2u || !vk_ms_render_pass(P->rt_count))) return 0;
+    vk_pa_lock();
+    P->pa_want3 |= bit;
+    if (!P->pa_job) vk_pa_enqueue_locked(P);
+    vk_pa_unlock();
+    s_pa.raw_asked++;
+    return 1;
+}
+
 /* pipeline_create_body: P's deferred translations to the workers. */
 static void vk_pa_queue(vk_eng_pipe* P)
 {
@@ -1210,6 +1270,12 @@ static void vk_pa_stats(void)
            s_pa.bg_xl, (double)s_pa.bg_xl_ns / 1e6, s_pw.built, s_pw.npw, s_pa.pw_hit,
            g_rsx_tstat.n, (double)g_rsx_tstat.ns / 1e6, (double)g_rsx_tstat.worst_ns / 1e6,
            (double)s_pa.tex_frame_worst / 1e6);
+    if (s_pa.raw_asked)
+        VK_LOG("pipelines: draw_raw twins on the workers (PS3RECOMP_VK_RAW_ASYNC): %llu asked, %llu built, %llu failed "
+               "(%.0f ms, worst %.1f ms)\n", s_pa.raw_asked, __atomic_load_n(&s_pa.raw_built, __ATOMIC_RELAXED),
+               __atomic_load_n(&s_pa.raw_failed, __ATOMIC_RELAXED),
+               (double)__atomic_load_n(&s_pa.raw_ns, __ATOMIC_RELAXED) / 1e6,
+               (double)__atomic_load_n(&s_pa.raw_worst, __ATOMIC_RELAXED) / 1e6);
     if (s_pa.hold_frames)
         VK_LOG("pipelines: %llu frames not shown for a missing pass (%llu draws), in %llu holds of the picture "
                "(%.0f ms in all, longest %.1f ms); the draws: %llu opaque full-screen, %llu blended, %llu depth "
