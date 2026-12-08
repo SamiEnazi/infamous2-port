@@ -448,6 +448,8 @@ typedef struct vk_image {
     u32                r5ser;   /* (r8) R5: this image's serial for the kept descriptor sets' keys (0: none given
                                  * yet). It travels with the image (the dead lists, the recycle pool: the same view)
                                  * and goes when the struct is cleared, which every path that lets go of a view does */
+    u32                tkey;    /* (#171) an engine texture: faces | 0x100 (the texture pool's key with fmt/w/h/levels) */
+    u32                tremap, trfmt, tkb;   /* its view's remap and RSX format, its memory in KB */
 } vk_image;
 
 #define VK_SAMPLER_CACHE 32
@@ -1170,9 +1172,64 @@ static void vk_destroy_image(vk_image* im)
     }
     vk_destroy_image_now(im);
 }
+/* ---- (GitHub #171, 2026-12-08: prepared ahead) the texture pool --------------------------------------------------
+ * A released engine texture kept its image, its memory slot and its view here instead of four driver calls to destroy
+ * them; the next texture of the same format, size, levels and faces takes them back instead of six driver calls to
+ * create (image, memory, bind, view, ...) on the draw thread. With the texture cache full (4096, every long session)
+ * each new texture is one released, so most creates become a reuse. Contents are replaced by the uploads that follow,
+ * as for a fresh image; a different swizzle makes a new view only. Oldest out past PS3RECOMP_VK_TEXPOOL_MB (default
+ * 256 MB of video memory) or 1024 textures; 0 = off (destroyed and created as before). */
+#define VK_TEXPOOL_N 1024u
+static vk_image s_texpool[VK_TEXPOOL_N];
+static u32 s_texpool_n;
+static u64 s_texpool_kb;
+static long s_texpool_cap_kb = -1;
+static u64 s_texpool_hit, s_texpool_miss, s_texpool_review;
+static void vk_destroy_image_real(vk_image* im);
+static int vk_texpool_put(vk_image* im)
+{
+    if (__builtin_expect(s_texpool_cap_kb < 0, 0)) {
+        const char* e = getenv("PS3RECOMP_VK_TEXPOOL_MB");
+        s_texpool_cap_kb = ((e && *e) ? atol(e) : 256) * 1024L;
+        if (s_texpool_cap_kb < 0) s_texpool_cap_kb = 0;
+    }
+    if (!s_texpool_cap_kb || !im->tkey || !im->img || !im->view || !im->mem || im->tkb > (u32)s_texpool_cap_kb) return 0;
+    while (s_texpool_n && (s_texpool_n == VK_TEXPOOL_N || s_texpool_kb + im->tkb > (u64)s_texpool_cap_kb)) {
+        s_texpool_kb -= s_texpool[0].tkb;
+        vk_destroy_image_real(&s_texpool[0]);
+        memmove(&s_texpool[0], &s_texpool[1], (s_texpool_n - 1u) * sizeof s_texpool[0]);
+        s_texpool_n--;
+    }
+    s_texpool[s_texpool_n++] = *im;
+    s_texpool_kb += im->tkb;
+    return 1;
+}
+/* the newest pooled texture of this shape (0 = none) */
+static int vk_texpool_take(vk_image* out, VkFormat fmt, u32 w, u32 h, u32 levels, u32 tkey)
+{
+    for (u32 k = s_texpool_n; k-- > 0;) {
+        const vk_image* q = &s_texpool[k];
+        if (q->w == w && q->h == h && q->fmt == fmt && q->levels == levels && q->tkey == tkey) {
+            *out = *q;
+            s_texpool_kb -= q->tkb;
+            memmove(&s_texpool[k], &s_texpool[k + 1], (s_texpool_n - k - 1u) * sizeof s_texpool[0]);
+            s_texpool_n--;
+            s_texpool_hit++;
+            return 1;
+        }
+    }
+    s_texpool_miss++;
+    return 0;
+}
+
 /* the list's own destroy: everything that could use it is complete */
 static void vk_destroy_image_now(vk_image* im)
 {
+    if (im->tkey) {                                         /* an engine texture: the texture pool */
+        if (vk_texpool_put(im)) { memset(im, 0, sizeof *im); return; }
+        vk_destroy_image_real(im);
+        return;
+    }
     if (im->w && im->img && im->view && im->mem) {          /* recycle (see s_imgpool) */
         if (s_imgpool_n == VK_IMG_POOL) {
             vk_destroy_image_real(&s_imgpool[0]);
@@ -6820,15 +6877,19 @@ static void vk_eng_release(void* user, u32 handle)
     memset(&s_eobj[handle], 0, sizeof s_eobj[handle]);
 }
 
+static void vk_tsp_stop(void);
 static void vk_eng_shutdown(void* user)
 {
     vk_pa_stop();                                   /* (stutter) before the pipelines go */
+    vk_tsp_stop();                                  /* (#171) the spare texture blocks' thread */
     vk_batch_flush();
     vk_eng5_shutdown();
     vk_eng2_shutdown(user);
     for (u32 i = 1; i < VK_ENG_MAX_OBJ; i++) vk_eng_release(user, i);
     vk_ropt_shutdown();                             /* [res] */
     vk_ms_shutdown();                               /* [aa] */
+    while (s_texpool_n) vk_destroy_image_real(&s_texpool[--s_texpool_n]);   /* (#171) */
+    s_texpool_kb = 0;
 }
 
 static void vk_eng_submit_and_wait(void* user, u32 reason)
@@ -7381,10 +7442,15 @@ static void vk_eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
  * before -- goes on its class's free list; blocks are kept for the session.
  * PS3RECOMP_VK_TEXSUB_MB=<n>: the blocks' total (default 1024); 0 = every
  * texture its own allocation, the old way. The idea is from
- * ThiagoFraga761/infamous2-pc's PS3RECOMP_VK_TEXSUB_MB (MIT); own code. */
+ * ThiagoFraga761/infamous2-pc's PS3RECOMP_VK_TEXSUB_MB (MIT); own code.
+ * (GitHub #171, 2026-12-08: prepared ahead) Classes now go up to 8 MB (a 2048x2048 texture with its levels took its
+ * own vkAllocateMemory on the draw thread), and a background thread keeps one SPARE 16 MB block ready for every
+ * class in use: a class that fills its block takes the spare (no driver call in the frame) and the thread makes the
+ * next one. The first texture of a memory type asks for spares of all the small classes at once. The draw thread
+ * only allocates itself when no spare is there (the old way). PS3RECOMP_VK_TEXSUB_SPARE=0: no spares. */
 #define VK_TS_BLOCK      (16ull << 20)
 #define VK_TS_MIN_SHIFT  12u
-#define VK_TS_MAX_SHIFT  20u
+#define VK_TS_MAX_SHIFT  23u
 #define VK_TS_CLASSES    (VK_TS_MAX_SHIFT - VK_TS_MIN_SHIFT + 1u)
 #define VK_TS_MAX_BLOCKS 4096u                 /* slot id = block << 12 | slot (<= 4096 slots a block) */
 typedef struct { u32 cur, bump; int has; u32* fl; u32 nfl, capfl; } vk_ts_class;
@@ -7399,6 +7465,101 @@ static struct {
 
 /* A slot for an image with these requirements in memory type `type`: its id
  * (> 0), with the block and offset to bind; 0 = no slot (allocate on its own). */
+/* ---- the spare blocks' thread (prepared ahead) ---- */
+static struct {
+    int            on;                         /* -1 unread, 0 off, 1 on, 2 thread failed */
+    VkDeviceMemory spare[32][VK_TS_CLASSES];   /* taken with an atomic exchange */
+    u8             want[32][VK_TS_CLASSES];
+    u32            nspare, made, taken, missed;
+    u8             seen[32];
+    volatile int   quit, sig;
+#ifdef _WIN32
+    HANDLE         ev;
+#else
+    pthread_mutex_t m; pthread_cond_t cv;
+#endif
+} s_tsp = { .on = -1 };
+#ifdef _WIN32
+static DWORD WINAPI vk_tsp_main(LPVOID arg)
+#else
+static void* vk_tsp_main(void* arg)
+#endif
+{
+    (void)arg;
+    for (;;) {
+#ifdef _WIN32
+        WaitForSingleObject(s_tsp.ev, 500);
+#else
+        pthread_mutex_lock(&s_tsp.m);
+        while (!s_tsp.sig && !s_tsp.quit) pthread_cond_wait(&s_tsp.cv, &s_tsp.m);
+        s_tsp.sig = 0;
+        pthread_mutex_unlock(&s_tsp.m);
+#endif
+        if (__atomic_load_n(&s_tsp.quit, __ATOMIC_ACQUIRE)) break;
+        for (u32 t = 0; t < 32u; t++)
+            for (u32 c = 0; c < VK_TS_CLASSES; c++) {
+                if (!__atomic_load_n(&s_tsp.want[t][c], __ATOMIC_ACQUIRE)) continue;
+                __atomic_store_n(&s_tsp.want[t][c], 0, __ATOMIC_RELEASE);
+                if (__atomic_load_n(&s_tsp.spare[t][c], __ATOMIC_ACQUIRE) || __atomic_load_n(&s_tsp.quit, __ATOMIC_ACQUIRE)) continue;
+                const u64 held = (u64)__atomic_load_n(&s_ts.nblocks, __ATOMIC_RELAXED) + __atomic_load_n(&s_tsp.nspare, __ATOMIC_RELAXED);
+                if (s_ts.cap_mb <= 0 || held + 1u > VK_TS_MAX_BLOCKS || (held + 1u) * VK_TS_BLOCK > ((u64)s_ts.cap_mb << 20)) continue;
+                VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                             .allocationSize = VK_TS_BLOCK, .memoryTypeIndex = t };
+                VkDeviceMemory m = VK_NULL_HANDLE;
+                if (pvkAllocateMemory(s_vk.device, &mai, NULL, &m) != VK_SUCCESS || !m) continue;
+                __atomic_add_fetch(&s_tsp.nspare, 1u, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&s_tsp.made, 1u, __ATOMIC_RELAXED);
+                __atomic_store_n(&s_tsp.spare[t][c], m, __ATOMIC_RELEASE);
+            }
+    }
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
+static void vk_tsp_want(u32 type, u32 c)
+{
+    if (s_tsp.on != 1 || s_tsp.want[type][c] || __atomic_load_n(&s_tsp.spare[type][c], __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&s_tsp.want[type][c], 1, __ATOMIC_RELEASE);
+#ifdef _WIN32
+    SetEvent(s_tsp.ev);
+#else
+    pthread_mutex_lock(&s_tsp.m); s_tsp.sig = 1; pthread_cond_signal(&s_tsp.cv); pthread_mutex_unlock(&s_tsp.m);
+#endif
+}
+static void vk_tsp_start(void)
+{
+    const char* e = getenv("PS3RECOMP_VK_TEXSUB_SPARE");
+    s_tsp.on = (e && *e == '0') ? 0 : 2;
+    if (!s_tsp.on) return;
+#ifdef _WIN32
+    s_tsp.ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+    HANDLE th = s_tsp.ev ? CreateThread(NULL, 256u << 10, vk_tsp_main, NULL, 0, NULL) : NULL;
+    if (!th) return;
+    SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
+    CloseHandle(th);
+#else
+    pthread_mutex_init(&s_tsp.m, NULL);
+    pthread_cond_init(&s_tsp.cv, NULL);
+    pthread_t th;
+    if (pthread_create(&th, NULL, vk_tsp_main, NULL) != 0) return;
+    pthread_detach(th);
+#endif
+    s_tsp.on = 1;
+}
+static void vk_tsp_stop(void)
+{
+    if (s_tsp.on != 1) return;
+    __atomic_store_n(&s_tsp.quit, 1, __ATOMIC_RELEASE);
+#ifdef _WIN32
+    SetEvent(s_tsp.ev);
+#else
+    pthread_mutex_lock(&s_tsp.m); s_tsp.quit = 1; pthread_cond_signal(&s_tsp.cv); pthread_mutex_unlock(&s_tsp.m);
+#endif
+    s_tsp.on = 0;
+}
+
 static u32 vk_ts_alloc(const VkMemoryRequirements* req, u32 type, VkDeviceMemory* mem, VkDeviceSize* off)
 {
     if (__builtin_expect(s_ts.cap_mb < 0, 0)) {
@@ -7406,8 +7567,13 @@ static u32 vk_ts_alloc(const VkMemoryRequirements* req, u32 type, VkDeviceMemory
         s_ts.cap_mb = (e && *e) ? atol(e) : 1024;
         if (s_ts.cap_mb < 0) s_ts.cap_mb = 0;
         VK_LOG("texture memory blocks: %ld MB of 16 MB blocks (PS3RECOMP_VK_TEXSUB_MB)\n", s_ts.cap_mb);
+        if (s_ts.cap_mb > 0) vk_tsp_start();
     }
     if (!s_ts.cap_mb || type >= 32u) return 0;
+    if (__builtin_expect(!s_tsp.seen[type], 0)) {   /* the first texture of this type: the small classes' spares now */
+        s_tsp.seen[type] = 1;
+        for (u32 q = 0; q <= 8u; q++) vk_tsp_want(type, q);   /* 4 KB .. 1 MB */
+    }
     const VkDeviceSize need = req->size > req->alignment ? req->size : req->alignment;
     if (!need || need > (1ull << VK_TS_MAX_SHIFT)) return 0;
     u32 c = 0;
@@ -7422,11 +7588,14 @@ static u32 vk_ts_alloc(const VkMemoryRequirements* req, u32 type, VkDeviceMemory
             if (s_ts.nblocks >= VK_TS_MAX_BLOCKS ||
                 (unsigned long long)(s_ts.nblocks + 1u) * VK_TS_BLOCK > ((unsigned long long)s_ts.cap_mb << 20))
                 return 0;
+            VkDeviceMemory m = s_tsp.on == 1 ? __atomic_exchange_n(&s_tsp.spare[type][c], (VkDeviceMemory)VK_NULL_HANDLE, __ATOMIC_ACQ_REL)
+                                             : VK_NULL_HANDLE;
+            if (m) { __atomic_sub_fetch(&s_tsp.nspare, 1u, __ATOMIC_RELAXED); s_tsp.taken++; }
+            else if (s_tsp.on == 1) s_tsp.missed++;
             VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                          .allocationSize = VK_TS_BLOCK, .memoryTypeIndex = type };
-            VkDeviceMemory m = VK_NULL_HANDLE;
-            s_alloc_n++;
-            if (pvkAllocateMemory(s_vk.device, &mai, NULL, &m) != VK_SUCCESS) {
+            if (!m) s_alloc_n++;
+            if (!m && pvkAllocateMemory(s_vk.device, &mai, NULL, &m) != VK_SUCCESS) {
                 static int said; if (!said++) VK_LOG("texture memory blocks: a 16 MB block was refused; textures allocate on their own\n");
                 s_ts.cap_mb = 0;
                 return 0;
@@ -7436,6 +7605,7 @@ static u32 vk_ts_alloc(const VkMemoryRequirements* req, u32 type, VkDeviceMemory
             s_ts.bcls[s_ts.nblocks] = (u8)c;
             k->cur = s_ts.nblocks++;
             k->bump = 0; k->has = 1;
+            vk_tsp_want(type, c);                 /* the next block of this class, made before it is needed */
         }
         id = (k->cur << 12) | k->bump++;
     }
@@ -7482,6 +7652,16 @@ static u32 vk_eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
     const u32 hd = vk_eng_alloc();
     if (!hd) return 0;
     vk_eng_obj* o = &s_eobj[hd];
+    if (vk_texpool_take(&o->im, vf, w, h, mips, faces | 0x100u)) {   /* (#171) a released one of this shape */
+        if (o->im.tremap != remap || o->im.trfmt != rsx_fmt) {         /* another swizzle: a new view only */
+            pvkDestroyImageView(s_vk.device, o->im.view, NULL);
+            o->im.view = VK_NULL_HANDLE; o->im.r5ser = 0;               /* (the kept descriptor sets named the old) */
+            s_texpool_review++;
+            if (vk_eng_make_view(o->im.img, vf, mips, faces, vk_remap(remap, rsx_fmt), &o->im.view)) goto fail;
+            o->im.tremap = remap; o->im.trfmt = rsx_fmt;
+        }
+        goto ready;
+    }
     VkImageCreateInfo ici = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
         .flags = faces == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
@@ -7506,6 +7686,10 @@ static u32 vk_eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
     if (pvkBindImageMemory(s_vk.device, o->im.img, o->im.mem, moff) != VK_SUCCESS ||
         vk_eng_make_view(o->im.img, vf, mips, faces, vk_remap(remap, rsx_fmt), &o->im.view))
         goto fail;
+    o->im.tkey = faces | 0x100u; o->im.fmt = vf; o->im.w = w; o->im.h = h; o->im.levels = mips;   /* (#171) pool key */
+    o->im.tremap = remap; o->im.trfmt = rsx_fmt; o->im.tkb = (u32)((req.size + 1023u) >> 10);
+    if (o->im.sub) o->im.tkb = (u32)((u64)1 << (VK_TS_MIN_SHIFT + s_ts.bcls[(o->im.sub - 1u) >> 12] - 10u));
+ready:
     o->kind = VK_ENG_TEXTURE; o->fmt = vf; o->w = w; o->h = h; o->faces = faces;
     o->gw = w; o->gh = h; o->scaled = 0;                 /* [res] guest textures keep their size */
     o->bpp = bc ? 0 : bpp; o->block = bc ? bpp : 0;
@@ -11234,10 +11418,24 @@ static void vk_eng_draw_raw_ib(void* user, rsx_topology topology, const rsx_be_r
 }
 int rsx_vk_raw_ib_failed(void) { return s_raw_ib_fail; }
 static u32 vk_eng_raw_formats(void* user) { (void)user; return s_vk_setvi ? s_raw_fmts : 0u; }
+static void vk_prep_report(void)
+{
+    static u64 ph, pm, pr; static u32 pmade, ptaken, pmiss;
+    const u64 h = s_texpool_hit - ph, m = s_texpool_miss - pm;
+    if (h + m)
+        fprintf(stderr, "[tex-prep] 600 frames: %llu new textures, %llu of them reused a released one (%llu with a new view), "
+                "%llu made by the driver; pool %u textures / %llu MB; spare 16 MB blocks made %u, taken %u, missed %u\n",
+                (unsigned long long)(h + m), (unsigned long long)h, (unsigned long long)(s_texpool_review - pr),
+                (unsigned long long)m, s_texpool_n, (unsigned long long)(s_texpool_kb >> 10),
+                s_tsp.made - pmade, s_tsp.taken - ptaken, s_tsp.missed - pmiss);
+    ph = s_texpool_hit; pm = s_texpool_miss; pr = s_texpool_review;
+    pmade = s_tsp.made; ptaken = s_tsp.taken; pmiss = s_tsp.missed;
+}
 static void vk_raw_report(void)
 {
     static u32 nf;
-    if (++nf % 600u || !(s_raw_n[0] | s_raw_n[6])) return;
+    if (!(++nf % 600u)) vk_prep_report();
+    if (nf % 600u || !(s_raw_n[0] | s_raw_n[6])) return;
     fprintf(stderr, "[pcr-raw] backend, 600 frames: %llu GPU-converted draws, %llu expanded (no device %llu, pipeline kind "
             "%llu, unbatched %llu, twin not built yet %llu); twins built %llu, failed %llu\n",
             (unsigned long long)s_raw_n[0], (unsigned long long)s_raw_n[6], (unsigned long long)s_raw_n[1],

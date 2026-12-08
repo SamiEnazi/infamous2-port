@@ -584,6 +584,7 @@ engine/libs/video/rsx_null_backend.c
 engine/libs/video/rsx_null_backend.h
 engine/libs/video/rsx_pcr_lists.c
 engine/libs/video/rsx_pcr_native.inc
+engine/libs/video/rsx_pcr_prep.inc
 engine/libs/video/rsx_primitives.h
 engine/libs/video/rsx_restart_cuts.h
 engine/libs/video/rsx_shader_msl.cpp

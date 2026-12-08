@@ -832,6 +832,7 @@ static struct {
      * for the one later reader (a non-indexed refetch). 0 = all written. */
     u32 refs_lazy, lazy_base;
     rsx_vertex_remap ref_remap;
+    const u32* pre_map;   /* (prep-ahead) the draw's triangle list from a prepared record (rsx_pcr_prep.inc), else NULL */
 
     u32* cuts;
     u32 n_cuts, cap_cuts;
@@ -5605,6 +5606,7 @@ static void dc_reset(void)
     dc.idx_base = 0; dc.idx_mixed = 0;
     dc.n_refs = dc.n_source_refs = dc.n_verts = dc.n_cuts = 0;
     dc.refs_remapped = 0;
+    dc.pre_map = NULL;
     dc.vbuf = 0;
     dc.vbuf_hit = 0;
     dc.vce = NULL;
@@ -6008,6 +6010,7 @@ static u64 eng_hash_span(const u8* src, u64 n, u64 seed)
     for (; i < n; i++) { r ^= src[i]; r *= 1099511628211ull; }
     return r;
 }
+#include "rsx_pcr_prep.inc"   /* (prep-ahead) PS3_PC_PREP_AHEAD: list draws' index lists made at submit, cache buffers kept */
 
 /* Word-at-a-time mix for the cache key (the byte-wise FNV of ~200 bytes of
  * attribute description per draw was most of the probe's cost). */
@@ -6021,7 +6024,7 @@ static inline u64 eng_vc_mix(u64 h, u64 v)
 static void eng_vc_drop(eng_vc_entry* e)
 {
     if (e->bref) np_bref_fire(&e->bref);   /* (M1 step 2) */
-    if (e->vbuf) { g.be->vbuf_release(g.be->user, e->vbuf); s_vc_bytes -= e->bytes; }
+    if (e->vbuf) { g.be->vbuf_release(g.be->user, e->vbuf); s_vc_bytes -= e->bytes; s_vc_nb--; }
     e->vbuf = 0; e->bytes = 0;
     e->wbox_ok = 0;   /* (dofov) */
 }
@@ -6322,7 +6325,7 @@ static void eng_vc_after_fetch(eng_vc_entry* e, u64 content, u32 stride)
             if (s_vc_bytes + bytes <= ENG_VC_BUDGET) {
                 e->vbuf = g.be->vbuf_create(g.be->user, dc.verts, bytes);
                 if (e->vbuf && s_vcp_geo) g_pcr_eng.vc_geo_new++;   /* (pcr) */
-                if (e->vbuf) { e->bytes = bytes; e->n = dc.n_refs; e->stride = stride; s_vc_bytes += bytes; ds_vc_new++;
+                if (e->vbuf) { e->bytes = bytes; e->n = dc.n_refs; e->stride = stride; s_vc_bytes += bytes; ds_vc_new++; s_vc_nb++;
                                e->wbox_ok = eng_hs_block() ? eng_hs_cache_box(dc.verts, &dc.layout, dc.n_refs, e->wbox)   /* (GitHub #174) */
                                           : s_wide_box && eng_pos_box(dc.verts, &dc.layout, dc.n_refs, e->wbox); }   /* (dofov) */
             }
@@ -6481,7 +6484,7 @@ static void eng_ic_set(int id, int on) { (void)id; __atomic_store_n(&s_ic_want, 
 static void eng_ic_drop(eng_ic_entry* e)
 {
     if (e->bref) np_bref_fire(&e->bref);   /* (M1 step 2) */
-    if (e->ibuf) { g.be->vbuf_release(g.be->user, e->ibuf); s_ic_bytes -= (u64)e->n_draw * 4u; }
+    if (e->ibuf) { g.be->vbuf_release(g.be->user, e->ibuf); s_ic_bytes -= (u64)e->n_draw * 4u; s_ic_nb--; }
     e->ibuf = 0;
 }
 static void eng_ic_clear(void)
@@ -6576,8 +6579,10 @@ static void eng_cache_tables_init(void)
     if (s_cache_spoon) {
         /* a 1/1024 share of RAM each: 8 GB -> the old 65,536 / 16,384; 16 GB -> 131,072 / 32,768; 32 GB -> 262,144 /
          * 65,536 (24 + 20 MB); never below the old sizes, at most 1M / 256K */
-        const u32 vn = eng_pow2_floor(ram / 1024u / sizeof(eng_vc_entry), ENG_VC_SIZE, 1u << 20);
-        const u32 in = eng_pow2_floor(ram / 1024u / sizeof(eng_ic_entry), ENG_IC_SIZE, 1u << 18);
+        /* (prep-ahead) PS3_PC_PREP_AHEAD: twice the share (1/512), so buffers kept longer leave the tables under 5/8 */
+        const u64 share = pp_on() ? 512u : 1024u;
+        const u32 vn = eng_pow2_floor(ram / share / sizeof(eng_vc_entry), ENG_VC_SIZE, 1u << 20);
+        const u32 in = eng_pow2_floor(ram / share / sizeof(eng_ic_entry), ENG_IC_SIZE, 1u << 18);
         eng_vc_entry* v = vn > ENG_VC_SIZE ? (eng_vc_entry*)aligned_malloc_csp((size_t)vn * sizeof *v) : NULL;
         eng_ic_entry* x = in > ENG_IC_SIZE ? (eng_ic_entry*)aligned_malloc_csp((size_t)in * sizeof *x) : NULL;
         if (v) { s_vc = v; s_vc_n = vn; s_vc_mask = vn - 1u; }
@@ -6611,7 +6616,7 @@ static void eng_cache_sweep(void)
         u32 k = s_vc_ins * 2u; if (k < s_vc_n / 256u) k = s_vc_n / 256u;
         if (s_vc_used > s_vc_n / 2u && k < s_vc_n / 16u) k = s_vc_n / 16u;
         if (k > s_vc_n) k = s_vc_n;
-        const u32 keep_old = s_vc_used > s_vc_n / 8u * 5u ? 15u : ENG_VC_KEEP;
+        const u32 keep_old = pp_keep(s_vc_used > s_vc_n / 8u * 5u ? 15u : ENG_VC_KEEP, s_vc_bytes, ENG_VC_BUDGET);   /* (prep-ahead) */
         for (u32 seen = 0; seen < k && s_vc_used; seen++) {
             eng_vc_entry* o = &s_vc[s_vc_sw];
             if (o->key && o->skip_until <= f) {
@@ -6631,7 +6636,7 @@ static void eng_cache_sweep(void)
         u32 k = s_ic_ins * 2u; if (k < s_ic_n / 256u) k = s_ic_n / 256u;
         if (s_ic_used > s_ic_n / 2u && k < s_ic_n / 16u) k = s_ic_n / 16u;
         if (k > s_ic_n) k = s_ic_n;
-        const u32 keep_old = s_ic_used > s_ic_n / 8u * 5u ? 15u : 60u;
+        const u32 keep_old = pp_keep(s_ic_used > s_ic_n / 8u * 5u ? 15u : 60u, s_ic_bytes, ENG_IC_BUDGET);   /* (prep-ahead) */
         for (u32 seen = 0; seen < k && s_ic_used; seen++) {
             eng_ic_entry* o = &s_ic[s_ic_sw];
             if (o->key && o->skip_until <= f) {
@@ -6796,7 +6801,7 @@ static void eng_ic_after_draw(eng_ic_entry* e, u64 content, u32 n_draw)
             if (e->ibuf) {
                 e->n_draw = n_draw; e->lo = dc.refs[0].vertex_id;
                 e->span = dc.n_refs; e->n_src = dc.n_source_refs;
-                s_ic_bytes += (u64)n_draw * 4u; ds_ic_new++;
+                s_ic_bytes += (u64)n_draw * 4u; ds_ic_new++; s_ic_nb++;
             }
         }
         e->changes = 0;
@@ -7235,6 +7240,39 @@ static int eng_raw_try(const rsx_vertex_layout_plan* layout, const eng_vc_entry*
     return 1;
 }
 
+/* (prep-ahead) PS3_PC_PREP_AHEAD: a single-run indexed draw's references and triangle list from the record the
+ * background thread made at list submit (rsx_pcr_prep.inc), when its bytes are still the ones it decoded. 1 = taken
+ * (refs = the run lo..hi, dc.pre_map = the list); 0 = the old way. */
+static int s_pp_dedup = -1;
+static int dc_fetch_prepared(const rsx_dsp_index_array* ia, u32 ia_loc, int restart_en, u32 restart_val, u32 bbase)
+{
+    if (__builtin_expect(s_pp_dedup < 0, 0)) s_pp_dedup = getenv("PS3RECOMP_ENG_DEDUP") ? 1 : 0;
+    if (s_pp_dedup || dc.n_refs) return 0;
+    const u32 first = dc.idx[0].first, count = dc.idx[0].count, esz = ia->is_u32 ? 4u : 2u;
+    const u64 start = (u64)ia->offset + (u64)first * esz, bytes = (u64)count * esz;
+    if (count < 2u || start + bytes > 0x100000000ull) return 0;
+    const u8* run = eng_guest_ptr(NULL, ia_loc, (u32)start, (u32)bytes);
+    if (!run) return 0;
+    const pp_rec* r = pp_find(run, count, ia->is_u32);
+    if (!r) { if (g_pcr_in_list) s_pp_st[1]++; return 0; }
+    if (!r->ok || (restart_en && restart_val >= r->lo && restart_val <= r->hi)) { s_pp_st[3]++; return 0; }
+    /* the bytes now: the index cache's hash of this run when it made one (same seed, one run), else hashed here */
+    const u64 h = (s_ic_cur && !s_icp_geo && s_ic_cur_content) ? s_ic_cur_content : eng_hash_span(run, bytes, PP_IC_SEED);
+    if (h != r->hash) { __atomic_store_n(&((pp_rec*)r)->stale, (u8)1, __ATOMIC_RELAXED); s_pp_st[2]++; return 0; }
+    const u32 span = r->hi - r->lo + 1u;
+    if (!dc_reserve_refs(span)) return 0;
+    for (u32 i = 0; i < span; i++) { dc.refs[i].vertex_id = r->lo + i; dc.refs[i].base_index = bbase; }
+    dc.n_refs = span; dc.n_source_refs = count; dc.refs_remapped = 1; dc.n_cuts = 0; dc.pre_map = r->map;
+    s_pp_st[0]++;
+    return 1;
+}
+/* (prep-ahead) an index-cache entry drawn again after more than 60 frames: kept by PS3_PC_PREP_AHEAD's longer window */
+static inline void pp_note_kept(const eng_ic_entry* e)
+{
+    if (__builtin_expect(e->last_frame + 60u < g.frames, 0) && (e->bref ? np_bref_lastf(e->bref, e->last_frame) : e->last_frame) + 60u < g.frames)
+        s_pp_st[4]++;
+}
+
 static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
 {
     if (__builtin_expect(gv_on(), 0) && dc.fetch_ok) gv_dry(layout);   /* (gpuvtx) bench only: then as always */
@@ -7287,6 +7325,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
                     dc.plan_stale = 1;
                     pv->last_frame = g.frames;
                     dc.vbuf = pv->vbuf; dc.vbuf_hit = 1; dc.n_verts = dc.n_refs; dc.vce = pv;
+                    pp_note_kept(e);
                     e->last_frame = g.frames;
                     s_ic_hit = 1; ds_ic_hit++; ds_vc_hit++; ds_pair_hit++;
                     s_dl_pv = pv; s_dl_psig = psig;   /* (rnd1) PS3RECOMP_ENG_DELTA */
@@ -7321,6 +7360,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
                 if (pv_chk && ve != pv_chk) fd2_pair_vfail("the search found another vertex-cache entry");   /* (fastdraw) */
                 ve->last_frame = g.frames;
                 dc.vbuf = ve->vbuf; dc.vbuf_hit = 1; dc.n_verts = dc.n_refs; dc.vce = ve;
+                pp_note_kept(e);
                 e->last_frame = g.frames;
                 if (psig) { if (gpair) eng_pair_note_geo(e, ve, psig); else eng_pair_note(e, ve, psig, pxgen); }
                 s_ic_hit = 1; ds_ic_hit++; ds_vc_hit++;
@@ -7337,6 +7377,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
 
     const int dso = eng_ds_enabled();
     u64 t0 = dso ? eng_ds_now() : 0, t1;
+    int pre = 0;   /* (prep-ahead) the references and list came from a prepared record */
     for (u32 b = 0; b < dc.n_arr && dc.fetch_ok; b++)
         for (u32 i = 0; i < dc.arr[b].count && dc.fetch_ok; i++)
             if (!dc_push_ref(dc.arr[b].first + i, 0)) dc.fetch_ok = 0;
@@ -7351,8 +7392,10 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
         /* The index array's location field is a DMA selector, not the
          * rsx_dsp location enum: 0 selects local memory. */
         const u32 ia_loc = ia.location ? RSX_LOCATION_MAIN : RSX_LOCATION_LOCAL;
+        if (dc.n_idx == 1u && !dc.n_arr && !dc.inl && allow_remap && !g_pcr_mesh_idx && !s_guest_reader && pp_on())
+            pre = dc_fetch_prepared(&ia, ia_loc, restart_en, restart_val, dc_batch_base(0, base_index));
 
-        for (u32 b = 0; b < dc.n_idx && dc.fetch_ok; b++) {
+        for (u32 b = 0; b < dc.n_idx && dc.fetch_ok && !pre; b++) {
             const u32 first = dc.idx[b].first, count = dc.idx[b].count;
             const u32 bbase = dc_batch_base(b, base_index);   /* (minimap2) */
             const u64 start = (u64)ia.offset + (u64)first * esz;
@@ -7393,13 +7436,14 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
     }
     if (!dc.fetch_ok) return;
 
-    dc.n_source_refs = dc.n_refs;
+    if (!pre) dc.n_source_refs = dc.n_refs;
     if (dso) { t1 = eng_ds_now(); ds.ns_refs += t1 - t0; t0 = t1; }
     /* Only a topology this engine rebuilds through an index buffer may share
      * repeated references. A line strip or a point list is drawn in the order
      * it arrived, so collapsing duplicates would reorder it. */
     int consecutive = 0;   /* refs = one run of vertex ids (the ranged remap) */
-    if (allow_remap && dc.n_refs > 1) {
+    if (pre) { consecutive = 1; s_ic_ranged = 1; }   /* (prep-ahead) what the ranged remap makes */
+    else if (allow_remap && dc.n_refs > 1) {
         u32 unique = dc.n_refs;
         /* Drawstats: how dense each draw's index range is -- the span from its
          * lowest to highest vertex against the unique vertices it uses. A
@@ -10072,7 +10116,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         if (!dc_reserve_indices(n_draw)) { eng_drop("reserve_indices", prim); return; }
         rsx_draw_engine_write_topology_indices(
             prim, dc.n_source_refs, dc.cuts, dc.n_cuts,
-            dc.refs_remapped ? dc.ref_remap.occurrence_to_unique : NULL,
+            dc.refs_remapped ? (dc.pre_map ? dc.pre_map : dc.ref_remap.occurrence_to_unique) : NULL,
             g.indices);
         if (s_ic_cur && dc.vbuf) eng_ic_after_draw(s_ic_cur, s_ic_cur_content, n_draw);
     }
