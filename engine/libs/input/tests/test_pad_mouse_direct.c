@@ -246,8 +246,42 @@ static void test_turn_lead(void)
       CHECK(p == kHi && op == 0.0f); }
 }
 
+/* GitHub #98: inFAMOUS 2's move camera (a finisher / stun on an enemy) follows a critically damped spring
+ * (omega 5, cheats.cpp hook_cam_rate): x is pulled to the goal, its velocity to the goal's. A mouse turn put
+ * into the angle and the goal together stays whole; into the angle alone the spring takes it back. */
+static void spring_step(float* x, float* v, float goal, float goal_v, float dt)
+{
+    const float w = 5.0f, e = *x - goal, ev = *v - goal_v;
+    const float a = -w * w * e - 2.0f * w * ev;
+    for (int i = 0; i < 16; i++) { *v += a * dt / 16.0f; *x += *v * dt / 16.0f; }
+}
+static void test_turn_spring(void)
+{
+    const float kLo = -1.4137167f, kHi = 1.4137167f;
+    { float y = 0.3f, p = 0.1f, gy = 0.3f, gp = 0.1f, vy = 0.0f, vp = 0.0f;
+      ps3_mouse_turn_spring(-2.4f, 0.5f, kLo, kHi, &y, &p, &gy, &gp);
+      CHECK(fabsf(y - (0.3f - 2.4f)) < 1e-6f && fabsf(p - 0.6f) < 1e-6f);
+      for (int f = 0; f < 60; f++) { spring_step(&y, &vy, gy, 0.0f, 1.0f / 60); spring_step(&p, &vp, gp, 0.0f, 1.0f / 60); }
+      CHECK(fabsf(y - (0.3f - 2.4f)) < 1e-5f && fabsf(p - 0.6f) < 1e-5f); }   /* a second later: all of it */
+    { float y = 0.3f, gy = 0.3f, vy = 0.0f;                                   /* the angle alone: gone again */
+      y += 1.0f;
+      for (int f = 0; f < 60; f++) spring_step(&y, &vy, gy, 0.0f, 1.0f / 60);
+      CHECK(fabsf(y - 0.3f) < 0.1f); }
+    /* yaw keeps counting past pi (the camera's own unwrapped yaw) */
+    { float y = 3.0f, p = 0.0f, gy = 3.0f, gp = 0.0f;
+      ps3_mouse_turn_spring(0.5f, 0.0f, kLo, kHi, &y, &p, &gy, &gp);
+      CHECK(fabsf(y - 3.5f) < 1e-6f && fabsf(gy - 3.5f) < 1e-6f); }
+    /* pitch stops at the limit; the goal moves only as far as the pitch did */
+    { float y = 0.0f, p = 1.3f, gy = 0.0f, gp = 1.2f;
+      ps3_mouse_turn_spring(0.0f, 0.5f, kLo, kHi, &y, &p, &gy, &gp);
+      CHECK(p == kHi && fabsf(gp - (1.2f + (kHi - 1.3f))) < 1e-6f);
+      ps3_mouse_turn_spring(0.0f, -0.2f, kLo, kHi, &y, &p, &gy, &gp);
+      CHECK(fabsf(p - (kHi - 0.2f)) < 1e-6f); }
+}
+
 int main(void)
 {
+    test_turn_spring();
     test_claim();
     test_tee();
     test_axes();

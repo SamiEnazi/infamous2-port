@@ -97,5 +97,19 @@ static inline void ps3_mouse_turn_lead(float* owe_yaw, float* owe_pitch, float v
     if (*owe_yaw > -1e-7f && *owe_yaw < 1e-7f) *owe_yaw = 0.0f;
     if (*owe_pitch > -1e-7f && *owe_pitch < 1e-7f) *owe_pitch = 0.0f;
 }
+/* ps3_mouse_turn_spring (GitHub #98): a camera whose angles follow a spring -- the angles (yaw, pitch) and the
+ * spring's goal (goal_yaw, goal_pitch) that pulls them -- turns by the whole mouse turn now: the angles and the
+ * goal move together, so the spring has nothing to pull back and nothing to catch up with. Pitch is held in
+ * [lo, hi] (what is past a limit is gone, as for a stick); the goal's pitch moves by the same amount the pitch
+ * did. Yaw is not wrapped (the camera keeps its own yaw unwrapped, as its stick turn does). */
+static inline void ps3_mouse_turn_spring(float turn_yaw, float turn_pitch, float lo, float hi,
+                                         float* yaw, float* pitch, float* goal_yaw, float* goal_pitch)
+{
+    const float p0 = *pitch, p1 = ps3_mouse_clampf(p0 + turn_pitch, lo, hi);
+    *yaw += turn_yaw;
+    *goal_yaw += turn_yaw;
+    *pitch = p1;
+    *goal_pitch += p1 - p0;
+}
 
 #endif

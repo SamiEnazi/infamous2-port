@@ -39,6 +39,8 @@ void rsx_pcr_native_capture(u32 ix_off, u32 ix_fmt, u32 nidx);
 int rsx_pcr_native_skin_draw(u32 nidx);        /* (small spoons 2) PS3_PC_NP_SKIN */
 void rsx_pcr_native_skin_capture(u32 nidx);
 void rsx_pcr_native_report(u32 frame);
+void rsx_pcr_prep_note(const u32* ops, u32 nwords);   /* (prep-ahead) rsx_pcr_prep.inc: the list's draws to the prep thread */
+void rsx_pcr_prep_counts(double* out, double frames);
 
 int rsx_pcr_lists_on(void) { return (rsx_pcr_mask() & 4) != 0; }
 /* GitHub #157 / #162: the GPU vertex conversion (bit 32) really works on this device: the Vulkan backend sets this
@@ -56,18 +58,83 @@ static pcr_list* s_ls[LS_N];
 static u32 s_next = 1;
 static u64 s_st[12];   /* submitted, refused, taken, missing (token without list), stale dropped, draws run, words, native, sinks */
 
+/* (GitHub #171, 2026-12-08) The lists' memory is reused, not malloc'd and freed: 300-950 lists a frame (~8 KB each, up to
+ * MBs at the top of a tower) went through the process heap from the job workers, the draw thread and the main thread
+ * at once, and a free that gave pages back to Windows (NtFreeVirtualMemory) held the heap's lock while the main
+ * thread's own malloc waited: 12 of the 54 caught hitches of a player's 2.3 h session (40-60 ms, the tower top) had
+ * that wait. Blocks come in power-of-two classes (4 KB .. 4 MB; bigger ones still use malloc), each class keeps up to
+ * 16 MB of free blocks (at most POOL_KEEP; ~110 MB at most) behind its own tiny lock. The same bytes go to the same draws.
+ * PS3RECOMP_PCR_LIST_POOL=0: malloc and free per list, as before. pad = the block's class (0 = malloc'd). */
+#define POOL_MIN 12u
+#define POOL_MAX 22u
+#define POOL_KEEP 256u
+static struct { volatile long lock; u32 n; void* b[POOL_KEEP]; } s_pool[POOL_MAX + 1u];
+static int s_pool_on = -1;
+static void pool_lock(volatile long* l)
+{
+    while (__atomic_exchange_n(l, 1L, __ATOMIC_ACQUIRE)) while (__atomic_load_n(l, __ATOMIC_RELAXED)) __builtin_ia32_pause();
+}
+/* Filled once, the first time lists are on: the classes a frame's ~1000 lists use (4-64 KB) start with their blocks
+ * ready, so even the first busy view never asks the heap (~20 MB). */
+static void pool_fill(void)
+{
+    static const u16 n[POOL_MAX + 1u] = { [12] = 256, [13] = 256, [14] = 192, [15] = 96, [16] = 48, [17] = 16, [18] = 8 };
+    for (u32 c = POOL_MIN; c <= POOL_MAX; c++)
+        for (u32 i = 0; i < n[c] && s_pool[c].n < POOL_KEEP; i++) {
+            void* b = malloc((size_t)1 << c);
+            if (!b) return;
+            s_pool[c].b[s_pool[c].n++] = b;
+        }
+}
+static pcr_list* pool_get(size_t bytes, u32* cls)
+{
+    if (__builtin_expect(s_pool_on < 0, 0)) {
+        static volatile long once;
+        pool_lock(&once);   /* (several workers may submit the first lists at once) */
+        if (s_pool_on < 0) {
+            const char* v = getenv("PS3RECOMP_PCR_LIST_POOL");
+            const int on = !(v && *v == '0');
+            if (on) pool_fill();
+            __atomic_store_n(&s_pool_on, on, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&once, 0L, __ATOMIC_RELEASE);
+    }
+    u32 c = POOL_MIN;
+    while (c <= POOL_MAX && ((size_t)1 << c) < bytes) c++;
+    if (!s_pool_on || c > POOL_MAX) { *cls = 0; return (pcr_list*)malloc(bytes); }
+    *cls = c;
+    void* b = NULL;
+    pool_lock(&s_pool[c].lock);
+    if (s_pool[c].n) b = s_pool[c].b[--s_pool[c].n];
+    __atomic_store_n(&s_pool[c].lock, 0L, __ATOMIC_RELEASE);
+    return (pcr_list*)(b ? b : malloc((size_t)1 << c));
+}
+static void pool_put(pcr_list* l)
+{
+    const u32 c = l->pad;
+    if (c < POOL_MIN || c > POOL_MAX) { free(l); return; }
+    u32 keep = (u32)(((size_t)16 << 20) >> c) | 1u;   /* up to 16 MB kept per class (~110 MB at most: RAM is plentiful) */
+    if (keep > POOL_KEEP) keep = POOL_KEEP;
+    pool_lock(&s_pool[c].lock);
+    if (s_pool[c].n < keep) { s_pool[c].b[s_pool[c].n++] = l; l = NULL; }
+    __atomic_store_n(&s_pool[c].lock, 0L, __ATOMIC_RELEASE);
+    if (l) free(l);
+}
+
 uint32_t rsx_pcr_list_submit(const uint32_t* ops, uint32_t nwords, uint32_t ndraws)
 {
     if (!rsx_pcr_lists_on() || !ops || !nwords || nwords > (1u << 22)) { __atomic_fetch_add(&s_st[1], 1, __ATOMIC_RELAXED); return 0; }
-    pcr_list* l = (pcr_list*)malloc(sizeof(pcr_list) + (size_t)nwords * 4u);
+    u32 cls;
+    pcr_list* l = pool_get(sizeof(pcr_list) + (size_t)nwords * 4u, &cls);
     if (!l) { __atomic_fetch_add(&s_st[1], 1, __ATOMIC_RELAXED); return 0; }
     u32 id = __atomic_fetch_add(&s_next, 1u, __ATOMIC_RELAXED);
     if (!id) id = __atomic_fetch_add(&s_next, 1u, __ATOMIC_RELAXED);
-    l->id = id; l->nwords = nwords; l->ndraws = ndraws; l->pad = 0;
+    l->id = id; l->nwords = nwords; l->ndraws = ndraws; l->pad = cls;
     memcpy(l->w, ops, (size_t)nwords * 4u);
     pcr_list* old = __atomic_exchange_n(&s_ls[id & (LS_N - 1u)], l, __ATOMIC_ACQ_REL);
-    if (old) { free(old); __atomic_fetch_add(&s_st[4], 1, __ATOMIC_RELAXED); }   /* never run: its block was not executed */
+    if (old) { pool_put(old); __atomic_fetch_add(&s_st[4], 1, __ATOMIC_RELAXED); }   /* never run: its block was not executed */
     __atomic_fetch_add(&s_st[0], 1, __ATOMIC_RELAXED);
+    rsx_pcr_prep_note(ops, nwords);   /* (prep-ahead) PS3_PC_PREP_AHEAD: index lists made before the draw thread runs it */
     return id;
 }
 
@@ -76,7 +143,7 @@ static pcr_list* pcr_take(u32 id)
     pcr_list* l = __atomic_exchange_n(&s_ls[id & (LS_N - 1u)], (pcr_list*)NULL, __ATOMIC_ACQ_REL);
     if (l && l->id != id) {   /* a newer list took the slot: this token's is gone */
         pcr_list* back = __atomic_exchange_n(&s_ls[id & (LS_N - 1u)], l, __ATOMIC_ACQ_REL);
-        if (back) free(back);
+        if (back) pool_put(back);
         return NULL;
     }
     return l;
@@ -303,7 +370,7 @@ void rsx_pcr_exec_list(rsx_dispatch* e, u32 id)
     s_st[5] += draws;
     rsx_pcr_list_done(e, draws);
     g_pcr_in_list = 0;
-    free(l);
+    pool_put(l);
 }
 
 /* The walker without the split: the engine's instance is the walker's own. */
@@ -318,12 +385,15 @@ void rsx_pcr_lists_report(u32 frame)
     u64 c[12];
     for (int i = 0; i < 12; i++) c[i] = __atomic_load_n(&s_st[i], __ATOMIC_RELAXED);
     const double f = 600.0;
+    double pp[11]; rsx_pcr_prep_counts(pp, f);   /* (prep-ahead) */
     fprintf(stderr, "[pcr-native] 600 frames (frame %u), per frame: lists submitted %.1f (refused %.1f), run %.1f, lost %.2f, "
-            "never run %.2f | draws %.0f: native executor %.0f, engine sinks %.0f (owned meshes %.1f, refused %.2f) | %.0f op words\n", frame,
+            "never run %.2f | draws %.0f: native executor %.0f, engine sinks %.0f (owned meshes %.1f, refused %.2f) | %.0f op words"
+            " | prep-ahead: index lists prepared %.1f, made on the draw thread %.1f, stale %.2f, not usable %.2f; thread made %.1f,"
+            " dropped %.2f, refused %.2f (%.0f MB); cache buffers kept past 1 s and drawn again %.1f (%.0f live)\n", frame,
             (double)(c[0] - p[0]) / f, (double)(c[1] - p[1]) / f, (double)(c[2] - p[2]) / f, (double)(c[3] - p[3]) / f,
             (double)(c[4] - p[4]) / f, (double)(c[5] - p[5]) / f, (double)(c[7] - p[7]) / f, (double)(c[8] - p[8]) / f,
             (double)(c[9] - p[9]) / f, (double)(c[10] - p[10]) / f,
-            (double)(c[6] - p[6]) / f);
+            (double)(c[6] - p[6]) / f, pp[0], pp[1], pp[2], pp[3], pp[5], pp[6], pp[7], pp[9], pp[4], pp[10]);
     memcpy(p, c, sizeof p);
     rsx_pcr_native_report(frame);
 }
