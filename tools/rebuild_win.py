@@ -794,8 +794,10 @@ def spu_rewrites():
         cs = [f for f in cs if f not in LINUX_ONLY_REWRITES]   # their hooks fall back to the lifted job
     elif os.environ.get("PORT_J204_DECK") == "1":
         cs = [f for f in cs if f not in WINDOWS_ONLY_REWRITES]
-    else:                                                      # (#165) one job 204 native: the one with lists
+    elif os.environ.get("PORT_J204_DECK") == "0":              # (#165) one job 204 native: the one with lists
         cs = [f for f in cs if f != J204_DECK]
+    # (mg64) else both: natives/spu/j204_impl.h registers one at start (PS3_J204_IMPL=deck|lists; unset: the Deck's
+    # on a Steam Deck, the lists elsewhere)
     if not hooked or os.environ.get("PORT_SPU_NATIVES", "1") == "0":
         cs = []
     want = {"zz_native_" + os.path.splitext(f)[0]: f for f in cs}

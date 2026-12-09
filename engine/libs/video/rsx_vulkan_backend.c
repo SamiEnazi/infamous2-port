@@ -10530,9 +10530,11 @@ static void vk_arena_sizes(void)
         s_arena_floor[1] = vk_pow2_mb_floor(t / 7u, 16u);
         s_arena_floor[2] = vk_pow2_mb_floor(t * 4u / 7u, 64u);
     }
-    fprintf(stderr, "[spoonfix] batch arenas (PS3_PC_ARENA_SPOON=%d): vertex %llu, index %llu, uniform %llu MB a frame slot "
+    fprintf(stderr, "[spoonfix] batch arenas (PS3_PC_ARENA_SPOON=%d, PS3RECOMP_VK_ARENA_FLOOR_MB): vertex %llu, index %llu, uniform %llu MB a frame slot "
             "(card %u MB%s, RAM %llu MB); full mid-frame: %s\n", s_arena_spoon,
-            (unsigned long long)(s_arena_floor[0] >> 20), (unsigned long long)(s_arena_floor[1] >> 20),
+            /* (mg64) the first sizes in effect: the larger of these and edge-gpu's PS3RECOMP_VK_ARENA_FLOOR_MB */
+            (unsigned long long)((vk_arena_floor(0) > s_arena_floor[0] ? vk_arena_floor(0) : s_arena_floor[0]) >> 20),
+            (unsigned long long)((vk_arena_floor(1) > s_arena_floor[1] ? vk_arena_floor(1) : s_arena_floor[1]) >> 20),
             (unsigned long long)(s_arena_floor[2] >> 20), vram, igpu ? ", integrated" : "", (unsigned long long)ram,
             s_arena_spoon ? "a new block twice the size, no GPU wait" : "wait for the GPU, then grow");
 }

@@ -39,6 +39,7 @@
 
 #include "spu_context.h"
 #include "spu_helpers.h"
+#include "deck_host.h"   /* (mg64) PS3_NATIVE_J217_VEC's default */
 
 #if defined(__clang__)
 #pragma STDC FP_CONTRACT OFF
@@ -96,8 +97,11 @@ static void j217_init(void)
         const char* v = getenv(nm);
         s_nf[i].on = all && !(v && v[0] == '0');
     }
+    /* (mg64) unset: the exact natives on a Steam Deck (edge-gpu's rule there: only exact natives on by default; the plain-C
+     * ones changed 260 of 300 recorded plaza jobs' output, mg64rec-217L FULLPUT; replay 1 thread: plain C 17.6 us a job,
+     * exact natives 39.1, lifted 47.4), v0.6.4's plain-C ones elsewhere */
     e = getenv("PS3_NATIVE_J217_VEC");
-    const int vec = !(e && e[0] == '0');
+    const int vec = e && *e ? e[0] != '0' : !nat_is_steam_deck();
     for (int i = 0; i < NNF; i++) s_nf[i].von = s_nf[i].on && vec && s_nf[i].vec;
     e = getenv("J217_CHECK"); s_check = e ? (atoi(e) > 0 ? atoi(e) : 1) : 0;
     e = getenv("J217_VCHECK"); s_vcheck = e ? (atoi(e) > 0 ? atoi(e) : 1) : 0;
