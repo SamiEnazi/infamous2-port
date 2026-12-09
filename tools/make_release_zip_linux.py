@@ -65,7 +65,9 @@ Everything the build needs is downloaded into this folder (about 2 GB).
 2. Double-click "Install inFAMOUS 2" in this folder. If the desktop asks whether to run it, choose Execute / Run.
    GNOME (Ubuntu, Fedora Workstation): if the file manager opens it as a file or says it cannot open it, right-click
    it and choose "Run as a Program", or open a terminal in this folder and type:  bash tools/install_gui.sh
-3. Follow the windows: pick your game folder (the one holding PS3_GAME). The build takes 15-60 minutes.
+3. Follow the windows: pick your game folder (the one holding PS3_GAME; for the PSN version its NPUA80638 /
+   NPEA00318 folder, or the folder with its .pkg). The build takes 15-60 minutes. The PSN version needs your license
+   for it, <CONTENT_ID>.rap: keep it next to the game (or the .pkg), or choose it when the installer asks.
 
 Then play: double-click "Play inFAMOUS 2" in this folder (or start it from the application menu, or from Steam with
 Add to Steam). Before the game is built, "Play inFAMOUS 2" starts the installer.

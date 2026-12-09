@@ -8,7 +8,8 @@ the port's own copy in game/disc. Python's standard library only; Windows and Li
 
 info: what the pick is, as one JSON object: kind (folder | iso | pkg), layout (disc | psn), title (BCES01143 ...),
   name, app_ver, version, region, encrypted (an image whose files are still encrypted, or a package), needs
-  (["disc-key"] for an encrypted image, ["rap"] for a PSN copy: its license), bytes, problem (why it can't be used).
+  (["disc-key"] for an encrypted image, ["rap"] for a PSN copy: its license), content_id (a PSN copy's, the name of
+  its license: <content_id>.rap), bytes, problem (why it can't be used).
 modes: one line "modes: <word> <word> ..." with what this ps3tool offers, read from its own --help (pkg, pup,
   decrypt, iso, and an option as <mode>--<option>, e.g. iso--dkey), plus "psn-rap" when it can unlock a PSN copy
   with the player's license: the ps3tool that has the iso mode looks the .rap up itself (beside the file, in the
@@ -224,6 +225,24 @@ def pkg_header(path):
     return h[0x30:0x30 + 0x24].split(b"\0", 1)[0].decode("ascii", "replace")
 
 
+def npd_content_id(eboot):
+    """A PSN EBOOT's content id, from the NPD block in its SELF header's control info: the name its license (.rap) has
+    (EP9000-NPEA00318_00-TRIALSHP06021747); tools/setup_common.ps1 Get-NpdContentId's twin. Only the header is read;
+    "" when there is no NPD (a disc EBOOT, a decrypted one)."""
+    try:
+        with open(eboot, "rb") as f:
+            b = f.read(0x8000)
+    except OSError:
+        return ""
+    if len(b) < 0x70 or b[:4] != b"SCE\0":
+        return ""
+    off, size = struct.unpack_from(">QQ", b, 0x58)
+    i = b.find(b"NPD\0", off, min(off + size, len(b)))
+    if i < 0 or i + 0x40 > len(b):
+        return ""
+    return b[i + 0x10:i + 0x40].split(b"\0", 1)[0].decode("ascii", "replace")
+
+
 # ------------------------------------------------------------------------------------------------ info
 
 def tree_bytes(top):
@@ -314,6 +333,8 @@ def info(path):
                                   "archive): the port needs a decrypted copy, the kind RPCS3 uses for a disc game")
         else:
             out["needs"] = ["rap"]
+            # its license's name: PARAM.SFO's CONTENT_ID, else its EBOOT's (GitHub #173 #175: a PARAM.SFO without one)
+            out["content_id"] = str(s.get("CONTENT_ID", "")) or npd_content_id(os.path.join(root, "USRDIR", "EBOOT.BIN"))
         return out
     if not os.path.isfile(path):
         out["problem"] = "there is no such file or folder"
@@ -705,10 +726,12 @@ def do_import(a):
                     watch=(out, src["bytes"], "unpacking your PSN package"))
         root, lay = game_root(out)
         if not root or lay != "psn":
+            shutil.rmtree(out, ignore_errors=True)
             raise Fail("the package unpacked, but it holds no PSN game folder (PARAM.SFO + USRDIR/EBOOT.BIN)")
         s = sfo_file(os.path.join(root, "PARAM.SFO")) or {}
         describe(s, src)
         if src.get("problem"):
+            shutil.rmtree(out, ignore_errors=True)
             raise Fail(src["problem"])
         dst = os.path.join(disc, "PS3_GAME")
         if os.path.isdir(dst):

@@ -4,7 +4,10 @@
 # does "Play inFAMOUS 2" before the game is built; so does `bash tools/install_gui.sh`. The same build as ./setup.sh (tools/setup.sh), in dialogs: zenity, else kdialog; in a terminal without them.
 #   1. what it does (the game module is always compiled with the release's PGO profile; nothing plays by itself)
 #   2. your game folder: the one an earlier setup used or RPCS3's game list has (asked to confirm), else a folder picker;
-#      then how to use it: from where it is (the default: no copy, the folder has to stay there) or copied into this folder
+#      then how to use it: from where it is (the default: no copy, the folder has to stay there) or copied into this folder.
+#      (GitHub #124) The PSN version's folder (NPUA80638 / NPEA00318), the folder with its .pkg, or an .iso is taken too
+#      (always copied into this folder); when setup says it needs the PSN version's license (.rap) or a disc image's key,
+#      a file picker asks for it and setup goes on.
 #   3. a progress window with setup's steps (Cancel stops it; everything it says is in work/logs/install.log)
 #   4. the end: Play now (later: the program "Play inFAMOUS 2" in this folder starts tools/play.sh)
 # Started again once the game is built: Play / Rebuild / Add to Steam.
@@ -117,7 +120,7 @@ pick_folder() {   # prints the folder the player picked; 1 = cancelled
     for d in "$HOME/Emulation/roms/ps3" /run/media/*/Emulation/roms/ps3 /run/media/*/*/Emulation/roms/ps3; do
         [ -d "$d" ] && { start="$d"; break; }
     done
-    local text="Choose your inFAMOUS 2 game folder: the one that holds PS3_GAME"
+    local text="Choose your inFAMOUS 2 game folder: the one that holds PS3_GAME, the PSN version's NPUA80638 / NPEA00318 folder, or the folder with its .pkg"
     case $ui in
         zenity) zenity --file-selection --directory --title="$text" --filename="$start/" 2>/dev/null | tail -n 1 ;;
         kdialog) kdialog --title "$text" --getexistingdirectory "$start" 2>/dev/null | tail -n 1 ;;
@@ -127,13 +130,20 @@ pick_folder() {   # prints the folder the player picked; 1 = cancelled
            [ -n "$d" ] && printf '%s\n' "$d" ;;
     esac
 }
-game_folder() {   # game_folder <picked folder>: the folder holding PS3_GAME (it, its parent, or its one game subfolder)
-    local d="${1%/}" c n=0 one=""
-    [ -f "$d/PS3_GAME/PARAM.SFO" ] && { printf '%s\n' "$d"; return 0; }
-    [ -f "$(dirname "$d")/PS3_GAME/PARAM.SFO" ] && [ "$(basename "$d")" = PS3_GAME ] && { dirname "$d"; return 0; }
-    for c in "$d"/*/; do [ -f "$c/PS3_GAME/PARAM.SFO" ] && { n=$((n + 1)); one="${c%/}"; }; done
-    [ $n = 1 ] && { printf '%s\n' "$one"; return 0; }
-    return 1
+game_folder() {   # game_folder <picked folder>: the game in it, as setup takes it (setup.sh --check-game: the folder holding
+    # PS3_GAME, the PSN version's title folder, the one game folder inside it, else the one .pkg or .iso in it)
+    bash "$here/setup.sh" --check-game "$1" 2>/dev/null
+}
+pick_file() {   # pick_file <text> <name> <patterns>: prints the file the player picked; 1 = cancelled
+    local f
+    case $ui in
+        zenity) zenity --file-selection --title="$1" --filename="$HOME/" --file-filter="$2 | $3" --file-filter="All files | *" 2>/dev/null | tail -n 1 ;;
+        kdialog) kdialog --title "$1" --getopenfilename "$HOME" "$3|$2" 2>/dev/null | tail -n 1 ;;
+        *) read -r -p "$1 (type or drag it here): " f
+           f="${f#"${f%%[![:space:]]*}"}"; f="${f%"${f##*[![:space:]]}"}"
+           case "$f" in \'*\') f="${f#\'}"; f="${f%\'}" ;; \"*\") f="${f#\"}"; f="${f%\"}" ;; esac
+           [ -n "$f" ] && printf '%s\n' "$f" ;;
+    esac
 }
 
 # ------------------------------------------------------------------ the progress window
@@ -399,12 +409,14 @@ Use this folder?" "Use it" "Choose another"; then disc=""; fi
 while [ -z "$disc" ]; do
     picked="$(pick_folder)" || exit 0
     [ -z "$picked" ] && exit 0
-    disc="$(game_folder "$picked")" || { msg error "There is no PS3_GAME folder in $picked. Choose the folder that holds PS3_GAME (your disc's files)."; disc=""; }
+    disc="$(game_folder "$picked")" || { msg error "There is no game in $picked. Choose the folder that holds PS3_GAME (your disc's files), the PSN version's NPUA80638 / NPEA00318 folder, or the folder with its .pkg file."; disc=""; }
 done
 
 # How to use it (a first install, or a game folder that was never set up here): from where it is (no copy: the default)
 # or copied into this folder. Later runs keep the choice (work/setup-game).
-if [ ! -f "$here/work/setup-game" ] || [ $built = 0 ]; then
+# (a PSN copy, a .pkg or an .iso is always put into this folder: no question)
+if { [ ! -f "$here/work/setup-game" ] || [ $built = 0 ]; } && [ -f "$disc/PS3_GAME/PARAM.SFO" ] \
+   && ! grep -qaE "NPUA80638|NPEA00318" "$disc/PS3_GAME/PARAM.SFO" 2>/dev/null; then
     size=$(du -sb "$disc" 2>/dev/null | cut -f1); size=${size:-0}
     free=$(df -P -B1 "$here" | awk 'NR==2{print $4}')
     keep="keep the folder where it is"; keep2="it has to stay where it is"
@@ -424,7 +436,26 @@ Your saves, settings and the game's update are kept in this folder either way." 
     case "$gmode" in link) args+=(--link-game) ;; copy) args+=(--copy-game) ;; *) exit 0 ;; esac
 fi
 
-if run_setup --disc "$disc" "${args[@]}"; then
+# (GitHub #124) setup stops with "  needs: rap <content id>" (the PSN version's license) or "  needs: disc-key" (an
+# encrypted disc image's key) when it found none: the file is asked for here, and setup runs again (it goes on where
+# it stopped)
+extra=(); built_ok=0
+while :; do
+    if run_setup --disc "$disc" "${args[@]}" ${extra[@]+"${extra[@]}"}; then built_ok=1; break; fi
+    need="$(sed -n 's/^  needs: //p' "$log" | tail -n 1)"
+    f=""
+    case "$need" in
+        rap*) cid="${need#rap}"; cid="${cid# }"
+              msg info "The PSN version of inFAMOUS 2 is unlocked with your license for it: the file ${cid:-<content id>}.rap (the one RPCS3 or your PS3 uses for this game; RPCS3 keeps it in its dev_hdd0/home/00000001/exdata folder). Choose it in the next window."
+              f="$(pick_file "Choose your license file${cid:+ ($cid.rap)}" "License (.rap)" "*.rap *.RAP")" || f=""
+              [ -n "$f" ] && extra=(--rap "$f") ;;
+        disc-key) msg info "Your disc image is encrypted: it needs its disc key, a .dkey or .ird file. Choose it in the next window."
+                  f="$(pick_file "Choose the disc key (.dkey or .ird)" "Disc key" "*.dkey *.ird *.key *.DKEY *.IRD")" || f=""
+                  [ -n "$f" ] && extra=(--disc-key "$f") ;;
+    esac
+    [ -n "$f" ] || break
+done
+if [ $built_ok = 1 ]; then
     steam_add   # (when Add to Steam was ticked: before the last window, so Steam can be started again after it)
     pgo_line="$(sed -n 's/^  pgo: \(used (.*\|not used: .*\)$/\1/p' "$log" | tail -n 1)"
     mins="$(sed -n 's/^== done in \([0-9]*\) min.*/\1/p' "$log" | tail -n 1)"

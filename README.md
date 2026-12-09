@@ -555,6 +555,12 @@ cd infamous2-port
 ./setup.sh                      # or: ./setup.sh --disc <your game folder>
 ```
 
+- **Your game, the same picks as on Windows:** the disc's folder (the one holding `PS3_GAME`), the PSN version's
+  folder (`NPUA80638` / `NPEA00318`, also found by itself in RPCS3's `dev_hdd0/game`), its `.pkg`, or an `.iso`
+  (`./setup.sh --disc <it>`). The PSN version is unlocked with your own license: put `<CONTENT_ID>.rap` beside the
+  game (or the `.pkg`) and it is found by itself, as it is in RPCS3's `dev_hdd0/home/00000001/exdata`; otherwise
+  give it with `--rap <file>` (the installer asks for it) ([#124](../../issues/124)).
+
 - **Nothing to install, on any distribution:** `tools/setup.sh` downloads its whole build environment into the
   port's `tools-cache/` (each file pinned to a version and SHA-256 checked; about 2 GB, nothing outside the folder):
   LLVM 22.1.8, CMake, Ninja, a portable Python 3.14, the C/C++ headers and libraries (a sysroot made of Ubuntu

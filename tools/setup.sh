@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # Linux Setup (tools/setup_build.ps1's counterpart): from your own copy of inFAMOUS 2 to a native
 # Linux build, in this folder only (nothing is installed system-wide, no root needed).
-#   tools/setup.sh --disc <folder holding PS3_GAME> [--rpcs3 <RPCS3's folder>] [--rpcs3-bin <rpcs3 AppImage>]
-#                  [--no-rpcs3] [--eboot <decrypted EBOOT.elf>] [--jobs N] [--no-desktop] [--pgo | --no-pgo]
-#                  [--link-game | --copy-game]
+#   tools/setup.sh --disc <your game> [--rap <license .rap>] [--disc-key <.dkey | .ird>] [--rpcs3 <RPCS3's folder>]
+#                  [--rpcs3-bin <rpcs3 AppImage>] [--no-rpcs3] [--eboot <decrypted EBOOT.elf>] [--jobs N] [--no-desktop]
+#                  [--pgo | --no-pgo] [--link-game | --copy-game]
+#   --disc       your game, the same picks as Windows' Setup.exe (GitHub #124): the disc's folder (the one holding
+#                PS3_GAME), the digital (PSN) version's NPUA80638 / NPEA00318 folder (for example RPCS3's
+#                dev_hdd0/game/NPUA80638, or RPCS3's own folder), its .pkg file, or a disc image (.iso). A PSN copy, a
+#                .pkg and an .iso are put into game/disc by tools/game_source.py (Setup.exe's own code); --game = --disc.
+#   --rap        the PSN version's license, <CONTENT_ID>.rap (the file RPCS3 or your PS3 uses for this game). Not
+#                needed when it is next to your game (or the .pkg), in game/gamedata/dev_hdd0/home/00000001/exdata, or
+#                in RPCS3's dev_hdd0/home/<user>/exdata: setup finds it there. It is kept in the port's own exdata.
+#   --disc-key   an encrypted disc image's key (.dkey or .ird); not needed beside the image or inside it (3K3Y)
 # RPCS3 is not needed: the game's update (1.01 + 1.03 + 1.04, 236 MB) and the PS3 system software (197 MB, of
 # which three firmware modules are kept) come from Sony's own servers (tools/sony_files.py), unpacked and
 # decrypted with tools/ps3tool.py (downloaded from the port's GitHub when a zip came without it).
@@ -61,7 +69,7 @@
 # Play with tools/play.sh (or the desktop launcher).
 set -eu   # (no pipefail: 'ldconfig -p | grep -q' would fail on grep's early exit)
 root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-disc=""; rpcs3=""; rpcs3bin=""; eboot=""; desktop=1; norpcs3=0; pgo=0; gamemode=""
+disc=""; rpcs3=""; rpcs3bin=""; eboot=""; desktop=1; norpcs3=0; pgo=0; gamemode=""; rap=""; disckey=""
 # (specs, 2026-12-07) compile jobs from what Linux reports, never a timing: the physical cores (distinct package +
 # core id in /sys, for the CPUs this process may use) and MemAvailable. One job = one clang on one lifted chunk: the
 # largest peaked at 740 MB (789 MB in the PGO training build; measured once, 2026-12-07, on Windows: a compile's memory
@@ -81,7 +89,12 @@ jobs_why="$jobs = min($jobs_cores physical cores, ($jobs_free_mb MB free - 1.5 G
 if [ -n "${PORT_JOBS:-}" ] && [ "$PORT_JOBS" -ge 1 ] 2>/dev/null; then jobs=$PORT_JOBS; jobs_why="$jobs (PORT_JOBS set)"; fi
 while [ $# -gt 0 ]; do
     case "$1" in
-        --disc) disc="$2"; shift ;;
+        --disc|--game) disc="$2"; shift ;;
+        --disc=*|--game=*) disc="${1#*=}" ;;
+        --rap) rap="$2"; shift ;;
+        --rap=*) rap="${1#*=}" ;;
+        --disc-key) disckey="$2"; shift ;;
+        --disc-key=*) disckey="${1#*=}" ;;
         --rpcs3) rpcs3="$2"; shift ;;
         --rpcs3-bin) rpcs3bin="$2"; shift ;;
         --eboot) eboot="$2"; shift ;;
@@ -92,7 +105,7 @@ while [ $# -gt 0 ]; do
         --no-pgo) pgo=0; rm -f "$root/work/setup-pgo" ;;
         --link-game) gamemode=link ;;
         --copy-game) gamemode=copy ;;
-        -h|--help) sed -n '2,58p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,67p' "$0"; exit 0 ;;
         *) echo "unknown option $1 (--help)"; exit 2 ;;
     esac
     shift
@@ -224,7 +237,67 @@ for t in curl tar gzip; do command -v $t >/dev/null && ok ok $t found || ok MISS
 if be_python "$cache" "$dl"; then ok ok Python "$("$PORT_PY" -V 2>&1) (tools-cache/python)"
 else ok MISS Python "it could not be downloaded ($BE_WHY): check the internet connection and run setup again"; fi
 title=""
-if [ -z "$disc" ]; then ok MISS "Game disc folder" "--disc <the folder that holds PS3_GAME>"
+# (GitHub #124) the same picks as Windows' Setup.exe: a disc's folder is used where it is or copied (below, as before);
+# the digital (PSN) version's title folder, its .pkg and a disc image (.iso) are put into game/disc by
+# tools/game_source.py (Setup.exe's own code) in step 3: gsrc. tools/game_source.py info says what a pick is.
+gsrc=""; gkind=""; gcid=""; genc=""
+gs_info() {   # gs_info <path>: kind, layout, title, name, app_ver, content_id, encrypted, source, problem; one a line
+    "$PORT_PY" -I "$root/tools/game_source.py" info "$1" --json 2>/dev/null | "$PORT_PY" -I -c '
+import json, sys
+d = json.load(sys.stdin)
+for k in ("kind", "layout", "title", "name", "app_ver", "content_id", "encrypted", "source", "problem"):
+    print(" ".join(str(d.get(k, "")).split("\n")))' 2>/dev/null || true
+}
+# RPCS3's dev_hdd0 folders (the one vfs.yml names, then each data folder's own), for the PSN copy and its license
+rp_hdds() {
+    local d h; [ -n "$rpcs3" ] || return 0
+    h="$(vfs_dir dev_hdd0 home)"; [ -d "$h" ] && printf '%s\n' "$h"
+    for d in "${rpcs3_dirs[@]}"; do [ -d "$d/dev_hdd0" ] && [ "$d/dev_hdd0" != "$h" ] && printf '%s\n' "$d/dev_hdd0"; done
+    return 0
+}
+psn_dir() { [ -f "$1/PARAM.SFO" ] && [ -f "$1/USRDIR/EBOOT.BIN" ]; }   # a PSN title folder with its game
+if [ -n "$disc" ] && { [ -f "$disc" ] || [ ! -f "$disc/PS3_GAME/PARAM.SFO" ] || [ "$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE_ID 2>/dev/null | cut -c1-2)" = NP ]; }; then
+    # not a disc's folder: RPCS3's own folder (its dev_hdd0/game/<ID>), else what tools/game_source.py finds (PS3_GAME
+    # picked itself, the folder above the game's folder, a PSN title folder, a .pkg, an .iso)
+    if [ -d "$disc" ]; then
+        for id in NPUA80638 NPEA00318; do psn_dir "$disc/dev_hdd0/game/$id" && { disc="$disc/dev_hdd0/game/$id"; break; }; done
+    fi
+    gi=(); [ -n "${PORT_PY:-}" ] && mapfile -t gi < <(gs_info "$disc")
+    gkind="${gi[0]:-}"; glay="${gi[1]:-}"; title="${gi[2]:-}"; gname="${gi[3]:-}"; gver="${gi[4]:-}"
+    gcid="${gi[5]:-}"; genc="${gi[6]:-}"; gsource="${gi[7]:-}"; gprob="${gi[8]:-}"
+    if [ "$gkind" = folder ] && [ "$glay" = disc ] && [ -z "$gprob" ] && [ -f "$gsource/PS3_GAME/PARAM.SFO" ]; then
+        disc="$gsource"; gkind=""   # a disc's folder after all (the checks below, as for any disc folder)
+    elif [ -z "$gkind" ] && [ -n "$gprob" ]; then gkind=none   # (no such file or folder)
+    fi
+fi
+if [ -n "$gkind" ]; then
+    what="Game"; [ "$gkind" = folder ] && what="Game folder"; [ "$gkind" = pkg ] && what="Game package (PSN)"; [ "$gkind" = iso ] && what="Game disc image"
+    if [ -n "$gprob" ]; then ok MISS "$what" "$gprob"; title=""
+    elif [ -z "$title" ] && [ "$gkind" = iso ] && [ "$genc" = True ]; then ok note "$what" "$(basename "$disc"): an encrypted disc image"; gsrc="$disc"
+    elif [ -z "$title" ]; then ok MISS "$what" "setup can't tell which game this is ($disc)"
+    else
+        gsrc="$(readlink -f "$disc")"; [ "$gkind" = folder ] && gsrc="$(readlink -f "$gsource")"
+        case "$title" in
+            BCES01143|BCES01229|BCUS98125|NPUA80638) ok ok "$what" "${gname:-inFAMOUS 2} [$title] ${gver:+$gver }(tested)" ;;
+            *) ok note "$what" "${gname:-inFAMOUS 2} [$title] ${gver:+$gver }(please report how it goes)" ;;
+        esac
+        if [ "${title:0:2}" = NP ] && [ "$gkind" = folder ] && [ ! -f "$gsrc/USRDIR/EBOOT.BIN" ]; then
+            # (GitHub #40) a PS3_GAME folder made by hand from a PSN copy, without its EBOOT: RPCS3's own copy instead
+            rpg=""; while IFS= read -r h; do psn_dir "$h/game/$title" && { rpg="$h/game/$title"; break; }; done < <(rp_hdds)
+            if [ -n "$rpg" ]; then gsrc="$rpg"; gver=$(sfo "$rpg/PARAM.SFO" APP_VER); ok note "Game (digital)" "your folder has no USRDIR/EBOOT.BIN: RPCS3's copy is used ($rpg)"
+            else ok MISS "Game (digital)" "this folder holds a PSN copy without its USRDIR/EBOOT.BIN, and RPCS3 has no $title folder (dev_hdd0/game/$title). Give the $title folder itself (it holds PARAM.SFO and USRDIR)"; fi
+        fi
+        if [ "${title:0:2}" = NP ] && [ "$gkind" = folder ] && [ -n "$gver" ] && [ "$gver" != "01.03" ]; then
+            ok MISS "Digital game" "this PSN copy is version $gver; the port needs 01.03 (the PSN version's last update: install it in RPCS3, File > Install Packages, and give RPCS3's $title folder)"
+        fi
+        [ "$gamemode" = link ] && ok note "Game copy" "--link-game is for a disc's folder: a PSN copy, a .pkg or an .iso is put into the port's folder (game/disc)"
+        if [ "$gkind" = iso ] && [ "$genc" = True ]; then
+            if [ -n "$disckey" ] && [ -f "$disckey" ]; then ok ok "Disc key" "$(basename "$disckey") (handed to ps3tool with the image)"
+            elif [ -n "$disckey" ]; then ok MISS "Disc key" "there is no such file: $disckey"
+            else ok note "Disc key" "this disc image is encrypted: ps3tool looks for its key beside the image (<name>.dkey / .ird) and in it (a 3K3Y image); if there is none, give --disc-key <the .dkey or .ird file>"; fi
+        fi
+    fi
+elif [ -z "$disc" ]; then ok MISS "Game" "--disc <your game: the disc's folder that holds PS3_GAME, the PSN version's NPUA80638 / NPEA00318 folder or its .pkg, or a disc image .iso>"
 elif [ ! -f "$disc/PS3_GAME/PARAM.SFO" ]; then ok MISS "Game disc folder" "no PS3_GAME/PARAM.SFO in $disc"
 else
     disc="$(readlink -f "$disc")"; title=$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE_ID)
@@ -248,6 +321,7 @@ upd="${hdd0:+$hdd0/game/$title}"
                 || ok note RPCS3 "not used (not needed: the game's update and the PS3 firmware files come from Sony's servers)"
 if [ -n "$title" ]; then
     if upd_ok "$root/game/dev_hdd0/game/$title"; then ok ok "Game update" "in game/dev_hdd0/game/$title"
+    elif [ "${title:0:2}" = NP ] && [ -n "$gsrc" ]; then ok ok "Game update" "the PSN version is its own update (01.03): game/dev_hdd0/game/$title is made from your copy in step 3"
     elif [ -n "$upd" ] && upd_ok "$upd"; then ok ok "Game update" "copied from RPCS3 ($upd)"
     elif [ "${title:0:2}" = NP ]; then ok MISS "Digital game in RPCS3" "the digital (PSN) version needs RPCS3 with the game and its license installed (File > Install Packages/Raps/Edats); give --rpcs3 <RPCS3's folder holding dev_hdd0>"
     else ok note "Game update" "downloaded from Sony's servers during the setup: the updates 1.01, 1.03 and 1.04 (236 MB)"; fi
@@ -255,6 +329,56 @@ fi
 if fw_ok "$root/game/dev_flash"; then ok ok "PS3 firmware files" "in game/dev_flash"
 elif [ -n "$flash" ] && fw_ok "$flash"; then ok ok "PS3 firmware files" "copied from RPCS3 ($flash)"
 else ok note "PS3 firmware files" "downloaded from Sony's servers during the setup: the system software 4.93 (197 MB), of which 3 modules are kept"; fi
+# (GitHub #124; tools/setup_common.ps1 Get-SetupChecks' twin) the PSN version's code (its EBOOT) is unlocked with the
+# player's own license, <CONTENT_ID>.rap: the one given (--rap), one next to the game (or the .pkg), the port's own
+# (game/gamedata/.../exdata, an earlier setup kept it there), else RPCS3's (File > Install Packages/Raps/Edats puts it in
+# dev_hdd0/home/<user>/exdata; a .rif there works through RPCS3). Only file NAMES are looked at here: ps3tool tries each
+# .rap in those folders in step 4 and keeps the one that unlocks the EBOOT (GitHub #173 #175).
+ownex="$root/game/gamedata/dev_hdd0/home/00000001/exdata"
+rp_exdata() { local h u; while IFS= read -r h; do for u in "$h"/home/*/exdata; do [ -d "$u" ] && printf '%s\n' "$u"; done; done < <(rp_hdds); return 0; }
+near_dirs() {   # the folders beside the player's pick (Find-RapNear): the game's folder and the one above it, a file's folder
+    [ -n "$gsrc" ] || return 0
+    if [ -d "$gsrc" ]; then printf '%s\n%s\n' "$gsrc" "$(dirname "$gsrc")"; else dirname "$gsrc"; fi
+    [ "$disc" != "$gsrc" ] && [ -e "$disc" ] && { if [ -d "$disc" ]; then printf '%s\n' "$disc"; fi; dirname "$disc"; }
+    return 0
+}
+find_license() {   # find_license <content id>: the license file's path, else nothing
+    local c="$1" d f n m C L T
+    [ -n "$c" ] || return 0
+    while IFS= read -r d; do [ -f "$d/$c.rap" ] && { printf '%s' "$d/$c.rap"; return 0; }; done < <(near_dirs)
+    [ -f "$ownex/$c.rap" ] && { printf '%s' "$ownex/$c.rap"; return 0; }
+    while IFS= read -r d; do for f in "$d/$c.rap" "$d/$c.rif"; do [ -f "$f" ] && { printf '%s' "$f"; return 0; }; done; done < <(rp_exdata)
+    # (GitHub #173 #175) none named for it: a .rap for the same product under another title id (the same label after the
+    # title id), else for the same title id
+    C="${c^^}"; L="${C:16}"; T="${C:7:9}"
+    [ ${#C} -gt 16 ] || return 0
+    for m in label title; do
+        while IFS= read -r d; do
+            for f in "$d"/*.rap "$d"/*.RAP; do
+                [ -f "$f" ] || continue; n="$(basename "$f")"; n="${n%.*}"; n="${n^^}"
+                if { [ $m = label ] && [ ${#n} -gt 16 ] && [ "${n:16}" = "$L" ]; } || { [ $m = title ] && [ ${#n} -ge 16 ] && [ "${n:7:9}" = "$T" ]; }; then
+                    printf '%s' "$f"; return 0
+                fi
+            done
+        done < <(rp_exdata)
+    done
+    return 0
+}
+if [ -n "$gsrc" ] && [ "${title:0:2}" = NP ]; then
+    if [ -f "$root/eboot/EBOOT_upd104.elf" ] || [ -n "$eboot" ]; then ok note "License (.rap)" "not needed: the game's code is unlocked already"
+    elif [ -n "$rap" ] && [ -f "$rap" ]; then ok ok "License (.rap)" "$(basename "$rap") (handed to ps3tool with the game's code)"
+    elif [ -n "$rap" ]; then ok MISS "License (.rap)" "there is no such file: $rap"; echo "  needs: rap $gcid"
+    else
+        lic="$(find_license "$gcid")"
+        if [ -n "$lic" ] && [ "${lic#"$ownex"/}" != "$lic" ]; then ok ok "License (.rap)" "in game/gamedata/.../exdata ($(basename "$lic"))"
+        elif [ -n "$lic" ] && [ "$(basename "${lic%.*}")" != "$gcid" ]; then ok note "License (.rap)" "there is no $gcid.rap, but there is $(basename "$lic") ($(dirname "$lic"); the same game under another code?). ps3tool tries it, and every other .rap there, and uses the one that unlocks the game; if none does, setup stops and says so"
+        elif [ -n "$lic" ]; then ok ok "License (.rap)" "$lic"
+        else
+            ok MISS "License (.rap)" "the PSN version's code is unlocked with your license for it: give your ${gcid:+$gcid}.rap file with --rap <file> (the one RPCS3 or your PS3 uses for this game; RPCS3 keeps it in dev_hdd0/home/00000001/exdata), or put it next to your game"
+            echo "  needs: rap $gcid"
+        fi
+    fi
+fi
 # DLC (GitHub #48, #56; optional): the game's unlock files, <dev_hdd0>/game/<ID>/USRDIR/dlc/ulf/unlock_*.edat. RPCS3's
 # are copied into the port's folder in step 3 (on a first setup and on every later run), the dlc folder's too.
 dlc_files() { [ -d "$1" ] && find "$1" -type f -iname '*.edat' 2>/dev/null | sort; return 0; }
@@ -475,9 +599,10 @@ fi
 export PORT_NINJA="$cache/ninja/ninja"
 echo "  cmake $PORT_CMAKE, ninja $PORT_NINJA"
 # work/venv: the build's Python packages, and pycryptodome for tools/ps3tool.py (steps 3 and 4: much faster with it),
-# on the port's own Python (step 1); a venv made by an older setup with the system's python3 is made again
+# on the port's own Python (step 1); a venv made by an older setup with the system's python3 is made again, and so is one
+# cut short while it was made (setup stopped in step 2: no pip in it, so pycryptodome could never be added)
 venv="$root/work/venv"
-if ! { [ -x "$venv/bin/python" ] && grep -qxF "home = $cache/python/bin" "$venv/pyvenv.cfg" 2>/dev/null && "$venv/bin/python" -c "import sys" 2>/dev/null; }; then
+if ! { [ -x "$venv/bin/python" ] && grep -qxF "home = $cache/python/bin" "$venv/pyvenv.cfg" 2>/dev/null && "$venv/bin/python" -c "import pip" 2>/dev/null; }; then
     rm -rf "$venv"; "$PORT_PY" -m venv "$venv" || fail "making work/venv failed"
 fi
 # pycryptodome (PyPI's own wheel, the same 4.3.0 as Setup.exe's; pinned by its SHA-256): Sony's update and firmware
@@ -511,7 +636,52 @@ mkdir -p "$game/dev_hdd0/game" "$game/gamedata"
 case "$gamemode" in link|copy) ;; *) gamemode=copy ;; esac
 mkdir -p "$root/work"
 listing() { (cd "$1" && find . \( -type f -o -type l \) -printf '%P\n' 2>/dev/null | sort); }
-if [ "$(readlink -f "$disc")" = "$(readlink -f "$game/disc" 2>/dev/null)" ] && [ ! -L "$game/disc" ]; then
+mkdir -p "$root/work/logs"
+if [ -n "$gsrc" ]; then
+    # (GitHub #124) a PSN copy, a .pkg or an .iso: into game/disc with tools/game_source.py, the code Windows' Setup.exe
+    # uses (tools/setup_build.ps1). A PSN title folder becomes game/disc/PS3_GAME and is also the game's update folder
+    # game/dev_hdd0/game/<ID> (hard links, no second copy); a .pkg is unpacked and an encrypted .iso decrypted by
+    # tools/ps3tool.py, which comes first (a zip comes without it: from GitHub).
+    "$venv/bin/python" -I "$root/tools/sony_files.py" ps3tool --root "$root" || echo "  note: tools/ps3tool.py could not be had (above)"
+    if [ "${title:0:2}" = NP ] && [ ! -f "$root/eboot/EBOOT_upd104.elf" ] && [ -z "$eboot" ] && [ -f "$root/tools/ps3tool.py" ]; then
+        # can this ps3tool unlock a PSN copy with a license file ("psn-rap")? An older one can't: then only RPCS3 can
+        modes="$("$venv/bin/python" -I "$root/tools/game_source.py" modes --ps3tool "$root/tools/ps3tool.py" --python "$venv/bin/python" 2>/dev/null || true)"
+        echo "  this ps3tool offers: ${modes#modes: }"
+        case " ${modes#modes: } " in
+            *" psn-rap "*) ;;
+            *) [ -n "$rpcs3bin" ] || fail "the ps3tool in this folder is an older one that can't unlock the digital (PSN) version with a license (.rap) file, and there is no RPCS3 to unlock it instead. Delete tools/ps3tool.py and run setup again (the newest is downloaded)" ;;
+        esac
+    fi
+    # a copy of a disc's folder an earlier setup made (it has no .port-source.json), or a folder the player put there: it
+    # is never overwritten by another game (game_source.py replaces only its own copies, the ones with that file)
+    if [ -d "$game/disc" ] && [ ! -L "$game/disc" ] && [ ! -f "$game/disc/.port-source.json" ] && [ -n "$(ls -A "$game/disc" 2>/dev/null)" ] \
+       && [ "$(readlink -f "$game/disc/PS3_GAME")" != "$gsrc" ]; then
+        had=$(sfo "$game/disc/PS3_GAME/PARAM.SFO" TITLE_ID 2>/dev/null || true)
+        if [ -z "$had" ] || [ "$had" != "$title" ]; then
+            what="files that are not this game"; [ -n "$had" ] && what="another copy of the game ($had)"
+            fail "game/disc holds $what, which setup did not put there from this pick: move game/disc out of the port's folder (or delete it yourself if it is only a copy), then run setup again"
+        fi
+    fi
+    if [ -L "$game/disc" ]; then
+        echo "  note: game/disc was a link to $(readlink "$game/disc") (a disc's folder): the link is removed (never that folder) and your game is put into the port's folder"
+        rm -f "$game/disc"
+    fi
+    gsargs=(import "$gsrc" --game "$game" --ps3tool "$root/tools/ps3tool.py" --python "$venv/bin/python")
+    [ -n "$rap" ] && gsargs+=(--rap "$rap")
+    [ -n "$disckey" ] && gsargs+=(--disc-key "$disckey")
+    "$venv/bin/python" -I "$root/tools/game_source.py" "${gsargs[@]}" 2>&1 | tee "$root/work/logs/game_source.last"
+    if [ "${PIPESTATUS[0]}" != 0 ]; then
+        why="$(sed -n 's/^error: //p' "$root/work/logs/game_source.last" | tail -n 1)"
+        case "$why" in *"disc key"*) echo "  needs: disc-key" ;; esac
+        fail "your game could not be put into the port's folder: ${why:-see above}"
+    fi
+    disc="$game/disc"; gamemode=copy
+    [ -n "$title" ] || title=$(sfo "$game/disc/PS3_GAME/PARAM.SFO" TITLE_ID 2>/dev/null || true)   # (an encrypted .iso)
+    if [ "${title:0:2}" = NP ] && ! upd_ok "$game/dev_hdd0/game/$title"; then
+        fail "the PSN copy is not version 01.03 (the port needs the PSN version's last update: install it in RPCS3, File > Install Packages, and give RPCS3's $title folder)"
+    fi
+    if [ "${title:0:2}" = NP ]; then echo "  the PSN copy's update: game/dev_hdd0/game/$title"; fi
+elif [ "$(readlink -f "$disc")" = "$(readlink -f "$game/disc" 2>/dev/null)" ] && [ ! -L "$game/disc" ]; then
     echo "  your game: in game/disc"
 elif [ "$gamemode" = link ]; then
     if [ -L "$game/disc" ] && [ "$(readlink -f "$game/disc")" = "$disc" ]; then :
@@ -655,12 +825,13 @@ rpcs3_decrypt() {
     fi
     return 0
 }
-# ps3tool_decrypt <in> <out>: tools/ps3tool.py as a program (Setup's venv Python: pycryptodome), an ELF out
+# ps3tool_decrypt <in> <out> [ps3tool's options]: tools/ps3tool.py as a program (Setup's venv Python: pycryptodome), an ELF out
 ps3tool_decrypt() {
     [ -f "$root/tools/ps3tool.py" ] || return 1
-    rm -f "$2"
-    "$venv/bin/python" -I "$root/tools/ps3tool.py" decrypt "$1" "$2" > "$root/work/logs/ps3tool_decrypt.last" 2>&1 || { cat "$root/work/logs/ps3tool_decrypt.last" | tail -n 5 | sed 's/^/    ps3tool: /'; return 1; }
-    [ "$(head -c 4 "$2" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
+    local i="$1" o="$2"; shift 2
+    rm -f "$o"
+    "$venv/bin/python" -I "$root/tools/ps3tool.py" decrypt "$i" "$o" "$@" > "$root/work/logs/ps3tool_decrypt.last" 2>&1 || { cat "$root/work/logs/ps3tool_decrypt.last" | tail -n 5 | sed 's/^/    ps3tool: /'; return 1; }
+    [ "$(head -c 4 "$o" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
 }
 step 4 "the game's 1.04 EBOOT and the firmware modules decrypted (tools/ps3tool.py, else RPCS3)"
 mkdir -p "$root/eboot" "$root/work/logs"
@@ -669,12 +840,38 @@ if [ -n "$eboot" ]; then cp -f "$eboot" "$elf"
 elif [ ! -f "$elf" ]; then
     bin="$root/eboot/EBOOT_upd104.BIN"
     cp -f "$game/dev_hdd0/game/$title/USRDIR/EBOOT.BIN" "$bin"
-    if ! ps3tool_decrypt "$bin" "$elf"; then
+    psn=(); psnwhy=""
+    if [ "${title:0:2}" = NP ]; then
+        # (GitHub #124; tools/setup_build.ps1's step 4) the PSN EBOOT is unlocked with the player's license: the one given
+        # is kept where a PS3 (and RPCS3) keeps it, the port's own exdata, under its own name, and handed to ps3tool
+        # first; ps3tool also tries every .rap in the folders PS3_RAP_DIR names (the port's exdata, RPCS3's, the folders
+        # beside the game) and keeps the one that unlocks it
+        # the content id the license is named after: the EBOOT's own (its NPD header), else PARAM.SFO's (GitHub #173 #175)
+        cid="$("$venv/bin/python" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import game_source; print(game_source.npd_content_id(sys.argv[2]))' "$root/tools" "$bin" 2>/dev/null || true)"
+        [ -n "$cid" ] || cid="$gcid"
+        [ -n "$cid" ] || cid="$(sfo "$game/dev_hdd0/game/$title/PARAM.SFO" CONTENT_ID 2>/dev/null || true)"
+        if [ -n "$rap" ] && [ -f "$rap" ]; then
+            mkdir -p "$ownex"
+            [ "$(readlink -f "$rap")" = "$(readlink -f "$ownex/$(basename "$rap")")" ] || cp -f "$rap" "$ownex/$(basename "$rap")"
+            psnrap="$ownex/$(basename "$rap")"
+        elif [ -n "$cid" ] && [ -f "$ownex/$cid.rap" ]; then psnrap="$ownex/$cid.rap"
+        else psnrap=""; fi
+        "$venv/bin/python" -I "$root/tools/ps3tool.py" decrypt -h 2>/dev/null | grep -q -- "--rap" && [ -n "$psnrap" ] && psn=(--rap "$psnrap")
+        rapdirs="$ownex"
+        while IFS= read -r d; do rapdirs="$rapdirs:$d"; done < <(rp_exdata; near_dirs)
+        export PS3_RAP_DIR="$rapdirs"
+        [ -n "$rpcs3" ] && export PS3_RPCS3_DIR="$rpcs3"
+        gave=""; [ -n "$rap" ] && gave="The .rap you gave ($(basename "$rap")) does not unlock it, and neither does any other .rap setup found. "
+        psnwhy="your PSN copy's EBOOT could not be unlocked: it needs your license for this game, ${cid:+the file }${cid:-its .rap file}${cid:+.rap}. ${gave}RPCS3 keeps its licenses in dev_hdd0/home/00000001/exdata (~/.config/rpcs3, or the Flatpak's ~/.var/app/net.rpcs3.RPCS3/config/rpcs3): if the game starts in RPCS3, the right file is there; run setup again with --rap <that file>"
+    fi
+    if ! ps3tool_decrypt "$bin" "$elf" ${psn[@]+"${psn[@]}"}; then
         rm -f "$elf"
+        if [ -n "$psnwhy" ] && [ -z "$rpcs3bin" ]; then echo "  needs: rap $cid"; fail "$psnwhy"; fi
         [ -n "$rpcs3bin" ] || fail "decrypting the game's EBOOT failed (ps3tool, above) and there is no RPCS3 to try instead (--rpcs3-bin <the rpcs3 AppImage>)"
         echo "  ps3tool could not decrypt it: trying RPCS3"
         rpcs3_decrypt "$bin"
     fi
+    if [ ! -f "$elf" ] && [ -n "$psnwhy" ]; then echo "  needs: rap $cid"; fail "$psnwhy (RPCS3 could not unlock it either: work/logs/rpcs3_decrypt.log)"; fi
     if [ ! -f "$elf" ]; then
         echo "  RPCS3's last words (work/logs/rpcs3_decrypt.log):"; tail -n 15 "$root/work/logs/rpcs3_decrypt.log" 2>/dev/null | sed 's/^/    /'
         fail "RPCS3 did not write $elf. Please post work/logs/rpcs3_decrypt.log in a GitHub issue. (Or decrypt it yourself: RPCS3 > Utilities > Decrypt PS3 Binaries on $bin, then run setup.sh again with --eboot <the .elf it wrote>)"
