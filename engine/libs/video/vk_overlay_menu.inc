@@ -460,6 +460,12 @@ static std::string lowend_status(void)
 /* [up] What an upscaler can do for the frame rate right now, honestly: it only saves GPU work, and this
  * port is usually held back by the CPU (the game's threads, the RSX thread), where a smaller picture
  * changes nothing. The overlay's CPU sampler (cpu_want, also on while this page is open) says which. */
+/* (ui1) PS3RECOMP_UPSCALE_BASE=window: Upscaler quality is a share of the window (vk_upscale.inc) */
+static bool up_base_window()
+{
+    const char* e = getenv("PS3RECOMP_UPSCALE_BASE");
+    return e && (!strcmp(e, "window") || !strcmp(e, "0"));
+}
 static std::string up_fps_note()
 {
 #ifdef _WIN32
@@ -617,55 +623,85 @@ static void row_hdtex(Rows& R);
 static void page_graphics(Rows& R)
 {
     row_preset(R);   /* [preset] */
+    /* (ui1) the sizes the backend runs at, for the three rows below (vk_postfx_up_sizes; the window from ImGui) */
+    unsigned up_dw = 0, up_dh = 0, up_ow = 0, up_oh = 0;
+    const bool up_on = vk_postfx_up_sizes_get(&up_dw, &up_dh, &up_ow, &up_oh);
+    const bool up_bywin = up_base_window();
+    int win_w = 0, win_h = 0;
+    if (!s_census) { const ImGuiIO& io = ImGui::GetIO();
+                     win_w = (int)(io.DisplaySize.x * io.DisplayFramebufferScale.x + 0.5f); win_h = (int)(io.DisplaySize.y * io.DisplayFramebufferScale.y + 0.5f); }
+    const std::string up_fit = (win_w > 0 && (up_ow != (unsigned)win_w && up_oh != (unsigned)win_h))
+        ? sfmt(", fitted to the %dx%d window", win_w, win_h) : std::string();
     { MRow& r = mrow_choice(R, "res", "Internal resolution", vs({ "720p", "1080p", "1440p", "4K" }), s_ui.scale,
                             [](int i) { s_ui.scale = i; apply_setting(V_RENDER_SCALE, kScale[i]); });
       const float rs = vk_postfx_render_scale();
-      r.d("The game's resolution: what it is drawn at. Lower = faster, higher = sharper.").c(3).live(V_RENDER_SCALE)
-       .st(sfmt(ps3_setting_applier(kVar[V_RENDER_SCALE]) ? "Instant (a short reload). Now %u x %u." : "Now %u x %u. A restart is needed to see a change.",
-                (unsigned)(1280.0f * rs * vk_postfx_aspect_k() + 0.5f), (unsigned)(720.0f * rs + 0.5f))); }
-    /* [up] PS3RECOMP_UPSCALE_MODE (vk_upscale.inc) */
-    { MRow& r = mrow_choice(R, "upmode", "Upscaler quality", vs({ "Off", "DLAA / native (100%)", "Ultra Quality", "Quality", "Balanced", "Performance" }), s_ui.upmode,
+      const float rsw = vk_postfx_render_scale_wanted();
+      const unsigned iw = (unsigned)(1280.0f * rsw * vk_postfx_aspect_k() + 0.5f), ih = (unsigned)(720.0f * rsw + 0.5f);
+      std::string now;
+      if (up_on && up_bywin)
+          now = sfmt("Not used now: Upscaler quality takes a share of the window (PS3RECOMP_UPSCALE_BASE=window); drawn at %ux%u.", up_dw, up_dh);
+      else if (up_on)
+          now = sfmt("Now %ux%u; Upscaler quality draws %ux%u of it and enlarges it back.", iw, ih, up_dw, up_dh);
+      else
+          now = sfmt("Now %ux%u.", (unsigned)(1280.0f * rs * vk_postfx_aspect_k() + 0.5f), (unsigned)(720.0f * rs + 0.5f));
+      r.d("The game's resolution: what it is drawn at (with Upscaler quality on: the size it is enlarged back to). Lower = faster, higher = sharper. "
+          "Above the screen's size the picture is made smaller to fit it (sharper, costs graphics card time).").c(3).live(V_RENDER_SCALE)
+       .st(ps3_setting_applier(kVar[V_RENDER_SCALE]) ? "Instant (a short reload). " + now : now + " A restart is needed to see a change."); }
+    /* [up] PS3RECOMP_UPSCALE_MODE (vk_upscale.inc); (ui1) a share of the Internal resolution (PS3RECOMP_UPSCALE_BASE) */
+    { MRow& r = mrow_choice(R, "upmode", "Upscaler quality",
+                            vs({ "Off", "Native (100%)", "Ultra Quality (77%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)" }), s_ui.upmode,
                             [](int i) { s_ui.upmode = i; apply_setting(V_UPSCALE_MODE, kUpMode[i]); });
-      const float rs = vk_postfx_render_scale();
       const bool full = vk_postfx_upscale_mode() >= 100;   /* [dlaa] GitHub #147 */
-      r.d("Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. "
-          "Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the "
-          "window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card "
-          "time instead. Off = Internal resolution.").c(3).live(V_UPSCALE_MODE)
-       .st(std::string(ps3_setting_applier(kVar[V_UPSCALE_MODE]) ? "Instant (a short reload). " : "")
-           + (vk_postfx_split() ? sfmt(full ? "On: the game and the HUD at %u x %u, anti-aliased by the Upscaler below."
-                                            : "On: the game at %u x %u, the HUD at the window's size.",
-                                       (unsigned)(1280.0f * rs + 0.5f), (unsigned)(720.0f * rs + 0.5f))
-                                : std::string("Off now."))
+      const bool dlaa = full && vk_postfx_split() && vk_postfx_up_ran() == 1;
+      std::string st;
+      if (!up_on) st = "Off now: drawn at the Internal resolution, no upscaler.";
+      else if (!up_ow) st = sfmt("Now: drawn at %ux%u and enlarged by the Scaling filter (a wide picture without the split, PS3RECOMP_UP_WIDE_SPLIT=0).", up_dw, up_dh);
+      else st = sfmt("Now: drawn at %ux%u, shown as %ux%u%s%s.", up_dw, up_dh, up_ow, up_oh, up_fit.c_str(), dlaa ? " (DLAA: DLSS at 100%)" : "");
+      r.d(std::string(up_bywin
+            ? "Draws the game at a share of the window's height (PS3RECOMP_UPSCALE_BASE=window) and enlarges it to the window with the Upscaler below. "
+            : "Draws the game at a share of the Internal resolution above and enlarges it back with the Upscaler below "
+              "(changed in this version: the share used to be of the window, and the Internal resolution was ignored). ")
+          + "Ultra Quality = 77%, Quality 67%, Balanced 59%, Performance 50%. Native (100%) draws the full size and uses a temporal "
+            "Upscaler only to smooth jagged edges: that costs some graphics card time instead. The HUD stays sharp. Off = the Internal "
+            "resolution, no upscaler.").c(3).live(V_UPSCALE_MODE)
+       .st(std::string(ps3_setting_applier(kVar[V_UPSCALE_MODE]) ? "Instant (a short reload). " : "") + st
            + (vk_postfx_split() && !full ? up_fps_note() : std::string())
            + (ps3_setting_applier(kVar[V_UPSCALE_MODE]) ? "" : " A restart is needed to see a change.")); }
-    /* [up] PS3RECOMP_UPSCALER: Auto (default) / FSR 1 / FSR 3.1 / DLSS (vk_upscale.inc, vk_ffxup.cpp + vk_fsr2.inc, vk_dlss.cpp) */
-    { MRow& r = mrow_choice(R, "uptech", "Upscaler", vs({ "Auto", "FSR 1", "FSR", "DLSS" }), s_ui.uptech,
-                            [](int i) { s_ui.uptech = i; apply_setting(V_UPSCALER, kUpTech[i]); });
-      const int ds = vk_dlss_state();
-      const int now = vk_postfx_upscaler();
-      const int is_auto = vk_postfx_upscaler_setting() == 3;
-      /* the temporal FSR in use: AMD's provider name once it ran ("FSR 3.1.6", "FSR 4.1.2"), else the port's FSR 2.2 */
+    /* [up] PS3RECOMP_UPSCALER: Auto (default) / FSR 1 / the temporal FSR / DLSS (vk_upscale.inc, vk_ffxup.cpp + vk_fsr2.inc, vk_dlss.cpp);
+     * (ui1) each named by what it is and what runs */
+    { /* the temporal FSR in use: AMD's provider name once it ran ("FSR 3.1.6", "FSR 4.1.2"), else the port's FSR 2.2 */
       const char* fv = vk_ffxup_version();
       const std::string fsr = fv ? std::string("AMD ") + fv : vk_ffxup_ready() ? std::string("AMD FSR 3.1") : std::string("FSR 2.2");
+      const bool dl_here = vk_dlss_ready() != 0;
+      MRow& r = mrow_choice(R, "uptech", "Upscaler",
+                            std::vector<std::string>{ "Auto", "FSR 1 (spatial: one frame)", fsr + " (temporal: uses earlier frames)",
+                                 dl_here ? std::string("DLSS (NVIDIA RTX)") : std::string("DLSS (not on this graphics card)") },
+                            s_ui.uptech, [](int i) { s_ui.uptech = i; apply_setting(V_UPSCALER, kUpTech[i]); });
+      const int set = vk_postfx_upscaler_setting();       /* 0 FSR 1, 1 temporal FSR, 2 DLSS, 3 Auto */
+      const int ran = vk_postfx_up_ran();
       const char* rs_ = ps3_setting_applier(kVar[V_UPSCALER]) ? "" : " A restart is needed to see a change.";   /* [live] */
+      const std::string ran_s = ran == 1 ? std::string(vk_postfx_upscale_mode() >= 100 ? "DLAA (DLSS at 100%)" : "DLSS")
+                              : ran == 2 || ran == 3 ? fsr + " (temporal)" : ran == 0 ? std::string("FSR 1 (spatial)")
+                              : ran == -1 ? std::string("a plain stretch") : std::string("nothing yet");
+      const bool same = up_dw == up_ow && up_dh == up_oh;
       std::string st;
-      /* [dlaa] at 100% the temporal ones are anti-aliasing only, and FSR 1 has nothing to enlarge */
-      const bool full = vk_postfx_split() && vk_postfx_upscale_mode() >= 100;
-      const std::string f1 = full ? "Now: FSR 1, which has nothing to do at 100% (the same picture as Off): pick " + fsr + " or DLSS to smooth edges."
-                                  : std::string("Now: FSR 1.");
-      if (!vk_postfx_split()) st = std::string("Turn on Upscaler quality to use it.") + rs_;
-      else if (is_auto) st = (now == 2 ? std::string(full ? "Auto picked DLAA (DLSS at 100%, NVIDIA RTX)." : "Auto picked DLSS (NVIDIA RTX).")
-                                       : "Auto picked " + fsr + (full ? " at 100% (native anti-aliasing)" : "") + " (no DLSS on this graphics card).") + rs_;
-      else if (now == 2 && ds == 2) st = std::string(full ? "Now: DLAA (DLSS at 100%, NVIDIA), experimental." : "Now: DLSS (NVIDIA), experimental.") + rs_;
-      else if (now == 2 && ds == 0) st = "DLSS is not in this build. " + f1;
-      else if (now == 2) st = "DLSS needs an NVIDIA RTX graphics card and a recent driver. " + f1;
-      else st = (now == 1 ? "Now: " + fsr + (full ? " at 100% (native anti-aliasing)." : ".") : f1) + rs_;
-      if (!*rs_) st = "Instant. " + st;
-      r.d("How the smaller picture is enlarged. Auto (default): DLSS on NVIDIA RTX cards, else FSR. FSR 1: steady, any GPU. FSR and DLSS (DLSS on NVIDIA RTX): "
-          "sharper when the view is still, but the game has no motion data for people and effects, so those can look rougher "
-          "or trail a little while they move. None of them adds fps when the CPU is the limit. At DLAA / native (100%), FSR and "
-          "DLSS (then DLAA) only smooth jagged edges; FSR 1 does nothing there.")
+      if (!up_on) st = "Idle: Upscaler quality is Off, so no upscaler runs. Pick a Upscaler quality level to use it.";
+      else if (!vk_postfx_split()) st = "Idle: a wide picture without the split (PS3RECOMP_UP_WIDE_SPLIT=0) is enlarged by the Scaling filter, not by this row.";
+      else {
+          if (set == 2 && !dl_here) st = "DLSS is not available on this graphics card (it needs an NVIDIA RTX card and a recent driver): FSR 1 runs instead. ";
+          else if (set == 3) st = std::string(dl_here ? "Auto: DLSS (NVIDIA RTX). " : "Auto: " + fsr + " (no DLSS on this graphics card). ");
+          st += "Now running: " + ran_s;
+          if ((set == 1 || set == 3) && ran == 0) st += " until the temporal upscaler has the camera (the first frames after a start or a load)";
+          st += sfmt(", %ux%u -> %ux%u.", up_dw, up_dh, up_ow, up_oh);
+          if (ran == 0 && same) st += " FSR 1 has nothing to enlarge at this size (the same picture as Off): pick " + fsr + " to smooth edges.";
+      }
+      if (!*rs_) st = "Instant. " + st; else st += rs_;
+      r.d("How the smaller picture is enlarged. FSR 1: spatial, from the one frame (AMD FidelityFX Super Resolution 1: an edge-aware "
+          "enlarge and sharpen); steady, any graphics card, the cheapest. " + fsr + ": temporal, it combines earlier frames with the "
+          "camera's motion: finer detail and smoother edges while the view is still, but the game has no motion data for people and "
+          "effects, so those can look rougher or trail a little while they move. DLSS: NVIDIA's temporal one (NVIDIA RTX cards only). "
+          "Auto (default): DLSS on NVIDIA RTX, else " + fsr + ". None of them adds fps when the CPU is the limit. Only used while "
+          "Upscaler quality is on.")
        .c(3).live(V_UPSCALER).off(s_ui.upmode == 0).st(st); }
     /* [aa] feat/aa: one choice for post AA + MSAA, and the thin-lines switch (vk_overlay_aa.inc) */
     { const int a = aa_choice_get();
@@ -680,15 +716,16 @@ static void page_graphics(Rows& R)
     mrow_choice(R, "aniso", "Texture filtering", vs({ "Off", "2x", "4x", "8x", "16x" }), s_ui.aniso,
                 [](int i) { s_ui.aniso = i; apply_setting(V_ANISO, kAniso[i]); })
         .d("Keeps floors and streets sharp into the distance.").c(1).live(V_ANISO);
-    { MRow& r = mrow_choice(R, "up", "Upscaling", vs({ "FSR 1", "CAS", "Bilinear" }), s_ui.upscale,
+    /* (ui1) PS3RECOMP_UPSCALE (the older "Upscaling" row): the spatial filter, named apart from the Upscaler row */
+    { MRow& r = mrow_choice(R, "up", "Scaling filter", vs({ "FSR 1 (EASU)", "CAS", "Bilinear" }), s_ui.upscale,
                             [](int i) { s_ui.upscale = i; apply_setting(V_UPSCALE, kUp[i]); });
-      int ww = 0, wh = 0;   /* the swapchain's pixels (the window's size x its scale) */
-      if (!s_census) { const ImGuiIO& io = ImGui::GetIO();
-                       ww = (int)(io.DisplaySize.x * io.DisplayFramebufferScale.x + 0.5f); wh = (int)(io.DisplaySize.y * io.DisplayFramebufferScale.y + 0.5f); }
       const float rs = vk_postfx_render_scale();
-      const bool used = ww > (int)(1280.0f * rs * vk_postfx_aspect_k() + 0.5f) && wh > (int)(720.0f * rs + 0.5f);
-      r.d("Used when the window is bigger than the game image.").c(1).cm(CMP_SPLIT).live(V_UPSCALE)
-       .st(used ? "In use now: the window is bigger than the game image." : "Not in use now: the window is not bigger than the game image."); }
+      const bool used = win_w > (int)(1280.0f * rs * vk_postfx_aspect_k() + 0.5f) && win_h > (int)(720.0f * rs + 0.5f);
+      const bool split = vk_postfx_split();
+      r.d("The one-frame filter that enlarges a picture smaller than the window: the fit to the window without Upscaler quality, "
+          "and the Upscaler's FSR 1 (the older \"Upscaling\" setting). The temporal upscalers do not use it.").c(1).cm(CMP_SPLIT).live(V_UPSCALE)
+       .st(split ? (vk_postfx_up_ran() == 0 ? "In use now: the Upscaler's FSR 1 enlarges with it." : "Not in use now: a temporal upscaler enlarges the picture.")
+                 : used ? "In use now: the window is bigger than the game image." : "Not in use now: the window is not bigger than the game image."); }
     { const int slot = spu_patch_find("mesh_trim");
       mrow_choice(R, "trim", "Mesh trimming", vs({ "Render res", "Off", "PS3 720p" }), s_ui.mesh_trim, [](int i) {
           s_ui.mesh_trim = i; apply_setting(V_MESH_TRIM, i == 1 ? "0" : "1"); apply_setting(V_EDGE_VP, i == 2 ? "0" : "1"); })
