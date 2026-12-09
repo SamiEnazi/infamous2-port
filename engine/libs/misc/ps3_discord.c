@@ -77,7 +77,9 @@ int ps3_discord_state(void) { return __atomic_load_n(&s_state, __ATOMIC_ACQUIRE)
 
 static void set_state(int st) { __atomic_store_n(&s_state, st, __ATOMIC_RELEASE); }
 
-static int env_enabled(const char* v) { return !(v && v[0] == '0' && v[1] == 0); }
+/* (Steam Deck branch) off unless PS3_DISCORD is set to a value other than 0 (the menu row saves 1 or 0; unset or empty = off,
+ * so a default start opens no Discord socket). Upstream: unset = on. */
+static int env_enabled(const char* v) { return v && *v && !(v[0] == '0' && v[1] == 0); }
 
 /* PS3_DISCORD, live from the menu */
 static int discord_apply(const char* value)
