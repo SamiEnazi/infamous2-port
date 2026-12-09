@@ -885,7 +885,7 @@ static void dl_consts_take(void)
     dc.n_refs = e->span; dc.n_source_refs = e->n_src; dc.refs_remapped = 1; dc.n_cuts = 0;
     dc.layout = s_dl.layout;
     dc.consecutive = 1;
-    ENG_CACHE_PREDICT(s_vc, s_vc_prev, pv, s_vc_p1, s_vc_p2, RX1C_VC_PROBES, RX1C_VC_NEXT, RX1C_VC_NEXT2);
+    ENG_CACHE_PREDICT(s_vc, s_vc_prev, pv);
     dc.refs[0].vertex_id = e->lo; dc.refs[0].base_index = base_index;
     dc.refs_lazy = e->span > 1u; dc.lazy_base = base_index;
     dc.plan_stale = 1;
