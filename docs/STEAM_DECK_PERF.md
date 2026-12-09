@@ -566,6 +566,12 @@ above: main-thread-bound at ~46 fps / 8,300 draws).
   ("PGO: N function(s) changed since the profile"; `work/bench/pgowarn.py <log>` lists them with their discarded
   counts).
 * PGO profiles (`E/work/pgo`; module + engine file per name; never overwrite one, a retrain gets a new name):
+  * **mg22r** (2026-12-09, agent cz4; the hd16 candidate hd16c on deck-v064 = v0.6.4 merged with edge-gpu) = mg22
+    training x5 + `deck.profdata` x2 (read only), in **D/work/pgo-edge16** (a new real dir; E/work/pgo untouched). mg21's six
+    runs (work/bench/cz4/chain-train.sh, pgotrain-mg22.sh, pgomerge-mg22.sh) on the instrumented build build-pgogen22, made
+    with work/bench/mg64/build.sh (SDL3 from D/deps). New for a v0.6.4-based build: every training run also gets
+    `PS3_DISCORD=0 PS3_UPDATE_CHECK=0` and its own sandbox (XDG_CONFIG_HOME / XDG_CACHE_HOME / PS3RECOMP_VK_SHADER_CACHE
+    in D/work/sandbox/cz4). mg22w (engine only) = mg22r with the plaza and street runs x3 more: tried, not taken.
   * **mg5r** (2026-11-20, agent hd5; the hd5 candidate hd5c) = mg5 training x5 + `deck.profdata` x2, as mg3r. mg5 = mg3's
     six runs (work/bench/pgotrain-mg5.sh: RUNENV = `PS3_NATIVE_JOBS_PRIO=1 PS3RECOMP_ENG_R8=3` in every run) on the
     instrumented build pgogen5 with the store lift (HEAD 1ffe5c6 + rebuild_win.py's Linux default); raws train-mg5. With
@@ -2993,6 +2999,66 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3_NATIVE_JOBS_PRIO / PS3RECOMP_ENG_R8 / VK_THREADED | 1 / 3 / 1 (play.sh Deck block) | engine defaults | both | |
 | PS3_GCLOCK_CARRY / PS3_INPUT_PACE / PS3_CAP_SMOOTH / PS3_LIGHTS_NEAR48 | 1 / 2 / on / 1 | same | upstream | v0.6.4's defaults |
 | PS3RECOMP_DECK_PRESET | 1 (applied at start; the menu pill gone) | n/a | ours | |
+
+**hd16 candidate (agent cz4, 2026-12-09; branch `deck-v064` 7e5fd10's code + docs, not pushed, nothing installed; NOTES.md
+"The hd16 install candidate (agent cz4)")**
+- **What:** the v0.6.4 merge (mg64) on a fresh PGO retrain, no new code. Exe dir **work/port/hd16c** (build dirs build-hd16c /
+  build-hd16c-eng): Infamous2Recomp b74954c8...7c97, libInfamous2Game.so 519c4967...dddd, and next to them **libSDL3.so.0**
+  4a6d7eba...3630 (SDL 3.4.22 with PipeWire; the engine's RUNPATH is $ORIGIN first, then the dev tree's deps).
+- **The retrain mg22** (work/pgo-edge16; cz3's recipe and scripts with paths redone: spin, spot 1, video A, video B, the plaza,
+  the street; no network and its own sandbox for a v0.6.4 build): mg22r = training x5 + the player's deck.profdata x2 on both
+  halves. Module: every compiled function matched its profile; engine: only `main` (as every install). Counted: v0.6.4's exact
+  216 natives (0x9DF8 3.3e8 entries), the exact 217 inline-lift natives, the Deck's job 204 (job204_native.c), the PC
+  renderer (30 of 49 functions), SDL3 audio (43 of 67), GPU Edge (14 of 14); v0.6.4's plain-C 217 versions none (off on a Deck).
+- **The engine-profile decision:** the plaza, 6 rounds, mg22r vs a merge weighted x3 toward the street / plaza runs (mg22w) vs
+  hd15c. The plaza comes in two scene variants (~6,500 vs ~8,100 draws, ~15 % apart): pairs only within a round and a variant.
+  mg22r vs hd15c +3.26 % (SE 0.81, n 4), RSX -0.34 ms a frame (SE 0.05), main -0.45 (0.17): mg64a's +0.78 ms RSX on hd15's
+  stale profile is gone. mg22w vs mg22r +2.33 % (SE 1.41): noise -> mg22r (the recipe of every install).
+- **Speed (Deck preset 800p + detail normal, GPU auto, window, async present):**
+
+  | | quick street, 8 rounds | plaza, 6 rounds (like for like, n 5) | 1080p 16:10 copy, 3 rounds |
+  |---|---|---|---|
+  | fps hd16c vs hd15c | 59.43 vs 58.52, **+1.55 %** (SE 0.50) | 65.61 vs 64.63, **+1.49 %** (SE 0.65) | 49.10 vs 48.89, +0.43 % (SE 0.22) |
+  | main / RSX / pool ms | -0.26 / -0.17 / -1.64 | -0.17 / -0.24 / -1.06 | -0.19 / +0.10 / -2.36 |
+  | p99 ms, > 50 ms a run | 35.2 vs 32.6; 1.75 vs 0.88 | 19.1 vs 19.1; 0 vs 0 | 43.2 vs 41.6; 4.0 vs 2.3 |
+  | socket W | 14.95 vs 14.93 | 14.92 vs 14.94 | 14.85 vs 15.04 |
+
+- **Open: one longer frame in the quick street.** Every hd16c run has a 54-61 ms frame at guest 10.63 s where hd15c has 39 +
+  26 ms (or 42): RSX side, ~9,200 draws against ~8,200 around it, 82 textures created, FIFO drains 26 ms, no pipeline built.
+  v0.6.4 itself has it (u64: 75 ms); none of 13 of its RSX / texture / draw switches turned off removes it (texture LRU
+  list, texfast, progfast, scalar layout, view list, set reuse, pub-lite, walker mask, the PC renderer, drawfast
+  prediction, game-clock carry + input pace, pass deps, mesh fast). Next: a GPU timeline of that frame.
+- **Exactness:** live, one quick-street run each, 0 differ: PS3_NATIVE_JOBS_VERIFY 251,869 jobs; PS3RECOMP_NATIVE_J204=2
+  291,840 jobs; PS3_SPU_API_DIRECT=2 13.08 M calls; PS3RECOMP_EDGE_GPU=2 13,770 segments, every word equal, max ulp 0;
+  PS3_SPU_NATIVE_CHECK=1 in px2 2.0x: 17 natives, 5.27 M calls. Replays: valP2 = hd15c's (204 FULLPUT 1,960 / 1,960; only
+  208's known replay limit), m13rec-216 / -213 and mg64rec-217L all pass with the defaults and lifted.
+- **Pictures:** street and plaza, the same guest frames (PS3RECOMP_SHOT_SEQ): the same scene, characters, lighting and HUD;
+  the merge's small simulation difference (poses, pedestrians) as mg64 found; best match within +-8 frames 26-29 dB.
+- **Sound** (null sink, verified in all 23 runs): px2 2.0x GPU auto, 3 rounds: 0.0 ms a minute of silence and 0 xruns in
+  both. LABELLED 10 W stand-in (GPU manual 1600), 6 rounds: silence 354 (SE 197) vs hd15c 1,178 (SE 501) ms a minute,
+  pairs -824 (SE 381), lower in 4 of 6; runs >= 20 ms 1.8 vs 11.8 a run; xruns 0 / 0. Start test with the player's
+  settings copy: Sound buffer Off / Small / Large start and play (silence 4.1 / 0 / 0 ms a minute, 0 xruns).
+  The menu (its own script, the player's settings copy): every page opens and closes (Quality, Audio and language,
+  Controls, Interface, Lighting and effects, Mods, Updates and About, v0.6.4's Trophies, Cheats); the Sound buffer row
+  switched live Small -> Large (4 -> 8 blocks; the settings copy followed). Not run: the row's other two changes and the
+  Decal rendering row (the script takes 16 entries; the second run was dropped when the player wanted to install).
+- **Long run:** 20 min on the real clock (the street loop, the player's settings copy, cap 60): hd16c exited by
+  itself, no crash; frames over 100 ms only in the start-up load (t 21 s 132 ms, t 33 s 459 ms); after the first 5 minutes
+  60.00 fps, worst frame 29-32 ms, none over 50 ms; RSS 870 -> 907 MB from minute 3 to minute 20. hd15c's reference run (its numbers thrown out by the rule: the
+  game lock was set for the install in its last ~4 minutes; only our game ran) had its frames over 100 ms at the same two
+  load points (113 / 375 ms), 60 fps after 5 minutes, worst 24-32 ms, and RSS 812 -> 841 MB over the same span: hd16c's
+  load hitch is ~85 ms longer, play the same, and the slow memory creep is hd15's too.
+- **Install readiness (read only):** `git switch -C installed` meets no untracked or ignored file (none of the 173 new
+  tracked paths exists in the player's folder); libSDL3.so.0 must be copied next to the binaries; nothing is migrated on
+  the first start (settings.ini, input.toml, saves and shader cache keep their place and format; the after-update rules need a
+  tools-cache Python the player's folder does not have); Discord Rich Presence is on by default in v0.6.4 but only talks to a
+  local Discord socket (none on this Deck); the update check is Windows-only. A start through the real play.sh from a copy of
+  the player's layout read all 36 keys of the player's settings as before. Scripts (not run): work/bench/briefs/hd16-install.sh,
+  hd16-smoke.sh.
+- **Verdict:** hd16c is at least as fast as hd15c everywhere measured (street +1.55 %, plaza +1.49 %, 1080p +0.43 %;
+  the RSX thread and the pool lighter), exact in every check, its pictures right, its sound the same at full power and
+  better at 10 W, and the player's settings read as before. The one open point: v0.6.4's longer frame at guest 10.6 s of
+  the quick street (~56 ms where hd15 has ~40).
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
