@@ -1666,7 +1666,8 @@ typedef struct {
     uint32_t B, nt, ng, end, rec, sp2, snap, wind, m65, kept;
     uint8_t* idx;                            /* the index buffer as it was */
 } Cull;
-/* PS3RECOMP_EDGE_GPU (edgegpu, 2026-11-11): the GPU's clipper and face culling do the job's triangle culling.
+/* PS3RECOMP_EDGE_GPU_CULL (edgegpu, 2026-11-11; named PS3RECOMP_EDGE_GPU until 2026-11-23, when that name went to the
+ * GPU vertex path, rsx_edge_gpu.h): the GPU's clipper and face culling do the job's triangle culling.
  * 0 = the job culls (default). 1 = no cull stage at all: no transform, no per-triangle test, every triangle of
  * the segment is kept (the index list stays as the segment has it). 2 = the transform runs and a segment whose
  * every vertex is outside one and the same frustum plane is dropped whole (what the job does with it too),
@@ -3032,6 +3033,12 @@ EdgeCore edge_core_for(uint32_t addr)
 
 #ifndef EDGE_HARNESS
 static int s_init = -1;
+/* (fe1) the switches of this round's pieces, read once at start-up (edge_init); 1 = on (the default):
+ *   PS3RECOMP_EDGE_NATIVE_FAST  the native loop's claim and ring update as the runner's lock-line update (else the
+ *                               DMA engine's GETLLAR / PUTLLC, as part D first had them) and the matrices read as quads
+ *   PS3RECOMP_EDGE_GPU_FMT2     the 2-attribute output descriptor (float3 + one CMP normal, stride 16) on the GPU
+ *                               (format 2); 0 = it stays on the SPU path as before */
+static int g_nat_fast = 1, g_fmt2 = 1;
 static const char* const k_env[] = { "PS3_NATIVE_EDGE_SKIN", "PS3_NATIVE_EDGE_XF", "PS3_NATIVE_EDGE_CULL",
                                      "PS3_NATIVE_EDGE_DEC", "PS3_NATIVE_EDGE_ENC", "PS3_NATIVE_EDGE_IDX" };
 static void edge_init(void)
@@ -3045,7 +3052,8 @@ static void edge_init(void)
     const int m = !(e && e[0] == '0');
     rsq_init(); wtab_init(); fnms_init(); dec_tables_init(); dec_desc_init(); idx_tables_init();
     { const char* ea = getenv("PS3_NATIVE_EDGE_AVX2"); g_avx2 = !(ea && ea[0] == '0'); }
-    { const char* eg = getenv("PS3_PC_EDGE_NOCULL"); if (!eg) eg = getenv("PS3RECOMP_EDGE_GPU");
+    { const char* eg = getenv("PS3_PC_EDGE_NOCULL");
+      if (!eg) eg = getenv("PS3RECOMP_EDGE_GPU_CULL");   /* (mg64) edge-gpu's name; never PS3RECOMP_EDGE_GPU (= edge-gpu's GPU Edge) */
       g_gpu = eg ? atoi(eg) : 0; if (g_gpu < 0 || g_gpu > 3) g_gpu = 0;
       fprintf(stderr, "[edge-cull] PS3_PC_EDGE_NOCULL %d: %s\n", g_gpu,
               g_gpu == 1 ? "no CPU triangle culling (every triangle kept, the GPU culls)" :
@@ -3055,6 +3063,8 @@ static void edge_init(void)
     { const char* st = getenv("PS3_PC_GPUSKIN_TRIM"); g_skin_trim_old = st && st[0] == '1';
       if (g_skin_trim_old) fprintf(stderr, "[edge-cull] PS3_PC_GPUSKIN_TRIM=1 (diagnostic): GPU-skinned segments culled on their bind pose (GitHub #178's bug)\n"); }
     { const char* dl = getenv("PS3RECOMP_EDGE_DEC_LAYOUT"); g_dec_layout = dl ? atoi(dl) != 0 : 1; }
+    { const char* nf = getenv("PS3RECOMP_EDGE_NATIVE_FAST"); g_nat_fast = nf && *nf ? atoi(nf) != 0 : 1; }   /* (fe1) */
+    { const char* f2 = getenv("PS3RECOMP_EDGE_GPU_FMT2"); g_fmt2 = f2 && *f2 ? atoi(f2) != 0 : 1; }
     _Static_assert(sizeof k_env / sizeof k_env[0] == NKERN, "one switch per kernel");
     for (int i = 0; i < NKERN; i++) {
         EdgeKernel* k = &g_kern[i];
@@ -3080,6 +3090,9 @@ static void edge_init(void)
     fprintf(stderr, "[edge] native Edge Geometry kernels (image %d, %s, gpu-cull %d):", EDGE_IMAGE, g_avx2 ? "AVX2" : "SIMDe on AVX2", g_gpu);
     for (int i = 0; i < NKERN; i++) fprintf(stderr, " %s=%s", g_kern[i].name, g_kern[i].mode ? "on" : "off");
     fprintf(stderr, "\n");
+    if (getenv("PS3RECOMP_EDGE_GPU"))
+        fprintf(stderr, "[edge-gpu] module: native loop's lock-line updates + matrix quads %s (PS3RECOMP_EDGE_NATIVE_FAST), "
+                        "the 2-attribute descriptor on the GPU %s (PS3RECOMP_EDGE_GPU_FMT2)\n", g_nat_fast ? "on" : "off", g_fmt2 ? "on" : "off");
     __atomic_store_n(&s_init, 1, __ATOMIC_RELEASE);
 }
 static void edge_report_now(void);
@@ -3119,6 +3132,723 @@ EDGE_HOOK(2)
 EDGE_HOOK(3)
 EDGE_HOOK(4)
 EDGE_HOOK(5)
+/* ================================================================== (edge2) PS3RECOMP_EDGE_GPU
+ *
+ * The GPU makes the vertices of the segments it can (engine rsx_edge_gpu.h, docs/EDGE_GPU.md section 8). Per
+ * segment the first hook decides (0x4448, the decompression): the job's custom input pair, output format 0 or 1,
+ * selector nibbles 0..11, the module's selector table, room in the upload ring. Its inputs are then copied as the
+ * kernels would read them: the streams at 0x4448, the weights and the skinning matrices (after 0x5490 moved them, in
+ * the job's 48-byte layout, host order) at 0xD0A8, the normal-offset weight at 0x41F8.
+ *   Mode 1: those kernels and the format-0/1 compression (0x9950 / 0x99E8, chunks of 0x9780 going on at 0x98B0) do
+ *   nothing but the local-store side effects later code reads (S+0x50.., the slot bytes, S+0x58); 0x76C0 does the
+ *   allocation bookkeeping without the vertex PUT and publishes the record before the hole's commands go out. A
+ *   segment the CPU makes clears its key at 0x76C0. A segment the skinning refuses after the decompression was
+ *   skipped is decompressed there after all (eg_dec_loops) and runs on the CPU from there.
+ *   Mode 2: every kernel runs as always; 0x76C0 adds the CPU's packed words to the record and queues the check.
+ * PS3RECOMP_EDGE_GPU unset or 0 at start: none of this is registered (the lift's four new entries find no rewrite). */
+#include "../../engine/libs/video/rsx_edge_gpu.h"
+extern uint8_t* vm_base;
+static const rsx_edge_api* s_eg_api;
+static int s_eg_off_mode(void) { return 0; }
+static void s_eg_off_cnote(uint32_t w, uint64_t n) { (void)w; (void)n; }
+static const rsx_edge_api s_eg_none = { RSX_EDGE_API_VERSION, sizeof(rsx_edge_api), s_eg_off_mode, 0, 0, 0, 0, 0, 0,
+                                        s_eg_off_mode, s_eg_off_mode, 0, 0, 0, 0, s_eg_off_cnote, 0, 0 };   /* (edge3, st1) */
+static volatile int s_eg_win;
+enum { EGN_OUTFMT = 1, EGN_INFMT, EGN_SEL, EGN_NOTAN, EGN_ALLOC, EGN_SKIN, EGN_TAB, EGN_FLAG13, EGN_WINDOW,
+       EGN_STREAMS, EGN_ALLOC2, EGN_NOOUT, EGN_LS, EGN_FMTPRED, EGN_TRIM };
+static inline const rsx_edge_api* eg_api(void)
+{
+    const rsx_edge_api* a = __atomic_load_n(&s_eg_api, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(!a, 0)) {
+        a = rsx_edge_gpu_api();
+        if (!a || a->version != RSX_EDGE_API_VERSION || a->size < sizeof *a) {
+            fprintf(stderr, "[edge-gpu] the engine's interface is not this module's (version): the SPU path stays\n");
+            a = &s_eg_none;
+        }
+        __atomic_store_n(&s_eg_api, a, __ATOMIC_RELEASE);
+    }
+    return a;
+}
+/* The window of ring offsets: the job's five output rings, from their info lines (0x00A94000 + 0x80 i: start EA,
+ * start offset, end EA, ...); the step-1 values when they do not look like rings. */
+static void eg_window(void)
+{
+    if (__atomic_load_n(&s_eg_win, __ATOMIC_ACQUIRE)) return;
+    uint32_t lo = 0xFFFFFFFFu, hi = 0;
+    for (uint32_t i = 0; i < 5; i++) {
+        const uint8_t* l = vm_base + 0x00A94000u + 0x80u * i;
+        const uint32_t sea = be32(l), soff = be32(l + 4), eea = be32(l + 8);
+        if (eea <= sea || eea - sea > (16u << 20) || (soff >> 28) || (sea & 0xF0000000u) != 0xC0000000u) { lo = 1; hi = 0; break; }
+        if (soff < lo) lo = soff;
+        if (soff + (eea - sea) > hi) hi = soff + (eea - sea);
+    }
+    if (hi <= lo) { lo = 0x015E0000u; hi = 0x01D60000u; }
+    eg_api()->window(lo & ~15u, (hi + 15u) & ~15u);
+    __atomic_store_n(&s_eg_win, 1, __ATOMIC_RELEASE);
+}
+typedef struct { uint32_t lsa, ea, size; } EgElem;
+typedef struct {
+    spu_context* ctx;
+    int st;                          /* 0 the CPU's, 1 the GPU's (mode 1), 2 checked (mode 2) */
+    rsx_edge_seg seg;
+    uint8_t* up;                     /* the first allocation */
+    Dec k; uint32_t b;               /* mode 1: the decompression, if it has to run after all */
+    uint32_t S, fmt, n;
+    /* (edge3) parts B + C, made at 0x4DF8 (eg_plan) */
+    int plan;                        /* 1 = the segment's streams come from the stream cache */
+    int skipped;                     /* mode 1: the elements in sk[] were not transferred (a fallback fetches them) */
+    uint32_t la, lb, lw;             /* LS of stream A, B, the weights (as the lists put them; 0 = none) */
+    uint32_t na, nb, nw;             /* their bytes */
+    rsx_edge_sref sr[3];             /* A, B, weights (ent = RSX_EDGE_NOENT: none) */
+    int ist;                         /* the index list: 0 the job's, 1 cached (mode 1: no DMA, no decompression), 2 to fill at 0x7570 */
+    rsx_edge_iref ir;
+    uint32_t inidx, ikey;            /* the count; the ring offset of the index area (0x7570) */
+    EgElem sk[4]; int nsk;
+    int odd;                         /* (st1) an odd draw read this mesh: the SPU path (PS3RECOMP_EDGE_GPU_ODD) */
+} EgSeg;
+static _Thread_local EgSeg t_eg;
+int spu_native_get(spu_context* ctx, uint32_t lsa, uint32_t ea, uint32_t size);   /* the DMA engine's GET (engine) */
+int spu_native_ea_ok(uint32_t ea, uint32_t size);
+enum { EGN_PLAN_LS = 16, EGN_PLAN_LIST, EGN_PLAN_STREAM, EGN_PLAN_SEL, EGN_PLAN_ALIGN, EGN_PLAN_MATCH, EGN_PLAN_IDXN };
+enum { EGN_ODD = 24 };   /* (st1) a segment kept on the SPU path: an odd draw read its mesh (PS3RECOMP_EDGE_GPU_ODD) */
+/* A segment planned for parts B + C goes back to the job's path: the elements its plan left out are fetched now
+ * (static data: the bytes the GETL would have read), a pending index fill is dropped. */
+static NOINL void eg_late(spu_context* ctx, EgSeg* e)
+{
+    const rsx_edge_api* api = eg_api();
+    if (e->skipped) {
+        for (int i = 0; i < e->nsk; i++) spu_native_get(ctx, e->sk[i].lsa, e->sk[i].ea, e->sk[i].size);
+        api->cnote(RSX_EDGE_N_LATE, 1);
+    }
+    if (e->ist == 2) api->iabandon(&e->ir);
+    e->plan = 0; e->skipped = 0; e->nsk = 0; e->ist = 0;
+}
+/* (edge3) parts B + C at 0x4DF8. The lifted 0x4DF8 has fetched the config (r4, 80 bytes; S+0..15 are its first 16
+ * later), built the two DMA lists the job then GETLs (r7 list 1, r6 list 2: +0 the GETL's LSA, +8 the element count,
+ * +16 the (size, EA) elements) and the table D (r5) of where each item lands; r3 is the work record. An element lands
+ * where the DMA engine puts it (mfc_run_list): at (cursor & ~15) | (ea & 15), the cursor then moving to
+ * (cursor & ~15) + 16-aligned(size). The items: D+4 the output descriptor, D+8 the indexes (EA config+0x10, bytes
+ * config+0x24), D+12 the matrices (two slices), D+16 the weights (config+0x20, +0x30) -- list 1; D+20 stream A
+ * (config+0x14, +0x26), D+24 stream B (config+0x18, +0x28), D+28 the viewport, D+32 a matrix (the work record's
+ * +12), D+40 the position offsets, D+44 / D+48 the input descriptors -- list 2.
+ * A segment the GPU will make (the checks of eg_dec_begin, on the config and the descriptors) gets its streams from
+ * the stream cache and its index list from the index cache. Mode 1 then does the GETLs' other elements here, with
+ * the DMA engine's own GET (spu_native_get: the matrices are read at the moment the job would have read them), and
+ * empties both lists, so the GETLs move nothing: the streams, the weights and a cached index list are never
+ * fetched. A segment that goes back to the job's path later fetches what was left out (eg_late). Mode 2 keeps the
+ * lists (the job's path runs in full) and compares what they fetched with the caches' bytes. */
+/* (fe1) piece 3: the custom output descriptor 0x42E8 leaves to the generic packer 0x8458 that the GPU makes: two
+ * attributes, float3 position at +0 (type 2, 3 components, id 1) and one CMP normal at +12 (type 6, 1, id 2), stride 16 */
+static inline int eg_fmt2(const uint8_t* q0, const uint8_t* q1)
+{
+    return g_fmt2 && q0[0] == 2 && q0[1] == 16 && q0[8] == 0 && q0[9] == 2 && q0[10] == 3 && q0[11] == 1 &&
+           q1[0] == 12 && q1[1] == 6 && q1[2] == 1 && q1[3] == 2;
+}
+static int eg_elem_is(const EgElem* x, uint32_t ea, uint32_t size, uint32_t lsa)
+{
+    return size && x->ea == ea && x->size == size && x->lsa == (lsa & LSM);
+}
+static NOINL void eg_plan(spu_context* ctx, EgSeg* e, int m, uint32_t T, uint32_t C, uint32_t D, uint32_t L1, uint32_t L2)
+{
+    uint8_t* ls = ctx->ls;
+    const rsx_edge_api* api = eg_api();
+    if (((T | C | D | L1 | L2) & 15) || T + 32 > SPU_LS_SIZE || C + 80 > SPU_LS_SIZE || D + 64 > SPU_LS_SIZE ||
+        L1 + 16 + 8 * 24 > SPU_LS_SIZE || L2 + 16 + 8 * 24 > SPU_LS_SIZE) { api->note(EGN_PLAN_LS); return; }
+    if (!api->sampled()) return;
+    EgElem el[48]; int ne = 0, n1 = 0;
+    for (int l = 0; l < 2; l++) {
+        const uint32_t L = l ? L2 : L1, cnt = word_at(ls, L + 8);
+        uint32_t cur = word_at(ls, L) & LSM;
+        if (cnt > 24) { api->note(EGN_PLAN_LIST); return; }
+        for (uint32_t i = 0; i < cnt; i++) {
+            const uint32_t w0 = word_at(ls, L + 16 + 8 * i), ea = word_at(ls, L + 20 + 8 * i), sz = w0 & 0x7FFFu;
+            if (w0 & ~0x7FFFu) { api->note(EGN_PLAN_LIST); return; }   /* stall-and-notify or a reserved bit */
+            if (!sz) continue;                                         /* the engine moves nothing, not even its cursor */
+            const uint32_t lsa = (cur & ~15u) | (ea & 15u);
+            if (sz > 0x4000u || (sz >= 16 && (sz & 15)) || lsa + sz > SPU_LS_SIZE || ea < 0x10000u || !spu_native_ea_ok(ea, sz)) {
+                api->note(EGN_PLAN_LIST); return;
+            }
+            el[ne].lsa = lsa; el[ne].ea = ea; el[ne].size = sz; ne++;
+            cur = (cur & ~15u) + ((sz + 15u) & ~15u);
+        }
+        if (!l) n1 = ne;
+    }
+#define CU16(o) ((uint32_t)ls[C + (o)] << 8 | ls[C + (o) + 1])
+    int iA = -1, iB = -1, iW = -1, iI = -1;
+    for (int i = 0; i < ne; i++) {
+        const EgElem* x = &el[i];
+        if (i >= n1) {
+            if (eg_elem_is(x, word_at(ls, C + 0x14), CU16(0x26), word_at(ls, D + 20))) iA = i;
+            else if (word_at(ls, D + 24) && eg_elem_is(x, word_at(ls, C + 0x18), CU16(0x28), word_at(ls, D + 24))) iB = i;
+        } else {
+            if (eg_elem_is(x, word_at(ls, C + 0x10), CU16(0x24), word_at(ls, D + 8))) iI = i;
+            else if (word_at(ls, D + 12) && eg_elem_is(x, word_at(ls, C + 0x20), CU16(0x30), word_at(ls, D + 16))) iW = i;
+        }
+    }
+    {   /* PS3RECOMP_EDGE_GPU_PLANLOG=<n>: the first n plans' lists, D and config (diagnostic) */
+        static int lim = -1; static volatile int said;
+        if (lim < 0) { const char* pe = getenv("PS3RECOMP_EDGE_GPU_PLANLOG"); lim = pe ? atoi(pe) : 0; }
+        if (lim > 0 && __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < lim) {
+            fprintf(stderr, "[edge-gpu] plan: %d+%d elements:", n1, ne - n1);
+            for (int i = 0; i < ne; i++) fprintf(stderr, " %05X<-%08X/%u", el[i].lsa, el[i].ea, el[i].size);
+            fprintf(stderr, "; D:");
+            for (int i = 0; i < 13; i++) fprintf(stderr, " %X", word_at(ls, D + 4 * i));
+            fprintf(stderr, "; C:");
+            for (int i = 0; i < 20; i++) fprintf(stderr, " %08X", word_at(ls, C + 4 * i));
+            fprintf(stderr, "; iA %d iB %d iW %d iI %d\n", iA, iB, iW, iI);
+        }
+    }
+    if (iA < 0) { api->note(EGN_PLAN_MATCH); return; }
+    if (m == 1 && api->odd && api->odd(el[iA].ea)) {   /* (st1) an odd draw read this mesh: kept on the SPU path */
+        /* planned with no stream entry: eg_dec_begin's plan check refuses it (EGN_PLAN_MATCH) and eg_late leaves it to
+         * the job, its lists intact (nothing was skipped): the job's DMA, kernels and vertex PUT as in mode 0 */
+        for (int k = 0; k < 3; k++) e->sr[k].ent = RSX_EDGE_NOENT;
+        e->odd = 1; e->plan = 1; e->nsk = 0; e->skipped = 0; e->ist = 0;
+        return;
+    }
+    /* the elements the job's path always needs: here, as the GETL would have moved them */
+    for (int i = 0; i < ne; i++) if (i != iA && i != iB && i != iW && i != iI) spu_native_get(ctx, el[i].lsa, el[i].ea, el[i].size);
+    /* eg_dec_begin's checks, on the config (= S+0..15) and the descriptors just fetched */
+    const uint32_t F = word_at(ls, D + 44), F2 = word_at(ls, D + 0x30);
+    if ((F & LSQ) + 32 > SPU_LS_SIZE || (F2 && (F2 & LSQ) + 16 > SPU_LS_SIZE)) { api->note(EGN_PLAN_LS); return; }
+    const Q f0 = lq(ls, F), f1 = lq(ls, F + 16);
+    if ((f0._u32[0] >> 24) != 2 || (f0._u32[2] & 0xFF) != 1 || (f1._u32[0] & 0xFF) != 2) { api->note(EGN_INFMT); return; }
+    if (F2) { const Q g = lq(ls, F2); if ((g._u32[0] >> 24) != 1 || (g._u32[2] & 0xFF) != 3) { api->note(EGN_INFMT); return; } }
+    uint32_t fmt = ls[C + 4];
+    if (fmt == 0xFF) {
+        const uint32_t dsc = word_at(ls, D + 4) & LSQ;
+        const uint8_t* q0 = ls + dsc, *q1 = ls + ((dsc + 16) & LSQ);
+        if (q0[0] == 1) { if (q0[11] == 1) fmt = 0; }
+        else if (q0[0] == 3 && q0[11] == 1 && q1[3] == 2 && q1[11] == 3 && q0[9] == 2 && q1[9] == 6 && q1[1] == 6) fmt = 1;
+        else if (eg_fmt2(q0, q1)) fmt = 2;
+    }
+    if (fmt > 2) { api->note(EGN_OUTFMT); return; }
+    if (ls[C] & 0x10) { api->note(EGN_FLAG13); return; }
+    const int culls = !edge_cull_trim_off() && ls[(T + 0x1A) & LSM];
+    if (m == 1 && culls) { api->note(EGN_TRIM); return; }
+    const uint32_t numv = CU16(8);
+    if (!numv) { api->note(EGN_LS); return; }
+    if (fmt == 1 && (!F2 || iB < 0)) { api->note(EGN_NOTAN); return; }
+    if (memcmp(ls + DEC_TAB, k_dec_tab_be, sizeof k_dec_tab_be)) { api->note(EGN_TAB); return; }
+    const int skinned = word_at(ls, D + 12) != 0;
+    const uint32_t type = ls[C + 6] & 15u;
+    const int multi = (uint8_t)(type - 4) > 2;
+    if (el[iA].size < 9u * numv || (fmt == 1 && el[iB].size < 3u * numv) ||
+        (skinned && (iW < 0 || el[iW].size < (multi ? 8u : 1u) * numv))) { api->note(EGN_PLAN_MATCH); return; }
+    /* the streams from the cache */
+    for (int k = 0; k < 3; k++) { e->sr[k].ent = RSX_EDGE_NOENT; e->sr[k].off = 0; e->sr[k].host = NULL; }
+    if (!api->stream(el[iA].ea, el[iA].size, RSX_EDGE_K_A, &e->sr[0])) { api->note(EGN_PLAN_STREAM); return; }
+    if (e->sr[0].meta >= 12) { api->note(EGN_SEL); return; }
+    if (fmt == 1) {
+        if (!api->stream(el[iB].ea, el[iB].size, RSX_EDGE_K_B, &e->sr[1])) { api->note(EGN_PLAN_STREAM); return; }
+        if (e->sr[1].meta >= 12) { api->note(EGN_SEL); return; }
+    }
+    if (skinned && !api->stream(el[iW].ea, el[iW].size, RSX_EDGE_K_W, &e->sr[2])) { api->note(EGN_PLAN_STREAM); return; }
+    /* the index list (part C): flavors 2 / 3 (0xD030 decompresses those with 0xC7B8; the others PUT the stream as it is),
+     * not under a cull (its list is per frame) */
+    e->ist = 0;
+    const uint32_t nidx = CU16(0x0A), flavor = (ls[C + 6] >> 4) & 15u;   /* S+6: index format (high), skinning type (low) */
+    if (iI >= 0 && nidx && (flavor == 2 || flavor == 3) && !culls) {
+        const int r = api->ilookup(el[iI].ea, el[iI].size, nidx, flavor, &e->ir);
+        e->ist = r == 1 ? 1 : r == 2 ? 2 : 0;
+    }
+    e->inidx = nidx; e->ikey = 0;
+    e->la = el[iA].lsa; e->na = el[iA].size;
+    e->lb = iB >= 0 ? el[iB].lsa : 0; e->nb = iB >= 0 ? el[iB].size : 0;
+    e->lw = iW >= 0 ? el[iW].lsa : 0; e->nw = iW >= 0 ? el[iW].size : 0;
+    e->plan = 1; e->nsk = 0; e->skipped = 0;
+    if (m == 1) {
+        uint64_t skb = 0;
+        const int sk[4] = { iA, iB, iW, e->ist == 1 ? iI : -1 };
+        for (int j = 0; j < 4; j++) if (sk[j] >= 0) { e->sk[e->nsk++] = el[sk[j]]; skb += el[sk[j]].size; }
+        if (iI >= 0 && e->ist != 1) spu_native_get(ctx, el[iI].lsa, el[iI].ea, el[iI].size);   /* the job decompresses it */
+        e->skipped = 1;
+        ls_w32(ls, L1 + 8, 0); ls_w32(ls, L2 + 8, 0);   /* both GETLs move nothing now */
+        api->cnote(RSX_EDGE_N_SKIPPED_BYTES, skb);
+    }
+    api->cnote(RSX_EDGE_N_PLAN_B, 1);
+#undef CU16
+}
+void jobmod_d0d15ec83992_ea2a0_spu_func_00004DF8(spu_context* ctx);   /* the lifted function */
+static _Thread_local int t_in_lists;
+/* 0x4DF8: the segment's descriptors and DMA lists, then the plan */
+static int eg_hook_lists(spu_context* ctx)
+{
+    if (t_in_lists) return 0;                             /* the lifted body, called from below */
+    if (unlikely(__atomic_load_n(&s_init, __ATOMIC_ACQUIRE) < 0)) edge_init();
+    EgSeg* e = &t_eg;
+    const rsx_edge_api* api = eg_api();
+    if (e->plan && e->ist == 2) api->iabandon(&e->ir);   /* a segment that never reached 0x7570 */
+    e->plan = 0; e->ist = 0; e->nsk = 0; e->skipped = 0; e->odd = 0;
+    const int m = api->mode();
+    if (!m || !api->cache_on()) return 0;
+    const uint32_t T = ctx->gpr[3]._u32[0], C = ctx->gpr[4]._u32[0], D = ctx->gpr[5]._u32[0];
+    const uint32_t L2 = ctx->gpr[6]._u32[0], L1 = ctx->gpr[7]._u32[0];
+    const u128 r0 = ctx->gpr[0];
+    t_in_lists = 1;
+    { const int32_t si = (int32_t)ctx->image_id; ctx->host_depth++;
+      jobmod_d0d15ec83992_ea2a0_spu_func_00004DF8(ctx); spu_drain_call(ctx, r0._u32[0]); ctx->host_depth--;
+      spu_img_restore(ctx, si); }
+    t_in_lists = 0;
+    e->ctx = ctx;
+    eg_plan(ctx, e, m, T, C, D, L1, L2);
+    if (!e->plan) api->cnote(RSX_EDGE_N_NOPLAN, 1);
+    ctx->gpr[0] = r0;
+    return 1;
+}
+/* A planned segment whose index list was not fetched goes on with the job's decompression after all */
+static NOINL void eg_late_idx(spu_context* ctx, EgSeg* e)
+{
+    if (e->ist == 1 && e->skipped && e->nsk > 0) {        /* (the index element is the plan's last) */
+        const EgElem* x = &e->sk[--e->nsk];
+        spu_native_get(ctx, x->lsa, x->ea, x->size);
+    }
+    e->ist = 0;
+    eg_api()->cnote(RSX_EDGE_N_LATE, 1);
+}
+/* 0xD030: the index decompression's caller (r3 = S, r4 = B the list's LS): a cached list needs none of it; its
+ * side effects are S+0x58 = B + 48 * groups (0xC7B8's end, flavors 2 / 3) and S+0x50 word 0 = B. */
+static int eg_hook_idx(spu_context* ctx)
+{
+    EgSeg* e = &t_eg;
+    if (e->ctx != ctx || !e->plan) return 0;
+    if (e->st == 2) return 0;
+    const uint32_t S = ctx->gpr[3]._u32[0], B = ctx->gpr[4]._u32[0];
+    if (e->st != 1 || S != e->S) { eg_late(ctx, e); return 0; }
+    if (e->ist != 1) return 0;                            /* the job makes it (and 0x7570 keeps it) */
+    uint8_t* ls = ctx->ls;
+    if ((S & 15) || S + 0x1B0 > SPU_LS_SIZE) { eg_late_idx(ctx, e); return 0; }
+    const uint32_t nidx = ls_rd16(ls, S + 0x1A0), fl = (ls[S + 6] >> 4) & 15u;   /* 0xD030: rotqbyi 3 + andi 255 = byte 6 */
+    if (!nidx) return 1;                                  /* the job's early return: nothing written */
+    if (nidx != e->inidx || (fl != 2 && fl != 3)) { eg_late_idx(ctx, e); return 0; }
+    const uint32_t T = (uint32_t)((int32_t)(int16_t)nidx * (int32_t)(int16_t)0xAAAB) & 0xFFFF;
+    ls_w32(ls, S + 0x58, B + 48u * ((T + 7u) >> 3));
+    Q q = lq(ls, S + 0x50); q._u32[0] = B; sq(ls, S + 0x50, q);
+    eg_api()->cnote(RSX_EDGE_N_IDX_SKIP, 1);
+    return 1;
+}
+/* 0x7570: the index PUT (r3 = S, r4 = the count, r5 = the allocation, r6 = what the commands read). A cached list:
+ * the PUT's bookkeeping without the DMA (0x7570: r6's words 0..2 = the allocation's, the allocation advanced by
+ * 2 x 8-aligned(count), its byte +0x15 = 1), the area's ring offset kept for the record. A list the job just made:
+ * into the index cache first. Mode 2: the job's list against the cache's, then the job's PUT. */
+static int eg_hook_iput(spu_context* ctx)
+{
+    EgSeg* e = &t_eg;
+    if (e->ctx != ctx || !e->plan || e->st <= 0) return 0;
+    uint8_t* ls = ctx->ls;
+    const rsx_edge_api* api = eg_api();
+    const uint32_t S = ctx->gpr[3]._u32[0], n = ctx->gpr[4]._u32[0], A = ctx->gpr[5]._u32[0], V = ctx->gpr[6]._u32[0];
+    if (S != e->S || !n || (S & 15) || S + 0x1B0 > SPU_LS_SIZE) return 0;
+    const uint32_t list = word_at(ls, S + 0x50) & LSM;
+    const int fits = list + 2u * ((n + 7u) & ~7u) <= SPU_LS_SIZE;
+    if (e->st == 2) {
+        if (e->ist == 1 && n == e->ir.nidx && fits) {
+            const int bad = memcmp(ls + list, e->ir.list, 2u * n) != 0;
+            api->cnote(RSX_EDGE_N_AUDIT_I, 1);
+            if (bad) {
+                api->cnote(RSX_EDGE_N_AUDIT_I_BAD, 1);
+                static volatile int said;
+                if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8) {
+                    uint32_t k = 0; while (k < 2u * n && ls[list + k] == e->ir.list[k]) k++;
+                    fprintf(stderr, "[edge-gpu] AUDIT: cached index list (%u indexes, entry %u) differs from the job's at byte %u\n", n, e->ir.ent, k);
+                }
+            }
+        } else if (e->ist == 2) {
+            if (n == e->ir.nidx && fits && api->ifill(&e->ir, ls + list, n)) api->cnote(RSX_EDGE_N_IDX_FILL, 1);
+            else api->iabandon(&e->ir);
+        } else if (e->ist == 1) api->note(n != e->ir.nidx ? EGN_PLAN_IDXN : EGN_PLAN_LS);
+        e->ist = 0;
+        return 0;
+    }
+    if (e->ist == 2) {
+        if (n == e->ir.nidx && fits && api->ifill(&e->ir, ls + list, n)) { e->ist = 1; api->cnote(RSX_EDGE_N_IDX_FILL, 1); }
+        else { api->iabandon(&e->ir); e->ist = 0; return 0; }   /* the job's PUT: the draw reads the ring */
+    }
+    if (e->ist != 1) return 0;
+    const Q a = lq(ls, A);
+    if (n != e->ir.nidx || !fits || (list & 15) || (a._u32[0] & 15) || word_at(ls, S + 0x160) > 31) {
+        /* not the plan's: the cached words where the job's would be, and the job's PUT (or its assertion) */
+        api->note(n != e->ir.nidx ? EGN_PLAN_IDXN : EGN_PLAN_ALIGN);
+        if (fits && n <= e->ir.nidx) memcpy(ls + list, e->ir.list, 2u * n);
+        e->ist = 0;
+        api->cnote(RSX_EDGE_N_LATE, 1);
+        return 0;
+    }
+    (void)spu_rdch(ctx, SPU_RdMachStat);                  /* the job reads it (its interrupt state around the DMA) */
+    Q v = lq(ls, V);
+    v._u32[0] = a._u32[0]; v._u32[1] = a._u32[1]; v._u32[2] = a._u32[2];
+    sq(ls, V, v);
+    const uint32_t size = 2u * ((n + 7u) & ~7u);
+    e->ikey = a._u32[1];
+    Q a2 = lq(ls, A);
+    a2._u32[0] += size; a2._u32[1] += size;
+    sq(ls, A, a2);
+    ls[(A + 0x15) & LSM] = 1;
+    return 1;
+}
+
+/* edge_dec_core's loops on its own state (the local-store side effects already written) */
+static NOINL void eg_dec_loops(uint8_t* ls, const Dec* kp, uint32_t b)
+{
+    Dec k = *kp;
+    const int fast = g_dec_ok && (!g_avx2 || g_dec_y_ok) && k.P + 9 * (k.n2 + 2) + 16 <= SPU_LS_SIZE && (!k.tan || k.P2 + 3 * (k.n2 + 2) + 16 <= SPU_LS_SIZE) &&
+                     !memcmp(ls + DEC_TAB, k_dec_tab_be, sizeof k_dec_tab_be);
+    sq(ls, k.U2 + 16 * k.n2, splat4(0)); sq(ls, k.U2 + 16 * k.n2 + 16, splat4(0));
+    if (!fast || b > 16) dec_exact_pos(ls, &k);
+    if (!fast) {
+        dec_exact_uv(ls, k.P + 6, 9, k.U2, k.n2);
+        if (k.tan) {
+            sq(ls, k.U3 + 16 * k.n2, splat4(0)); sq(ls, k.U3 + 16 * k.n2 + 16, splat4(0));
+            dec_exact_uv(ls, k.P2, 3, k.U3, k.n2);
+        }
+    } else {
+        const uint32_t csr = _mm_getcsr();
+        _mm_setcsr(CSR_FAST);
+        void (*const uv)(uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) = g_avx2 ? dec_fast_uv_y : dec_fast_uv;
+        if (b <= 16) (g_avx2 ? dec_fast_pos_y : dec_fast_pos)(ls, &k, b);
+        uv(ls, k.P, 9, 6, k.U2, k.n2, csr);
+        if (k.tan) {
+            sq(ls, k.U3 + 16 * k.n2, splat4(0)); sq(ls, k.U3 + 16 * k.n2 + 16, splat4(0));
+            uv(ls, k.P2, 3, 0, k.U3, k.n2, csr);
+        }
+        _mm_setcsr(csr);
+    }
+}
+
+/* 0x4448: is the segment the GPU's? (edge_dec_core's checks, the formats, the upload) */
+static NOINL void eg_dec_begin(spu_context* ctx, EgSeg* e, int m)
+{
+    const u128* gpr = ctx->gpr; const uint8_t* ls = ctx->ls;
+    const rsx_edge_api* api = eg_api();
+    const uint32_t S = gpr[3]._u32[0], T = gpr[4]._u32[0], D = gpr[5]._u32[0], sp = gpr[1]._u32[0];
+    if ((sp & 15) || sp < 0x400 || sp + 0x20 > SPU_LS_SIZE || (S & 15) || S + 0x180 > SPU_LS_SIZE ||
+        ((T + 0x10) & LSQ) + 16 > SPU_LS_SIZE) { api->note(EGN_LS); return; }
+    const uint32_t F = word_at(ls, D + 44), F2 = word_at(ls, D + 0x30);
+    if ((F & LSQ) + 32 > SPU_LS_SIZE) { api->note(EGN_LS); return; }
+    const Q f0 = lq(ls, F), f1 = lq(ls, F + 16);
+    if ((f0._u32[0] >> 24) != 2 || (f0._u32[2] & 0xFF) != 1 || (f1._u32[0] & 0xFF) != 2) { api->note(EGN_INFMT); return; }
+    if (F2) { const Q g = lq(ls, F2); if ((g._u32[0] >> 24) != 1 || (g._u32[2] & 0xFF) != 3) { api->note(EGN_INFMT); return; } }
+    /* the compression id 0x9780 and 0x76C0 dispatch on: S+4, which 0x42E8 resolves for a custom output descriptor
+     * (0xFF; the descriptor at the word D+4): one float3 attribute = 0, the three attributes of format 1 = 1 */
+    uint32_t fmt = ls[(S + 4) & LSM];
+    if (fmt == 0xFF) {
+        const uint32_t dsc = word_at(ls, D + 4) & LSQ;
+        const uint8_t* q0 = ls + dsc, *q1 = ls + ((dsc + 16) & LSQ);
+        if (q0[0] == 1) { if (q0[11] == 1) fmt = 0; }
+        else if (q0[0] == 3 && q0[11] == 1 && q1[3] == 2 && q1[11] == 3 && q0[9] == 2 && q1[9] == 6 && q1[1] == 6) fmt = 1;
+        else if (eg_fmt2(q0, q1)) fmt = 2;
+    }
+    if (fmt > 2) { api->note(EGN_OUTFMT); return; }
+    if (ls[S] & 0x10) { api->note(EGN_FLAG13); return; }   /* S byte 0 bit 4: no compression, no vertex PUT */
+    /* mesh trimming on (PS3RECOMP_MESH_TRIM=1, not the default) and a cull mode: the job's cull (0xA798) transforms the
+     * positions mode 1 does not make: such a segment stays on the CPU. The cull mode is the work record's byte T+0x1A (0x5740:
+     * rotqbyi 7 of the quad at T+0x10, andi 255). */
+    if (m == 1 && !edge_cull_trim_off() && ls[(T + 0x1A) & LSM]) { api->note(EGN_TRIM); return; }
+    const uint32_t numv = lq(ls, S)._u32[2] >> 16;
+    if (!numv) { api->note(EGN_LS); return; }
+    Dec k; memset(&k, 0, sizeof k);
+    k.S = S; k.tan = F2 != 0;
+    if (fmt == 1 && !k.tan) { api->note(EGN_NOTAN); return; }
+    if (memcmp(ls + DEC_TAB, k_dec_tab_be, sizeof k_dec_tab_be)) { api->note(EGN_TAB); return; }
+    k.P = word_at(ls, D + 20) & LSM; k.P2 = word_at(ls, D + 24) & LSM;
+    k.n2 = (numv + 1) & ~1u;
+    if (k.P + 9 * numv > SPU_LS_SIZE || (k.tan && k.P2 + 3 * numv > SPU_LS_SIZE)) { api->note(EGN_LS); return; }
+    const int want_t = fmt == 1;
+    if (e->plan) {   /* (edge3) the streams are the cache's (eg_plan checked their selectors): the plan's LS places */
+        if (k.P != e->la || (want_t && k.P2 != e->lb) || (word_at(ls, D + 12) != 0) != (e->sr[2].ent != RSX_EDGE_NOENT) ||
+            e->sr[0].ent == RSX_EDGE_NOENT || (want_t && e->sr[1].ent == RSX_EDGE_NOENT)) { api->note(EGN_PLAN_MATCH); return; }
+    } else {
+        for (uint32_t v = 0; v < numv; v++) if ((ls[k.P + 9 * v + 8] & 15) >= 12) { api->note(EGN_SEL); return; }
+        if (want_t) for (uint32_t v = 0; v < numv; v++) if ((ls[k.P2 + 3 * v + 2] & 15) >= 12) { api->note(EGN_SEL); return; }
+    }
+    Q slots = lq(ls, S + 0x170);
+    for (uint32_t j = 0; j < 2 + k.tan; j++) {
+        const int i = dec_free_slot(slots);
+        if (i < 0) { api->note(EGN_LS); return; }
+        dec_set_slot(&slots, i, j + 1);
+        k.slot[j] = i;
+    }
+    k.U1 = word_at(ls, S + 16 + 4 * k.slot[0]); k.U2 = word_at(ls, S + 16 + 4 * k.slot[1]);
+    k.U3 = k.tan ? word_at(ls, S + 16 + 4 * k.slot[2]) : 0;
+    const uint32_t X = word_at(ls, D + 40);
+    k.X = V4(word_at(ls, X), word_at(ls, X + 4), word_at(ls, X + 8), word_at(ls, X + 12));
+    const uint32_t b = lq(ls, T + 0x10)._u32[2] & 0xFF;
+    k.shr = V4(b - 16, b - 16, b - 16, 0); k.shl = V4(16 + b, 16 + b, 16 + b, 32);
+    const int skinned = word_at(ls, D + 12) != 0;
+    const uint32_t n4 = (numv + 3) & ~3u;
+    rsx_edge_seg* s = &e->seg;
+    memset(s, 0, sizeof *s);
+    s->sent[0] = s->sent[1] = s->sent[2] = RSX_EDGE_NOENT; s->ient = RSX_EDGE_NOENT;
+    if (e->plan) {   /* (edge3) part B: nothing to upload but the matrices (0xD0A8); offsets in the whole buffer */
+        if (m == 2) {   /* the job's DMA put the streams in the LS: the cache's copies must equal them */
+            const struct { uint32_t l, n; const rsx_edge_sref* r; } au[3] = { { e->la, e->na, &e->sr[0] }, { e->lb, e->nb, &e->sr[1] }, { e->lw, e->nw, &e->sr[2] } };
+            for (int j = 0; j < 3; j++) {
+                if (au[j].r->ent == RSX_EDGE_NOENT || !au[j].r->host || au[j].l + au[j].n > SPU_LS_SIZE) continue;
+                const int bad = memcmp(ls + au[j].l, au[j].r->host, au[j].n) != 0;
+                api->cnote(RSX_EDGE_N_AUDIT_S, 1);
+                if (bad) {
+                    api->cnote(RSX_EDGE_N_AUDIT_S_BAD, 1);
+                    static volatile int said;
+                    if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8)
+                        fprintf(stderr, "[edge-gpu] AUDIT: cached stream %d (%u bytes, entry %u) differs from the job's DMA\n", j, au[j].n, au[j].r->ent);
+                }
+            }
+        }
+        s->o_a = e->sr[0].off; s->sent[0] = e->sr[0].ent;
+        if (want_t) { s->o_b = e->sr[1].off; s->sent[1] = e->sr[1].ent; }
+        if (skinned) { s->o_w = e->sr[2].off; s->sent[2] = e->sr[2].ent; }
+        s->cflags = RSX_EDGE_CF_B;
+        s->nverts = numv; s->outfmt = fmt; s->bits = b;
+        s->flags = want_t ? RSX_EDGE_F_TANGENT : 0u;
+        s->X[0] = (int32_t)k.X._u32[0]; s->X[1] = (int32_t)k.X._u32[1]; s->X[2] = (int32_t)k.X._u32[2]; s->X[3] = (int32_t)k.X._u32[3];
+        e->up = NULL; e->k = k; e->b = b; e->S = S; e->fmt = fmt; e->n = numv;
+        e->st = m;
+        return;
+    }
+    s->o_a = 0;
+    s->o_b = (9u * numv + 15u) & ~15u;
+    s->o_w = s->o_b + (want_t ? (3u * numv + 15u) & ~15u : 0u);
+    const uint32_t total = s->o_w + (skinned ? 8u * n4 : 0u);
+    uint8_t* up = (uint8_t*)api->alloc(total, s);
+    if (!up) { api->note(EGN_ALLOC); return; }
+    memcpy(up + s->o_a, ls + k.P, 9u * numv);
+    if (want_t) memcpy(up + s->o_b, ls + k.P2, 3u * numv);
+    s->nverts = numv; s->outfmt = fmt; s->bits = b;
+    s->flags = want_t ? RSX_EDGE_F_TANGENT : 0u;
+    s->X[0] = (int32_t)k.X._u32[0]; s->X[1] = (int32_t)k.X._u32[1]; s->X[2] = (int32_t)k.X._u32[2]; s->X[3] = (int32_t)k.X._u32[3];
+    e->up = up; e->k = k; e->b = b; e->S = S; e->fmt = fmt; e->n = numv;
+    e->st = m;
+}
+/* mode 1: the decompression's local-store side effects, without the loops */
+static void eg_dec_skip(spu_context* ctx, EgSeg* e)
+{
+    uint8_t* ls = ctx->ls;
+    const Dec* k = &e->k;
+    const uint32_t S = k->S;
+    Q slots = lq(ls, S + 0x170);
+    for (uint32_t j = 0; j < 2 + k->tan; j++) dec_set_slot(&slots, (int)k->slot[j], j + 1);
+    Q q = lq(ls, S + 0x50); q._u32[1] = k->P; q._u32[2] = k->P; q._u32[3] = k->U1; sq(ls, S + 0x50, q);
+    q = lq(ls, S + 0x60); q._u32[0] = k->U2; if (k->tan) q._u32[1] = k->U3; sq(ls, S + 0x60, q);
+    sq(ls, S + 0x170, slots);
+}
+static int eg_hook_dec(spu_context* ctx)
+{
+    EgSeg* e = &t_eg;
+    e->st = 0; e->ctx = ctx;
+    if (unlikely(__atomic_load_n(&s_init, __ATOMIC_ACQUIRE) < 0)) edge_init();
+    const int m = eg_api()->mode();
+    if (m) eg_dec_begin(ctx, e, m);
+    if (e->st == 1) { eg_dec_skip(ctx, e); return 1; }
+    if (e->plan && e->st != 2) eg_late(ctx, e);           /* (edge3) the job's path after all: what the plan left out */
+    return edge_entry(ctx, &g_kern[3]);
+}
+
+/* (fe1) part D's check modes (edge223_job.inc): what the job's steps make is compared with the native's prediction */
+typedef struct EgExpect EgExpect;
+static _Thread_local EgExpect* t_exp;
+static NOINL void eg_exp_mats(const float* mo, uint32_t cnt);
+static NOINL void eg_exp_rec(const rsx_edge_seg* s);
+/* 0xD0A8: the skinning's inputs (edge_skin_core's decode), the weights and the matrices into the upload */
+static NOINL int eg_skin_snap(spu_context* ctx, EgSeg* e)
+{
+    const u128* gpr = ctx->gpr; const uint8_t* ls = ctx->ls;
+    const rsx_edge_api* api = eg_api();
+    const uint32_t S = gpr[3]._u32[0], M = gpr[4]._u32[0] & LSQ, NM = gpr[5]._u32[0], IW = gpr[6]._u32[0];
+    if (S != e->S) return 0;
+    const Q s0 = lq(ls, S);
+    const uint8_t b0 = s0._u32[0] >> 24, type = (s0._u32[1] >> 8) & 15, mfmt = s0._u32[1] & 0xFF;
+    const int body = !(b0 & 0x10) && NM && type;
+    if (!body) return 1;                                  /* the kernel does nothing: no skinning */
+    if (!(b0 & 0x80)) return 0;                           /* the job's error paths */
+    const int nonuni = type == 3 || type == 6;
+    const uint32_t s60 = be32(ls + S + 0x60);
+    int n = s60 == 0 ? 0 : (nonuni ? 0 : 1);
+    uint32_t ptr[9]; ptr[0] = s60;
+    for (int i = 0; i < 4; i++) {
+        const uint32_t a = word_at(ls, S + 4 * i + 100), bq = word_at(ls, S + 4 * i + 116);
+        ptr[n] = a; n += a != 0;
+        ptr[n] = bq; n += bq != 0;
+    }
+    if (n > 3) return 0;
+    const uint32_t numv = (s0._u32[2] >> 16) & 0xFFFF;
+    if (numv != e->n) return 0;
+    const Dec* k = &e->k;
+    uint32_t fl = RSX_EDGE_F_SKIN;
+    const int multi = (uint8_t)(type - 4) > 2, renorm = !(type == 4 || type == 1);
+    if (multi) fl |= RSX_EDGE_F_MULTI;
+    if (renorm) fl |= RSX_EDGE_F_RENORM;
+    if (nonuni && s60) { if (s60 != k->U2) { api->note(EGN_STREAMS); return 0; } fl |= RSX_EDGE_F_COFACTOR; }
+    for (int i = 0; i < n; i++) {
+        if (!nonuni && i == 0 && s60 && ptr[0] == k->U2) { fl |= RSX_EDGE_F_XFNORM; continue; }
+        if (k->tan && ptr[i] == k->U3) { fl |= RSX_EDGE_F_XFTAN; continue; }
+        api->note(EGN_STREAMS); return 0;
+    }
+    if (e->fmt == 1 && !(fl & RSX_EDGE_F_XFTAN)) { api->note(EGN_STREAMS); return 0; }   /* its tangents would stay as decoded */
+    /* the matrices the blend reads: the palette (converted in place by the kernel) up to the largest bone used */
+    const uint32_t n4 = (numv + 3) & ~3u;
+    uint32_t maxi = 0;
+    if (e->plan) {   /* (edge3) the weights are the cache's: their largest bone from it */
+        if ((IW & LSQ) != e->lw || e->sr[2].ent == RSX_EDGE_NOENT) { api->note(EGN_PLAN_MATCH); return 0; }
+        maxi = multi ? (e->sr[2].meta & 0xFFFFu) : (e->sr[2].meta >> 16);
+    } else if (multi) {
+        const uint8_t* p = ls + (IW & LSQ);
+        if ((IW & LSQ) + 8 * n4 > SPU_LS_SIZE) return 0;
+        for (uint32_t i = 0; i < 8 * n4; i += 2) if (p[i] && p[i + 1] > maxi) maxi = p[i + 1];
+    } else {
+        for (uint32_t v = 0; v < n4; v++) {
+            const uint32_t a = IW + (v & ~1u), x = ls[(v & 1) ? ((a & ~15u) + ((a + 1) & 15)) & LSM : a & LSM];
+            if (x > maxi) maxi = x;
+        }
+    }
+    uint32_t nm_conv = 0, mstride = 48;
+    if (mfmt == 2) { nm_conv = NM; mstride = 64; }
+    else if (mfmt <= 1) { nm_conv = NM; mstride = mfmt ? 64 : 48; }
+    const uint32_t cnt = (maxi + 1 > nm_conv ? maxi + 1 : nm_conv);
+    if (M + mstride * nm_conv > SPU_LS_SIZE || M + 48 * cnt + 16 > SPU_LS_SIZE) return 0;
+    rsx_edge_seg tmp; memset(&tmp, 0, sizeof tmp);
+    float* mo = (float*)api->alloc(48u * cnt, &tmp);
+    if (!mo) { api->note(EGN_ALLOC2); return 0; }
+    for (uint32_t mi = 0; mi < cnt; mi++) {
+        uint32_t w[12];
+        if (mi < nm_conv) {
+            const uint8_t* src = ls + M + mstride * mi;
+            uint32_t a[4], bb[4], c[4], d[4];
+            for (int j = 0; j < 4; j++) { a[j] = be32(src + 4 * j); bb[j] = be32(src + 16 + 4 * j); c[j] = be32(src + 32 + 4 * j); }
+            if (mfmt == 2) {   /* (a0 b1 c2 d0) (b0 c1 a2 d1) (c0 a1 b2 d2) */
+                for (int j = 0; j < 4; j++) d[j] = be32(src + 48 + 4 * j);
+                const uint32_t q[12] = { a[0], bb[1], c[2], d[0], bb[0], c[1], a[2], d[1], c[0], a[1], bb[2], d[2] };
+                memcpy(w, q, sizeof w);
+            } else {           /* (a0 b1 c2 a3) (a1 b2 c0 b3) (a2 b0 c1 c3) */
+                const uint32_t q[12] = { a[0], bb[1], c[2], a[3], a[1], bb[2], c[0], bb[3], a[2], bb[0], c[1], c[3] };
+                memcpy(w, q, sizeof w);
+            }
+        } else for (int j = 0; j < 12; j++) w[j] = be32(ls + M + 48 * mi + 4 * j);
+        memcpy(mo + 12 * mi, w, sizeof w);
+    }
+    if (unlikely(t_exp != NULL)) eg_exp_mats(mo, cnt);    /* (fe1) check mode */
+    rsx_edge_seg* s = &e->seg;
+    s->o_m = tmp.up_off - s->up_off;                      /* (mod 2^32) the shader adds it to up_off */
+    s->up_end = tmp.up_end;
+    s->nmat = cnt;
+    if (e->plan) { s->up_len = tmp.up_len; s->flags |= fl; return 1; }   /* (edge3) the draw's staleness check: the matrices' */
+    uint8_t* wd = e->up + s->o_w;
+    if (multi) memcpy(wd, ls + (IW & LSQ), 8u * numv);
+    else for (uint32_t v = 0; v < numv; v++) {
+        const uint32_t a = IW + (v & ~1u);
+        wd[v] = ls[(v & 1) ? ((a & ~15u) + ((a + 1) & 15)) & LSM : a & LSM];
+    }
+    s->flags |= fl;
+    return 1;
+}
+static int eg_hook_skin(spu_context* ctx)
+{
+    EgSeg* e = &t_eg;
+    if (e->ctx != ctx || e->st <= 0) return edge_entry(ctx, &g_kern[0]);
+    const int ok = eg_skin_snap(ctx, e);
+    if (e->st == 2) { if (!ok) { e->st = 0; if (e->plan) eg_late(ctx, e); } return edge_entry(ctx, &g_kern[0]); }
+    if (!ok) {                                            /* mode 1: the CPU after all, from here */
+        eg_api()->note(EGN_SKIN);
+        if (e->plan) eg_late(ctx, e);                     /* (edge3) the streams and weights the plan left out first */
+        eg_dec_loops(ctx->ls, &e->k, e->b);
+        e->st = 0;
+        return edge_entry(ctx, &g_kern[0]);
+    }
+    /* the kernel's side effect later code reads: S+0x58 (the word (sp2 + 8) of S+0x50) = min(M, IW) */
+    const u128* gpr = ctx->gpr;
+    const uint32_t S = gpr[3]._u32[0], M = gpr[4]._u32[0], IW = gpr[6]._u32[0], sp2 = gpr[1]._u32[0] - 816;
+    const Q s0 = lq(ctx->ls, S);
+    if (!(s0._u32[0] >> 24 & 0x10) && gpr[5]._u32[0] && ((s0._u32[1] >> 8) & 15)) {
+        Q q = lq(ctx->ls, S + 0x50);
+        q._u32[((sp2 + 8) >> 2) & 3] = M > IW ? IW : M;
+        sq(ctx->ls, S + 0x50, q);
+    }
+    return 1;
+}
+/* 0x41F8: position -= w x normal (called when w > 0; nothing when there are no normals) */
+static int eg_hook_noff(spu_context* ctx)
+{
+    EgSeg* e = &t_eg;
+    if (e->ctx != ctx || e->st <= 0) return 0;
+    const uint32_t S = ctx->gpr[3]._u32[0];
+    if (S == e->S && word_at(ctx->ls, S + 0x60)) { e->seg.flags |= RSX_EDGE_F_NOFF; e->seg.noff = ctx->gpr[4]._u32[0]; }
+    return e->st == 1;
+}
+/* 0x9950 / 0x99E8 (chunks of 0x9780, on at 0x98B0): the packing loop of formats 0 / 1. The format the segment was
+ * given at 0x4448 is checked against the chunk the job's dispatch reached (mode 2 then checks nothing). */
+static inline int eg_pack(spu_context* ctx, uint32_t fmt)
+{
+    EgSeg* e = &t_eg;
+    if (e->ctx != ctx || e->st <= 0) return 0;
+    if (unlikely(e->fmt != fmt)) { eg_api()->note(EGN_FMTPRED); if (e->st == 2) e->st = 0; }
+    return e->st == 1;
+}
+static int eg_hook_pack0(spu_context* ctx) { return eg_pack(ctx, 0); }
+static int eg_hook_pack(spu_context* ctx) { return eg_pack(ctx, 1); }
+/* 0x76C0: the vertex PUT. r3 = S, r4 = the allocation (EA, RSX offset, ...), r5 = the vertex info the commands read */
+/* (st1) PS3RECOMP_EDGE_GPU_ODD: a segment kept on the SPU path hands the first bytes its PUT writes to the check */
+static NOINL void eg_odd_put(spu_context* ctx, EgSeg* e, uint32_t S, uint32_t key)
+{
+    if (!e->odd || e->ctx != ctx) return;
+    e->odd = 0;
+    const rsx_edge_api* api = eg_api();
+    if (!api->oddput) return;
+    const uint8_t* ls = ctx->ls;
+    const uint32_t out = word_at(ls, S + 0x54) & LSM, nv = lq(ls, S)._u32[2] >> 16;
+    const uint32_t n = 12u * nv < 192u ? 12u * nv : 192u;
+    if (out + n <= SPU_LS_SIZE) api->oddput(key, ls + out, n);
+    api->note(EGN_ODD);
+}
+static int eg_hook_vput(spu_context* ctx)
+{
+    EgSeg* e = &t_eg;
+    const rsx_edge_api* api = eg_api();
+    uint8_t* ls = ctx->ls;
+    const uint32_t S = ctx->gpr[3]._u32[0], A = ctx->gpr[4]._u32[0], V = ctx->gpr[5]._u32[0];
+    const int mine = e->ctx == ctx && e->st > 0 && S == e->S;
+    Q a = lq(ls, A);
+    const uint32_t key = a._u32[1];
+    /* a CPU segment clears its key whenever the table exists (also while PS3_LIVEAB runs new segments on the SPU) */
+    if (!mine) {
+        if (__atomic_load_n(&s_eg_win, __ATOMIC_ACQUIRE) || (api->mode() && (eg_window(), 1))) api->clear(key);
+        eg_odd_put(ctx, e, S, key);   /* (st1) a call, no branch: 0x76C0 keeps its PGO profile */
+        return 0;
+    }
+    const int m = e->st;
+    eg_window();
+    rsx_edge_seg* s = &e->seg;
+    s->key = key;
+    const uint32_t numv = lq(ls, S)._u32[2] >> 16, stride = e->fmt == 1 ? 20u : e->fmt == 2 ? 16u : 12u;   /* S+8 */
+    e->st = 0;
+    if (numv != e->n) { api->note(EGN_LS); if (m == 1) api->clear(key); return 0; }   /* (mode 1: cannot be) */
+    const uint32_t out = word_at(ls, S + 0x54);
+    if (m == 2) {
+        e->plan = 0;
+        if ((out & LSM) + stride * numv > SPU_LS_SIZE) return 0;
+        s->flags |= RSX_EDGE_F_CHECK;
+        api->check(s, ls + (out & LSM), stride * numv);
+        return 0;
+    }
+    /* mode 1: 0x76C0 without the DMA. Its assertion (heqi) on the alignments and the tag: the lift's halt */
+    if ((ls[S] & 0x10) || (a._u32[0] & 15) || (out & 15) || word_at(ls, S + 0x160) > 31) { api->note(EGN_NOOUT); return 0; }
+    (void)spu_rdch(ctx, SPU_RdMachStat);                  /* the job reads it (its interrupt state around the DMA) */
+    Q v = lq(ls, V);
+    v._u32[0] = a._u32[0]; v._u32[1] = a._u32[1]; v._u32[2] = a._u32[2];
+    sq(ls, V, v);
+    const uint32_t size = (stride * numv + 15u) & ~15u;
+    a._u32[0] += size; a._u32[1] += size;
+    sq(ls, A, a);
+    ls[(A + 0x15) & LSM] = 1;
+    if (e->plan && e->ist == 1 && e->ikey) {              /* (edge3) part C: the index area the job did not write */
+        s->ikey = e->ikey; s->nidx = e->ir.nidx; s->ient = e->ir.ent;
+        s->iid_lo = (uint32_t)e->ir.id; s->iid_hi = (uint32_t)(e->ir.id >> 32);
+    }
+    e->plan = 0; e->ist = 0;
+    if (unlikely(t_exp != NULL)) eg_exp_rec(s);           /* (fe1) check mode */
+    api->publish(s);                                      /* (a key outside the window: counted by the engine) */
+    return 1;
+}
+#include "edge223_job.inc"   /* (fe1) part D: the job's loop natively */
+
 /* at exit (a job replay, a game run): how many calls each kernel took and declined */
 static void edge_report_now(void)
 {
@@ -3147,7 +3877,27 @@ __attribute__((constructor)) static void edge_register(void)
 {
     static int (*const hooks[])(spu_context*) = { edge_hook_0, edge_hook_1, edge_hook_2, edge_hook_3, edge_hook_4, edge_hook_5 };
     _Static_assert(sizeof hooks / sizeof hooks[0] == NKERN, "one hook per kernel");
-    for (int i = 0; i < NKERN; i++) spu_native_register(EDGE_IMAGE, g_kern[i].addr, hooks[i]);
+    /* (edge2) PS3RECOMP_EDGE_GPU set: the decompression and the skinning through the GPU path's hooks, and its four
+     * more (0x41F8, 0x9950, 0x99E8, 0x76C0). Unset: exactly as before (0x99E8, hooked in the lift for the GPU path,
+     * gets no rewrite: the lifted chunk runs, as when it was not hooked). */
+    const char* egs = getenv("PS3RECOMP_EDGE_GPU");
+    const int egon = egs && *egs && *egs != '0';
+    for (int i = 0; i < NKERN; i++) {
+        int (*fn)(spu_context*) = hooks[i];
+        if (g_kern[i].addr == 0x99E8) { if (!egon) continue; fn = eg_hook_pack; }
+        if (egon && g_kern[i].addr == 0x4448) fn = eg_hook_dec;
+        if (egon && g_kern[i].addr == 0xD0A8) fn = eg_hook_skin;
+        spu_native_register(EDGE_IMAGE, g_kern[i].addr, fn);
+    }
+    if (egon) {
+        spu_native_register(EDGE_IMAGE, 0x41F8, eg_hook_noff);
+        spu_native_register(EDGE_IMAGE, 0x9950, eg_hook_pack0);
+        spu_native_register(EDGE_IMAGE, 0x76C0, eg_hook_vput);
+        spu_native_register(EDGE_IMAGE, 0x4DF8, eg_hook_lists);   /* (edge3) parts B + C */
+        spu_native_register(EDGE_IMAGE, 0xD030, eg_hook_idx);
+        spu_native_register(EDGE_IMAGE, 0x7570, eg_hook_iput);
+        spu_native_register(EDGE_IMAGE, 0x6020, eg_loop);         /* (fe1) part D */
+    }
 }
 #endif
 #ifdef EDGE_HARNESS

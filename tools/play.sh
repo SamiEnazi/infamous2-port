@@ -207,6 +207,10 @@ flash="$game/dev_flash"
 [ -d "$flash/sys" ] || flash="${PORT_DEV_FLASH:-${XDG_CONFIG_HOME:-$HOME/.config}/rpcs3/dev_flash}"
 defaults="PS3RECOMP_FPS_CAP=60;PS3_AUDIO_VOLUME=100;PS3RECOMP_RENDER_SCALE=1.5;PS3RECOMP_SOFT_SHADOWS=2;PS3RECOMP_SSAO=2;"
 defaults+="PS3RECOMP_SSAO_STRENGTH=125;PS3RECOMP_LIGHT_DITHER=1;PS3RECOMP_FX_RES=full;PS3RECOMP_SHARPEN=0.1"
+# (au2, 2026-11-30) the host's audio path (the mixer and SDL's device thread) in SCHED_RR through RealtimeKit: 0 xruns in
+# 3 of 3 stressed fights (vs 2 of 6 runs with xruns at nice -15), no fps cost (-0.34 %, SE 1.13, 4 rounds); a launcher
+# default, so the environment and settings.ini still win (PS3_AUDIO_PRIO=1 = nice PS3_AUDIO_PRIO_NICE, 0 = neither)
+defaults+=";PS3_AUDIO_PRIO=2"
 # Steam Deck (confirmed by a player, #24): its 1280x800 screen and small GPU -- the PS3's 720p, fullscreen (the menu's
 # settings.ini still wins over these defaults)
 if [ "$(cat /sys/devices/virtual/dmi/id/board_vendor 2>/dev/null)" = Valve ]; then
@@ -298,6 +302,234 @@ export PS3RECOMP_GCM_SPIN_US PS3RECOMP_VK_TQ_SPIN_US PS3RECOMP_VK_PIPE_THREADS P
 # with the old RSX thread; on hd5 (agent sz2, abseq, PRIO=1 R8=3 both sides) quick street +2.12 % (SE 0.69, ACCEPT after
 # 3 pairs), RSX thread 18.14 -> 16.32 ms; plaza +2.4..+3.4 %. =0 = recording on the RSX thread itself, as before.
 : "${PS3RECOMP_VK_THREADED:=1}" "${PS3_CPU_PLACE_VKW:=1}"; export PS3RECOMP_VK_THREADED PS3_CPU_PLACE_VKW
+# (edge-gpu, edge3, 2026-11-23) Edge geometry on the GPU (docs/EDGE_GPU.md sections 8-9): the compute pass makes the
+# vertices of Edge's segments (part A), their streams and index lists come from caches the job no longer fetches
+# (parts B + C, PS3RECOMP_EDGE_GPU_CACHE=0 = part A only). Bit-exact with the SPU in the check mode (=2). The engine's
+# own default stays 0, and a backend or device without fp32 round-toward-zero / flush-to-zero keeps it off by itself.
+# PS3RECOMP_EDGE_GPU=0 from outside = the SPU path as before.
+: "${PS3RECOMP_EDGE_GPU:=1}"; export PS3RECOMP_EDGE_GPU
+# (edge-gpu, sz3, 2026-11-24) The odd draws' parity (docs/EDGE_GPU.md 10.3): a mesh an odd draw read stays on the SPU
+# path, so those draws see what mode 0 gives them (the job's packed words); 0 differ in the draw-time check on the street
+# and in the opening. PS3RECOMP_EDGE_GPU_ODD=0 from outside = as hd8 (those draws read the ring's stale bytes).
+: "${PS3RECOMP_EDGE_GPU_ODD:=1}"; export PS3RECOMP_EDGE_GPU_ODD
+# (edge-gpu, fe1, 2026-11-24) Step 2 of the 2026-11-24 plan (docs/EDGE_GPU.md section 12), each piece on by default in the
+# engine / the game module and read once at start-up; =0 from outside = the behaviour before that piece, exactly:
+#   PS3RECOMP_EDGE_GPU_NATIVE=1    part D: job 223's loop as native code (2 = check, 3 = native and checked mixed)
+#   PS3RECOMP_EDGE_GPU_LOCKFREE=1  the stream / index caches' hits without the lock
+#   PS3RECOMP_EDGE_NATIVE_FAST=1   the native loop's claim and ring update as one lock-line update, the matrices as quads
+#   PS3RECOMP_EDGE_GPU_FMT2=1      the last output format (float3 + one CMP normal, stride 16) on the GPU
+# (with PS3RECOMP_EDGE_GPU_CACHE=1 above: the native loop needs the caches; CACHE=0 = part A, as before)
+# (edge-gpu, an1, 2026-11-25) Step 3 of the 2026-11-24 plan, job 218 (character animation) natively (docs/JOB218_NATIVE.md),
+# each piece on by default in the game module and read once at start-up; =0 from outside = the behaviour before it:
+#   PS3_NATIVE_ANIM_ZSKIP=1        the blend 0x16320: blocks whose every bone has a zero weight on one side copied whole
+#   J218_FKRAW=1                   the hierarchy 0x179C0's first pass in raw float ops (the magnitudes gathered)
+#   PS3_NATIVE_ANIM_CHAN=1         the float-channel blend 0x17280 natively
+#   J218_ROOTRAW=1                 the root loop 0x5814 two matrices at a time in raw float ops (the magnitudes gathered)
+#   J218_SLOT=1                    the pose-slot lookup 0x14450 (with its tag wait) natively
+#   PS3_NATIVE_ANIM_4F60=1         the world matrices' 3x4 -> 4x4 expansion 0x4F60 natively
+#   J218_BLENDNODE=1               the blend node 0x145C8 (its three slot lookups, the bone / channel blends) natively
+#   J218_NODE9=1                   node type 9 (the pose overrides, 0x6CE0) natively
+#   J218_EVAL=1                    the blend-tree evaluator's loop 0x14E58 as one native chunk (generated from the lift)
+#   J218_EVALN=1                   ... and that loop by hand for the node kinds the game uses (0 = the generated chunk only)
+#   J218_CLIPLS=1                  the clip sampler native's local-store accesses as whole words / quads (0 = byte at a time)
+#   PS3_NATIVE_ANIM_QCOPY=1        the quad copy 0x13FC0 as one memcpy when its ranges are apart (0 = per quad)
+#   PS3_NATIVE_STATS_BATCH=1       native_218.c's counters per thread, added every 256 calls (0 = shared atomics a call)
+#   PS3_SPU_NATIVE_HASH=1          (engine) the native rewrites looked up by address in a hash table (0 = a scan of all)
+# (edge-gpu, cq1, 2026-11-25) Step 5 of the 2026-11-24 plan, job 220 (the batched ray / segment collision queries)
+# natively (docs/JOB220_NATIVE.md), each piece on by default and read once at start-up; =0 from outside = before it:
+#   PS3RECOMP_NATIVE_J220=1        the BSP traversal + hit sort 0x7470 natively (speculative float regions, exact rerun)
+#   J220_LEANGET=1                 ... its GETs through the engine's one-call sync GET (0 = the lifted 0x91B8)
+#   J220_FILTER=1                  the candidate filter 0x9670 (an opcode interpreter: one indirect branch an opcode) natively
+#   PS3_SPU_OVL_LEAN=1             (engine, all jobs) the overlay note's common case written out (0 = the full function)
+# (edge-gpu, dm1, 2026-11-25) Step 6 of the 2026-11-24 plan, M8: the SPU runtime's DMA / channel command path
+# (docs/SPU_DMA_PATH.md), each piece on by default and read once at start-up; =0 from outside = before it:
+#   PS3_COH_WALK_LEAN=1            (engine) the coherence notifies' walks filtered (a context only when its last GETLLAR's
+#                                  line is the written one, a PPU slot only while its owner may hold a reservation; 2 = check)
+#   PS3_SPU_CMD_LEAN=1             (engine) a plain GET / PUT with the run-wide gates decided once (2 = check)
+#   PS3_WWS_DMA_LEAN=1             (engine) the runner's staging DMAs' channel accesses inline, as the lifted code makes them
+#   PS3_SPU_GETPC_BI=1             (lift SPU_LIFT_GETPC_BI=1 + engine) the get-PC interrupt windows (brsl .+4; ai; bid) and the
+#                                  conditional const-target branches as guarded gotos (0 = those sites take the indirect branch)
+#   PS3_NATIVE_JOBS_ENTRY_ATOMIC=1 (engine, a fix) the job runner reads a job-array entry with one 8-byte load (0 = two
+#                                  4-byte reads, which the compiler may order so that a concurrent append reads torn)
+# (edge-gpu, bx1, 2026-11-29) the player's bugs (docs/AUDIO_TIMING.md, docs/STEAM_DECK_PERF.md section 6 "bx1"), each
+# on by default and read once at start-up; =0 from outside = before it:
+#   PS3_RSX_FBF1X_RADV=1           (engine) framebuffer fetch at render scale 1.0 on Mesa RADV too when PS3_RSX_FBF1X and
+#                                  PS3RECOMP_ENG_FBFETCH are unset (0 = the decals' target copies on every AMD, as before:
+#                                  a 16:9 720p picture with FBFETCH unset was GPU-bound on the Deck)
+#   PS3_AUDIO_PRIO=1               (engine) the audio mixer and SDL's device thread at nice -10 through RealtimeKit
+#                                  (2 = SCHED_RR; 0 = both at the game's nice 0, as before). (au2) This launcher
+#                                  defaults it to 2 (PS3_OVERLAY_DEFAULTS below: the environment and settings.ini win);
+#                                  mode 1's level is PS3_AUDIO_PRIO_NICE (engine default -15)
+#   PS3RECOMP_DECK_PRESET=1        (engine) on a Steam Deck the "Steam Deck" preset for the settings the player has not
+#                                  set (0 = the low-end choice, as before; the Graphics page's pill went with v0.6.4's
+#                                  Quality preset row)
+#   (always on: the late-audio counters, "[cellAudio] late audio ..." every 10 s when something happened)
+# (edge-gpu, cp1, 2026-11-29) step 7, the critical path under auto (docs/SPU_GROUP_ENTRY.md, docs/STEAM_DECK_PERF.md
+# section 6 "Step 7"), on by default and read once at start-up; =0 from outside = before it:
+#   PS3_SPU_GROUP_ENTRY=1          (lift SPU_LIFT_GROUP_ENTRY=1 + engine) a chunk inside a merged group enters the group
+#                                  function at its own address (0 = the single-chunk functions run their own bodies: the
+#                                  rest of the group as tail calls and indirect branches, as before)
+# (edge-gpu, rx1, 2026-11-29) step 8, the RSX thread and a third frame in flight (docs/FRAMES_IN_FLIGHT.md,
+# docs/STEAM_DECK_PERF.md section 6 "Step 8"), each on by default and read once at start-up; =0 (or the value named)
+# from outside = before it:
+#   PS3RECOMP_VK_FRAMES=3          (engine) three frames in flight in the Vulkan backend: the RSX thread records frame
+#                                  N+1 while N-1 and N may both be on the GPU (2 = two, as before; PS3RECOMP_VK_FIF=1 =
+#                                  none). Costs one more set of per-frame arenas (~290 MB of system memory, ~57 MB GPU)
+#                                  and up to one frame of latency when the GPU is the limit (1080p: ~+12 ms)
+#   PS3RECOMP_ENG_DELTA_SIMD=1     (engine) the draw engine's dirty-register scan in AVX2 compares (0 = memcmp + words)
+#   (rx1's R3, two successors per cache entry, was PS3RECOMP_ENG_PREDICT2=1 and off by default (a measured cost); since
+#   the v0.6.4 merge (mg64) that name is v0.6.4's own per-way index-cache prediction, default 1, and R3 is gone)
+# (edge-gpu, au2, 2026-11-30) the title's late audio blocks, the crackle in heavy fights (docs/AUDIO_TIMING.md section 6,
+# docs/STEAM_DECK_PERF.md section 6 "au2"), on by default and read once at start-up; =0 from outside = before it:
+#   PS3_AUDIO_CHAIN_PRIO=1         (engine) the title's own audio chain at nice PS3_AUDIO_CHAIN_NICE (default -10)
+#                                  through RealtimeKit: the SPU host thread whose DMA writes the title's mix into a
+#                                  port's ring (found by the SPU PUT hook from PortStart until that first PUT) and the
+#                                  guest threads named in PS3_AUDIO_CHAIN_NAMES (default AK::EventManager, Wwise's audio
+#                                  thread); 2 = SCHED_RR; 0 = both at the game's nice 0, as before
+#   PS3_AUDIO_PRIO_NICE=-15        (engine) PS3_AUDIO_PRIO=1's level for the mixer and SDL's device thread, one step
+#                                  above the chain (-10 = bx1's level, before: with the chain at -10 too, xruns came back);
+#                                  this launcher's default PS3_AUDIO_PRIO=2 (SCHED_RR) puts them above any nice level
+#   (diagnostic builds only, -DAU2_DIAG: PS3_AUDIO_DIAG=<file>, the ring's write watch and the writers' timeline)
+# (edge-gpu, au3, 2026-11-30) audio round 2, the title's writer under a heavy load or a lower clock (docs/AUDIO_TIMING.md
+# section 7, docs/STEAM_DECK_PERF.md section 6 "au3"), read once at start-up:
+#   PS3_AUDIO_CHAIN_RT=0           (engine) OFF by default (measured as no fix; a real-time audio thread ran past
+#                                  RLIMIT_RTTIME in the player's explosion scene): =1 puts the title's audio chain (the
+#                                  ring's SPU writer, AK::EventManager) in SCHED_RR through RealtimeKit at SDL's HIGH
+#                                  priority, below the host path's SCHED_RR, with a SIGXCPU handler that puts every
+#                                  real-time audio thread back to its nice level (0 = nice -10, as before)
+#   PS3_AUDIO_HOLD=4               (engine) the sound buffer, the menu's Audio page "Sound buffer" (Off / Small / Large =
+#                                  0 / 4 / 8, live): keeps n more blocks (n x 5.33 ms: 4 = +21.3 ms, a fixed delay) queued
+#                                  for the device, and the mixer waits for the title's next block (written marks from the
+#                                  SPU PUT hook) instead of playing it unwritten, until the queue is down to two device
+#                                  buffers; the samples are the same, only later (0 = off, exactly as before)
+#   (bench only: PS3_AUDIO_DBG_WDELAY_US=<us>, the title's audio writer spins that long after each PUT into its ring:
+#   a slow-down of the writer alone, a stand-in for its work taking longer at a lower clock)
+# (edge-gpu, au4, 2026-11-30) audio round 3, the sound buffer's 85 ms holes (docs/AUDIO_TIMING.md section 8,
+# docs/STEAM_DECK_PERF.md section 6 "au4"), read once at start-up:
+#   PS3_AUDIO_HOLD_PAD=1           (engine) on by default with the sound buffer (no effect when it is Off): when the
+#                                  buffer is down to two device buffers and the title's block is still late, the mixer
+#                                  keeps the port's read index, sends no block event and feeds the device one device
+#                                  buffer (5.33 ms) of silence at a time until the block lands, so a late title costs
+#                                  only its lateness (0 = hd13's give-up: the late block played unwritten and the read
+#                                  index pushed past the title's frame, a whole ring = 85.3 ms of silence each time;
+#                                  2 = a test arm: the give-up without the refill burst)
+#   PS3_AUDIO_HOLD_PAD_MS=200      (engine) the wait's limit, from its start (20..5000 ms): a writer that stopped (a
+#                                  load, a pause) never holds the title's audio clock longer; after it the port's
+#                                  unwritten blocks go at the device's pace, never in a burst
+#   (diagnostic builds only, -DAU4_DIAG: PS3_AUDIO_AU4DIAG=<file>, the ring's PUTs, the consumed blocks, the waits)
+# (edge-gpu, se1, 2026-11-30) the sound engine speed-up S1 (docs/AUDIO_TIMING.md section 9, docs/STEAM_DECK_PERF.md
+# section 6 "se1"), read once at start-up; =0 from outside = before it:
+#   PS3_NATIVE_REVERB=1            (module) the audio writer's reverb-like bus effect (the Wwise module relocmod_0090ce80,
+#                                  0x16D8): its 4-line FDN loop 0x2AF8 and its block-delay allpass loop 0x22C0 natively,
+#                                  exact (natives/spu/audio_reverb_native.c: the last iteration always in the lift's own
+#                                  statements; a loop it does not know runs lifted); PS3_NATIVE_REVERB_FDN=0 / _AP=0 one
+#                                  of them; PS3_NATIVE_REVERB_STATS=<n> a line every n calls
+#   PS3_SPU_PUT_WIDE=1             (engine, every SPU) a DMA PUT's copy into guest memory in 16-byte aligned stores (0 =
+#                                  one doubleword a store); every aligned doubleword still written whole, in order
+#   PS3_SPU_GET_PREFETCH=1         (engine, every SPU) a plain GET of 512 bytes or more prefetches the guest lines 512
+#                                  bytes ahead of its copy
+#   PS3_SPU_NATIVE_CHECK=0         (engine, bench / diag only) n > 0: every n-th call of a region native (natives.txt
+#                                  T@H:C) runs on a copy of the SPU context and is compared with the lifted code's
+#                                  result (all registers, the local store, the MFC fields, the DMA commands) at the
+#                                  region's exit; the game keeps the lifted result. PS3_SPU_NATIVE_CHECK_DUMP=<n> mismatches
+#                                  printed in full (default 4)
+# (edge-gpu, se2, 2026-11-30) the sound engine speed-up S2 (docs/AUDIO_TIMING.md section 10, docs/STEAM_DECK_PERF.md
+# section 6 "se2"), all in the module, read once at start-up; =0 from outside = the lifted loop as before:
+#   PS3_NATIVE_BIQUAD=1            the writer's two per-voice biquads (relocmod_008f4300:0x30's loop 0xC4, relocmod_00907980:
+#                                  0x30's loop 0x118) natively, exact in all four lanes (the three the SPU code does not use
+#                                  can saturate at the SPU's Smax: done in exact doubles, so the lifted code's float slow path
+#                                  goes too; natives/spu/audio_biquad_native.c); PS3_NATIVE_BIQUAD_4300=0 / _7980=0 one of
+#                                  them; PS3_NATIVE_BIQUAD_STATS=<n> a line every n calls
+#   PS3_NATIVE_DEQUANT=1           the voice decoder's (relocmod_008f7300) dequantisation loop 0x2568 natively, exact
+#   PS3_NATIVE_TWIDDLE=1           its inverse transform's three twiddle loops 0x36C0 / 0x3738 / 0x37C8 natively, exact
+#   PS3_NATIVE_RADIX2=1            its two radix-2 passes 0x3948 / 0x39B8 natively, exact (the three:
+#                                  natives/spu/audio_decode_native.c; the last iteration and any that leaves the ordinary
+#                                  range in the lift's own statements; _STATS=<n> a line every n calls)
+# (edge-gpu, se3, 2026-12-01) the sound engine speed-up S3 (docs/AUDIO_TIMING.md section 12, docs/STEAM_DECK_PERF.md
+# section 6 "se3"), all in the module, the voice decoder relocmod_008f7300, read once at start-up; =0 from outside = the
+# lifted loop as before:
+#   PS3_NATIVE_BITREV=1            its transform's bit-reversal 0x3D48 (and its 8-byte swap 0x40AC) natively, exact (integer;
+#                                  the last swap and the last iteration in the lift's own statements)
+#   PS3_NATIVE_POST=1              its transform's post loops 0x3E90 / 0x3F68 / 0x4068 natively, exact (four float lanes,
+#                                  the word shuffles from the pattern registers)
+#   PS3_NATIVE_PCM=1               its output stage's loops 0x45F8 / 0x4728 (float to 16-bit PCM: clamp, cflts, the
+#                                  halfwords into the interleaved buffer) natively, exact (the three:
+#                                  natives/spu/audio_xform_native.c)
+#   PS3_NATIVE_SCATTER=1           its unpack stage's scatter-add loop 0x1B10 natively, exact (integer;
+#                                  natives/spu/audio_unpack_native.c; each: the last iteration and any that leaves the
+#                                  ordinary range in the lift's own statements; _STATS=<n> a line every n calls)
+# (edge-gpu, st1, 2026-11-30) audio round 4, the time stretch (docs/AUDIO_TIMING.md section 11, docs/STEAM_DECK_PERF.md
+# section 6 "st1"), the Linux / SDL mixer, read once at start-up:
+#   PS3_AUDIO_HOLD_STRETCH=0       (engine) OFF by default (measured: at the 10 W stand-in it did not clearly beat the pad
+#                                  alone; the heavy moments' shortfall is 10-15 %, the stretch adds ~1 % of the time);
+#                                  =1 with the sound buffer on: when the title's audio writer runs late (the slack = the
+#                                  device queue above its floor + the title's written blocks ahead, in blocks), its blocks
+#                                  are played up to a few percent longer, the pitch kept (engine/libs/audio/audio_stretch.h:
+#                                  WSOLA in its sparse form, a block now and then 2.7-13.3 ms longer, spliced where the
+#                                  sound repeats best), so the writer gets time before the pad's silence; the pad stays the
+#                                  fall-back. No stretch while another port has sound (a movie's Bink sound keeps its
+#                                  sync). At r = 1 the device gets the mix exactly as before (proven byte for byte)
+#   PS3_AUDIO_HOLD_STRETCH_MAX=1.04  (engine) with the stretch on: the largest ratio (1.00..1.10)
+#   PS3_AUDIO_HOLD_STRETCH_LO=8    (engine) the ratio rises from 1 below this slack (blocks; the maximum at half of it)
+#   PS3_AUDIO_HOLD_STRETCH_HI=12   (engine) and falls back to 1 (over 4 blocks) only above this one
+#   (bench only: PS3_AUDIO_WAV_PRESTRETCH=<file>, the mix before the stretcher in AUDIO_WAV's format: with no splice the
+#   two files are equal byte for byte; PS3_AUDIO_HOLD_STRETCH_AB=1 / 2, the stretch only in the odd / even 10 s windows of
+#   the late-audio lines, a within-run A/B)
+# (edge-gpu, gp2, 2026-12-01) GPU frame round 2 (docs/GPU_PASSES.md sections 9-12, docs/STEAM_DECK_PERF.md section 6
+# "gp2"), read once at start-up; =0 from outside = before it:
+#   PS3RECOMP_VK_PS_WAVE32=1       (engine) ON by default: the listed guest fragment programs run as 32-wide waves where the driver offers
+#                                  it (VK_EXT_subgroup_size_control: Mesa RADV); default list f384f111ad5956ba, the forward
+#                                  pass's full-screen composite (ALU-bound: -11 % of its GPU time); the same bytes (the
+#                                  dual check's pso kind). =0: a Vulkan 1.0 instance, no extension, every pipeline as before;
+#                                  =all every guest program (a test: the blur / DOF / sun-mask programs get slower);
+#                                  =<hex>[,<hex>...] that list
+#   PS3RECOMP_ENG_FBF_RACE=0       (engine) OFF by default (it costs GPU time; the player decides). =1: the decal programs
+#                                  known to race under framebuffer fetch (a draw whose own triangles overlap reads what
+#                                  another triangle of the same draw is writing) take the per-draw target copies: the list
+#                                  d85c140c710de801 (the pier's stripes in the opening): the same pixels every time, at
+#                                  ~1 ms of GPU a frame on the pier (a render-pass break and three target copies a draw);
+#                                  =<hex>[,<hex>...] that list. (gp2: the copies path missed the pier's "PIER13" sign
+#                                  decal in 2 of 1,685 draws on the opening: not explained yet)
+# (edge-gpu, jw1, 2026-12-01) main's job waits (docs/SPU_DMA_PATH.md section 11, docs/SPU_GROUP_ENTRY.md section 5,
+# docs/STEAM_DECK_PERF.md section 6 "jw1"), each on by default and read once at start-up; =0 from outside = before it:
+#   PS3_WWS_PGMASK_LEAN=1          (engine) the job runner's page masks a word at a time (0 = the byte loops: ~1.2 us more
+#                                  of every lifted job)
+#   (lift, no run-time switch) SPU_LIFT_GROUP_ENTRY_SKIP=jobmod_9cb47b0cc0eb_e60c0 (tools/rebuild_win.py's default): job 216
+#                                  lifted without group entries (its lift = SPU_LIFT_GROUP_ENTRY=0's byte for byte; it gains
+#                                  nothing from them); SPU_LIFT_GROUP_ENTRY_SKIP= (empty) at build time = before it
+# (edge-gpu, jw2, 2026-12-01) job 204's declines and 213's branches (docs/STEAM_DECK_PERF.md section 6 "jw2",
+# docs/SPU_GROUP_ENTRY.md section 6), each on by default and read once at start-up; =0 from outside = before it:
+#   PS3_J204_STALE=1               (module, job204_native.c) job 204's native keeps main's three material buffers (LS
+#                                  r7+0xE80, 0x300 each) as the lifted job leaves them, and a job declined only for reading
+#                                  past its material (the stale bytes of the buffer) is built again reading through the
+#                                  buffer (~1.6 % of 204's calls, ~65 us each). 0 = before: those jobs run lifted, and the
+#                                  native leaves the buffers unlike the lifted job (as every build before it); 2 / 3 =
+#                                  diagnostics (the rebuild only / the buffers only)
+#   PS3_SPU_HINT_WIDE=1            (engine) the stack-reset hint table has 4096 slots ((pc >> 2) & 4095): job 213's
+#                                  interrupt window 0x6848 no longer shares a slot with the SPURS kernel's stack-reset
+#                                  entry 0x848 (its const-bi guard failed every time: 14 indirect branches a 213 job).
+#                                  0 = each entry also marks its slot's aliases mod 1024: the 1024-slot table's hits
+# (edge-gpu, jw3, 2026-12-01) the job API's calls and job 204's fragment-program declines (docs/STEAM_DECK_PERF.md section 6
+# "jw3", docs/SPU_GROUP_ENTRY.md section 7), each on by default and read once at start-up; =0 from outside = before it:
+#   PS3_SPU_API_DIRECT=1           (engine + lift) a job module's indirect calls (`bisl`: the job-manager API's
+#                                  GetBufferInfo / AllocTag / FreeTag / LoadNextJob, 9 a 204 job, 14 a 213 job) go straight
+#                                  to the function spu_indirect_branch would run, from a per-context memo of its answer
+#                                  (re-checked: the registry, the resident code slots, the image, the overlay, a stop
+#                                  request, an interrupt save, the stack-reset hint). 0 = every one through
+#                                  spu_indirect_branch as before; 2 = a diagnostic: the resolver runs every call and its
+#                                  answer is compared with the memo's ([api-direct] lines). The lift: SPU_LIFT_API_DIRECT=1
+#                                  (tools/rebuild_win.py); =0 at build time = the lift before, byte for byte
+#   PS3_J204_FPU=1                 (module, job204_native.c) job 204's native builds jobs that upload their fragment
+#                                  program (0x62F0: the program copied to the allocator's ring, PUT, bound with
+#                                  SET_SHADER_PROGRAM, cached by key); 0 = those jobs decline (FB_FPUPLOAD) as before.
+#                                  A job's 33rd upload still declines (the module's PRNG picks the cache slot)
+#   PS3_J204_OP11B=1               (module) the native patches the fragment program's constants with op 11's second
+#                                  slot (0x15310) and sets the upload flag; 0 = those jobs decline (FB_OP11B) as before.
+#                                  Needs PS3_J204_FPU=1 (with FPU=0 it is off too). PS3RECOMP_J204_BREAK=4: the checker's
+#                                  self-test (a program byte of every patched job flipped: every such replay must fail)
+#   PS3_SPU_PUT_DESC16=1           (engine + module, spu_dma.h) a PUT into RSX memory is copied top-down in aligned 16-byte
+#                                  stores (guest_mem_atomic.h gm_copy_to_desc16: the same bytes, the FIFO walker's
+#                                  guarantee kept; ~0.2 us less a cold 4 KB command block). 0 = doublewords as before
 # The RSX (draw) thread alone on a core, every other thread on the rest (engine host_place.c, Linux):
 # 30.5 -> 33.0 fps on the Deck, 34.7 with the job 210 native. PS3_CPU_PLACE=0 = the OS decides.
 : "${PS3_CPU_PLACE:=rsxcore}"; export PS3_CPU_PLACE

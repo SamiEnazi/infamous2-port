@@ -367,7 +367,66 @@ def _const_bi_default() -> bool:
     return os.environ.get("SPU_LIFT_CONST_BI", "0") == "1"
 
 
-def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return) -> dict:
+# (dm1, 2026-11-25) SPU_LIFT_GETPC_BI=1 (with const-bi): two more forms of the constant-target branch, both
+# Sony's interrupt windows around MFC sequences and tag waits.
+#  - the get-PC idiom `brsl $rN, .+4; ai $rN, $rN, imm; bid / bie / bi $rN`: the brsl's target (the `ai`) starts a
+#    chunk of its own, so the il/ila scan below never saw a constant; the value is the ai's address + imm (the brsl
+#    links the address after itself, which is the ai's). Taken when the `ai` is the first instruction of the bi's
+#    chunk and the instruction before it is that brsl (anything else entering the chunk is caught by the guard's
+#    pc compare at run time, as for every const-bi site);
+#  - the conditional forms biz / binz / bihz / bihnz $rC, $rN (either source of the constant): the taken side
+#    becomes the same guarded goto.
+# Every such site is emitted with `g_spu_const_bi > 1` in its guard: PS3_SPU_GETPC_BI=0 at run time (spu_drain.c)
+# sets it to 1, and these sites take the indirect branch exactly as before while the il/ila sites stay gotos.
+def _getpc_bi_default() -> bool:
+    return os.environ.get("SPU_LIFT_GETPC_BI", "0") == "1"
+
+
+_COND_BI = ("biz", "binz", "bihz", "bihnz")
+
+
+# (cp1, 2026-11-29) SPU_LIFT_GROUP_ENTRY=1 (with --merge-chunks): a merged group can be entered in its middle.
+# Every chunk is still lifted on its own (the single-chunk function registered at its address), and the group
+# function exists only for the group's first chunk. So an indirect branch, a cross-function branch or a fall-through
+# into the middle of a group -- the drain loop's dispatch after a const-bi guard failed, an interrupt return, the
+# window after a call -- ran the rest of the group as single-chunk functions: every chunk boundary a tail call, every
+# interrupt window's `bie/bid` an indirect branch through spu_indirect_branch, until the next group start (job 213:
+# 82 of its 84 unguarded `bi` sites sit in such single-chunk copies). With the option, the single-chunk function of a
+# chunk inside a group first tests g_spu_group_entry (PS3_SPU_GROUP_ENTRY, default 1; 0 = the single-chunk body as
+# before) and then enters the group function at that chunk: it stores the chunk's address in ctx->grp_entry and
+# tail-calls the group, whose first statement is a switch on a nonzero grp_entry to the chunk's label (grp_entry is 0
+# on every other entry: the switch clears it). Only chunks that are labels of the group already (a branch or a
+# const-bi window inside the group targets them) get an entry, so no label is added (a label ends cg_rewrite's runs). The group's code from that label is the same instructions the chunk
+# functions would run (the register file is in ctx->gpr at every label: cg_rewrite's runs end at labels). Chunks that
+# are native rewrite entries keep their own function, and a group holding one gets no mid entries (entered in its
+# middle it would run that chunk's lifted code inline instead of the native). Not with --trace or --relocatable.
+def _group_entry_default() -> bool:
+    return os.environ.get("SPU_LIFT_GROUP_ENTRY", "0") == "1"
+
+
+# (jw1, 2026-12-01) SPU_LIFT_GROUP_ENTRY_SKIP=<image name>[,<image name>...]: images (the symbol prefix without its
+# trailing "_", e.g. jobmod_9cb47b0cc0eb_e60c0 = job 216) lifted without group entries even with SPU_LIFT_GROUP_ENTRY=1:
+# their lift is SPU_LIFT_GROUP_ENTRY=0's, byte for byte. For an image that gains nothing from the entries (job 216: its
+# indirect branches land on a function start, 0x4030) but pays for their code (~18 us a job, cp1). Unset or empty = every
+# image gets its entries (the lift before). tools/rebuild_win.py names job 216.
+def _group_entry_skipped(prefix) -> bool:
+    names = {n.strip().rstrip("_") for n in os.environ.get("SPU_LIFT_GROUP_ENTRY_SKIP", "").split(",") if n.strip()}
+    return bool(prefix) and prefix.rstrip("_") in names
+
+
+# (jw3, 2026-12-01) SPU_LIFT_API_DIRECT=1: in a job module (symbol prefix "jobmod_..."), every `bisl` (an indirect call:
+# the job-manager API's GetBufferInfo / AllocTag / FreeTag / LoadNextJob, which a job reaches through the table at its
+# context + 0x30.., and the module's own function pointers) calls the engine's spu_bisl_ib (spu_channels.c) instead of
+# spu_indirect_branch: it goes straight to the function the per-context API memo holds for the target when the memo
+# answers it (the resolver's own resolution of the API's addresses, kept while nothing it reads changes) and the
+# resolver's run-time checks pass, else it fills the memo and runs the resolver. Only the callee's name changes, so the
+# lifted functions keep their PGO profiles. Run time PS3_SPU_API_DIRECT=0 = every such call takes spu_indirect_branch as
+# before. Unset / 0 = the lift before, byte for byte.
+def _api_direct(prefix) -> bool:
+    return os.environ.get("SPU_LIFT_API_DIRECT", "0") == "1" and bool(prefix) and prefix.startswith("jobmod_")
+
+
+def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return, getpc=False, extra=None) -> dict:
     """{bi addr: constant target} for unconditional `bi $rN` (bie/bid included) whose
     register was last written, inside the same chunk and with no call, branch or stop in
     between, by `il`/`ila`. A chunk starts at every branch target, so nothing enters
@@ -383,7 +442,7 @@ def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return) -> dict:
         lo, hi = bisect.bisect_left(addrs, s), bisect.bisect_left(addrs, e)
         for k in range(lo, hi):
             insn = ordered[k]
-            if insn.mnemonic != "bi" or insn.addr in link_return:
+            if (insn.mnemonic != "bi" and not (getpc and insn.mnemonic in _COND_BI)) or insn.addr in link_return:
                 continue
             reg = _bi_target_reg(insn)
             if reg is None:
@@ -398,14 +457,25 @@ def compute_const_bi_targets(insns, bounds, bi_r0_jump, link_return) -> dict:
                 if w.mnemonic in _NO_RT_WRITE or _dest_reg(w) != r or _is_identity_move(w):
                     continue
                 v = None
+                kind = "il"
                 if w.mnemonic == "ila":
                     v = (w.raw >> 7) & 0x3FFFF
                 elif w.mnemonic == "il":
                     v = (w.raw >> 7) & 0xFFFF
                     v = (v - 0x10000 if v & 0x8000 else v) & 0xFFFFFFFF
+                elif getpc and w.mnemonic == "ai" and j == lo and ((w.raw >> 7) & 0x7F) == r and j > 0:
+                    p = ordered[j - 1]
+                    if (p.mnemonic == "brsl" and p.addr + 4 == w.addr and (p.raw & 0x7F) == r
+                            and SPULifter._branch_target(p) == w.addr):
+                        i10 = (w.raw >> 14) & 0x3FF
+                        i10 = i10 - 0x400 if i10 & 0x200 else i10
+                        v = (w.addr + i10) & 0xFFFFFFFF
+                        kind = "getpc"
                 if v is not None and not (v & 3) and v < 0x40000 and v not in _CB_SPECIAL \
                         and v not in call_rets:
                     out[insn.addr] = v
+                    if extra is not None and (kind == "getpc" or insn.mnemonic != "bi"):
+                        extra[insn.addr] = kind if insn.mnemonic == "bi" else insn.mnemonic + "/" + kind
                 break
     return out
 
@@ -429,8 +499,40 @@ def load_native_entries(prefix: str) -> dict:
         if len(parts) < 2 or parts[0] != want:
             continue
         for tok in parts[1:]:
+            if "@" in tok:      # a region native (load_native_edges)
+                continue
             a, _, c = tok.partition(":")
             out[int(a, 0)] = int(c, 0) if c else None
+    return out
+
+
+def load_native_edges(prefix: str) -> dict:
+    """(se1, 2026-11-30) SPU_NATIVE_FILE region natives: `<image> 0x<T>@0x<H>:0x<C>` = a native may run the stretch of
+    a lifted function that starts at T, entered from the instruction at H (H branches to T: the taken edge; or H + 4 = T:
+    the fall-through edge), and then the function goes on at C (inside the same lifted function). The lift puts
+    `if (spu_native_entry(ctx, T)) goto loc_C;` on that edge, and spu_native_probe(ctx, T) on the lifted code's own way
+    into C (falling through from C - 4: PS3_SPU_NATIVE_CHECK compares there). (se3, 2026-12-01) `T@H:C+X[+Y...]`: the
+    lifted region also leaves by a branch to C at X (inside the function): the probe goes on that branch too. Returns
+    {H: (T, C, (X, ...))} for this image."""
+    path = os.environ.get("SPU_NATIVE_FILE", "")
+    want = prefix[:-1] if prefix.endswith("_") else prefix
+    out = {}
+    if not path or not want or not os.path.isfile(path):
+        return out
+    for ln in open(path, encoding="utf-8"):
+        ln = ln.split("#", 1)[0].strip()
+        parts = ln.split()
+        if len(parts) < 2 or parts[0] != want:
+            continue
+        for tok in parts[1:]:
+            if "@" not in tok:
+                continue
+            t, _, rest = tok.partition("@")
+            h, _, c = rest.partition(":")
+            if not c:
+                sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: {tok}: a region native needs T@H:C")
+            c, *xs = c.split("+")
+            out[int(h, 0)] = (int(t, 0), int(c, 0), tuple(int(x, 0) for x in xs))
     return out
 
 
@@ -1113,6 +1215,13 @@ class SPULifter:
         self.const_bi: dict = {}
         # {function addr: continuation or None} (load_native_entries, SPU_NATIVE_FILE).
         self.native_entries: dict = {}
+        # (se1) region natives: {hook insn addr: (region start, continuation)} (load_native_edges)
+        self.native_edges: dict = {}
+        self.native_edges_done: set = set()
+        # (cp1) SPU_LIFT_GROUP_ENTRY: {chunk start inside a group: group start}, {group start: [chunk starts]}
+        self.group_mid: dict = {}
+        self.group_ents: dict = {}
+        self.group_end: dict = {}
         # SPU_PATCH_FILE (load_spu_patches): the switches, {addr: (slot, original, [alts])}
         # of this image, and the addresses lifted with their alternatives so far.
         self.patch_switches: list = []
@@ -1135,6 +1244,30 @@ class SPULifter:
             ct = self.const_bi.get(insn.addr)
             if ct is not None and start <= ct < end:
                 internal.add(ct)
+        # (se1) region natives whose hook is in this function: the region and its continuation must be in it too
+        # (a chunk of a merged group is also lifted alone: there the region may not fit, and that copy gets no hook)
+        probes, edges, xprobes = {}, {}, {}
+        for h, (t, c, xs) in self.native_edges.items():
+            if start <= h < end and start <= t < end and start <= c < end and all(start <= x < end for x in xs):
+                internal.add(c)
+                probes[c] = t
+                edges[h] = (t, c)
+                for x in xs:   # (se3) another way out: a branch to C at x
+                    xprobes[x] = (t, c)
+
+        # (cp1) SPU_LIFT_GROUP_ENTRY: the group function's mid-group entries (a label each, the switch first) ...
+        ents = self.group_ents.get(start) if end > start else None
+        if ents:
+            internal.update(ents)
+            cases = " ".join(f"case 0x{c:X}u: goto loc_{c:08X};" for c in ents)
+            func.body_lines.append(f"    if (__builtin_expect(ctx->grp_entry != 0, 0)) {{ const uint32_t _ge = ctx->grp_entry; "
+                                   f"ctx->grp_entry = 0; switch (_ge) {{ {cases} default: ctx->pc = _ge; "
+                                   f"g_spu_trampoline_fn = spu_indirect_branch; return; }} }}")
+        # ... and a chunk inside a group enters the group at its own address
+        gs = self.group_mid.get(start)
+        if gs is not None and end <= self.group_end.get(gs, end):
+            func.body_lines.append(f"    if (__builtin_expect(g_spu_group_entry > 0, 1)) {{ ctx->grp_entry = 0x{start:X}u; "
+                                   f"SPU_DIRECT_TAIL(ctx, {self.prefix}spu_func_{gs:08X}); }}")
 
         if start in self.native_entries:
             # A native rewrite may do this function's work (spu_native_entry); then the
@@ -1151,11 +1284,37 @@ class SPULifter:
         for insn in insns:
             if insn.addr < start or insn.addr >= end:
                 continue
+            if insn.addr in probes:   # (se1) the lifted code's own way into a region native's continuation
+                func.body_lines.append(f"    {{ extern void spu_native_probe(spu_context*, uint32_t); "
+                                       f"spu_native_probe(ctx, 0x{probes[insn.addr]:X}u); }}")
             if insn.addr in internal:
                 func.body_lines.append(f"loc_{insn.addr:08X}:")
             c = self._translate(insn, func)
             if insn.addr in self.patches:   # SPU_PATCH_FILE: run-time alternatives
                 c = self._patch_line(insn, func, c)
+            if insn.addr in xprobes:   # (se3) the lifted region's other way out into C: the probe on that branch too
+                t, cn = xprobes[insn.addr]
+                g = f"goto loc_{cn:08X};"
+                if not c or c.count(g) != 1:
+                    sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: the exit at 0x{insn.addr:X} to 0x{cn:X} is not lifted "
+                             f"as one goto: {c!r}")
+                c = c.replace(g, f"{{ {{ extern void spu_native_probe(spu_context*, uint32_t); "
+                                 f"spu_native_probe(ctx, 0x{t:X}u); }} {g} }}")
+            if insn.addr in edges:   # (se1) a region native's entry edge
+                t, cn = edges[insn.addr]
+                hook = f"if (spu_native_entry(ctx, 0x{t:X}u)) goto loc_{cn:08X};"
+                g = f"goto loc_{t:08X};"
+                if self._branch_target(insn) == t:
+                    if not c or c.count(g) != 1:
+                        sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: the branch at 0x{insn.addr:X} to 0x{t:X} is not lifted "
+                                 f"as one goto: {c!r}")
+                    c = c.replace(g, f"{{ {hook} {g} }}")
+                elif insn.addr + 4 == t and insn.mnemonic not in ("br", "bra", "bi", "iret", "stop", "stopd"):
+                    c = (c + "\n    " if c else "") + hook
+                else:
+                    sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: 0x{insn.addr:X} ({insn.mnemonic}) neither branches nor "
+                             f"falls through to 0x{t:X}")
+                self.native_edges_done.add(insn.addr)
             if c:
                 if self.trace:
                     func.body_lines.append(f"    spu_trace_pc(ctx, 0x{insn.addr:X});")
@@ -1623,8 +1782,10 @@ class SPULifter:
             # do more than dispatch.
             ct = self.const_bi.get(addr)
             if ct is not None and func.start_addr <= ct < func.end_addr:
+                # (dm1) SPU_LIFT_GETPC_BI's sites also need g_spu_const_bi > 1 (PS3_SPU_GETPC_BI)
+                gp = "g_spu_const_bi > 1 && " if addr in getattr(self, "const_bi_new", {}) else ""
                 return (f"{_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
-                        f"if (__builtin_expect(ctx->pc == 0x{ct:X}u && SPU_CONST_BI_OK(ctx, 0x{ct:X}u), 1)) "
+                        f"if (__builtin_expect(ctx->pc == 0x{ct:X}u && {gp}SPU_CONST_BI_OK(ctx, 0x{ct:X}u), 1)) "
                         f"goto loc_{ct:08X}; "
                         f"g_spu_trampoline_fn = spu_indirect_branch; return;")
             # A constant target that is ANOTHER lifted function of this image (spurt2, SPU_LIFT_XFN_BI,
@@ -1664,10 +1825,12 @@ class SPULifter:
             # read the target BEFORE writing the link: rt may be the same register as ra
             _cbs = "uint32_t _cb = ctx->code_base; " if self.reloc else ""
             _cbr = " ctx->code_base = _cb;" if self.reloc else ""
+            # (jw3) SPU_LIFT_API_DIRECT: a job module's indirect call through the API memo (spu_bisl_ib)
+            _ibf = "spu_bisl_ib" if _api_direct(self.prefix) else "spu_indirect_branch"
             return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {self._link(link_rt, addr)} "
                     f"int32_t _si = (int32_t)ctx->image_id; {_cbs}"
                     f"{_ied}ctx->pc = _tg; ctx->host_depth++; "
-                    f"spu_indirect_branch(ctx);{_cbr} spu_drain_call(ctx, {self._A(addr + 4)}); "
+                    f"{_ibf}(ctx);{_cbr} spu_drain_call(ctx, {self._A(addr + 4)}); "
                     f"ctx->host_depth--; spu_img_restore(ctx, _si);{_cbr} }}")
         # bisled: set link, branch to RA only if an external event is pending.
         if mn in ("bisled",):
@@ -1692,6 +1855,14 @@ class SPULifter:
                 if tgt_reg != "0":
                     return f"if ({cond}) {{ {_ied}SPU_RET_REG(ctx, {tgt_reg}); }}"
                 return f"if ({cond}) {{ {_ied}SPU_RET(ctx); }}"
+            # (dm1) SPU_LIFT_GETPC_BI: a constant target inside this function (compute_const_bi_targets' conditional
+            # forms): the taken side is the guarded goto of the `bi` case, with g_spu_const_bi > 1 (PS3_SPU_GETPC_BI)
+            ct = self.const_bi.get(addr)
+            if ct is not None and addr in getattr(self, "const_bi_new", {}) and func.start_addr <= ct < func.end_addr:
+                return (f"if ({cond}) {{ {_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
+                        f"if (__builtin_expect(ctx->pc == 0x{ct:X}u && g_spu_const_bi > 1 && SPU_CONST_BI_OK(ctx, 0x{ct:X}u), 1)) "
+                        f"goto loc_{ct:08X}; "
+                        f"g_spu_trampoline_fn = spu_indirect_branch; return; }}")
             return (f"if ({cond}) {{ {_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
                     f"g_spu_trampoline_fn = spu_indirect_branch; return; }}")
 
@@ -2056,10 +2227,22 @@ def main() -> None:
               f"(`bi $rN` where rN is a brsl/bisl link reg): "
               f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
     if (args.const_bi or _const_bi_default()) and not args.trace and not args.relocatable:
-        lifter.const_bi = compute_const_bi_targets(insns, bounds, lifter.bi_r0_jump, lifter.link_return)
+        lifter.const_bi_new = {}
+        lifter.const_bi = compute_const_bi_targets(insns, bounds, lifter.bi_r0_jump, lifter.link_return,
+                                                   getpc=_getpc_bi_default(), extra=lifter.const_bi_new)
         print(f"  {len(lifter.const_bi)} constant-target `bi` site(s) (--const-bi: a guarded goto "
               f"where the target is in the same function)")
+        if lifter.const_bi_new:
+            import collections as _c
+            kinds = _c.Counter(lifter.const_bi_new.values())
+            print(f"  of them {len(lifter.const_bi_new)} SPU_LIFT_GETPC_BI site(s): "
+                  f"{', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))}")
     lifter.native_entries = load_native_entries(args.symbol_prefix or "")
+    lifter.native_edges = load_native_edges(args.symbol_prefix or "")
+    lifter.native_edges_done = set()
+    if lifter.native_edges:
+        print(f"  {len(lifter.native_edges)} region native(s) (SPU_NATIVE_FILE): "
+              f"{', '.join(f'0x{t:X}@0x{h:X}:0x{c:X}' + ''.join(f'+0x{x:X}' for x in xs) for h, (t, c, xs) in sorted(lifter.native_edges.items()))}")
     if lifter.native_entries:
         starts = {s for s, e in bounds}
         missing = [a for a in lifter.native_entries if a not in starts]
@@ -2082,9 +2265,51 @@ def main() -> None:
                                     entry_points=seeds)
         print(f"  {len(groups)} merged function group(s) "
               f"(--merge-chunks, max {args.max_group_insns} insns)")
+        lifter.group_end = dict(groups)
+        if _group_entry_default() and _group_entry_skipped(args.symbol_prefix):
+            print(f"  SPU_LIFT_GROUP_ENTRY: skipped for {args.symbol_prefix.rstrip('_')} (SPU_LIFT_GROUP_ENTRY_SKIP)")
+        if (_group_entry_default() and not args.trace and not args.relocatable and
+                not _group_entry_skipped(args.symbol_prefix)):
+            import bisect as _b
+            gl = sorted(groups.items())
+            gstarts = [g for g, _ in gl]
+            # a group holding a native rewrite's entry gets no mid entries: entered in its middle, the group would run
+            # that chunk's lifted code inline (exact, but without the native), where the chunk functions reach the
+            # native's own function and its hook
+            nat_groups = set()
+            for a in lifter.native_entries:
+                k = _b.bisect_right(gstarts, a) - 1
+                if k >= 0 and gl[k][0] <= a < gl[k][1]:
+                    nat_groups.add(gl[k][0])
+            # only chunks that are labels of the group function already (a branch or a const-bi window inside the
+            # group targets them): no new label, so the group's code is the one lifted before, plus the entry switch
+            # (a label splits the dead-store / speculative-float runs: new ones cost every entry into the group)
+            labels = set()
+            for ins in insns:
+                k = _b.bisect_right(gstarts, ins.addr) - 1
+                if k < 0 or not (gl[k][0] <= ins.addr < gl[k][1]):
+                    continue
+                for t in (SPULifter._branch_target(ins), lifter.const_bi.get(ins.addr)):
+                    if t is not None and gl[k][0] <= t < gl[k][1]:
+                        labels.add(t)
+            for s, e in bounds:
+                k = _b.bisect_right(gstarts, s) - 1
+                if k < 0:
+                    continue
+                g, ge = gl[k]
+                if g < s < ge and e <= ge and g not in nat_groups and s in labels:
+                    lifter.group_mid[s] = g
+                    lifter.group_ents.setdefault(g, []).append(s)
+            print(f"  SPU_LIFT_GROUP_ENTRY: {len(lifter.group_mid)} chunk(s) enter their group "
+                  f"({len(lifter.group_ents)} group(s) with mid entries; {len(nat_groups)} group(s) with a native "
+                  f"entry left as they were)")
     for s, e in bounds:
         lifter.lift_function(insns, s, groups.get(s, e))
 
+    nmiss = sorted(set(lifter.native_edges) - lifter.native_edges_done)
+    if nmiss:
+        sys.exit(f"[spu_lifter] SPU_NATIVE_FILE: no lifted function of {args.symbol_prefix} holds the region native(s) "
+                 f"hooked at {', '.join(f'0x{a:X}' for a in nmiss)} whole")
     missing = sorted(set(lifter.patches) - lifter.patch_done)
     if missing:
         sys.exit(f"[spu_lifter] SPU_PATCH_FILE: {args.symbol_prefix} has no lifted instruction at "

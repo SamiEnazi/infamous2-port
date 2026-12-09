@@ -38,6 +38,7 @@
 #include "rsx_vp_decompiler.h"
 #include "rsx_wtrack.h"         /* page-protection write tracking of cached guest bytes */
 #include "rsx_georeg.h"         /* (pcr) PS3_PC_RENDER: SPU-written geometry by content */
+#include "rsx_shader_spirv.h"   /* (gp2) RSX_SPIRV_WAVE32_HLSL: PS3RECOMP_VK_PS_WAVE32's mark */
 
 #include <math.h>
 #include <pthread.h>
@@ -4998,6 +4999,36 @@ static void eng_skin_verify_report(void)
             (unsigned long long)s_skv_n[2], (unsigned long long)s_skv_n[3], (unsigned long long)s_skv_n[4]);
     memset(s_skv_n, 0, sizeof s_skv_n);
 }
+/* (gp2) PS3RECOMP_VK_PS_WAVE32 (default on): the guest fragment programs listed run as 32-wide waves on a GPU whose
+ * driver offers it (the backend: vk_wave32.inc). The draw engine marks the program by putting the comment line
+ * RSX_SPIRV_WAVE32_HLSL first in its text (the code is the same; the text, and so the shader cache's key, is not);
+ * rsx_hlsl_to_spirv then marks the SPIR-V, which the backend reads (the pipeline prewarm only has the cached words).
+ * Default list: f384f111ad5956ba, the forward pass's full-screen composite at the Deck preset (ALU-bound: 337 vector
+ * instructions, 33 transcendentals a pixel): 0.796 -> 0.708 ms at a fixed 1000 MHz (gp2, GPU_PASSES.md section 9);
+ * every other program measured gained nothing above the runs' spread, and the full-screen blur / DOF / sun-mask
+ * programs got slower, so the wave size is per program. =0: no program marked and the backend as before (a Vulkan 1.0
+ * instance, no extension); =all: every guest program; =<hex>[,<hex>...]: that list. Read once. */
+static __attribute__((noinline)) void eng_w32_mark(u64 fp, int fi, int fixed)
+{
+    static u64 list[16]; static int n = -1, all;
+    if (n < 0) {
+        const char* e = getenv("PS3RECOMP_VK_PS_WAVE32");
+        n = 0;
+        if (e && *e == '0' && !e[1]) n = 0;
+        else if (e && !strcmp(e, "all")) all = 1;
+        else if (e && *e && strcmp(e, "1")) { while (*e && n < 16) { list[n++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; } }
+        else list[n++] = 0xf384f111ad5956baull;
+    }
+    if (fi <= 0 || fixed) return;
+    int hit = all;
+    for (int k = 0; k < n && !hit; k++) hit = list[k] == fp;
+    if (!hit) return;
+    static const char mark[] = RSX_SPIRV_WAVE32_HLSL;
+    const size_t len = strlen(s_ps_hlsl);
+    if (len + sizeof mark > sizeof s_ps_hlsl || strstr(s_ps_hlsl, mark)) return;
+    memmove(s_ps_hlsl + sizeof mark - 1, s_ps_hlsl, len + 1);
+    memcpy(s_ps_hlsl, mark, sizeof mark - 1);
+}
 static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
                             const rsx_be_render_state* rs,
                             rsx_be_format rt_fmt, u32 rt_count, int* out_fixed)
@@ -5479,6 +5510,25 @@ key_done:;
             fprintf(stderr, "[dofres] fp %016llx: units 0x%X read %s\n", (unsigned long long)in_fp, dof_pf,
                     r > 0 ? "through the prefilter" : r == 0 ? "as they are (no 2D sample of them)" : "as they are (NOT applied: no room)");
     }
+#ifdef GP2_DIAG
+    /* (gp2) GP2_DIAG builds only (timing diag, never shipped): PS3RECOMP_GP2_STUB=<mask> takes work out of the
+     * decompiled programs to see what it costs (the pictures are wrong): 1 the texture gamma decode's pow
+     * (_rsx_gamma_input), 2 the sRGB output encode's pow (_rsx_srgb_output), 4 _rsx_srgb2lin's pow, 8 _rsx_lin2srgb's
+     * pow. PS3RECOMP_GP2_STUB_FP=<hex>[,<hex>...]: only those programs (structural hash). */
+    if (fi > 0) { static int m = -1; static u64 only[16]; static int nonly;
+        if (m < 0) { const char* e = getenv("PS3RECOMP_GP2_STUB"); m = e ? (int)strtol(e, NULL, 0) : 0;
+            e = getenv("PS3RECOMP_GP2_STUB_FP");
+            while (e && *e && nonly < 16) { only[nonly++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; }
+            if (m) fprintf(stderr, "[gp2] stub mask 0x%X (%d programs listed)\n", m, nonly); }
+        int hit = !nonly; for (int k = 0; k < nonly; k++) if (only[k] == in_fp) hit = 1;
+        if (m && hit) { int n = 0;
+            if (m & 1) n += eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "pow(max((v + 0.055) / 1.055, (float4)0), (float4)2.4)", "max((v + 0.055) / 1.055, (float4)0)");
+            if (m & 2) n += eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "pow(max(v.rgb, (float3)0), (float3)(1.0 / 2.4))", "max(v.rgb, (float3)0)");
+            if (m & 4) n += eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "pow(max(cs + 0.055, 0.0) / 1.055, 2.4)", "(max(cs + 0.055, 0.0) / 1.055)");
+            if (m & 8) n += eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "pow(cl, 1.0 / 2.4)", "cl");
+            static u32 said; if (n && said++ < 8) fprintf(stderr, "[gp2] stub fp %016llx: %d replaced\n", (unsigned long long)in_fp, n); } }
+#endif
+    eng_w32_mark(in_fp, fi, fixed);   /* (gp2) PS3RECOMP_VK_PS_WAVE32 (a plain call: eng_pipeline_get keeps its PGO profile) */
     /* PS3RECOMP_ENG_FBFETCH: the units that read their own target. */
     u32 fbf_applied = 0;
     static char fbf_orig[sizeof s_ps_hlsl];
@@ -5815,6 +5865,31 @@ static void eng_ds_frame_end(u32 frame_draws)
  * than fetching a phantom vertex wherever the restart sentinel appears, then
  * collapse repeated references and fetch each unique vertex once.
  * rsx_live_draw.c's fetch_batches_hoisted (4165-4292). */
+/* (rx1) RX1_CHECK (a check build only: -DRX1_CHECK): the RSX pieces of step 8 run their old and new forms side by
+ * side in the same run and count the differences; one "[rx1-check]" line every 300 frames (eng_present). */
+#ifdef RX1_CHECK
+enum { RX1C_DL_BLOCKS, RX1C_DL_DIFF,             /* R4: dl_scan's blocks compared both ways, masks that differ */
+       RX1C_IC_PROBES, RX1C_IC_NEXT, RX1C_IC_NEXT2, /* R3: index-cache hits, the entry was the predicted next / next2 */
+       RX1C_VC_PROBES, RX1C_VC_NEXT, RX1C_VC_NEXT2, /* R3: vertex-cache hits, likewise */
+       RX1C_N = 16 };
+static unsigned long long g_rx1c[RX1C_N];
+static void rx1_check_frame(u32 frames)
+{
+    if (!frames || frames % 300u) return;
+    const unsigned long long* c = g_rx1c;
+    fprintf(stderr, "[rx1-check] frame %u: R4 dl_scan blocks %llu, mask differences %llu; R3 index probes %llu "
+                    "(next %.1f %%, next2 %.1f %%), vertex probes %llu (next %.1f %%, next2 %.1f %%)\n", frames,
+            c[RX1C_DL_BLOCKS], c[RX1C_DL_DIFF], c[RX1C_IC_PROBES],
+            c[RX1C_IC_PROBES] ? 100.0 * c[RX1C_IC_NEXT] / c[RX1C_IC_PROBES] : 0.0,
+            c[RX1C_IC_PROBES] ? 100.0 * c[RX1C_IC_NEXT2] / c[RX1C_IC_PROBES] : 0.0, c[RX1C_VC_PROBES],
+            c[RX1C_VC_PROBES] ? 100.0 * c[RX1C_VC_NEXT] / c[RX1C_VC_PROBES] : 0.0,
+            c[RX1C_VC_PROBES] ? 100.0 * c[RX1C_VC_NEXT2] / c[RX1C_VC_PROBES] : 0.0);
+}
+#define RX1C(k) (g_rx1c[(k)]++)
+#else
+#define RX1C(k) ((void)0)
+#endif
+
 /* ---- vertex cache ---------------------------------------------------------
  * Most of a New Marais frame's ~1 M fetched vertices are static geometry whose
  * source bytes do not change from one frame to the next, yet every draw
@@ -6664,13 +6739,31 @@ static void eng_cache_report(void)
             (unsigned long long)s_csp.ic_swept, (unsigned long long)s_csp.vc_moved, (unsigned long long)s_csp.ic_moved,
             s_csp.sweep_ns / 1e6, s_csp.sweeps ? s_csp.sweep_ns / 1e3 / (double)s_csp.sweeps : 0.0, s_csp.sweep_max / 1e3);
 }
+/* (edge3) PS3RECOMP_EDGE_GPU part C: an Edge segment the GPU makes whose index list the job did not PUT into its
+ * ring: the draw's index runs come from the index cache's host copy (the job's own big-endian words) instead, and
+ * the index cache keys the draw by that list's fill id, so its rebuilt list stays resident from frame to frame as a
+ * static mesh's does. Set by eng_edge_detect for the current draw only. */
+static const u8* s_eg_ix;
+static u32 s_eg_ix_n;
+static u64 s_eg_ix_id;
+static __attribute__((noinline)) const u8* eng_edge_ix_run(u64 rel, u64 bytes)
+{
+    return rel + bytes <= 2ull * s_eg_ix_n ? s_eg_ix + rel : NULL;
+}
+static inline const u8* eng_idx_run(u32 ia_loc, u32 ia_off, u64 start, u64 bytes)
+{
+    if (__builtin_expect(s_eg_ix != NULL, 0)) return eng_edge_ix_run(start - ia_off, bytes);
+    return eng_guest_ptr(NULL, ia_loc, (u32)start, (u32)bytes);
+}
 /* The current indexed draw's entry, NULL when it does not qualify. *content
  * is the hash of its raw guest indices. */
 static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int restart_en,
                                   u32 restart_val, u32 base_index, u64* content)
 {
     const u32 esz = ia->is_u32 ? 4u : 2u;
-    u64 key = eng_vc_mix(0x452821E638D01377ull, ((u64)ia->offset << 32) | ((u64)ia_loc << 4) |
+    const u64 ikey = __builtin_expect(s_eg_ix != NULL, 0) ? s_eg_ix_id ^ 0xE6E3000000000000ull   /* (edge3) its list's fill */
+                                                         : (u64)ia->offset << 32;
+    u64 key = eng_vc_mix(0x452821E638D01377ull, ikey | ((u64)ia_loc << 4) |
                          ((u64)ia->is_u32 << 1) | (u64)(restart_en != 0));
     key = eng_vc_mix(key, ((u64)g.rsx.current_primitive << 32) | base_index);
     key = eng_vc_mix(key, restart_en ? restart_val : 0u);
@@ -6682,7 +6775,7 @@ static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int
         key = eng_vc_mix(key, ((u64)first << 32) | count);
         const u64 start = (u64)ia->offset + (u64)first * esz, bytes = (u64)count * esz;
         if (!count || start + bytes > 0x100000000ull) return NULL;
-        if (!(runs[b] = eng_guest_ptr(NULL, ia_loc, (u32)start, (u32)bytes))) return NULL;
+        if (!(runs[b] = eng_idx_run(ia_loc, ia->offset, start, bytes))) return NULL;
     }
     /* (rnd1) PS3RECOMP_ENG_DELTA: the runs, for the next draw's proof (dl_consts_ok) */
     s_icp_n = dc.n_idx;
@@ -6738,6 +6831,8 @@ static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int
         if (e->ibuf && e->content == gcont) g_pcr_eng.ic_geo_hit++;
         return e;
     }
+    /* (edge3) an Edge list from the index cache: its words never change under its fill id */
+    if (__builtin_expect(s_eg_ix != NULL, 0)) { *content = s_eg_ix_id * 0x9E3779B97F4A7C15ull | 1u; return e; }
     /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: not hashed at its first sighting */
     if (!e->seen && eng_lazyhash_on()) { e->unhashed = 1; *content = 0; ds_ic_lazy++; return e; }
     /* The raw indices' hash -- or, rsx_wtrack, the one they had when their
@@ -7363,7 +7458,8 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
                 run = g_pcr_mesh_idx + (size_t)first * 2u;
             } else if (count && start <= 0xFFFFFFFFull && bytes <= 0xFFFFFFFFull &&
                 start + bytes <= 0x100000000ull)
-                run = eng_guest_ptr(NULL, ia_loc, (u32)start, (u32)bytes);
+                run = eng_idx_run(ia_loc, ia.offset, start, bytes);   /* (edge3) */
+            if (__builtin_expect(s_eg_ix != NULL, 0) && !run) { dc.fetch_ok = 0; break; }   /* (edge3) past its list */
             /* The common case -- the whole run mapped -- in one tight loop
              * per index width: room for every reference reserved up front,
              * no per-index resolver or capacity check. Cuts land at the
@@ -8085,6 +8181,40 @@ static int eng_fbf_1x(void)
     }
     return v;
 }
+/* (gp2) PS3RECOMP_ENG_FBF_RACE=1 (OFF by default: it costs GPU time, the player decides): the fragment programs known to
+ * race under framebuffer fetch take the per-draw target copies instead. Fetch reads the colour attachment while the draw itself writes it; the by-region
+ * barrier sits between draws, so a draw whose own triangles overlap can read, at a pixel, what another triangle of the
+ * SAME draw is writing there -- or not, depending on the GPU's timing. gp1 (GPU_PASSES.md section 8) found one such
+ * program on the opening, fp d85c140c710de801 (the painted stripes on the pier: under fetch 12 of its 800 checked draws
+ * came out different from the same draw drawn again, with the copies 0 of 823). The copies read one copy taken before
+ * the draw: the same pixels every time (gp2: fbf0 on the opening 0 of 15,243 draws differ, d85c's 1,460 included). The
+ * cost: on the pier d85c draws ~1.6 times a frame, each a render-pass break and three full-target copies: the passes into
+ * the G-buffer targets 2.78 -> 3.55 ms a frame and their gaps 0.11 -> 0.53 (one opening run each, GPU auto; the governor
+ * raised the GPU clock 696 -> 985 MHz, GFX +0.78 W). Unset / =0: those programs fetch, as before; =1: the list
+ * d85c140c710de801; =<hex>[,<hex>...]: that list (the engine's structural program hash, as TEXSTATE / the dual check
+ * print it). Read once.
+ * eng_fbf_race_gate: the fetch mode for this draw's program (0 for a listed one); a plain call in eng_fbf_candidate,
+ * which keeps its PGO profile. */
+static __attribute__((noinline)) int eng_fbf_race_gate(int mode)
+{
+    if (!mode) return 0;
+    static u64 list[16]; static int n = -1;
+    if (n < 0) {
+        const char* e = getenv("PS3RECOMP_ENG_FBF_RACE");
+        int k = 0;
+        if (!e || !*e || (*e == '0' && !e[1])) k = 0;
+        else if (strcmp(e, "1")) {
+            while (*e && k < 16) { list[k++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; }
+        } else list[k++] = 0xd85c140c710de801ull;
+        n = k;
+        fprintf(stderr, "[rsx engine] PS3RECOMP_ENG_FBF_RACE: %d program(s) that race under framebuffer fetch take the copies%s\n",
+                n, n ? "" : " (off: they fetch)");
+    }
+    if (!n) return mode;
+    const u64 fk = eng_current_fp_structural();
+    for (int k = 0; k < n; k++) if (fk == list[k]) return 0;
+    return mode;
+}
 static int eng_fbf_candidate(u32 u, const rsx_dsp_texture* t, const u32* target_slots,
                              u32 n_targets, u32 own_slot)
 {
@@ -8092,6 +8222,7 @@ static int eng_fbf_candidate(u32 u, const rsx_dsp_texture* t, const u32* target_
     /* Unset: on when the targets are scaled on either axis (PS3_RES_SCALE,
      * PS3_ASPECT) -- rsx_fp_wpos_scale() is 1 only when both axes are. */
     if (mode < 0) mode = rsx_fp_wpos_scale() != 1.0f || eng_fbf_1x();
+    mode = eng_fbf_race_gate(mode);   /* (gp2) PS3RECOMP_ENG_FBF_RACE: 0 for a program known to race (the copies) */
     if (!mode || !g.be->surface_view || u >= 16 || t->cubemap || t->dimension != 2) return 0;
     u32 k = 0;
     while (k < n_targets && target_slots[k] != own_slot) k++;
@@ -9417,6 +9548,14 @@ static int eng_nps_rec_on(void);   /* rsx_pcr_native.inc: PS3_PC_NP_SKIN */
 #include "rsx_draw_merge.inc"   /* (draw-merge) PS3RECOMP_ENG_MERGE_STATS */
 #include "rsx_draw_sortstat.inc"   /* (sortstat) PS3RECOMP_ENG_SORT_STATS: what sorting / re-using draws could save */
 
+#ifdef CP1_GPU_DIAG
+/* (cp1, from gpu2's measurement patch) PS3RECOMP_VK_GPU_PROF=2 (the Vulkan backend's timestamp labels; CP1_GPU_DIAG builds
+ * only): the guest address of each target handle, written at each bind while it is on */
+u32 g_eng_gp_guest[8192];
+int g_eng_gp_detail;
+u64 g_eng_gp_fph[32768];   /* (gp1) =3: each pipeline handle's fragment program (structural hash), set at its bind */
+#endif
+
 /* (deck) PS3RECOMP_ENG_PASSSTATS=<frames>: draws per frame by pass (depth buffer, colour targets, size, colour
  * write mask), the top ones printed every <frames> frames. Which passes the draw count comes from (shadow
  * cascades are depth-only: colour mask 0). */
@@ -9565,6 +9704,182 @@ static void eng_fs_frame_end(u32 buffer_id, u32 target, int src)   /* at the pre
 }
 /* (pcr) the HUD flag the backend holds (the last set_hud), for a native list's first draw on a kept pass */
 static int s_pcr_hud_v = -1; static u32 s_pcr_hud_w;
+/* (edge2) PS3RECOMP_EDGE_GPU: draws of the Edge segments the GPU makes (rsx_edge_gpu.h). sink_end_body calls
+ * the five functions below unconditionally (no branch of its own: it keeps its PGO profile); with the switch
+ * off each is one load and a compare. A GPU draw fetches only the attributes the record does not make (binding
+ * 0); its pipeline has binding 1 too; neither its pipeline nor its vertex work is the delta engine's to take,
+ * nor is a normal draw's right after one (the delta engine's reference draw is the last completed one). */
+static rsx_edge_seg s_egs;            /* the current draw's record (a copy) */
+static int s_eg_cur;                  /* this draw: 1 the GPU's, -1 drop it, 0 the usual path */
+static int s_eg_ref;                  /* the last completed draw was a GPU draw */
+static u32 s_eg_first, s_eg_dbg_serial;
+static u32 s_eg_last_serial, s_eg_last_key, s_eg_odd, s_eg_odd_key, s_eg_odd_stride;   /* (diagnostic) the odd draws' log */
+static rsx_vertex_layout_plan s_eg_full;
+/* 1 = the GPU's (layout -> binding 0's attributes, s_eg_full = the whole layout with binding 1's), 0 = the usual
+ * path, -1 = drop it (more than three record arrays: never seen). */
+static int eng_edge_detect(rsx_vertex_layout_plan* layout)
+{
+    rsx_dsp_vertex_attr va0;
+    rsx_dsp_get_vertex_attr(&g.rsx, 0, &va0);
+    if (!va0.type || va0.location != RSX_LOCATION_LOCAL) return 0;
+    const u32 base = rsx_dsp_vertex_data_base_offset(&g.rsx);
+    const u32 key = va0.offset + base;
+    if (!rsx_edge_gpu_in_window(key)) return 0;
+    int dbg = 0;
+    if (!rsx_edge_gpu_find(key, &s_egs)) {
+        if (!rsx_edge_gpu_dbg_words()) { rsx_edge_gpu_count(RSX_EDGE_C_RING_CPU, 1); return 0; }   /* a CPU segment: the ring holds its vertices */
+        memset(&s_egs, 0, sizeof s_egs);                  /* (debug) the job's own words, after the fetch */
+        s_egs.key = key;
+        s_egs.outfmt = va0.stride == 20u ? RSX_EDGE_OUT_F3_2CMP : va0.stride == 12u ? RSX_EDGE_OUT_F3 : 99u;
+        if (s_egs.outfmt == 99u) return 0;
+        s_egs.flags = RSX_EDGE_F_WORDS;
+        dbg = 1;
+    }
+    const u32 fmt = s_egs.outfmt, stride = fmt == RSX_EDGE_OUT_F3_2CMP ? 20u : fmt == RSX_EDGE_OUT_F3_CMP ? 16u : 12u;   /* (fe1) 2 */
+    s_eg_full = *layout;
+    u32 m = 0, slots = 0, code = 0, nb = 0;
+    for (u32 a = 0; a < RSX_DSP_NUM_VERTEX_ATTR; a++) {
+        if (!((layout->mask >> a) & 1u)) continue;
+        rsx_dsp_vertex_attr va;
+        rsx_dsp_get_vertex_attr(&g.rsx, a, &va);
+        if (!va.type || va.location != RSX_LOCATION_LOCAL) continue;
+        const u32 off = va.offset + base;
+        if (!rsx_edge_gpu_in_window(off)) continue;
+        const u32 rel = off - key;
+        int slot = -1;
+        if (va.stride == stride && va.frequency <= 1u) {
+            if (rel == 0u && va.type == RSX_VTX_TYPE_FLOAT && va.size == 3u) slot = 0;
+            else if (fmt != RSX_EDGE_OUT_F3 && rel == 12u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 1;
+            else if (fmt == RSX_EDGE_OUT_F3_2CMP && rel == 16u && va.type == RSX_VTX_TYPE_CMP32 && va.size == 1u) slot = 2;
+        }
+        if (slot < 0) {
+            /* not one of the record's arrays: fetched from the ring as mode 0 does. Outside its vertices (an array
+             * register an earlier hole left pointing into the rings; not seen): binding 0, the rest from the record.
+             * Inside them in another shape: the whole draw as mode 0 draws it. Seen once a frame on the street and the
+             * plaza: right after a 39-vertex skinned segment's GPU draw, a 3-vertex draw whose array-0 format was set to
+             * float4 / stride 48 while its offset stayed the hole's -- it reads 144 bytes of the segment's positions as
+             * float4s (mode 0: the CPU's words, nonsense as float4 too; mode 1: the ring's stale bytes). */
+            const int inside = !dbg && rel < stride * s_egs.nverts;
+            static u32 said;
+            if (said < 8u) {
+                said++;
+                fprintf(stderr, "[edge-gpu] draw %u: attribute %u at record+0x%X (%s), type %u size %u stride %u freq %u; record key 0x%08X "
+                                "fmt %u, %u vertices, serial %u, flags 0x%03X, upload end %llu (head %llu)%s; arrays:",
+                        s_draw_serial, a, rel, inside ? "inside its vertices" : "outside", va.type, va.size, va.stride, va.frequency,
+                        key, fmt, s_egs.nverts, s_egs.serial, s_egs.flags, (unsigned long long)s_egs.up_end,
+                        (unsigned long long)rsx_edge_gpu_upload_head(), inside ? ": drawn as mode 0" : ": fetched from the ring");
+                for (u32 b = 0; b < RSX_DSP_NUM_VERTEX_ATTR; b++) {
+                    rsx_dsp_vertex_attr vb; rsx_dsp_get_vertex_attr(&g.rsx, b, &vb);
+                    if (vb.type) fprintf(stderr, " %u:%u/%u/%u@%u:0x%08X%s", b, vb.type, vb.size, vb.stride, vb.location, vb.offset + base,
+                                         ((layout->mask >> b) & 1u) ? "*" : "");
+                }
+                fprintf(stderr, "; the last GPU draw: record serial %u key 0x%08X\n", s_eg_last_serial, s_eg_last_key);
+                s_eg_odd = 1; s_eg_odd_key = off; s_eg_odd_stride = va.stride;
+            }
+            if (inside) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_FMT, 1); return 0; }
+            rsx_edge_gpu_count(RSX_EDGE_C_FOREIGN, 1);
+            continue;
+        }
+        if (nb >= 3u) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_FMT, 1); return dbg ? 0 : -1; }
+        m |= 1u << a;
+        slots |= 1u << (u32)layout->slot_by_attr[a];
+        s_eg_full.b1slot[a] = (u8)slot;
+        code |= (u32)slot << (2u * nb++);
+    }
+    if (!m) return 0;
+    s_eg_full.b1mask = m;
+    s_eg_full.b1stride = fmt != RSX_EDGE_OUT_F3 ? 48u : 16u;   /* (fe1) format 2 in format 1's arena vertex */
+    rsx_vertex_layout_plan_init(layout, layout->mask & ~m);   /* binding 0: the other attributes */
+    /* the whole vertex input in the stride (rsx_vertex_layout_plan.b1mask), so the pipeline key and its memo cover it
+     * with no code of their own: binding 0's stride in bits 0..8, the layout slots binding 1 feeds in 9..24, the
+     * arena's format in 25, each of those slots' place in an arena vertex (2 bits, ascending) from 26 */
+    s_eg_full.stride = layout->stride | slots << 9 | (fmt != RSX_EDGE_OUT_F3 ? 1u : 0u) << 25 | code << 26;
+    /* (edge3) part C: the job did not PUT this segment's indexes; its draw reads the index cache's copy */
+    if (s_egs.nidx && dc.n_idx) {
+        rsx_dsp_index_array ia;
+        rsx_dsp_get_index_array(&g.rsx, &ia);
+        if (!ia.location && !ia.is_u32 && ia.offset == s_egs.ikey) {
+            const u8* l = rsx_edge_gpu_ilist(&s_egs);
+            if (!l) { rsx_edge_gpu_count(RSX_EDGE_C_IDX_GONE, 1); return -1; }
+            s_eg_ix = l; s_eg_ix_n = s_egs.nidx; s_eg_ix_id = (u64)s_egs.iid_hi << 32 | s_egs.iid_lo;
+            rsx_edge_gpu_count(RSX_EDGE_C_IDX_DRAW, 1);
+            rsx_edge_gpu_count(RSX_EDGE_C_IDX_IDX, s_egs.nidx);
+        } else {
+            static u32 said;
+            if (said < 8u) { said++;
+                fprintf(stderr, "[edge-gpu] draw %u: record key 0x%08X has its index list cached (area 0x%08X, %u), the draw's index "
+                                "array is %s 0x%08X u%u: drawn from that array\n", s_draw_serial, key, s_egs.ikey, s_egs.nidx,
+                        ia.location ? "main" : "local", ia.offset, ia.is_u32 ? 32u : 16u); }
+            rsx_edge_gpu_count(RSX_EDGE_C_IDX_MISS, 1);
+        }
+    }
+    return 1;
+}
+/* returns the delta-engine parts this draw may still take (a mask for dl_use) */
+static __attribute__((noinline)) u32 eng_edge_pre(rsx_vertex_layout_plan* layout)
+{
+    s_eg_cur = 0;
+    if (__builtin_expect(g_rsx_edge_mode != 1, 1)) return ~0u;
+    s_eg_ix = NULL;   /* (edge3) */
+    s_eg_cur = eng_edge_detect(layout);
+    if (s_eg_cur <= 0) s_eg_ix = NULL;
+    return (s_eg_cur || s_eg_ref) ? ~(u32)(DL_CONSTS | DL_PIPE) : ~0u;
+}
+/* After the fetch: the draw's vertices are one run (the ranged remap) inside the record; s_eg_first = its start.
+ * (debug words) the record is made here, of the job's words in the ring. */
+static __attribute__((noinline)) void eng_edge_odd(void)
+{
+    s_eg_odd = 0;
+    u32 lo = ~0u, hi = 0;
+    for (u32 i = 0; i < dc.n_refs; i++) {
+        const u32 v = rsx_vertex_element_index(dc.refs[i].vertex_id, dc.refs[i].base_index, 0, 0);
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    fprintf(stderr, "[edge-gpu]   that draw: fetch_ok %d, %u vertices (ids %u..%u, consecutive %d), reads 0x%X bytes from its array",
+            dc.fetch_ok, dc.n_refs, lo, hi, dc.consecutive, dc.n_refs ? (hi + 1u) * s_eg_odd_stride : 0u);
+    const u8* m = dc.n_refs ? eng_guest_ptr(NULL, RSX_LOCATION_LOCAL, s_eg_odd_key + lo * s_eg_odd_stride, 32) : NULL;
+    if (m) {
+        fprintf(stderr, "; its first 32 bytes:");
+        for (u32 i = 0; i < 32; i += 4) fprintf(stderr, " %08X", (u32)m[i] << 24 | (u32)m[i + 1] << 16 | (u32)m[i + 2] << 8 | m[i + 3]);
+    }
+    fprintf(stderr, "\n");
+}
+static __attribute__((noinline)) void eng_edge_post(void)
+{
+    if (__builtin_expect(!s_eg_cur, 1)) { if (__builtin_expect(s_eg_odd != 0, 0)) eng_edge_odd(); return; }
+    if (s_eg_cur < 0) { dc.fetch_ok = 0; return; }
+    if (!dc.fetch_ok) return;
+    if (!dc.consecutive || !dc.n_refs) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_RANGE, 1); dc.fetch_ok = 0; return; }
+    const u32 lo = rsx_vertex_element_index(dc.refs[0].vertex_id, dc.refs[0].base_index, 0, 0);
+    if (s_egs.flags & RSX_EDGE_F_WORDS) {
+        const u32 n = lo + dc.n_refs, stride = s_egs.outfmt == RSX_EDGE_OUT_F3_2CMP ? 20u : 12u;
+        const u8* src = eng_guest_ptr(NULL, RSX_LOCATION_LOCAL, s_egs.key, n * stride);
+        void* dst = src ? rsx_edge_gpu_alloc(n * stride, &s_egs) : NULL;
+        if (!dst) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_SHAPE, 1); dc.fetch_ok = 0; return; }
+        memcpy(dst, src, (size_t)n * stride);
+        s_egs.nverts = n; s_egs.o_a = 0;
+        if (!++s_eg_dbg_serial) s_eg_dbg_serial = 1;
+        s_egs.serial = s_eg_dbg_serial;
+        rsx_edge_gpu_count(RSX_EDGE_C_DBG_WORDS, 1);
+    }
+    if ((u64)lo + dc.n_refs > s_egs.nverts) { rsx_edge_gpu_count(RSX_EDGE_C_MISS_RANGE, 1); dc.fetch_ok = 0; return; }
+    s_eg_first = lo;
+    rsx_edge_gpu_count(RSX_EDGE_C_DRAW, 1);
+    rsx_edge_gpu_count(RSX_EDGE_C_DRAW_VERTS, dc.n_refs);
+}
+static __attribute__((noinline)) const rsx_vertex_layout_plan* eng_edge_layout(const rsx_vertex_layout_plan* layout)
+{
+    return __builtin_expect(s_eg_cur > 0, 0) ? &s_eg_full : layout;
+}
+static __attribute__((noinline)) void eng_edge_bind(void)
+{
+    if (__builtin_expect(s_eg_cur > 0, 0)) {
+        g.be->edge_bind(g.be->user, &s_egs, s_eg_first);
+        s_eg_last_serial = s_egs.serial; s_eg_last_key = s_egs.key;
+    }
+}
+static __attribute__((noinline)) void eng_edge_done(void) { s_eg_ref = s_eg_cur > 0; }
 static void sink_end_body(void* user, const rsx_dispatch* r)
 {
     if (__builtin_expect(s_fs_on != 0, 0) && g.ready && eng_fs_enabled()) eng_fs_draw();   /* (flicker064) */
@@ -9626,6 +9941,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     DL_MARK(1);
     /* (GitHub #174) PS3RECOMP_HUD_SCALE: a HUD draw whose cached vertices have no box yet takes the whole way once */
     if ((dl_use & DL_CONSTS) && eng_hs_block() && s_dl.dcs.pv->wbox_ok != eng_hs_want(&layout)) dl_use &= ~DL_CONSTS;
+    dl_use &= eng_edge_pre(&layout);   /* (edge2) PS3RECOMP_EDGE_GPU: a call, no branch (sink_end_body keeps its PGO profile) */
     if (dl_use & DL_CONSTS) dl_consts_take();
     else {
         dl_cpred dl_pred;
@@ -9650,6 +9966,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     const u64 ds_t0 = eng_ds_enabled() ? eng_ds_now() : 0;
     u64 ds_m = ds_t0;   /* stage marks within the rest of sink_end */
 #define DS_MARK(field) do { if (ds_t0) { const u64 _t = eng_ds_now(); ds.field += _t - ds_m; ds_m = _t; } } while (0)
+    eng_edge_post();   /* (edge2) a GPU Edge draw it cannot serve: fetch_ok = 0 (dropped just below) */
     if (!dc.n_verts || !dc.fetch_ok) { eng_drop("fetch", prim); return; }
 
     int indexed = 0;
@@ -9768,6 +10085,24 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                           u, textures[u], t.location, t.offset, t.format, t.width, t.height, t.mipmaps, t.pitch,
                           t.cubemap, t.remap, t.filter, t.control0, t.wrap);
               } } } }
+#ifdef GP2_DIAG
+    /* (gp2) PS3RECOMP_GP2_TEXSTATE_FP=<hex>[,<hex>...]: TEXSTATE's lines for those programs whatever the draw (the first
+     * 4 draws of each), with the vertex count and the target's size. */
+    { static u64 fpl[16]; static int nfpl = -1; static u32 cnt[16];
+      if (nfpl < 0) { nfpl = 0; const char* e = getenv("PS3RECOMP_GP2_TEXSTATE_FP");
+          while (e && *e && nfpl < 16) { fpl[nfpl++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; } }
+      if (nfpl && n_targets) { const eng_fp_memo* fpm = NULL;
+          const u64 fk = eng_guest_programs(NULL, &fpm) && fpm ? fpm->structural : 0;
+          for (int k = 0; k < nfpl; k++) if (fk == fpl[k] && cnt[k] < 4) { cnt[k]++;
+              fprintf(stderr, "[gp2tex] fp=0x%016llX draw into 0x%08X %ux%u verts=%u\n", (unsigned long long)fk,
+                      g.surfaces[targets[0]].offset, g.surfaces[targets[0]].w, g.surfaces[targets[0]].h, dc.n_verts);
+              for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
+                  rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
+                  if (!t.enabled || !((tex_mask >> u) & 1u)) continue;
+                  fprintf(stderr, "[gp2tex]   unit %2u -> h%-5u fmt 0x%02X %ux%u mips %u cube %u filter 0x%08X ctl0 0x%08X addr 0x%08X\n",
+                          u, textures[u], t.format, t.width, t.height, t.mipmaps, t.cubemap, t.filter, t.control0, t.wrap);
+              } } } }
+#endif
 
     eng_texwatch_draw(dc.n_verts, n_targets ? g.surfaces[targets[0]].offset : 0u);   /* (ice) */
     /* (ice064) PS3RECOMP_ENG_TEXSTATE_ALL=1 (diagnostic): for any draw, once per fragment program and set of
@@ -9877,7 +10212,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         pipeline = s_dl.pipeline; pipeline_is_fixed = s_dl.pipe_fixed;
         s_fbf.applied = s_dl.fbf_applied; g.fp_constants = s_dl.fp_constants;
     } else {
-        pipeline = eng_pipeline_get(&layout, &rs,
+        pipeline = eng_pipeline_get(eng_edge_layout(&layout), &rs,   /* (edge2) with binding 1 for a GPU Edge draw */
                                     eng_surface_format(sf.color_format),
                                     n_targets, &pipeline_is_fixed);
         if (dl) dl_pipe_note(pipeline, pipeline_is_fixed, (dl_chk & DL_PIPE) != 0);
@@ -10341,8 +10676,18 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
 
     u32 handles[RSX_BE_MAX_COLOR_TARGETS];
     for (u32 i = 0; i < n_targets; i++) handles[i] = g.surfaces[targets[i]].handle;
+#ifdef CP1_GPU_DIAG
+    if (__builtin_expect(g_eng_gp_detail, 0)) {   /* (cp1/gpu2) PS3RECOMP_VK_GPU_PROF=2: guest addresses of the handles */
+        for (u32 i = 0; i < n_targets; i++)
+            g_eng_gp_guest[handles[i] & 8191u] = g.surfaces[targets[i]].offset | g.surfaces[targets[i]].location << 31;
+        if (depth_handle) g_eng_gp_guest[depth_handle & 8191u] = g.zdepths[zslot].offset | g.zdepths[zslot].location << 31;
+    }
+#endif
     g.be->bind_targets(g.be->user, handles, n_targets, depth_handle);
     eng_jlog_draw(&rs, targets, n_targets, zslot != ENG_INVALID, n_draw, xf);   /* [up] PS3RECOMP_UP_JLOG */
+#ifdef CP1_GPU_DIAG
+    if (__builtin_expect(g_eng_gp_detail >= 3, 0)) g_eng_gp_fph[pipeline & 32767u] = eng_current_fp_structural();   /* (gp1) */
+#endif
     g.be->bind_pipeline(g.be->user, pipeline);
     if (vpc_range) {
         if (g.be->vs_constants_gen) g.be->vs_constants_gen(g.be->user, g.rsx.const_gen);   /* (rsx-vtx) */
@@ -10790,6 +11135,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     DS_MARK(ns_bind);
     DL_MARK_DRAW0();
     if (!dc.raw && g_pcr_skin && (g_pcr_skin->pad & 1u)) s_skin.n_lost++;   /* (m4) =3 and not raw: unskinned */
+    eng_edge_bind();   /* (edge2) binding 1's record, right before the draw */
     if (ic_buf)
         g.be->draw_vbuf_ib(g.be->user, topology, dc.vbuf, uploaded, layout.stride,
                            ic_buf, n_draw);
@@ -10846,6 +11192,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
           if (on < 0) on = getenv("PS3RECOMP_ENG_RESOLVE_LOG") ? 1 : 0;
           if (on) g.zdepths[zslot].writer_fp = eng_current_fp_structural(); }
     }
+    eng_edge_done();   /* (edge2) */
     if (dl) { dl_end(); sst_note(); if (dl_skin) s_dl_skin_left = 1; }   /* (rnd1) completed: its parts are the next draw's to take; (sortstat) */
 }
 
@@ -10921,8 +11268,108 @@ static void prs_report(void)
     t0n = nowns; t0c = nowc;
 }
 
+#ifdef RX1_DUAL
+/* (gp1) The in-run dual-render check's draw level (rsx_vulkan_backend.c vk_dual.inc; check builds only, -DRX1_DUAL;
+ * PS3RECOMP_VK_DUAL=fbf|fbf0|fbft): a draw that may sample one of its own colour targets is recorded twice --
+ * first the frame's way, from the engine state the frame has, then the other way (fbf: the per-draw target copies
+ * when the frame fetches, the fetch when it copies; fbf0: the frame's way again; fbft: the frame's way with the
+ * viewport one pixel to the right); the backend copies the attachments aside before the first run, takes its result
+ * and puts them back before the second, compares the two results, and puts the frame's result back. Both runs go the
+ * whole way (s_dl_ev); the backend also compares what the two runs recorded (vk_dual.inc dual_digest_cmp). */
+extern int vk_dual_draw_kind(u32 frame);
+extern int vk_dual_draw_begin(u32 nrt, u64 fp);
+extern void vk_dual_draw_mid(void);
+extern void vk_dual_draw_label(u64 fp, u32 tgt, u32 info);
+extern void vk_dual_draw_end(int fetch_applied);
+extern void vk_dual_pso_alt(int v);   /* (gp2) the pso kinds' other pipeline (vk_wave32.inc) */
+/* (gp2) the pso kinds: any draw, the number of colour targets */
+static u32 eng_dual_nrt(void)
+{
+    rsx_dsp_surface sf;
+    rsx_dsp_get_surface(&g.rsx, &sf);
+    if (sf.color_target == CELL_GCM_SURFACE_TARGET_1) return 1;
+    static const u32 mrt_from[3] = { CELL_GCM_SURFACE_TARGET_MRT1, CELL_GCM_SURFACE_TARGET_MRT2, CELL_GCM_SURFACE_TARGET_MRT3 };
+    u32 n = 1;
+    for (u32 i = 0; i < 3; i++) { if (sf.color_target < mrt_from[i]) break; n++; }
+    return n;
+}
+/* a superset of the framebuffer-fetch candidates: an enabled unit at one of the current colour targets' addresses */
+static u32 eng_dual_fbf_maybe(void)   /* 0, or the number of colour targets */
+{
+    rsx_dsp_surface sf;
+    rsx_dsp_get_surface(&g.rsx, &sf);
+    u32 loc[4], off[4], n = 0;
+    if (sf.color_target == CELL_GCM_SURFACE_TARGET_1) { loc[0] = sf.color_location[1]; off[0] = sf.color_offset[1]; n = 1; }
+    else {
+        static const u32 mrt_from[3] = { CELL_GCM_SURFACE_TARGET_MRT1, CELL_GCM_SURFACE_TARGET_MRT2, CELL_GCM_SURFACE_TARGET_MRT3 };
+        loc[0] = sf.color_location[0]; off[0] = sf.color_offset[0]; n = 1;
+        for (u32 i = 0; i < 3; i++) {
+            if (sf.color_target < mrt_from[i]) break;
+            loc[n] = sf.color_location[i + 1]; off[n] = sf.color_offset[i + 1]; n++;
+        }
+    }
+    const u32 tm = eng_fp_tex_mask();   /* the units the fragment program samples */
+    for (u32 u = 0; u < 16; u++) {
+        if (!((tm >> u) & 1u)) continue;
+        rsx_dsp_texture t;
+        rsx_dsp_get_texture(&g.rsx, u, &t);
+        if (!t.enabled) continue;
+        for (u32 k = 0; k < n; k++) if (t.location == loc[k] && t.offset == off[k]) return n;
+    }
+    return 0;
+}
+static void eng_dual_draw(void* user, const rsx_dispatch* r, int dk)
+{
+    /* (gp2) the draw collection's counts as the guest's draw left them: run 1's index decode appends its
+     * references after them (dc_push_ref), so run 2 starts from these again -- without this, run 2 decoded the
+     * draw's indices a second time behind run 1's (gp1: "source refs 3 -> 6") and every such draw was excluded */
+    const u32 dc0[6] = { dc.n_refs, dc.n_source_refs, dc.n_cuts, dc.n_verts, (u32)dc.refs_remapped, (u32)dc.fetch_ok };
+    /* run 1: the frame's way, from the engine state the frame has (the frame's result is the one kept) */
+    s_dl_ev++;
+    sink_end_body(user, r);
+    const int fetch1 = s_fbf.applied != 0;
+    const u32 dg1[4] = { dc.n_source_refs, dc.n_cuts, (u32)s_ic_hit, dc.n_refs };   /* (gp1) the index path's state after run 1 */
+    { rsx_dsp_surface sf; rsx_dsp_get_surface(&g.rsx, &sf);
+      vk_dual_draw_label(eng_current_fp_structural(), sf.color_offset[sf.color_target == CELL_GCM_SURFACE_TARGET_1 ? 1 : 0],
+                         eng_dual_fbf_maybe() | (rsx_dsp_reg(&g.rsx, M_BLEND_ENABLE) & 1u) << 4 |
+                         (rsx_dsp_reg(&g.rsx, 0x0A70u) & 1u) << 5 | (fetch1 ? 0x40u : 0u)); }   /* NV4097_SET_DEPTH_MASK */
+    vk_dual_draw_mid();
+    /* run 2: the other way (fbf), the same way (fbf0), the same way one pixel to the right (fbft) */
+    const int was = __atomic_load_n(&s_fbf_mode, __ATOMIC_RELAXED);
+    const int eff = was >= 0 ? (was != 0) : (rsx_fp_wpos_scale() != 1.0f || eng_fbf_1x());
+    u32* const vt = &g.rsx.regs[(0x0A20u & 0xFFFFCu) >> 2];   /* NV4097_SET_VIEWPORT_OFFSET x (M_VIEWPORT_TRANSLATE) */
+    const u32 vt0 = *vt;
+    if (dk == 1) __atomic_store_n(&s_fbf_mode, eff ? 0 : 1, __ATOMIC_RELAXED);
+    if (dk == 3) { float f; memcpy(&f, vt, 4); f += 1.0f; memcpy(vt, &f, 4); }
+    if (dk >= 4) vk_dual_pso_alt(dk == 4 ? 1 : dk == 6 ? 2 : 0);   /* (gp2) pso: the other pipeline; psot: the test one */
+    dc.n_refs = dc0[0]; dc.n_source_refs = dc0[1]; dc.n_cuts = dc0[2]; dc.n_verts = dc0[3];
+    dc.refs_remapped = (int)dc0[4]; dc.fetch_ok = (int)dc0[5];
+    s_dl_ev++;
+    sink_end_body(user, r);
+    vk_dual_pso_alt(0);
+    *vt = vt0;
+    __atomic_store_n(&s_fbf_mode, was, __ATOMIC_RELAXED);
+    { static int said;   /* (gp1) when the second run's index path differs: what differed */
+      if ((dg1[0] != dc.n_source_refs || dg1[1] != dc.n_cuts || dg1[2] != (u32)s_ic_hit) && said++ < 12)
+          fprintf(stderr, "[dual] the second run's index path: source refs %u -> %u, cuts %u -> %u, index-cache hit %u -> %u, refs %u -> %u"
+                          " (prim %u, fp %016llx)\n", dg1[0], dc.n_source_refs, dg1[1], dc.n_cuts, dg1[2], (u32)s_ic_hit, dg1[3], dc.n_refs,
+                  g.rsx.current_primitive, (unsigned long long)eng_current_fp_structural()); }
+    vk_dual_draw_end(fetch1);
+    s_dl_ev++;
+}
+#endif
 static void sink_end(void* user, const rsx_dispatch* r)
 {
+#ifdef RX1_DUAL
+    if (g.ready) {
+        const int dk = vk_dual_draw_kind(g.frames);
+        u32 nrt;
+        /* (gp2) a new draw serial first, so the program asked for below (PS3RECOMP_VK_DUAL_FP, the label) is this
+         * draw's, not the last draw's memo (sink_end_body bumps it again: only an extra lookup) */
+        if (dk && ++s_draw_serial == 0) s_draw_serial = 1;
+        if (dk && (nrt = dk >= 4 ? eng_dual_nrt() : eng_dual_fbf_maybe()) && vk_dual_draw_begin(nrt, eng_current_fp_structural())) { eng_dual_draw(user, r, dk); return; }
+    }
+#endif
     eng_dbg_draw_delay();   /* (sz1) bench only, default off (a call, no branch here: sink_end keeps its PGO profile) */
     /* (track C) PS3_RSX_DIGEST: the draw's state + packets as the engine starts it;
      * =check: against the split walker's hash of the same draw (g_rsx_tc_ref) */
@@ -11385,6 +11832,10 @@ presented:;
     eng_cache_sweep();    /* (render spoons 1) PS3_PC_CACHE_SPOON: the caches' dead keys, a slice a frame */
     eng_cache_report();   /* (render spoons) the [spoonfix] cache line every 600 frames */
     eng_hs_frame();      /* (GitHub #174) PS3RECOMP_HUD_SCALE: the next frame's */
+#ifdef RX1_CHECK
+    rx1_check_frame(g.frames);   /* (rx1) the check build's line */
+#endif
+    rsx_edge_gpu_frame();   /* (edge2) PS3RECOMP_EDGE_GPU's report: a call (off: a load), eng_present keeps its PGO profile */
     eng_fd_hud_note();   /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD: a new frame (and the overlay verdict above) */
     rsx_tc_frame();   /* (track C) the digest's frame line, the counters */
     if (__atomic_load_n(&s_fx_dof_mode, __ATOMIC_RELAXED) == 2) eng_fx_dof_frame();   /* (dofov) =play */
@@ -11518,6 +11969,7 @@ int rsx_draw_engine_init(u32 width, u32 height)
     rsx_lim_cap(RSX_LIM_GPU_LIGHTS, RSX_GPU_LIGHT_MAX);
     { static int reg; if (!reg) { reg = 1; atexit(rsx_lim_atexit); } }
     g_rsx_dsp_limit_hook = eng_dsp_limit;
+    rsx_edge_gpu_setup(g.be->edge_init, g.be->user);   /* (edge2) PS3RECOMP_EDGE_GPU */
     g.ready = 1;
     fprintf(stderr, "[rsx engine] register-file draw engine up (%ux%u)\n",
             g.width, g.height);

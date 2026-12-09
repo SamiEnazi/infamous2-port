@@ -48,18 +48,39 @@ static inline u128 S(uint32_t x) { u128 v; v._u32[0] = v._u32[1] = v._u32[2] = v
 #define S4 0x3638B94Fu
 #define LIN 0x3F7FBE77u
 
-/* ---- LS access, wrapping like the SPU ---- */
+/* ---- LS access, wrapping like the SPU ----
+ * (an1, J218_CLIPLS, default 1) whole-word loads and stores with byte swaps where an access does not wrap at the end
+ * of the local store; =0: the byte-at-a-time forms (the compiler cannot merge those stores: a byte store may alias the
+ * source array, so a quad store was 16 byte loads and 16 byte stores). The same bytes either way. */
+#include <immintrin.h>
+static int s_clipls = 1;
 static inline uint32_t B8(const uint8_t* L, uint32_t a) { return L[a & 0x3FFFFu]; }
-static inline uint32_t U16(const uint8_t* L, uint32_t a) { return B8(L, a) << 8 | B8(L, a + 1); }
-static inline uint32_t U32(const uint8_t* L, uint32_t a) { return B8(L, a) << 24 | B8(L, a + 1) << 16 | B8(L, a + 2) << 8 | B8(L, a + 3); }
+static inline uint32_t U16(const uint8_t* L, uint32_t a)
+{
+    a &= 0x3FFFFu;
+    if (__builtin_expect(s_clipls && a <= 0x3FFFEu, 1)) { uint16_t h; memcpy(&h, L + a, 2); return __builtin_bswap16(h); }
+    return B8(L, a) << 8 | B8(L, a + 1);
+}
+static inline uint32_t U32(const uint8_t* L, uint32_t a)
+{
+    a &= 0x3FFFFu;
+    if (__builtin_expect(s_clipls && a <= 0x3FFFCu, 1)) { uint32_t w; memcpy(&w, L + a, 4); return __builtin_bswap32(w); }
+    return B8(L, a) << 24 | B8(L, a + 1) << 16 | B8(L, a + 2) << 8 | B8(L, a + 3);
+}
 static inline void SQ4(uint8_t* L, uint32_t a, const uint32_t w[4])
 {
     uint8_t* p = L + (a & 0x3FFF0u);
+    if (__builtin_expect(s_clipls, 1)) {
+        const __m128i bsw = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+        _mm_storeu_si128((__m128i*)(void*)p, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(const void*)w), bsw));
+        return;
+    }
     for (int k = 0; k < 4; k++) { p[4 * k] = (uint8_t)(w[k] >> 24); p[4 * k + 1] = (uint8_t)(w[k] >> 16); p[4 * k + 2] = (uint8_t)(w[k] >> 8); p[4 * k + 3] = (uint8_t)w[k]; }
 }
 static inline void SW(uint8_t* L, uint32_t a, uint32_t w)
 {
     uint8_t* p = L + (a & 0x3FFFCu);
+    if (__builtin_expect(s_clipls, 1)) { const uint32_t b = __builtin_bswap32(w); memcpy(p, &b, 4); return; }
     p[0] = (uint8_t)(w >> 24); p[1] = (uint8_t)(w >> 16); p[2] = (uint8_t)(w >> 8); p[3] = (uint8_t)w;
 }
 /* the 128 bits of the LS bit string starting at bit address c (MSB first) */
@@ -83,6 +104,7 @@ static inline uint32_t top32(u128i w, uint32_t sh) { return (uint32_t)((w << sh)
 static inline uint32_t u16q(const uint8_t* L, uint32_t base, uint32_t j)
 {
     const uint32_t q = base & ~15u, o = (base + 2u * j) & 15u;
+    if (__builtin_expect(s_clipls && o != 15u, 1)) { uint16_t h; memcpy(&h, L + ((q + o) & 0x3FFFFu), 2); return __builtin_bswap16(h); }
     return B8(L, q + o) << 8 | B8(L, q + ((o + 1u) & 15u));
 }
 static inline int popc128(u128i x) { return __builtin_popcountll((uint64_t)x) + __builtin_popcountll((uint64_t)(x >> 64)); }
@@ -144,6 +166,7 @@ static inline __attribute__((always_inline)) void v_deq48(const int spec, spu_sp
 }
 static inline void read6(const uint8_t* L, uint32_t p, uint32_t* h0, uint32_t* w1)
 {
+    if (__builtin_expect(s_clipls && (p & 0x3FFFFu) <= 0x3FFFAu, 1)) { *h0 = U16(L, p); *w1 = U32(L, p + 2u); return; }
     *h0 = B8(L, p) << 8 | B8(L, p + 1);
     *w1 = B8(L, p + 2) << 24 | B8(L, p + 3) << 16 | B8(L, p + 4) << 8 | B8(L, p + 5);
 }
@@ -492,17 +515,22 @@ static _Thread_local uint8_t* t_ls;   /* (deck-merge) SPU_LS_SIZE + 64, made at 
 
 static int j218_clip(spu_context* ctx)
 {
-    if (__builtin_expect(s_mode < 0, 0)) {
+    if (__builtin_expect(__atomic_load_n(&s_mode, __ATOMIC_ACQUIRE) < 0, 0)) {
         const char* e = getenv("PS3RECOMP_NATIVE_J218CLIP");
-        s_mode = e ? atoi(e) : 1;
+        const int mode = e ? atoi(e) : 1;
         s_check = getenv("J218CLIP_CHECK") != 0;
         e = getenv("J218CLIP_STATS"); s_stats = e != 0;
         if (e && (long long)atoi(e) > 1) s_every = (unsigned long long)(long long)atoi(e);
-        fprintf(stderr, "[j218clip] native clip sampler (0x18EC0): %s%s\n", s_mode ? "on" : "off (PS3RECOMP_NATIVE_J218CLIP=0)",
-                s_mode && s_check ? ", CHECK mode (the lifted result is kept)" : "");
+        e = getenv("J218_CLIPLS"); s_clipls = !(e && e[0] == '0');
+        fprintf(stderr, "[j218clip] native clip sampler (0x18EC0): %s%s%s\n", mode ? "on" : "off (PS3RECOMP_NATIVE_J218CLIP=0)",
+                mode && s_check ? ", CHECK mode (the lifted result is kept)" : "",
+                s_clipls ? "" : ", byte-wise LS access (J218_CLIPLS=0)");
+        __atomic_store_n(&s_mode, mode, __ATOMIC_RELEASE);   /* last: the other switches are set when a thread sees it */
     }
     if (!s_mode || t_bypass || (g_spu_jobrec_mode & SPU_JOBREC_RECORD)) return 0;
-    const unsigned long long c = __atomic_add_fetch(&s_calls, 1, __ATOMIC_RELAXED);
+    /* (an1, J218_CLIPLS) the call counter only for the stats and the check mode: a shared counter's atomic add was one
+     * cache-line transfer between the pool threads a call */
+    const unsigned long long c = (s_clipls && !s_stats && !s_check) ? 0ull : __atomic_add_fetch(&s_calls, 1, __ATOMIC_RELAXED);
     const uint32_t sp = ctx->gpr[1]._u32[0] & SPU_LS_MASK;
     int ok;
     if (s_check) {

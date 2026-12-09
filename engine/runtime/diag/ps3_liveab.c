@@ -53,6 +53,9 @@ static const struct { const char* name; int id; } k_sw[] = {
     { "PS3_DBG_EDGE_SKIP", PS3_LAB_EDGE_SKIP }, { "PS3_DBG_VK_SKIP", PS3_LAB_VKSKIP },   /* (sz2) sizing only */
     { "PS3_DBG_SMT_SPIN", PS3_LAB_SMTSPIN },
     { "PS3RECOMP_DRAWFAST", PS3_LAB_DRAWFAST },   /* (drawfast) */
+    { "PS3RECOMP_EDGE_GPU", PS3_LAB_EDGE_GPU },   /* (edge2) */
+    { "PS3RECOMP_EDGE_GPU_CACHE", PS3_LAB_EDGE_GPU_CACHE },   /* (edge3) parts B + C */
+    { "PS3RECOMP_EDGE_GPU_NATIVE", PS3_LAB_EDGE_GPU_NATIVE },   /* (fe1) part D */
 };
 /* (sz1) PS3_NATIVE_JOBS_STICKY: the runner's own static, through its exported pointer (absent: the switch does nothing) */
 extern int* const g_wws_sticky_ptr __attribute__((weak));

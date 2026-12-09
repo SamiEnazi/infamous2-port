@@ -439,6 +439,9 @@ static void page_display(Rows& R)
       r.d("The game's meters, minimap and prompts. 100% is the game's own size.").c(0).live(V_HUD_SCALE).off(!have); }
 }
 
+/* (mg64) bx1's presets' pills ([Steam Deck,] Low-end PC, Standard, Your mix) are gone with v0.6.4's Quality preset row,
+ * which took their place; the Steam Deck preset stays: applied at start for unset settings (PS3RECOMP_DECK_PRESET) and
+ * by the menu script word preset=deck. */
 /* (lowend) the Graphics presets' card: this PC */
 static std::string lowend_status(void)
 {
@@ -714,6 +717,15 @@ static void page_graphics(Rows& R)
           .d("How many people walk the streets. Fewer = lighter on the CPU (more FPS on 4-6 core CPUs).").live(V_CROWD).off(!have)
           .st(have ? "Missions and story characters stay as they are. People already out walk off over time."
                    : "Not in this build (its lift has no population hook).", !have); }
+    /* PS3RECOMP_ENG_FBFETCH as a row (unset/empty = Auto: rsx_draw_engine.c eng_fbf_candidate / eng_fbf_1x; 1 = Faster;
+     * 0 = Safe). Live (eng_fbf_apply). Auto writes the empty line, which the start reads as unset, as before. */
+    { static const char* const kVal[] = { "", "1", "0" };
+      const char* e = getenv("PS3RECOMP_ENG_FBFETCH");
+      const int cur = (e && e[0] == '1' && !e[1]) ? 1 : (e && e[0] == '0' && !e[1]) ? 2 : 0;
+      mrow_choice(R, "fbfetch", "Decal rendering", vs({ "Auto", "Faster", "Safe" }), cur, [](int i) { fx_set("PS3RECOMP_ENG_FBFETCH", kVal[i]); })
+          .d("Faster: decals read the screen in place (framebuffer fetch). Safe: they copy it first, slower. "
+             "Auto: Faster, except on AMD's Windows driver or with MSAA on.").c(1).ex("PS3RECOMP_ENG_FBFETCH")
+          .st(cur == 1 && aa_choice_get() >= 3 ? "With MSAA on, Faster takes most of the scene out of MSAA." : "", cur == 1 && aa_choice_get() >= 3); }
     mrow_choice(R, "dof", "Depth of field", vs({ "On", "Cutscenes", "Off" }), s_ui.dof, [](int i) { s_ui.dof = i; apply_setting(V_DOF, kDof[i]); })
         .d("The game's background blur.").c(1).live(V_DOF)
         .st(s_ui.dof == 1 && !s_census && !ps3_title_view_provided() ? "No game camera yet: off everywhere until you play." : "");
@@ -773,6 +785,21 @@ static void page_audio(Rows& R)
         mrow_slider(R, "musicvol", "Music volume", (float)music, 0.0f, 100.0f, 1.0f, sfmt("%d%%", music),
                     [](float v) { inf2_music_set_volume((int)v); set_value(V_MUSIC_VOLUME, "%d", (int)v); })
             .d("Adjust the in-game score.").c(0).var(V_MUSIC_VOLUME);
+    }
+    {   /* (au3) PS3_AUDIO_HOLD as a row: the sound buffer (cellAudio.c audio_hold_apply, live; the Linux / SDL mixer's).
+         * Off = 0 (exactly as hd12), Small = 4 blocks (+21.3 ms, the default), Large = 8 (+42.7 ms). */
+        static const char* const kVal[] = { "0", "4", "8" };
+        const int n = cellAudio_hold_blocks();
+        const int cur = n <= 0 ? 0 : n <= 5 ? 1 : 2;
+        MRow& r = mrow_choice(R, "abuf", "Sound buffer", vs({ "Off", "Small (21 ms, default)", "Large (43 ms)" }), cur,
+                              [](int i) { fx_set("PS3_AUDIO_HOLD", kVal[i]); })
+            .d("Stops the crackle in heavy fights: the sound waits for the game when it falls behind. All sound comes this "
+               "much later, a fixed delay that never grows.").c(0).ex("PS3_AUDIO_HOLD");
+#if defined(_WIN32)
+        r.off(true).st("Linux only for now.");
+#else
+        if (n > 0 && n != 4 && n != 8) r.vtext = sfmt("%d blocks (%.0f ms)", n, n * 256.0 / 48.0);
+#endif
     }
     {   /* PS3_LANG: Automatic (the Windows display language) or one of this disc's */
         char cur[48];
@@ -1424,7 +1451,7 @@ static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
     "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
-    "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
+    "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES", "PS3RECOMP_ENG_FBFETCH", "PS3_AUDIO_HOLD" };
 
 /* [menu-g] A group's rows (kGroups' `rows`, vk_overlay.cpp): page rows by id, the rest of a page ("*"),
  * headings ("#Advanced"), in the order the group lists them. */

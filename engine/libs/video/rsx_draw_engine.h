@@ -33,6 +33,7 @@
 #include "rsx_primitives.h"
 #include "rsx_texture_layout.h"
 #include "rsx_vertex_compact.h"
+#include "rsx_edge_gpu.h"      /* (edge2) rsx_edge_seg, rsx_edge_mem */
 
 #ifdef __cplusplus
 extern "C" {
@@ -492,6 +493,17 @@ typedef struct rsx_draw_backend {
      * u32) instead of host memory: the native executor's skinned meshes keep their remapped indexes on the GPU. */
     void (*draw_raw_ib)(void* user, rsx_topology topology, const struct rsx_be_raw_attr* attrs, u32 nattr,
                         const void* data, u32 bytes, u32 vertex_count, u32 ib, u32 index_count);
+    /* Optional (edge2). PS3RECOMP_EDGE_GPU (rsx_edge_gpu.h): Edge Geometry's
+     * per-vertex work in a compute pass. edge_init: once, after init; 1 = the
+     * backend can (mem = its upload ring), 0 = it cannot (the SPU path stays).
+     * edge_bind: right before a draw whose pipeline takes some attributes from
+     * vertex binding 1 (rsx_vertex_layout_plan.b1mask): the record whose
+     * vertices those are, and the draw's first vertex in it (the engine's
+     * ranged fetch starts there). The backend makes the record's vertices
+     * before the draw executes and binds them; a draw it cannot serve is
+     * skipped. */
+    int  (*edge_init)(void* user, rsx_edge_mem* mem);
+    void (*edge_bind)(void* user, const rsx_edge_seg* seg, u32 first_vertex);
 } rsx_draw_backend;
 
 /* (pcr) one layout slot of a draw_raw: `type` RSX_VTX_TYPE_* (1 snorm16, 2 float32, 3 half, 4 unorm8, 5 sint16,

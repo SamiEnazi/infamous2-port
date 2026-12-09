@@ -61,16 +61,44 @@ int g_denorm = 0;      /* 0 none, 1 DenormPreserve, 2 DenormFlushToZero (fp32) *
  * last OpEntryPoint (before any existing OpExecutionMode, which is also
  * allowed). A mode whose capability the module already has is left alone.
  * False on a module this does not understand (left as it was). */
+/* capability, execution mode (SPV_KHR_float_controls) */
+enum { CapSZINP = 4466, ModeSZINP = 4461, CapDenormPreserve = 4464, ModeDenormPreserve = 4459,
+       CapDenormFTZ = 4465, ModeDenormFTZ = 4460, CapRTZ = 4468, ModeRTZ = 4463 };
+bool add_float_controls_modes(std::vector<unsigned int>& m, unsigned (*want)[2], int nwant);
 bool add_float_controls(std::vector<unsigned int>& m)
 {
-    enum { OpExtension = 10, OpCapability = 17, OpEntryPoint = 15, OpExecutionMode = 16 };
-    /* capability, execution mode */
-    enum { CapSZINP = 4466, ModeSZINP = 4461, CapDenormPreserve = 4464, ModeDenormPreserve = 4459,
-           CapDenormFTZ = 4465, ModeDenormFTZ = 4460 };
     unsigned want[2][2]; int nwant = 0;
     if (g_nan_preserve) { want[nwant][0] = CapSZINP; want[nwant][1] = ModeSZINP; nwant++; }
     if (g_denorm == 1)  { want[nwant][0] = CapDenormPreserve; want[nwant][1] = ModeDenormPreserve; nwant++; }
     if (g_denorm == 2)  { want[nwant][0] = CapDenormFTZ; want[nwant][1] = ModeDenormFTZ; nwant++; }
+    return add_float_controls_modes(m, want, nwant);
+}
+/* (gp2) PS3RECOMP_VK_PS_WAVE32: a fragment program the draw engine marked with the HLSL line
+ * RSX_SPIRV_WAVE32_HLSL gets the instruction OpSourceExtension "ps3recomp-wave32" (a debug instruction drivers
+ * ignore: the compiled code is the same) right after the module's head, so the mark travels with the SPIR-V into
+ * the shader cache and to the pipeline prewarm, which only has the cached words (rsx_spirv_has_wave32). */
+bool add_source_extension(std::vector<unsigned int>& m, const char* str)
+{
+    if (m.size() < 5 || m[0] != 0x07230203u) return false;
+    size_t at = 0;
+    for (size_t i = 5; i < m.size();) {
+        const unsigned op = m[i] & 0xFFFFu, n = m[i] >> 16;
+        if (n == 0 || i + n > m.size()) return false;
+        if (op != 17 && op != 10 && op != 11 && op != 14 && op != 15 && op != 16 && op != 331) { at = i; break; }
+        i += n;
+    }
+    if (!at) return false;
+    const size_t len = strlen(str);
+    std::vector<unsigned int> ins(1 + (len + 4) / 4, 0u);       /* the string with its NUL, padded to words */
+    ins[0] = ((unsigned)ins.size() << 16) | 4u;                 /* OpSourceExtension */
+    memcpy(&ins[1], str, len);
+    m.insert(m.begin() + (std::ptrdiff_t)at, ins.begin(), ins.end());
+    return true;
+}
+/* (edge2) the same for an explicit list of (capability, mode) pairs, fp32 */
+bool add_float_controls_modes(std::vector<unsigned int>& m, unsigned (*want)[2], int nwant)
+{
+    enum { OpExtension = 10, OpCapability = 17, OpEntryPoint = 15, OpExecutionMode = 16 };
     if (!nwant) return true;
     if (m.size() < 5 || m[0] != 0x07230203u) return false;
     size_t cap_end = 0, ep_end = 0;
@@ -197,6 +225,11 @@ extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
         put_log(log, log_size, "SPIR-V float controls", "unexpected module head");
         return -1;
     }
+    if (stage == RSX_SHADER_STAGE_FRAGMENT && strstr(hlsl, RSX_SPIRV_WAVE32_HLSL) &&
+        !add_source_extension(spirv, RSX_SPIRV_WAVE32_MARK)) {   /* (gp2) PS3RECOMP_VK_PS_WAVE32 */
+        put_log(log, log_size, "SPIR-V wave32 mark", "unexpected module head");
+        return -1;
+    }
     if (spirv.size() > max_words) {
         char n[64];
         snprintf(n, sizeof n, "%zu words, room for %u", spirv.size(), max_words);
@@ -218,6 +251,12 @@ extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
 extern "C" int rsx_glsl_to_spirv(const char* glsl, int stage,
                                  u32* words, u32 max_words, u32* out_words,
                                  char* log, u32 log_size)
+{
+    return rsx_glsl_to_spirv_fc(glsl, stage, 0u, words, max_words, out_words, log, log_size);
+}
+extern "C" int rsx_glsl_to_spirv_fc(const char* glsl, int stage, u32 fc,
+                                    u32* words, u32 max_words, u32* out_words,
+                                    char* log, u32 log_size)
 {
     if (out_words) *out_words = 0;
     if (!glsl || !words || !out_words || max_words == 0) {
@@ -267,6 +306,16 @@ extern "C" int rsx_glsl_to_spirv(const char* glsl, int stage,
         put_log(log, log_size, "SPIR-V generation", logger.getAllMessages().c_str());
         return -1;
     }
+    if (fc) {   /* (edge2) RSX_SPIRV_FC_*: fp32 execution modes on the entry point */
+        unsigned want[4][2]; int nwant = 0;
+        if (fc & RSX_SPIRV_FC_RTZ)   { want[nwant][0] = CapRTZ; want[nwant][1] = ModeRTZ; nwant++; }
+        if (fc & RSX_SPIRV_FC_FTZ)   { want[nwant][0] = CapDenormFTZ; want[nwant][1] = ModeDenormFTZ; nwant++; }
+        if (fc & RSX_SPIRV_FC_SZINP) { want[nwant][0] = CapSZINP; want[nwant][1] = ModeSZINP; nwant++; }
+        if (!add_float_controls_modes(spirv, want, nwant)) {
+            put_log(log, log_size, "SPIR-V float controls", "unexpected module head");
+            return -1;
+        }
+    }
     if (spirv.size() > max_words) {
         char n[64];
         snprintf(n, sizeof n, "%zu words, room for %u", spirv.size(), max_words);
@@ -305,6 +354,13 @@ extern "C" int rsx_glsl_to_spirv(const char* glsl, int stage,
     if (log && log_size)
         snprintf(log, log_size, "GLSL -> SPIR-V compilation not built (glslang not found)");
     return -1;
+}
+extern "C" int rsx_glsl_to_spirv_fc(const char* glsl, int stage, u32 fc,
+                                    u32* words, u32 max_words, u32* out_words,
+                                    char* log, u32 log_size)
+{
+    (void)fc;
+    return rsx_glsl_to_spirv(glsl, stage, words, max_words, out_words, log, log_size);
 }
 
 #endif

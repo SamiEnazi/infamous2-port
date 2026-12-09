@@ -144,10 +144,71 @@ static inline int spu_put_is_rsx(uint32_t ea, uint32_t n)
     int (*h)(uint32_t, uint32_t) = g_spu_put_rsx_hook;
     return h && h(ea, n);
 }
+/* (se1, 2026-11-30) PS3_SPU_PUT_WIDE (default 1; 0 = gm_copy_to, one doubleword a store, as before): a PUT's copy from
+ * the local store into guest memory in 16-byte stores at 16-byte aligned guest addresses (the head brought to the
+ * 16-byte boundary in bytes and one doubleword, the tail as before). The guarantee is gm_copy_to's: every aligned
+ * doubleword of the guest is written by one store that covers it whole -- an aligned 16-byte store lies in one cache
+ * line, and processors with AVX make aligned 16-byte stores single-copy atomic -- so a concurrent 8-byte guest load
+ * sees it whole or not at all; and the stores go in ascending order as before (x86 keeps the order of stores). The
+ * RSX copy (gm_copy_to_desc) is unchanged. ~8 % of the audio writer was this copy and the GETs' (au3's profile). x86-64
+ * only; read once per translation unit. */
+static int s_spu_put_wide = -1;
+static __attribute__((noinline, cold)) int spu_put_wide_init(void)
+{
+    const char* e = getenv("PS3_SPU_PUT_WIDE");
+    const int on = !(e && e[0] == '0');
+    __atomic_store_n(&s_spu_put_wide, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline void spu_put_copy_to(uint8_t* g, const void* src, uint32_t n)
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    int w = __atomic_load_n(&s_spu_put_wide, __ATOMIC_RELAXED);
+    if (__builtin_expect(w < 0, 0)) w = spu_put_wide_init();
+    if (w && n >= 32) {
+        const uint8_t* s = (const uint8_t*)src;
+        size_t i = 0;
+        for (; ((uintptr_t)(g + i)) & 7u; i++) gm_store8(g + i, s[i]);
+        if (((uintptr_t)(g + i)) & 8u) { uint64_t v; memcpy(&v, s + i, 8); gm_store64(g + i, v); i += 8; }
+        for (; i + 64 <= n; i += 64) {
+            const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(s + i));
+            const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(s + i + 16));
+            const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(s + i + 32));
+            const __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(s + i + 48));
+            _mm_store_si128((__m128i*)(void*)(g + i), v0);
+            _mm_store_si128((__m128i*)(void*)(g + i + 16), v1);
+            _mm_store_si128((__m128i*)(void*)(g + i + 32), v2);
+            _mm_store_si128((__m128i*)(void*)(g + i + 48), v3);
+        }
+        for (; i + 16 <= n; i += 16)
+            _mm_store_si128((__m128i*)(void*)(g + i), _mm_loadu_si128((const __m128i*)(const void*)(s + i)));
+        if (i < n) gm_copy_to(g + i, s + i, n - i);
+        return;
+    }
+#endif
+    gm_copy_to(g, src, n);
+}
+/* (jw3, 2026-12-01) PS3_SPU_PUT_DESC16 (default 1; 0 = gm_copy_to_desc, doublewords, as before): a PUT into RSX memory
+ * top-down in aligned 16-byte stores (guest_mem_atomic.h gm_copy_to_desc16: the walker's guarantee kept, the same bytes).
+ * Every 204 job's command blocks (~0.73 a job) and every other RSX PUT; ~0.2 us less a cold 4 KB block. Read once per
+ * translation unit. */
+static int s_spu_put_desc16 = -1;
+static __attribute__((noinline, cold)) int spu_put_desc16_init(void)
+{
+    const char* e = getenv("PS3_SPU_PUT_DESC16");
+    const int on = !(e && e[0] == '0');
+    __atomic_store_n(&s_spu_put_desc16, on, __ATOMIC_RELAXED);
+    return on;
+}
 static inline void spu_put_copy(uint32_t ea, uint8_t* g, const void* s, uint32_t n)
 {
-    if (n > 4u && spu_put_is_rsx(ea, n)) gm_copy_to_desc(g, s, n);
-    else gm_copy_to(g, s, n);
+    if (n > 4u && spu_put_is_rsx(ea, n)) {
+        int d = __atomic_load_n(&s_spu_put_desc16, __ATOMIC_RELAXED);
+        if (__builtin_expect(d < 0, 0)) d = spu_put_desc16_init();
+        if (d) gm_copy_to_desc16(g, s, n);
+        else gm_copy_to_desc(g, s, n);
+    }
+    else spu_put_copy_to(g, s, n);
 }
 
 /* Guard against a guest DMA whose effective address lands in reserved-but-
@@ -303,6 +364,10 @@ static inline int spu_poison_dma_on(void)
 static inline int mfc_do_transfer_raw(spu_context* spu, uint32_t lsa, uint64_t ea,
                                    uint32_t size, uint32_t cmd)
 {
+#ifdef CP1_DIAG   /* (cp1) runtime/diag/cp1_census.c: who reads a job module's output */
+    { extern volatile int g_cp1_dma; extern void cp1_dma(spu_context*, uint32_t, uint64_t, uint32_t, uint32_t);
+      if (__builtin_expect(g_cp1_dma, 0)) cp1_dma(spu, lsa, ea, size, cmd); }
+#endif
     /* SPU_DMA_WATCH=<hex>: report any transfer whose destination RANGE covers
      * this guest address. A DMA landing in the loaded ELF image is always a
      * bug, and it is invisible to the sampling traces -- YDKJ had an SPU job
@@ -962,6 +1027,42 @@ static __attribute__((noinline, cold)) int spu_get_wide_init(void)
     __atomic_store_n(&g_spu_get_wide, on, __ATOMIC_RELAXED);
     return on;
 }
+/* (se1, 2026-11-30) PS3_SPU_GET_PREFETCH (default 1; 0 = none, as before): a wide GET of 512 bytes or more asks for the
+ * guest lines 512 bytes ahead of its copy (prefetcht0; the first 512 bytes at the start); the copy is unchanged. Read
+ * once per translation unit. (se1a had it in the lean command path only, which the audio SPU's SPURS context does not
+ * take: no effect there.) */
+static int s_spu_get_pf = -1;
+static __attribute__((noinline, cold)) int spu_get_pf_init(void)
+{
+    const char* e = getenv("PS3_SPU_GET_PREFETCH");
+    const int on = !(e && e[0] == '0');
+    __atomic_store_n(&s_spu_get_pf, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline int spu_get_pf(void)
+{
+    const int v = __atomic_load_n(&s_spu_get_pf, __ATOMIC_RELAXED);
+    return __builtin_expect(v >= 0, 1) ? v : spu_get_pf_init();
+}
+#if defined(__x86_64__) || defined(_M_X64)
+/* the 64-byte steps of a wide GET with the prefetch: i (8-byte aligned guest) .. returns the next i */
+static inline size_t spu_get_copy_pf64(uint8_t* d, const uint8_t* g, size_t i, size_t n)
+{
+    for (size_t a = i; a < i + 512 && a < n; a += 64) _mm_prefetch((const char*)(g + a), _MM_HINT_T0);
+    for (; i + 64 <= n; i += 64) {
+        if (i + 512 < n) _mm_prefetch((const char*)(g + i + 512), _MM_HINT_T0);
+        const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
+        const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));
+        const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 32));
+        const __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 48));
+        _mm_storeu_si128((__m128i*)(void*)(d + i), v0);
+        _mm_storeu_si128((__m128i*)(void*)(d + i + 16), v1);
+        _mm_storeu_si128((__m128i*)(void*)(d + i + 32), v2);
+        _mm_storeu_si128((__m128i*)(void*)(d + i + 48), v3);
+    }
+    return i;
+}
+#endif
 static inline void spu_get_copy(void* dst, const uint8_t* g, size_t n)
 {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -971,6 +1072,7 @@ static inline void spu_get_copy(void* dst, const uint8_t* g, size_t n)
         uint8_t* d = (uint8_t*)dst;
         size_t i = 0;
         for (; ((uintptr_t)(g + i)) & 7u; i++) d[i] = gm_load8(g + i);
+        if (n >= 512 && spu_get_pf()) i = spu_get_copy_pf64(d, g, i, n);
         for (; i + 64 <= n; i += 64) {
             const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(g + i));
             const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(g + i + 16));
@@ -1013,6 +1115,10 @@ static inline int spu_dma_fast(void)
 static inline int mfc_do_transfer_lean(spu_context* spu, uint32_t lsa, uint64_t ea,
                                        uint32_t size, uint32_t cmd)
 {
+#ifdef CP1_DIAG   /* (cp1) runtime/diag/cp1_census.c: who reads a job module's output */
+    { extern volatile int g_cp1_dma; extern void cp1_dma(spu_context*, uint32_t, uint64_t, uint32_t, uint32_t);
+      if (__builtin_expect(g_cp1_dma, 0)) cp1_dma(spu, lsa, ea, size, cmd); }
+#endif
     /* mfc_do_transfer_raw with SPU_DMA_LAX unset: malformed transfers are rejected. */
     if (size == 0) return 0;
     if ((size > 0x4000) || (size >= 16 && (size & 15)) || (((lsa ^ (uint32_t)ea) & 15) != 0) ||

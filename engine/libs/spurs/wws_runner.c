@@ -63,6 +63,9 @@
  *                                   "priority classes"; 2-5 bench modes)
  *   PS3_NATIVE_JOBS_PRIO_AGE_US=<n> with PRIO: a low-class job that waited <n> us goes first anyway (default 8000; 0 = never)
  *   PS3_NATIVE_JOBS_PRIO_LONG_US=<n> with PRIO 1: "long" = a manager's mean job time >= <n> us (default 250)
+ *   PS3_NATIVE_JOBS_ENTRY_ATOMIC=0|1 (dm1) the claim reads an array entry (type:desc) with one 8-byte load (default 1;
+ *                                   0 = two 4-byte reads, as before: torn when the game's append lands between them and
+ *                                   the compiler loaded the desc first; 2 = test: the desc word read first, on purpose)
  * Always on (cheap): a loud first-occurrence warning ([jobs] WARN, the first 8 of each kind, then every
  * 1000th) for anything the runner does not expect: an unknown entry type, a wait or a barrier stalled for
  * more than 2 s (with the manager's state), a cell of no known manager, an array reset with work left.
@@ -74,6 +77,7 @@
 #include "wws_njob.h"
 #include "wws_sf.h"            /* (freeze-events) PS3_SLOWFRAME */
 #include "../../runtime/spu/spu_context.h"
+#include "../../runtime/spu/spu_dm1_diag.h"   /* (dm1) -DDM1_DIAG only: t_dm1_mod, dm1_print */
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../runtime/platform/win32_compat.h"
 #include "../../runtime/platform/host_place.h"
@@ -130,6 +134,30 @@ static inline uint32_t G32(uint32_t ea)
 }
 static inline uint32_t G16(uint32_t ea) { const uint8_t* p = vm_base + ea; return ((uint32_t)p[0] << 8) | p[1]; }
 static inline uint32_t G8(uint32_t ea) { return vm_base[ea]; }
+static int s_entry_atomic = 1;   /* PS3_NATIVE_JOBS_ENTRY_ATOMIC (below, ent_read) */
+/* (dm1, 2026-11-25) a job-array entry (type : desc) as the claim reads it: one 8-byte acquire load when
+ * PS3_NATIVE_JOBS_ENTRY_ATOMIC is on and the entry is 8-aligned (the game's arrays are), else the two 4-byte reads as
+ * before. The game's append (0x38B644 -> 0x54D348) stores the write index first and then the entry with one std; an
+ * entry not yet written is 0 ("not visible yet"). The two reads were byte loads the compiler may order as it likes:
+ * an engine that loaded the desc word's bytes before the type half-word (every PGO-instrumented build) read the
+ * type new and the desc's first byte old when the std landed between them -- desc 0x4047D080 read as 0x0047D080, PPU
+ * code, "[jobs] FATAL ... command list ends without RunJob". The PGO-optimized builds loaded the type first, which
+ * x86 orders safely, by the compiler's choice. One 8-byte load sees the entry all old or all new: every value it
+ * returns, the two reads could return too; only the torn ones are gone. */
+static inline void ent_read(uint32_t base, uint32_t i, uint32_t* hi, uint32_t* lo)
+{
+    const uint32_t a = base + 8u * i;
+    if (__builtin_expect(s_entry_atomic == 1, 1) && !(a & 7u)) {
+        const uint64_t v = __builtin_bswap64(__atomic_load_n((const uint64_t*)(const void*)(vm_base + a), __ATOMIC_ACQUIRE));
+        *hi = (uint32_t)(v >> 32); *lo = (uint32_t)v;
+    } else if (__builtin_expect(s_entry_atomic == 2, 0)) {
+        /* test mode only: the descriptor word read first, then the type (the order the instrumented builds' code
+         * had), to show the race on any build */
+        *lo = G32(a + 4); __atomic_signal_fence(__ATOMIC_SEQ_CST); *hi = G32(a);
+    } else {
+        *hi = G32(a); *lo = G32(a + 4);
+    }
+}
 
 /* the game's manager layout (v1.04) */
 enum {
@@ -444,6 +472,7 @@ static void cfg_init(void)
         }
     }
     s_nodetect = env_int("PS3_NATIVE_JOBS_NODETECT", 0);
+    s_entry_atomic = env_int("PS3_NATIVE_JOBS_ENTRY_ATOMIC", 1);
     s_prio = env_int("PS3_NATIVE_JOBS_PRIO", 0);
     { const int a = env_int("PS3_NATIVE_JOBS_PRIO_AGE_US", 8000); s_prio_age_ns = a > 0 ? (uint64_t)a * 1000u : 0; }
     { const int a = env_int("PS3_NATIVE_JOBS_PRIO_LONG_US", 250); s_prio_long_ns = a > 0 ? (uint64_t)a * 1000u : 0; }
@@ -559,7 +588,7 @@ static mgr_state* mgr_get(uint32_t ea)
         const uint32_t h = arr_hdr(ea, m->active);
         const uint32_t base = G32(h + ARR_BASE), widx = G32(h + ARR_WIDX);
         for (uint32_t i = 0; i < widx && i < 64 && !m->module; i++) {
-            const uint32_t hi = G32(base + 8 * i), lo = G32(base + 8 * i + 4);
+            uint32_t hi, lo; ent_read(base, i, &hi, &lo);
             if ((hi & 0xFFFF) == 1) m->module = module_of_desc(lo, (hi >> 16) & 511);
         }
         m->owned = s_all || (m->module >= 200 && m->module < 256 && s_mod_on[m->module]);
@@ -1017,7 +1046,7 @@ static void claim_locked(mgr_state* m)
         while (ss->claimed < widx) {
             const uint32_t i = ss->claimed;
             if (i >= SLOT_MAX) { fprintf(stderr, "[jobs] FATAL: array of %08X longer than %u\n", m->ea, SLOT_MAX); fflush(stderr); abort(); }
-            const uint32_t hi = G32(base + 8 * i), lo = G32(base + 8 * i + 4);
+            uint32_t hi, lo; ent_read(base, i, &hi, &lo);   /* (dm1) PS3_NATIVE_JOBS_ENTRY_ATOMIC */
             const uint32_t type = hi & 0xFFFF;
             if (type == 0) break;                      /* not visible yet */
             if (type == 2) {                           /* barrier */
@@ -1420,11 +1449,23 @@ static void run_one(wws_worker* w, uint32_t own_spu, mgr_state* m, const qjob* q
     /* Track B2: a native job module (wws_njob.c, PS3_NATIVE_CULL) instead of the lifted job; 0 = declined */
     const uint64_t tp = prio_job_t0(m);   /* (s1) PS3_NATIVE_JOBS_PRIO 1: the job's length (a call) */
     const uint64_t tc0 = (s_cut_phys && q->module == 213) ? now_ns() : 0;   /* (critcuts) PS3_CRIT_PHYS's prediction */
+#ifdef DM1_DIAG
+    const int dm1_prev = t_dm1_mod; t_dm1_mod = (int)(q->module & 255);
+#endif
+#ifdef CP1_DIAG
+    { extern void cp1_job_begin(int); cp1_job_begin((int)(q->module & 255)); }
+#endif
     int nat = 0;
     if (s_cut_e204 && q->module == 204 && wws_njob_204_empty(&j, &r)) { nat = 1; __atomic_add_fetch(&s_cut_e204_n, 1, __ATOMIC_RELAXED); }
     if (!nat) nat = wws_njob_try(w, &j, q->module, &r);
     if (!nat) wws_native_run(w, &j, &r);
     if (tc0) phys_cost_note(q->lo, now_ns() - tc0);
+#ifdef CP1_DIAG
+    { extern void cp1_job_end(void); cp1_job_end(); }
+#endif
+#ifdef DM1_DIAG
+    t_dm1_mod = dm1_prev;
+#endif
     jd_after(r.module);               /* (ft1) PS3_JOBDELAY (a call, no branch here: run_one keeps its PGO profile) */
     prio_job_t1(m, tp);
     if (cpt0) cp_job_end(m, q, cpt0, cp_tsc());
@@ -1705,7 +1746,7 @@ static int heal(mgr_state* m, const char* where, uint32_t a, uint32_t b, uint64_
         if (ss->seq != G8(h + ARR_SEQ)) continue;
         for (uint32_t i = ss->k; i < ss->claimed; i++) {
             if (ss->done[i]) continue;
-            const uint32_t hi = G32(base + 8 * i), lo = G32(base + 8 * i + 4);
+            uint32_t hi, lo; ent_read(base, i, &hi, &lo);
             if ((hi & 0xFFFF) == 1) {
                 qjob j = { s, i, hi, lo, module_of_desc(lo, (hi >> 16) & 511), s_stats ? now_ns() : 0 };
                 __atomic_add_fetch(&m->running, 1, __ATOMIC_ACQ_REL);
@@ -2169,6 +2210,9 @@ static DWORD WINAPI stats_main(LPVOID arg)
             }
         }
         fprintf(stderr, "\n");
+#ifdef DM1_DIAG
+        dm1_print();
+#endif
         {   /* claim -> start latency over the last 10 s */
             static uint64_t ll = 0, ln = 0, lb[4];
             const uint64_t a = s_lat_ns, n2 = s_lat_n, b0 = s_lat_b[0], b1 = s_lat_b[1], b2 = s_lat_b[2], b3 = s_lat_b[3];

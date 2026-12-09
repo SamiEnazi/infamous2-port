@@ -68,8 +68,9 @@ typedef int  (*ps3_mv_put_rsx_hook_fn)(uint32_t ea, uint32_t size);  /* g_spu_pu
     R(unsigned char, g_ppu_toc_ok, [PS3_MODULE_TOC_MAX]) \
     R(volatile uint8_t, g_ppu_patch, [256]) \
     R(volatile uint8_t, g_spu_patch, [PS3_MODULE_SPU_PATCH]) \
-    R(uint8_t, g_spu_stack_reset_hint, [1024]) \
+    R(uint8_t, g_spu_stack_reset_hint, [4096]) \
     R(volatile int, g_spu_const_bi, ) \
+    R(volatile int, g_spu_group_entry, ) \
     R(uint32_t, g_spu_depth_max_pub, ) \
     R(volatile int, g_spu_direct, ) \
     R(int, g_spu_drain_inline, ) \
@@ -115,17 +116,20 @@ typedef int  (*ps3_mv_put_rsx_hook_fn)(uint32_t ea, uint32_t size);  /* g_spu_pu
     F(ppu_lean_mem_register) F(ppu_lean_st8) F(ppu_lean_st16) F(ppu_lean_st32) F(ppu_lean_st64) \
     F(vm_read8) F(vm_read16) F(vm_read32) F(vm_read64) \
     F(vm_write8) F(vm_write16) F(vm_write32) F(vm_write64) \
-    F(spu_begin_image) F(spu_coh_is_reserved) F(spu_coh_notify_write_except) F(spu_drain_call) \
+    F(spu_begin_image) F(spu_bisl_ib) /* (jw3) */ F(spu_coh_is_reserved) F(spu_coh_notify_write_except) F(spu_drain_call) \
     F(spu_halt) F(spu_indirect_branch) F(spu_lockguard_check) F(spu_lockline_lock_mask) \
     F(spu_lockline_mask_ea) F(spu_lockline_mask_range) F(spu_lockline_unlock_mask) F(spu_lookup) \
-    F(spu_native_atomic_add32) F(spu_native_dead_ls) F(spu_native_ea_ok) F(spu_native_entry) \
+    F(spu_native_atomic_add32) F(spu_native_dead_ls) F(spu_native_ea_ok) F(spu_native_entry) F(spu_native_get) \
+    F(spu_native_get_sync) /* (cq1) job 220 */ \
     F(spu_native_register) F(spu_native_replay_begin) F(spu_native_replay_end) \
+    F(spu_native_register_ex) F(spu_native_probe) /* (se1) region natives, PS3_SPU_NATIVE_CHECK */ \
     F(spu_overlay_register_region) F(spu_overlay_register_region_at) F(spu_overlay_register_region_reloc) \
     F(spu_overlay_register_sig) F(spu_patch_find) F(spu_patch_register) F(spu_rchcnt) F(spu_rdch) \
     F(spu_rdch_raw) F(spu_register_function) F(spu_register_stack_reset_entry) \
     F(spu_resident_slot_stale) F(spu_stop) F(spu_workload_register_img) F(spu_wrch) \
     F(spu_wrch_cmd_fast) F(spu_wrch_raw) F(spu_wrch_tagupd_fast) \
-    F(rsx_pcr_list_submit) F(rsx_pcr_lists_on) F(rsx_pcr_raw_on)
+    F(rsx_pcr_list_submit) F(rsx_pcr_lists_on) F(rsx_pcr_raw_on) \
+    F(rsx_edge_gpu_api)   /* (edge2) PS3RECOMP_EDGE_GPU: the Edge rewrite's way to the engine (rsx_edge_gpu.h) */
 /* What the module has from the C library and the OS (Windows: the engine's own; see
  * ps3_module_libc.c, which also names any extra the shim headers declare). */
 #define PS3_MODULE_LIBC(F) \

@@ -695,6 +695,33 @@ int ps3_host_small_cpu(void)
     return v;
 }
 
+/* (mg64) a Steam Deck (DMI: board vendor Valve, product Jupiter = LCD or Galileo = OLED; PS3RECOMP_DECK=0|1 forces it,
+ * as vk_overlay.cpp deck_is_deck): v0.6.4's workload cuts that lower the picture or the simulation (Detail distance Low
+ * on integrated graphics, the far-work cuts on a small CPU) are not Deck defaults on this branch; the player can still
+ * choose them (the menu's Detail distance, PS3_FAR_WORK=1). */
+int ps3_host_is_steam_deck(void)
+{
+    static int s_deck = -1;
+    int v = __atomic_load_n(&s_deck, __ATOMIC_ACQUIRE);
+    if (v >= 0) return v;
+    v = 0;
+    const char* f = getenv("PS3RECOMP_DECK");
+    if (f && (f[0] == '0' || f[0] == '1') && !f[1]) v = f[0] == '1';
+#if defined(__linux__)
+    else {
+        char ven[32] = "", prod[32] = "";
+        FILE* fv = fopen("/sys/class/dmi/id/board_vendor", "r");
+        if (fv) { if (!fgets(ven, sizeof ven, fv)) ven[0] = 0; fclose(fv); }
+        FILE* fp = fopen("/sys/class/dmi/id/product_name", "r");
+        if (fp) { if (!fgets(prod, sizeof prod, fp)) prod[0] = 0; fclose(fp); }
+        ven[strcspn(ven, "\r\n")] = 0; prod[strcspn(prod, "\r\n")] = 0;
+        v = !strcmp(ven, "Valve") && (!strcmp(prod, "Jupiter") || !strcmp(prod, "Galileo"));
+    }
+#endif
+    __atomic_store_n(&s_deck, v, __ATOMIC_RELEASE);
+    return v;
+}
+
 /* ---- (specs, 2026-12-07) the machine as the CPU and the OS report it -- never a timing ------------------------
  * The maintainer's rule (work/maps/specs-not-gauges/AUDIT.md): a choice about the machine comes from what the OS or
  * the CPU reports, not from timing something at start-up (a busy PC makes any timing follow whatever else runs).

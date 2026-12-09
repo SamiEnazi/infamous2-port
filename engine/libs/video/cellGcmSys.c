@@ -1868,6 +1868,9 @@ static void m2_prod_draw(u32 getoff)
         memset(s_m2_n, 0, sizeof s_m2_n); memset(s_m2_rg, 0, sizeof s_m2_rg);
     }
 }
+#ifdef DM1_DIAG
+extern int g_dm1_on; void dm1_count_slow(int k, uint32_t n);   /* (dm1) spu_dm1_diag.h: DK_PUTS 19, DK_PUT_BYTES 20 */
+#endif
 void gcm_note_spu_put(u32 ea, u32 size)
 {
     if (__builtin_expect(s_m2prod != 0, 0)) {
@@ -1880,6 +1883,9 @@ void gcm_note_spu_put(u32 ea, u32 size)
             for (u32 p = io >> 12; p <= (io + size - 1u) >> 12 && p < (1u << 18); p++) { s_iopg_mod[p] = v; s_iopg_fr[p] = (unsigned short)s_m2_frame; }
         }
     }
+#ifdef DM1_DIAG
+    if (__builtin_expect(g_dm1_on > 0, 0)) { dm1_count_slow(19, 1); dm1_count_slow(20, size); }
+#endif
     gcm_sema_kick_if(ea, size);   /* (critic) PS3RECOMP_GCM_SEMA_KICK: a label the walker waits on */
     /* (pcr) PS3_PC_RENDER bit 1: name the bytes by their content (rsx_georeg.h): local memory, or IO-mapped */
     { extern void rsx_georeg_note_put(u32 ea, u32 size);

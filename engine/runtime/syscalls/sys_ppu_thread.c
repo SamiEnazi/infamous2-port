@@ -222,6 +222,10 @@ static void* ppu_host_thread_proc(void* param)
             (unsigned long long)info->entry_addr, (unsigned long)GetCurrentThreadId());
     ps3_hc_thread_begin(PS3_HC_PPU, (unsigned)info->ctx.thread_id, info->name, NULL);
     { char nm[40]; snprintf(nm, sizeof nm, "ppu:%.32s", info->name); ps3_host_name_self(nm); }   /* (mainperf) */
+#if defined(__linux__)
+    { extern void cellAudio_note_ppu_thread(const char* name) __attribute__((weak));   /* (au2) PS3_AUDIO_CHAIN_PRIO */
+      if (cellAudio_note_ppu_thread) cellAudio_note_ppu_thread(info->name); }
+#endif
 
     /* Invoke the recompiled entry point */
     if (g_ppu_thread_entry_trampoline) {

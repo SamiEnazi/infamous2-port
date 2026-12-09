@@ -301,6 +301,23 @@ def run(step, cmd, cwd=PORT, env_defaults=None):
             # goto (toolkit spu_lifter.py --const-bi; exact by the replay; PS3_SPU_CONST_BI=0 at
             # run time = the indirect branch again). SPU_LIFT_CONST_BI=0 = the old lift.
             env.setdefault("SPU_LIFT_CONST_BI", "1")
+            # dm1 (2026-11-25): with it, the get-PC interrupt windows (`brsl rN,.+4; ai rN,rN,8; bid rN`) and the
+            # conditional forms (biz / bihz ...) as guarded gotos too (spu_lifter.py SPU_LIFT_GETPC_BI; run time
+            # PS3_SPU_GETPC_BI=0 = those sites take the indirect branch again). SPU_LIFT_GETPC_BI=0 = the old lift.
+            env.setdefault("SPU_LIFT_GETPC_BI", "1")
+            # cp1 (2026-11-29): a chunk inside a merged group enters the group function at its own address instead of
+            # running the rest of the group as single-chunk functions (spu_lifter.py SPU_LIFT_GROUP_ENTRY; run time
+            # PS3_SPU_GROUP_ENTRY=0 = the single-chunk bodies again). SPU_LIFT_GROUP_ENTRY=0 = the old lift.
+            env.setdefault("SPU_LIFT_GROUP_ENTRY", "1")
+            # jw1 (2026-12-01): job 216 (jobmod_9cb47b0cc0eb_e60c0) without the entries: it gains nothing from them (its
+            # indirect branches land on a function start) and their code cost it ~18 us a job (cp1). Its lift is then
+            # SPU_LIFT_GROUP_ENTRY=0's byte for byte. SPU_LIFT_GROUP_ENTRY_SKIP= (empty) = every image with entries.
+            env.setdefault("SPU_LIFT_GROUP_ENTRY_SKIP", "jobmod_9cb47b0cc0eb_e60c0")
+            # jw3 (2026-12-01): a job module's indirect calls (`bisl`: the job-manager API's GetBufferInfo / AllocTag /
+            # FreeTag / LoadNextJob, 9-14 a job) go straight to the API function the per-context memo holds when its keys
+            # and the resolver's run-time checks hold (spu_lifter.py SPU_LIFT_API_DIRECT, spu_helpers.h spu_bisl_ib; run
+            # time PS3_SPU_API_DIRECT=0 = spu_indirect_branch for every one). SPU_LIFT_API_DIRECT=0 = the old lift.
+            env.setdefault("SPU_LIFT_API_DIRECT", "1")
             # Native rewrites of lifted SPU functions (game-derived C in work/rewrites/spu, gitignored):
             # the lift hooks the functions natives.txt names; step_compile builds the rewrites.
             # PORT_SPU_NATIVES=0 = no hooks (and no rewrites compiled).

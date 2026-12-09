@@ -210,11 +210,20 @@ into the `dlc` folder in the port's folder: they are picked up at the next start
 Double-click **Install inFAMOUS 2** again at any time to play, rebuild (after an update, or to repair it), optimise,
 or add it to Steam. Your saves and settings stay.
 
-**For the best performance on a Steam Deck, set the GPU clock to 1100 MHz:** in Game Mode, open Quick Access (…)
-→ Performance → Advanced view → Manual GPU clock control → 1100 MHz, ideally with "Use per-game profile" on for this
-game. The Deck's CPU and GPU share one 15 W budget. Above about 1100 MHz the GPU takes power the CPU needs, and the
-game gets slower and less steady: on a busy street, 1400 MHz was 5-7 % slower than 1100 and 1600 MHz about 10 %
-slower. 1000-1200 MHz were about the same.
+**On a Steam Deck the "Steam Deck" settings are the defaults** (F2 → Graphics → Steam Deck): 720p at the screen's
+16:10, far shadows reduced, full ambient occlusion and soft shadows, the 60 fps cap. Settings you change yourself are
+kept. Docked to a 16:9 TV or monitor (or with Steam's 1280x720 per-game resolution), pick **16:9** in F2 → Display →
+Aspect ratio: a 16:10 picture has black bars at its sides there.
+
+**The GPU clock on a Steam Deck** (a Steam setting the game cannot set: Game Mode, Quick Access (…) → Performance →
+Advanced view → Manual GPU clock control, ideally with "Use per-game profile" on for this game). The Deck's CPU and
+GPU share one 15 W budget, so the best clock depends on your settings:
+- with the Steam Deck or Low-end settings (720p, the PS3's effects): **manual 1100 MHz**. Higher clocks take power
+  the CPU needs: on a busy street 1400 MHz was 5 % slower, 1600 MHz 8 % slower, and the automatic clock 3.5 % slower
+  with more slow frames;
+- with heavier settings (1080p, full ambient occlusion, soft shadows, full-resolution effects): **manual 1400 MHz**,
+  or no manual clock (automatic): about the same average, the manual clock a little steadier. At 1100 MHz the GPU
+  is then the limit (7-10 % slower).
 
 ## Every change in v0.6.4
 
@@ -404,6 +413,9 @@ Press **F2** (or hold L3+R3) while you play:
 - **Quality preset** on the Quality page: Low, Medium, High (the default) or Ultra sets resolution, anti-aliasing,
   shadows, ambient occlusion, detail distance and crowd density at once. Change one of them and it becomes *Custom*.
 - **The same settings in the launcher:** everything here is also in the launcher, before you start the game.
+- **On a Steam Deck** every setting you have not changed starts at the Steam Deck values (720p at the screen's 16:10,
+  far shadows reduced, full ambient occlusion and soft shadows, the 60 fps cap); the detail distance and the far
+  pedestrians' update rate stay the game's unless you change them.
 - **One line of help per setting:** what it does, what it costs, and whether it applies at once or after a restart.
 - **A PS3 | YOURS compare line** for the picture settings: drag it across the screen to see the PS3's picture
   beside yours. Hold **F3** for the whole PS3 look.

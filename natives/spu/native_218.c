@@ -23,6 +23,8 @@
  *   0x18B80  palette: the bones' 3x4 rows (r4) times the inverse bind rows (r5) into r3 (48 bytes a bone).
  *   0x13FC0  the job's quad copy (blocks of eight quads, then single quads; r3 = the source end).
  *   0x1D8E8, 0x1DAC0  the module's memmove and memset.
+ *   0x17280  (deck, j218) the float-channel blend after 0x16320: the same weights, a lerp per channel, the clamp flags
+ *            (the model: the Switch fork github.com/4evry1/infamous2-port-NX, switch/natives/job218_native.c, MIT).
  * Each checks the layout it relies on (in-place arrays, alignment, written ranges meeting nothing
  * else it reads, no wrap of the local store) before it writes anything; otherwise it declines and the
  * lifted function runs.
@@ -33,6 +35,13 @@
  *                            function on the real one; the first differing byte is logged.
  *                            PS3_NATIVE_ANIM_CHECK=N checks one call in N (default 1), the others run native.
  *   PS3_NATIVE_ANIM_OFF=17780,18B80   single rewrites off (hex addresses).
+ *   PS3_NATIVE_ANIM_ZSKIP=0  (deck, j218) the blend's zero-weight shortcut off (b16320_zrun; default 1 = on).
+ *   PS3_NATIVE_ANIM_CHAN=0   (deck, j218/an1) the float-channel blend 0x17280 off (the lifted function; default 1 = on;
+ *                            PS3_NATIVE_ANIM_OFF=17280 does the same).
+ *   PS3_NATIVE_ANIM_QCOPY=0  (an1) the quad copy 0x13FC0 per quad as before (default 1: one memcpy when the source and
+ *                            destination quads are inside the local store and apart).
+ *   PS3_NATIVE_STATS_BATCH=0 (an1) the counters added to the shared ones on every call as before (default 1: per thread,
+ *                            added every 256 calls).
  *   PS3_NATIVE_STATS=0       no counters line (default: one line every PS3_NATIVE_STATS_SEC = 10 s with
  *                            calls, declines and kcycles per call of each rewrite).
  * PS3_SPU_NATIVE=0 turns off every native rewrite of every job.
@@ -57,13 +66,18 @@ typedef void (*a218_lifted_fn)(spu_context*);
 extern a218_lifted_fn spu_lookup(uint32_t addr, int image_id);
 
 /* ------------------------------------------------------------------ switches, counters, logs */
-enum { K_16320, K_17780, K_18B80, K_13FC0, K_1D8E8, K_1DAC0, K_N };
-static const uint32_t s_kaddr[K_N] = { 0x16320u, 0x17780u, 0x18B80u, 0x13FC0u, 0x1D8E8u, 0x1DAC0u };
-static const char* const s_kname[K_N] = { "blend 16320", "pose3x4 17780", "palette 18B80", "copy 13FC0", "memmove 1D8E8", "memset 1DAC0" };
+enum { K_16320, K_17780, K_18B80, K_13FC0, K_1D8E8, K_1DAC0, K_17280, K_4F60, K_N };
+static const uint32_t s_kaddr[K_N] = { 0x16320u, 0x17780u, 0x18B80u, 0x13FC0u, 0x1D8E8u, 0x1DAC0u, 0x17280u, 0x4F60u };
+static const char* const s_kname[K_N] = { "blend 16320", "pose3x4 17780", "palette 18B80", "copy 13FC0", "memmove 1D8E8", "memset 1DAC0",
+                                          "channels 17280", "world4x4 4F60" };
 static int s_mode = -1, s_stats = 1, s_stats_sec = 10, s_check_every = 1;
 static uint8_t s_koff[K_N];
 static volatile long long s_calls[K_N], s_decl[K_N], s_items[K_N], s_cyc[K_N], s_chk[K_N], s_bad[K_N];
 static volatile long long s_exact[K_N];   /* blocks redone on the exact per-op path (a lane at or above FLT_MAX) */
+static volatile long long s_zskip;        /* (j218) 0x16320 blocks of eight taken by the zero-weight shortcut (b16320_zrun) */
+static int s_zmode = 1;                   /* (j218) PS3_NATIVE_ANIM_ZSKIP: 1 (default) the shortcut on, 0 off (a218_init) */
+static int s_qcopy = 1;                   /* (an1) PS3_NATIVE_ANIM_QCOPY: 0x13FC0 as one memcpy when the ranges allow (0: per quad) */
+static int s_sbatch = 1;                  /* (an1) PS3_NATIVE_STATS_BATCH: the per-call counters per thread, added every 256 calls */
 static volatile unsigned long long s_last_ms;
 static volatile long s_warned[32];
 static _Thread_local int t_bypass;
@@ -80,14 +94,22 @@ static __attribute__((noinline, cold)) void a218_init(void)
             while (*p == ',' || *p == ' ' || *p == ';') p++;
             if (*p && !(*p >= '0' && *p <= '9') && !(*p >= 'a' && *p <= 'f') && !(*p >= 'A' && *p <= 'F')) break;
         }
+    { const char* ze = getenv("PS3_NATIVE_ANIM_ZSKIP"); s_zmode = !(ze && ze[0] == '0'); }      /* (j218) */
+    { const char* ce = getenv("PS3_NATIVE_ANIM_CHAN"); if (ce && ce[0] == '0') s_koff[K_17280] = 1; } /* (an1) */
+    { const char* we = getenv("PS3_NATIVE_ANIM_4F60"); if (we && we[0] == '0') s_koff[K_4F60] = 1; }  /* (an1) */
+    { const char* qe = getenv("PS3_NATIVE_ANIM_QCOPY"); s_qcopy = !(qe && qe[0] == '0'); }       /* (an1) */
+    { const char* be = getenv("PS3_NATIVE_STATS_BATCH"); s_sbatch = !(be && be[0] == '0'); }     /* (an1) */
     const char* st = getenv("PS3_NATIVE_STATS");
     s_stats = !(st && st[0] == '0');
     const char* ce = getenv("PS3_NATIVE_ANIM_CHECK"); if (ce && atoi(ce) > 0) s_check_every = atoi(ce);
     const char* ss = getenv("PS3_NATIVE_STATS_SEC");
     if (ss && atoi(ss) > 0) s_stats_sec = atoi(ss);
-    fprintf(stderr, "[native-218] animation job rewrites: %s (blend 0x16320%s, pose 0x17780%s, palette 0x18B80%s)\n",
+    fprintf(stderr, "[native-218] animation job rewrites: %s (blend 0x16320%s, pose 0x17780%s, palette 0x18B80%s, channels 0x17280%s; "
+            "world 4x4 0x4F60%s; zero-weight shortcut %s; quad copy %s; stats %s)\n",
             m == 0 ? "OFF (PS3_NATIVE_ANIM=0)" : m == 2 ? "CHECK mode (PS3_NATIVE_ANIM=2: native on a copy vs lifted)" : "on",
-            s_koff[K_16320] ? " off" : "", s_koff[K_17780] ? " off" : "", s_koff[K_18B80] ? " off" : "");
+            s_koff[K_16320] ? " off" : "", s_koff[K_17780] ? " off" : "", s_koff[K_18B80] ? " off" : "",
+            s_koff[K_17280] ? " off" : "", s_koff[K_4F60] ? " off" : "", s_zmode ? "on" : "off (PS3_NATIVE_ANIM_ZSKIP=0)",
+            s_qcopy ? "one copy" : "per quad (PS3_NATIVE_ANIM_QCOPY=0)", s_sbatch ? "batched per thread" : "per call (PS3_NATIVE_STATS_BATCH=0)");
     __atomic_store_n(&s_mode, m, __ATOMIC_RELEASE);
 }
 static inline int a218_mode(void)
@@ -120,6 +142,7 @@ static __attribute__((noinline, cold)) void a218_stats_print(unsigned long long 
         if (!c && !d) continue;
         n += snprintf(buf + n, sizeof buf - (size_t)n, " %s %lld calls (%lld declined, %.1f items/call, %.1f kcyc/call, %lld exact blocks)",
                       s_kname[k], c, d, c ? (double)it / (double)c : 0.0, c ? (double)cy / 1000.0 / (double)c : 0.0, ex);
+        if (k == K_16320) n += snprintf(buf + n, sizeof buf - (size_t)n, " [zero-weight blocks %lld]", __atomic_exchange_n(&s_zskip, 0, __ATOMIC_RELAXED));
         if (n >= (int)sizeof buf - 8) break;
     }
     if (s_mode == 2) {
@@ -313,6 +336,66 @@ static inline void b16320_run(const uint8_t* A, const uint8_t* B, const uint8_t*
         { __atomic_fetch_add(&s_exact[K_16320], 1, __ATOMIC_RELAXED); b16320_exact(A, B, wa, wb, T, o); }
 }
 
+/* (j218, 2026-11-19) The zero-weight shortcut. Where every bone of a block of eight has a zero weight byte in A or in
+ * B (a layer that does not animate those bones: 33 % of the street's blocks, 48 % of the plaza's in the job
+ * recordings j218rec-st / -pl), b16320 selects each bone's three records whole -- B's where A's byte is zero, else
+ * A's -- over every slerp / lerp result (rx = selw(selw(rx, Ax, zB), Bx, zA), the same for t and s), so those results
+ * are never stored and their arithmetic has no effect on the output (also not on the exact fallback: the per-op
+ * exact form selects the same records). Only the new weight bytes depend on arithmetic: they are computed here by
+ * b16320's own statements, verbatim (the same raw ops, flushes, gathered magnitudes and both-zero rule), and if the
+ * gathered magnitudes say a lane reached FLT_MAX the block goes to b16320_run as before (which then takes its exact
+ * path). A bone taking A's records keeps its bytes as they are (in place: A = r3 = r5, the stores would write the
+ * same bytes back), a bone taking B's gets B's 48 bytes. Returns 1 = done (records and weights written), 0 = not a
+ * zero-weight block or out of range: nothing written, the caller runs the full block. */
+static inline int b16320_zrun(uint8_t* A, const uint8_t* B, const uint8_t* wa, const uint8_t* wb, V8 T, uint8_t* wout)
+{
+    const int EX = 0;
+    V8 acc_ = v8_zero(); V8* acc = &acc_;
+    const V8 byteA = wa ? _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)wa)) : v8_set1(255);
+    const V8 byteB = wb ? _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)wb)) : v8_set1(255);
+    const V8 zA = _mm256_cmpeq_epi32(byteA, v8_zero()), zB = _mm256_cmpeq_epi32(byteB, v8_zero());
+    if (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(zA, zB))) != 0xFF) return 0;
+    /* -- b16320's weight statements, verbatim -- */
+    const V8 fa = FM(v8_cuflt_small(byteA, 147), v8_set1(C_W255));
+    const V8 fb = FM(v8_cuflt_small(byteB, 147), v8_set1(C_W255));
+    const V8 m26 = FM(T, fb);
+    const V8 m28 = FS(FMA(T, fa, fb), fa);
+    const V8 gt = v8_fcgt(fb, fa);
+    const V8 num = v8_selw(m26, m28, gt);
+    const V8 den = FL(v8_selw(fa, fb, gt));
+    const V8 zAB = _mm256_and_si256(zA, zB);
+    V8 acc3_ = v8_zero();
+    acc = &acc3_;
+    const V8 e0 = v8_fi(den, v8_frest(den));
+    const V8 rc = FMA(FNMS(den, e0, v8_set1(C_ONE)), e0, e0);
+    const V8 s = v8_selw(FM(num, rc), v8_zero(), zAB);
+    acc = &acc_;
+    acc_ = _mm256_max_epu32(acc_, _mm256_andnot_si256(zAB, acc3_));
+    const V8 w = FNMS(fa, s, FMA(fb, s, fa));
+    V8 wi = v8_cflts(FMA(w, v8_set1(C_Q255), v8_set1(C_QRND)), 165);
+    wi = v8_selw(wi, v8_set1(255), _mm256_cmpgt_epi32(wi, v8_set1(255)));
+    wi = v8_selw(wi, v8_zero(), _mm256_cmpgt_epi32(v8_zero(), wi));
+    /* -- end of the verbatim part -- */
+    if (__builtin_expect(_mm256_movemask_epi8(_mm256_cmpgt_epi32(acc_, v8_set1(0x7F7FFFFEu))) != 0, 0)) return 0;
+    uint8_t wb8[8];
+    {
+        const __m256i pk = _mm256_shuffle_epi8(wi, _mm256_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                                                                    0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1));
+        const uint32_t lo = (uint32_t)_mm_cvtsi128_si32(_mm256_castsi256_si128(pk));
+        const uint32_t hi = (uint32_t)_mm_cvtsi128_si32(_mm256_extracti128_si256(pk, 1));
+        memcpy(wb8, &lo, 4); memcpy(wb8 + 4, &hi, 4);
+    }
+    /* the records (b16320_store's layout): bone j at 192 (j >> 2) + 48 (j & 3); B's where A's byte is zero */
+    unsigned ma = (unsigned)_mm256_movemask_ps(_mm256_castsi256_ps(zA));
+    while (ma) {
+        const unsigned j = (unsigned)__builtin_ctz(ma); ma &= ma - 1u;
+        const uint32_t r = 192u * (j >> 2) + 48u * (j & 3u);
+        memcpy(A + r, B + r, 48);
+    }
+    memcpy(wout, wb8, 8);
+    return 1;
+}
+
 /* r3 = A records (= r5), r6 = A's weight bytes (0: all 255), r4 = where the new weight bytes go (often r6 itself),
  * r7 = B records, r8 = B's weight bytes (0: 255), r9 = the layer factor, r10 = bones; the loop runs (N + 3) / 4 whole
  * groups of four. (The SPU code reads the weights through r6 and merges the new ones into r4's quads.) */
@@ -347,8 +430,12 @@ static int k16320(const u128* g, uint8_t* ls, long long* items)
     const V8 T = v8_set1(g[9]._u32[0]);
     b16320_out o;
     uint32_t gi = 0;
+    const int zskip = s_zmode && (WA || WB);
+    long long nz = 0;
     for (; gi + 2 <= NG; gi += 2) {
         uint8_t* pa = ls + A + 192u * gi;
+        if (zskip && b16320_zrun(pa, ls + B + 192u * gi, WA ? ls + WA + 4u * gi : NULL, WB ? ls + WB + 4u * gi : NULL, T,
+                                 ls + WO + 4u * gi)) { nz++; continue; }
         b16320_run(pa, ls + B + 192u * gi, WA ? ls + WA + 4u * gi : NULL, WB ? ls + WB + 4u * gi : NULL, T, &o);
         b16320_store(pa, ls + WO + 4u * gi, &o, 8);
     }
@@ -361,6 +448,7 @@ static int k16320(const u128* g, uint8_t* ls, long long* items)
         b16320_run(sa, sb, WA ? swa : NULL, WB ? swb : NULL, T, &o);
         b16320_store(ls + A + 192u * gi, ls + WO + 4u * gi, &o, 4);
     }
+    if (nz && s_stats) __atomic_fetch_add(&s_zskip, nz, __ATOMIC_RELAXED);
     *items += N;
     return 1;
 }
@@ -499,6 +587,17 @@ static int k13FC0(u128* g, uint8_t* ls, long long* items)
     const uint32_t D = g[3]._u32[0], S = g[4]._u32[0], Q = g[5]._u32[0];
     const uint32_t nb = Q >> 3, rem = Q & 7u;
     uint32_t d = D, s = S;
+    /* (an1, PS3_NATIVE_ANIM_QCOPY) the quads [S, S + 16 Q) and [D, D + 16 Q) (as lqd / stqd take them: the quad
+     * addresses S & ~15 + 16 k) inside the local store and apart: then the loops below write exactly the bytes one
+     * copy writes (no store meets a later load), so one memcpy */
+    if (__builtin_expect(s_qcopy, 1) && Q <= 0x4000u) {
+        const uint32_t s0 = S & 0x3FFF0u, d0 = D & 0x3FFF0u, nby = 16u * Q;
+        if (s0 + nby <= SPU_LS_SIZE && d0 + nby <= SPU_LS_SIZE && (s0 + nby <= d0 || d0 + nby <= s0)) {
+            memcpy(ls + d0, ls + s0, nby);
+            s += nby; d += nby;
+            goto done;
+        }
+    }
     for (uint32_t b = 0; b < nb; b++) {
         __m128i t[8];
         for (int k = 0; k < 8; k++) t[k] = _mm_loadu_si128((const __m128i*)(ls + ((s + 16u * (uint32_t)k) & 0x3FFF0u)));
@@ -510,6 +609,8 @@ static int k13FC0(u128* g, uint8_t* ls, long long* items)
         _mm_storeu_si128((__m128i*)(ls + (d & 0x3FFF0u)), t);
         s += 16u; d += 16u;
     }
+done:
+    (void)s; (void)d;
     for (int i = 0; i < 4; i++)   /* the remainder loop runs on word 0's count and steps every word */
         g[3]._u32[i] = g[4]._u32[i] + (nb ? ((g[5]._u32[i] >> 3) << 7) : 0u) + 16u * rem;   /* the block loop ran: (r5 >> 3) << 7 per word */
     *items += Q;
@@ -538,12 +639,186 @@ static int k1DAC0(u128* g, uint8_t* ls, long long* items)
     return 1;
 }
 
+/* ------------------------------------------------------------------ 0x17280: blend two float-channel arrays */
+/* (deck, j218, 2026-11-19) The companion of 0x16320 (its caller 0x145C8 calls it right after the blend, L45288): the
+ * same blend factor and new weight bytes per channel (one float a channel, a group = one quad of four), the float
+ * lerped as 0x16320's translations are, a zero weight byte taking the other array's float (B's where A's byte is zero,
+ * else A's where B's is), and where bit 0 of the channel's flag byte is set the result clamped to [0, 1]:
+ *   r3 = destination floats, r4 = new weight bytes, r5 = A floats, r6 = A's weight bytes (0: all 255),
+ *   r7 = B floats, r8 = B's weight bytes (0: all 255), r9 = flag bytes (0: none), r10 = t, r11 = floats;
+ * the loop runs (n + 3) / 4 whole groups (the padding lanes computed and stored like the others). No spills, no
+ * register a caller keeps. The model (argument map, the take / clamp order) is the Switch fork's j218_chan
+ * (github.com/4evry1/infamous2-port-NX, switch/natives/job218_native.c, MIT; it checked it against the lifted code
+ * there); the arithmetic here is b16320's own statements (the weights verbatim, the lerp as its translation lerp),
+ * raw with the magnitudes gathered, FL at the stores, the exact per-op form when a lane reaches FLT_MAX. */
+SA_INLINE V8 c17280(const int EX, V8 va, V8 vb, V8 byteA, V8 byteB, V8 flg, V8 T, V8* out, uint8_t wout[8])
+{
+    V8 acc_ = v8_zero(); V8* acc = &acc_;
+    const V8 zA = _mm256_cmpeq_epi32(byteA, v8_zero()), zB = _mm256_cmpeq_epi32(byteB, v8_zero());
+    /* -- b16320's weight statements, verbatim -- */
+    const V8 fa = FM(v8_cuflt_small(byteA, 147), v8_set1(C_W255));
+    const V8 fb = FM(v8_cuflt_small(byteB, 147), v8_set1(C_W255));
+    const V8 m26 = FM(T, fb);
+    const V8 m28 = FS(FMA(T, fa, fb), fa);
+    const V8 gt = v8_fcgt(fb, fa);
+    const V8 num = v8_selw(m26, m28, gt);
+    const V8 den = FL(v8_selw(fa, fb, gt));
+    const V8 zAB = _mm256_and_si256(zA, zB);
+    V8 acc3_ = v8_zero();
+    acc = &acc3_;
+    const V8 e0 = v8_fi(den, v8_frest(den));
+    const V8 rc = FMA(FNMS(den, e0, v8_set1(C_ONE)), e0, e0);
+    const V8 s = v8_selw(FM(num, rc), v8_zero(), zAB);
+    acc = &acc_;
+    acc_ = _mm256_max_epu32(acc_, _mm256_andnot_si256(zAB, acc3_));
+    const V8 w = FNMS(fa, s, FMA(fb, s, fa));
+    V8 wi = v8_cflts(FMA(w, v8_set1(C_Q255), v8_set1(C_QRND)), 165);
+    wi = v8_selw(wi, v8_set1(255), _mm256_cmpgt_epi32(wi, v8_set1(255)));
+    wi = v8_selw(wi, v8_zero(), _mm256_cmpgt_epi32(v8_zero(), wi));
+    {
+        const __m256i pk = _mm256_shuffle_epi8(wi, _mm256_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                                                                    0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1));
+        const uint32_t lo = (uint32_t)_mm_cvtsi128_si32(_mm256_castsi256_si128(pk));
+        const uint32_t hi = (uint32_t)_mm_cvtsi128_si32(_mm256_extracti128_si256(pk, 1));
+        memcpy(wout, &lo, 4); memcpy(wout + 4, &hi, 4);
+    }
+    /* -- the float: A + s B - s A, the takes, the clamp -- */
+    V8 r = FL(FNMS(va, s, FMA(vb, s, va)));
+    r = v8_selw(r, va, zB);
+    r = v8_selw(r, vb, zA);
+    V8 cl = v8_selw(r, v8_set1(C_ONE), v8_fcgt(r, v8_set1(C_ONE)));
+    cl = v8_selw(cl, v8_zero(), v8_fcgt(v8_zero(), r));
+    *out = v8_selw(r, cl, _mm256_cmpeq_epi32(_mm256_and_si256(flg, v8_set1(1)), v8_set1(1)));
+    return acc_;
+}
+static __attribute__((noinline)) void c17280_exact(V8 va, V8 vb, V8 byteA, V8 byteB, V8 flg, V8 T, V8* out, uint8_t w[8])
+{
+    (void)c17280(1, va, vb, byteA, byteB, flg, T, out, w);
+}
+static int k17280(u128* g, uint8_t* ls, long long* items)
+{
+    const uint32_t D = g[3]._u32[0], WO = g[4]._u32[0], A = g[5]._u32[0], WA = g[6]._u32[0], B = g[7]._u32[0];
+    const uint32_t WB = g[8]._u32[0], FG = g[9]._u32[0], N = g[11]._u32[0];
+    if (!N) return 1;
+    if (N > 0x10000u) { a218_warn_once(11, "0x17280 count 0x%X: lifted%s%s", N, 0, 0); return 0; }
+    const uint32_t NG = (N + 3u) >> 2;
+    if (((D | A | B) & 15u) || ((WO | WA | WB | FG) & 3u)) {
+        a218_warn_once(12, "0x17280 unaligned arrays (dst 0x%X A 0x%X B 0x%X): lifted", D, A, B);
+        return 0;
+    }
+    /* written: the floats (in place over A or B, or apart) and the weights (in place over A's or B's, or apart);
+     * read: A, B, both weight arrays, the flags */
+    const a218_rng r[7] = { { D, D + 16u * NG, 1 }, { WO, WO + 4u * NG, 1 },
+                            { A != D ? A : 0, A != D ? A + 16u * NG : 0, 0 }, { B != D ? B : 0, B != D ? B + 16u * NG : 0, 0 },
+                            { WA && WA != WO ? WA : 0, WA && WA != WO ? WA + 4u * NG : 0, 0 },
+                            { WB && WB != WO ? WB : 0, WB && WB != WO ? WB + 4u * NG : 0, 0 },
+                            { FG ? FG : 0, FG ? FG + 4u * NG : 0, 0 } };
+    if (!a218_ranges_ok(r, 7)) {
+        a218_warn_once(13, "0x17280 arrays overlap or wrap (dst 0x%X A 0x%X B 0x%X): lifted", D, A, B);
+        return 0;
+    }
+    const V8 T = v8_set1(g[10]._u32[0]);
+    for (uint32_t gi = 0; gi < NG; gi += 2) {
+        const int two = gi + 1 < NG;   /* the last group alone: its partner lanes get weights 255 and no flag */
+        uint8_t ba[8], bb[8], bf[8];
+        memset(ba, 0xFF, 8); memset(bb, 0xFF, 8); memset(bf, 0, 8);
+        const uint32_t nb = two ? 8u : 4u;
+        if (WA) memcpy(ba, ls + WA + 4u * gi, nb);
+        if (WB) memcpy(bb, ls + WB + 4u * gi, nb);
+        if (FG) memcpy(bf, ls + FG + 4u * gi, nb);
+        const V8 byteA = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)ba));
+        const V8 byteB = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)bb));
+        const V8 flg = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)bf));
+        const V8 va = two ? sa_ld8(ls, A + 16u * gi, A + 16u * gi + 16u) : _mm256_castsi128_si256(sa_ld4(ls, A + 16u * gi));
+        const V8 vb = two ? sa_ld8(ls, B + 16u * gi, B + 16u * gi + 16u) : _mm256_castsi128_si256(sa_ld4(ls, B + 16u * gi));
+        V8 o; uint8_t w[8];
+        const V8 acc = c17280(0, two ? va : _mm256_inserti128_si256(va, _mm_setzero_si128(), 1),
+                              two ? vb : _mm256_inserti128_si256(vb, _mm_setzero_si128(), 1), byteA, byteB, flg, T, &o, w);
+        if (__builtin_expect(_mm256_movemask_epi8(_mm256_cmpgt_epi32(acc, v8_set1(0x7F7FFFFEu))) != 0, 0)) {
+            __atomic_fetch_add(&s_exact[K_17280], 1, __ATOMIC_RELAXED);
+            c17280_exact(two ? va : _mm256_inserti128_si256(va, _mm_setzero_si128(), 1),
+                         two ? vb : _mm256_inserti128_si256(vb, _mm_setzero_si128(), 1), byteA, byteB, flg, T, &o, w);
+        }
+        sa_st4(ls, D + 16u * gi, _mm256_castsi256_si128(o));
+        if (two) sa_st4(ls, D + 16u * gi + 16u, _mm256_extracti128_si256(o, 1));
+        memcpy(ls + WO + 4u * gi, w, nb);
+    }
+    *items += N;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ 0x4F60: 3x4 -> 4x4, backwards */
+/* (an1, 2026-11-25; written by j218 on 2026-11-19 as work/bench/j218-4f60-kernel.c.txt, not built then: the native
+ * registry was full) The finalize's last step before the world-matrix PUT (called once a job at 0x59E8, r3 = n, r4 =
+ * source 3x4 records (48 bytes), r5 = destination 4x4 records (64 bytes), in place in every call): from the last record
+ * to the first, three lqd of the record, eight shufb with the module's pattern quads (0x1DC80, 0x1DC90) and the
+ * constant row at 0x1DCA0, four stqd. Pure byte moves: the patterns are read from the local store at each call and
+ * composed into one byte map per output quad (shufb's special selectors included), so the output is the SPU's byte for
+ * byte; the order (a record's loads, then its stores, last record first) is the SPU loop's, which makes the in-place
+ * expansion safe. The loop is a do-while (n = 0 would run once on the record before the array): n = 0 and unaligned or
+ * wrapping arrays go to the lifted code. A leaf without stack use; the caller reads no register after it.
+ * PS3_NATIVE_ANIM_4F60=0 (or PS3_NATIVE_ANIM_OFF=4F60): the lifted function. */
+static void s4f_shufb(const int16_t* a, const int16_t* b, const uint8_t* c, int16_t* out)
+{
+    /* sources: 0..47 = the record's bytes, 0x100 | v = the constant byte v */
+    for (int i = 0; i < 16; i++) {
+        const uint8_t x = c[i];
+        if (x & 0x80) out[i] = (int16_t)(0x100 | ((x & 0xE0) == 0xE0 ? 0x80 : (x & 0xC0) == 0xC0 ? 0xFF : 0x00));
+        else out[i] = (x & 0x10) ? b[x & 15] : a[x & 15];
+    }
+}
+static int k4F60(u128* g, uint8_t* ls, long long* items)
+{
+    const uint32_t N = g[3]._u32[0], S = g[4]._u32[0], Dd = g[5]._u32[0];
+    if (N == 0 || N > 0x1000u || ((S | Dd) & 15u) || S + 48u * N > SPU_LS_SIZE || Dd + 64u * N > SPU_LS_SIZE) {
+        a218_warn_once(14, "0x4F60 n 0x%X src 0x%X dst 0x%X: lifted", N, S, Dd);
+        return 0;
+    }
+    /* in place from the end: a later record's stores must not reach an earlier record's source before it is read */
+    if (!(Dd == S || S + 48u * N <= Dd || Dd + 64u * N <= S)) {
+        a218_warn_once(15, "0x4F60 overlapping arrays (n 0x%X src 0x%X dst 0x%X): lifted", N, S, Dd);
+        return 0;
+    }
+    /* the byte map of the four output quads (r15 -> +0, r16 -> +0x10, r3 -> +0x20, r5 -> +0x30) */
+    const uint8_t* p12 = ls + 0x1DC80u; const uint8_t* p11 = ls + 0x1DC90u; const uint8_t* p14 = ls + 0x1DCA0u;
+    int16_t q0[16], q1[16], q2[16], q14[16], r20[16], r19[16], r17[16], r18[16], o[4][16];
+    for (int i = 0; i < 16; i++) { q0[i] = (int16_t)i; q1[i] = (int16_t)(16 + i); q2[i] = (int16_t)(32 + i); q14[i] = (int16_t)(0x100 | p14[i]); }
+    s4f_shufb(q1, q14, p11, r20); s4f_shufb(q0, q2, p11, r19); s4f_shufb(q0, q2, p12, r17); s4f_shufb(q1, q14, p12, r18);
+    s4f_shufb(r19, r20, p11, o[3]); s4f_shufb(r19, r20, p12, o[2]); s4f_shufb(r17, r18, p11, o[1]); s4f_shufb(r17, r18, p12, o[0]);
+    uint8_t m[4][3][16], k[4][16];
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 16; i++) {
+            const int16_t v = o[j][i];
+            for (int q = 0; q < 3; q++) m[j][q][i] = (v < 0x100 && v / 16 == q) ? (uint8_t)(v & 15) : 0x80u;
+            k[j][i] = v >= 0x100 ? (uint8_t)(v & 0xFF) : 0u;
+        }
+    __m128i M[4][3], K[4];
+    for (int j = 0; j < 4; j++) {
+        for (int q = 0; q < 3; q++) M[j][q] = _mm_loadu_si128((const __m128i*)m[j][q]);
+        K[j] = _mm_loadu_si128((const __m128i*)k[j]);
+    }
+    for (uint32_t i = N; i-- > 0; ) {
+        const uint8_t* src = ls + S + 48u * i;
+        uint8_t* dst = ls + Dd + 64u * i;
+        const __m128i a = _mm_loadu_si128((const __m128i*)src), b = _mm_loadu_si128((const __m128i*)(src + 16)),
+                      c = _mm_loadu_si128((const __m128i*)(src + 32));
+        __m128i out[4];
+        for (int j = 0; j < 4; j++)
+            out[j] = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(a, M[j][0]), _mm_shuffle_epi8(b, M[j][1])),
+                                  _mm_or_si128(_mm_shuffle_epi8(c, M[j][2]), K[j]));
+        _mm_storeu_si128((__m128i*)(dst + 48), out[3]); _mm_storeu_si128((__m128i*)(dst + 32), out[2]);
+        _mm_storeu_si128((__m128i*)(dst + 16), out[1]); _mm_storeu_si128((__m128i*)dst, out[0]);
+    }
+    *items += N;
+    return 1;
+}
+
 /* ------------------------------------------------------------------ the entry points */
 typedef int (*a218_kernel)(u128* g, uint8_t* ls, long long* items);
 static int k16320_(u128* g, uint8_t* ls, long long* it) { return k16320(g, ls, it); }
 static int k17780_(u128* g, uint8_t* ls, long long* it) { return k17780(g, ls, it); }
 static int k18B80_(u128* g, uint8_t* ls, long long* it) { return k18B80(g, ls, it); }
-static const a218_kernel s_kfn[K_N] = { k16320_, k17780_, k18B80_, k13FC0, k1D8E8, k1DAC0 };
+static const a218_kernel s_kfn[K_N] = { k16320_, k17780_, k18B80_, k13FC0, k1D8E8, k1DAC0, k17280, k4F60 };
 
 static __attribute__((noinline, cold)) int a218_check(spu_context* ctx, int k)
 {
@@ -603,13 +878,31 @@ static inline int a218_entry(spu_context* ctx, int k)
     const int r = s_kfn[k](ctx->gpr, ctx->ls, &it);
     const unsigned long long c1 = __rdtsc();
     if (s_stats) {
-        if (r) {
-            __atomic_fetch_add(&s_calls[k], 1, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&s_items[k], it, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&s_cyc[k], (long long)(c1 - c0), __ATOMIC_RELAXED);
-        } else __atomic_fetch_add(&s_decl[k], 1, __ATOMIC_RELAXED);
         static _Thread_local unsigned t_n;
-        if ((++t_n & 255) == 0) a218_stats_print(ps3_ms_now());
+        if (__builtin_expect(s_sbatch, 1)) {
+            /* (an1, PS3_NATIVE_STATS_BATCH) this thread's counts, added to the shared ones every 256 calls: three atomic
+             * adds on shared cache lines a call were a line transfer between the pool threads each */
+            static _Thread_local long long t_c[K_N], t_it[K_N], t_cy[K_N];
+            if (r) { t_c[k]++; t_it[k] += it; t_cy[k] += (long long)(c1 - c0); }
+            else __atomic_fetch_add(&s_decl[k], 1, __ATOMIC_RELAXED);
+            if ((++t_n & 255) == 0) {
+                for (int j = 0; j < K_N; j++)
+                    if (t_c[j]) {
+                        __atomic_fetch_add(&s_calls[j], t_c[j], __ATOMIC_RELAXED);
+                        __atomic_fetch_add(&s_items[j], t_it[j], __ATOMIC_RELAXED);
+                        __atomic_fetch_add(&s_cyc[j], t_cy[j], __ATOMIC_RELAXED);
+                        t_c[j] = t_it[j] = t_cy[j] = 0;
+                    }
+                a218_stats_print(ps3_ms_now());
+            }
+        } else {
+            if (r) {
+                __atomic_fetch_add(&s_calls[k], 1, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&s_items[k], it, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&s_cyc[k], (long long)(c1 - c0), __ATOMIC_RELAXED);
+            } else __atomic_fetch_add(&s_decl[k], 1, __ATOMIC_RELAXED);
+            if ((++t_n & 255) == 0) a218_stats_print(ps3_ms_now());
+        }
     }
     return r;
 }
@@ -619,6 +912,8 @@ static int e18B80(spu_context* ctx) { return a218_entry(ctx, K_18B80); }
 static int e13FC0(spu_context* ctx) { return a218_entry(ctx, K_13FC0); }
 static int e1D8E8(spu_context* ctx) { return a218_entry(ctx, K_1D8E8); }
 static int e1DAC0(spu_context* ctx) { return a218_entry(ctx, K_1DAC0); }
+static int e17280(spu_context* ctx) { return a218_entry(ctx, K_17280); }
+static int e4F60(spu_context* ctx) { return a218_entry(ctx, K_4F60); }
 
 /* (deck-merge) J218_PICK: whose native takes 0x16320 (blend), 0x17780 (pose -> 3x4) and 0x18B80 (palette), both
  * rewrites have one (this file and natives/spu/{job218_native.c,native_218.c}); spu_native_entry runs the FIRST
@@ -645,4 +940,6 @@ __attribute__((constructor)) static void a218_register(void)
     spu_native_register(ANIM_IMAGE, 0x13FC0u, e13FC0);
     spu_native_register(ANIM_IMAGE, 0x1D8E8u, e1D8E8);
     spu_native_register(ANIM_IMAGE, 0x1DAC0u, e1DAC0);
+    spu_native_register(ANIM_IMAGE, 0x17280u, e17280);   /* (deck, j218) */
+    spu_native_register(ANIM_IMAGE, 0x4F60u, e4F60);     /* (an1) */
 }

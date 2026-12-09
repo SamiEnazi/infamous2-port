@@ -22,6 +22,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE2__)
+#  include <emmintrin.h>   /* (jw3) gm_copy_to_desc16 */
+#endif
 
 #define GM_RELAXED __ATOMIC_RELAXED
 
@@ -104,6 +107,38 @@ static inline void gm_copy_to_desc(uint8_t* g, const void* src, size_t n)
         __atomic_store_n((uint64_t*)(void*)(g + i - 8), v, __ATOMIC_RELEASE);
     }
     for (; i > 0; i--) __atomic_store_n(g + i - 1, s[i - 1], __ATOMIC_RELEASE);
+}
+
+/* (jw3, 2026-12-01) gm_copy_to_desc with the body in aligned 16-byte stores, still from the top down (one doubleword first
+ * where the top is only 8-aligned; the byte and doubleword tails as there). An aligned 16-byte store lies in one cache line
+ * and is single-copy atomic on processors with AVX (PS3_SPU_PUT_WIDE relies on the same), so the guarantee above holds at
+ * least as strongly: a reader that sees any new word sees every word above it new, and an aligned doubleword is never seen
+ * half written. The same bytes. spu_dma.h's spu_put_copy picks it (PS3_SPU_PUT_DESC16, default 1). A cold 4 KB block
+ * 0.69-0.83 -> 0.50-0.52 us, a warm one 0.22 -> 0.17 us (Deck, clang -O2 -march=znver2). */
+static inline void gm_copy_to_desc16(uint8_t* g, const void* src, size_t n)
+{
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE2__)
+    const uint8_t* s = (const uint8_t*)src;
+    size_t i = n;
+    for (; i > 0 && (((uintptr_t)(g + i)) & 7u); i--) __atomic_store_n(g + i - 1, s[i - 1], __ATOMIC_RELEASE);
+    if (i >= 8 && (((uintptr_t)(g + i)) & 8u)) {
+        uint64_t v; memcpy(&v, s + i - 8, 8);
+        __atomic_store_n((uint64_t*)(void*)(g + i - 8), v, __ATOMIC_RELEASE);
+        i -= 8;
+    }
+    for (; i >= 16; i -= 16) {
+        const __m128i v = _mm_loadu_si128((const __m128i*)(const void*)(s + i - 16));
+        __atomic_signal_fence(__ATOMIC_RELEASE);        /* the stores stay in this order (x86 keeps it in memory) */
+        _mm_store_si128((__m128i*)(void*)(g + i - 16), v);
+    }
+    for (; i >= 8; i -= 8) {
+        uint64_t v; memcpy(&v, s + i - 8, 8);
+        __atomic_store_n((uint64_t*)(void*)(g + i - 8), v, __ATOMIC_RELEASE);
+    }
+    for (; i > 0; i--) __atomic_store_n(g + i - 1, s[i - 1], __ATOMIC_RELEASE);
+#else
+    gm_copy_to_desc(g, src, n);
+#endif
 }
 
 /* A guest store of n bytes from a host buffer: one atomic access for the

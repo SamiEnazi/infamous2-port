@@ -4058,8 +4058,29 @@ extern "C" __attribute__((weak)) void ppu_gcm_pump(void);
 extern "C" uint32_t g_sc_inflight[PS3_SC_INFLIGHT_MAX] = { 0 };
 
 extern "C" uint32_t sys_mem_user_mb(void);   /* sys_memory.c: PS3_USER_MEMORY_MB */
+#ifdef AU2_DIAG
+/* (au2) AU2_DIAG builds only (engine/libs/audio/cellAudio.c): time the audio ring writers' syscalls */
+extern "C" int au2_diag_watched(void);
+extern "C" int au2_diag_watched_g(uint32_t gtid);
+extern "C" uint64_t au2_diag_now(void);
+extern "C" void au2_diag_call(uint32_t kind, uint32_t id, uint64_t t0, uint32_t lr, uint32_t a3, uint32_t gtid);
+extern "C" void au2_guest_ctx(uint32_t* gtid, uint32_t* lr)
+{
+    ppu_context* c = g_active_ctx;
+    *gtid = c ? (uint32_t)c->thread_id : 0;
+    *lr = c ? (uint32_t)c->lr : 0;
+}
+#endif
 extern "C" void lv2_syscall(ppu_context* ctx)
 {
+#ifdef AU2_DIAG
+    struct Au2Sc { int on; uint32_t num, lr, a3, gtid; uint64_t t0;
+        ~Au2Sc() { if (on) au2_diag_call(0, num, t0, lr, a3, gtid); } } _au2{ 0, 0, 0, 0, 0, 0 };
+    if (au2_diag_watched() || au2_diag_watched_g((uint32_t)ctx->thread_id)) {
+        _au2.on = 1; _au2.num = (uint32_t)ctx->gpr[11]; _au2.lr = (uint32_t)ctx->lr; _au2.a3 = (uint32_t)ctx->gpr[3];
+        _au2.gtid = (uint32_t)ctx->thread_id; _au2.t0 = au2_diag_now();
+    }
+#endif
     /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
      * waiting for a store watch to fire. Armed here because lv2_syscall runs
      * early and unconditionally; used to measure how far a guest block clear
