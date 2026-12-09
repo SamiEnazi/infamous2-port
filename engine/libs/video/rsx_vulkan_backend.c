@@ -6294,6 +6294,11 @@ static void vk_ms_split(void)
         const char* e = getenv("PS3RECOMP_VK_MIDSUBMIT");
         s_ms_every = e ? atoi(e) : 256;
         if (s_ms_every < 0 || !s_ms_cb[0][0]) s_ms_every = 0;
+        /* (mg64) not with edge-gpu's GPU Edge: its compute pass is one command buffer per frame, submitted ahead of the
+         * frame's own; a chunk submitted mid-frame would draw Edge's vertices before that pass made them (the merge's
+         * missing / broken characters). Unset = off then; a value set by hand still wins. */
+        { const char* g = getenv("PS3RECOMP_EDGE_GPU");
+          if (!e && g && *g && *g != '0') { s_ms_every = 0; fprintf(stderr, "[RSX vulkan] mid-frame submits off: PS3RECOMP_EDGE_GPU's pass is per frame\n"); } }
         fprintf(stderr, "[RSX vulkan] mid-frame submits: %s%d draws (PS3RECOMP_VK_MIDSUBMIT)\n",
                 s_ms_every ? "every " : "off ", s_ms_every);
     }

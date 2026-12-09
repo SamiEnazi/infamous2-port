@@ -307,15 +307,14 @@ export PS3RECOMP_GCM_SPIN_US PS3RECOMP_VK_TQ_SPIN_US PS3RECOMP_VK_PIPE_THREADS P
 # (parts B + C, PS3RECOMP_EDGE_GPU_CACHE=0 = part A only). Bit-exact with the SPU in the check mode (=2). The engine's
 # own default stays 0, and a backend or device without fp32 round-toward-zero / flush-to-zero keeps it off by itself.
 # PS3RECOMP_EDGE_GPU=0 from outside = the SPU path as before.
-# (mg64, 2026-12-09) NOT a default on deck-v064 for now: in the v0.6.4 merge GPU Edge draws come out wrong (characters
-# missing with v0.6.4's PC renderer on, broken triangles with it off; its own check mode still finds every word equal, so
-# the vertices are made right and the draw side is not). Until that is fixed, Edge's work on the GPU is v0.6.4's way (the
-# GPU-skinning stand-in, PS3_PC_GPUSKIN=4 by default with the native lists). PS3RECOMP_EDGE_GPU=1 from outside = ours.
-# : "${PS3RECOMP_EDGE_GPU:=1}"; export PS3RECOMP_EDGE_GPU
+# (mg64, 2026-12-09) In the v0.6.4 merge GPU Edge needs v0.6.4's mid-frame submits off (the engine does that by itself
+# while PS3RECOMP_EDGE_GPU is on: Edge's compute pass is one command buffer per frame), and v0.6.4's GPU-skinning
+# stand-in off (PS3_PC_GPUSKIN's default follows PS3RECOMP_EDGE_GPU).
+: "${PS3RECOMP_EDGE_GPU:=1}"; export PS3RECOMP_EDGE_GPU
 # (edge-gpu, sz3, 2026-11-24) The odd draws' parity (docs/EDGE_GPU.md 10.3): a mesh an odd draw read stays on the SPU
 # path, so those draws see what mode 0 gives them (the job's packed words); 0 differ in the draw-time check on the street
 # and in the opening. PS3RECOMP_EDGE_GPU_ODD=0 from outside = as hd8 (those draws read the ring's stale bytes).
-[ -n "${PS3RECOMP_EDGE_GPU:-}" ] && [ "$PS3RECOMP_EDGE_GPU" != 0 ] && { : "${PS3RECOMP_EDGE_GPU_ODD:=1}"; export PS3RECOMP_EDGE_GPU_ODD; }   # (mg64) with GPU Edge only
+: "${PS3RECOMP_EDGE_GPU_ODD:=1}"; export PS3RECOMP_EDGE_GPU_ODD
 # (edge-gpu, fe1, 2026-11-24) Step 2 of the 2026-11-24 plan (docs/EDGE_GPU.md section 12), each piece on by default in the
 # engine / the game module and read once at start-up; =0 from outside = the behaviour before that piece, exactly:
 #   PS3RECOMP_EDGE_GPU_NATIVE=1    part D: job 223's loop as native code (2 = check, 3 = native and checked mixed)
