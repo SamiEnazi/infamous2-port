@@ -406,6 +406,27 @@ in stick mode. Runs native\recordings\m27-* (game-derived scratch in work\mouse2
   (PS3_CHEATS_AT) runs from Cole's per-frame hook, which does not run while these prompts are up -- switches
   timed there never fire (m27-probe2).
 
+### GitHub #98 (2026-12-09, inf2-cheats; static, NOT run): a stun attack turns the camera very slowly for 1-2 s
+- The free camera driver func_00082964 has two inputs: its own step 0x0007E0A4 (hook_free_cam) or, while the
+  player's camera request (+0xA0) names one, the MOVE CAMERA M = Cole's object +0x7C0 (ctor 0x000947FC, vtable
+  0x00938F20: 0x00098298 / 0x000981A0 / frame 0x00097A08; called from 0x00082B08 INSTEAD of the step). M gets its
+  target from player_set_state (0x00179CD4) or 0x0016CDCC via 0x000980CC: the moves on an enemy (finisher, stun,
+  takedown). PGO counts: 0x00097A08 hot 0 (no trained scene uses it).
+- M per frame: reads the right stick (0x00097BE4; the read at 0x00097B70 is never used), rates from 0x0008D7C8
+  (0x00097C7C, same argument layout as the free step: rate yaw/pitch out, f6 = -scale, NO invert-Y check), then a
+  critically damped spring (func_004F4128 -> 0x006EEE50; params omega 5, zeta 1 at 0x007445F0) on x = M+0x30
+  (yaw, pitch, ...; = the view D+0x180 at M's start, 0x00098028), v = M+0x40, goal x = M+0x50 (its yaw set to
+  x's yaw each frame, 0x00097BA0), goal v = M+0x60 (the rates). M+0x30 goes to the driver's view vector (r6,
+  sp+0x140), M+0x70 to the fov. M+0x104 != 0: no turning; M+0xB0 == 0: the wind-down (no stick read).
+- Before: hook_free_cam did not run -> the claim lapsed -> the tee's stick share turned M as a stick (stick cap +
+  the spring's ramp) = "very slow". Now: hook_cam_stick at lr 0x00097BE8 takes the mouse and hides its axes;
+  hook_cam_rate at lr 0x00097C80 (r31 = r28 = M) puts the whole turn into M+0x30 and M+0x50 together
+  (ps3_mouse_turn_spring), pitch in 0x007445E0 (-1.4137, 1.4137), view speed limit lifted for the driver frame.
+  PS3_MOUSE_MOVE_CAM=0 = before. "[mouse] move camera ..." once in stderr when it first turns; PS3_MOUSE_LOG=1
+  adds "[mouse] log ... move" lines.
+- The only right-stick readers among the cameras (bctrl of vtable +0x38 with r4 = 1, whole EBOOT): 0x0007E53C,
+  0x00097B74, 0x00097BE8 (+ the aim camera's both-sticks read 0x00098CB0) and 0x003E7044 (not a camera).
+
 ## Saved spots: Save this spot / Go to saved spot (2026-11-11 night, inf2-cheats; static only, NOT run)
 
 Goal: load a save and jump to an exact place (the cathedral spire slow view, x -43695 y -22816 z 7786) to

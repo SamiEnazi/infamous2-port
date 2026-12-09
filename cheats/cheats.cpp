@@ -1670,7 +1670,7 @@ constexpr uint32_t kGameInvX = kG + 0x640, kGameInvY = kG + 0x641;
  * screen as fast as the free view does. */
 constexpr float kRadPerCount = 0.0008f, kAimViewRatio = 0.2553f / 0.4831f;
 constexpr float kStickEps = 1e-6f;
-enum { CAM_NONE, CAM_FREE, CAM_AIM };
+enum { CAM_NONE, CAM_FREE, CAM_AIM, CAM_MOVE };   /* CAM_MOVE: the move camera (GitHub #98, below) */
 bool s_mouse_hook = true;
 #ifdef PS3_MOUSE_CAMERA_HAVE_TEE
 bool s_mouse_tee = true;         /* the tee (cellPad provider 2): the mouse stays the stick for the rest of the game */
@@ -1713,6 +1713,29 @@ uint32_t s_rate_saved[3];
 int s_mouse_log;                 /* PS3_MOUSE_LOG=1: a [mouse] log line per camera frame the mouse moved or turned */
 struct MouseLog { bool on, fast, manual; float dx, dy, ty, tp, vy0, vp0; };
 MouseLog s_ml;                   /* this free camera frame, for hook_free_frame's line */
+/* GitHub #98 (2026-12-09): "a stun attack turns the camera very slowly for 1-2 s". During some of Cole's moves on an
+ * enemy (a finisher, a stun, a takedown: player_set_state 0x00179CD4 / 0x0016CDCC give the move camera M its target,
+ * 0x000980CC) the free camera driver func_00082964 does not run its input step 0x0007E0A4 (hook_free_cam): while the
+ * player's camera request names M (request +0xA0, 0x00082AA8) it calls M's frame instead -- M = Cole's object +0x7C0
+ * (built by 0x000947FC, vtable 0x00938F20, slot 2 = func_00097A08, the driver's call 0x00082B08). So the mouse was
+ * not the camera's: the claim lapsed and the tee's stick share turned M as a stick -- M reads the right stick
+ * (0x00097BE4) -> func_0008D7C8 (rates, from 0x00097C7C) -> a critically damped spring (omega 5, 0x00744490 + 0x160,
+ * func_004F4128) that takes M's angles M+0x30 (yaw, pitch; the view's D+0x180 when M starts) to the stick's rate:
+ * the stick's speed cap and a ~0.3 s ramp on top of the mouse-as-stick curve. M+0x50 is the spring's goal (its yaw
+ * is set to M+0x30's yaw each frame, 0x00097BA0); M hands M+0x30 to the solver as the view's angles. Now, in direct
+ * mode: M's stick read is taken by the mouse (the axes the mouse drove are hidden from it, as for the free camera)
+ * and right after its rates the whole turn goes into M+0x30 and its goal M+0x50 together (ps3_mouse_turn_spring:
+ * the spring keeps all of it), pitch in M's limits (0x007445E0), the view speed limit lifted for that driver frame
+ * as for the free camera. The same 0.0008 rad a count as the free camera. M's own wind-down after the move (no stick
+ * read) is the game's. PS3_MOUSE_MOVE_CAM=0: the old way (the mouse as a stick there). Only the free camera, the
+ * aim camera and M read the right stick among the cameras (0x00097B74 is a second read whose values M never uses). */
+constexpr uint32_t kLrMoveStick = 0x00097BE8, kLrMoveRate = 0x00097C80;
+constexpr uint32_t kMAng = 0x30, kMGoal = 0x50;           /* M+0x30 yaw, +0x34 pitch; M+0x50 / +0x54 the goal's */
+constexpr uint32_t kMovePitchLimits = 0x007445E0;         /* (min, max) floats, read-only data (M's 0x00744490 + 0x150) */
+bool s_mouse_move = true;        /* PS3_MOUSE_MOVE_CAM=0 -> false */
+bool s_mv_on;                    /* the move camera's stick read this frame took the mouse */
+float s_mv_sens = 1.0f;
+std::atomic<long long> s_mv_turns{0};
 
 float wrap_pi(float a)
 {
@@ -1729,6 +1752,7 @@ void mouse_env()
 {
     if (const char* e = getenv("PS3_MOUSE_VIEW_LIMIT")) s_mouse_fast = e[0] == '0';
     if (const char* e = getenv("PS3_MOUSE_LOG")) s_mouse_log = atoi(e);
+    if (const char* e = getenv("PS3_MOUSE_MOVE_CAM")) s_mouse_move = e[0] != '0';   /* GitHub #98 */
 }
 
 /* This camera frame's motion; false = the mouse is not the camera's now (nothing taken). */
@@ -1999,12 +2023,45 @@ void hook_aim_cam(struct ppu_context* ctx, ppu_hook_body body)
     mouse_tally(kFnAimCam, (s_aim_manual ? 1u : 0u) | (on ? 2u : 0u), fabsf(s_mt_dx) + fabsf(s_mt_dy));
 }
 
+/* GitHub #98: the move camera M (r31 = M in func_00097A08, kept across its call of the rates) turns by the mouse
+ * motion its stick read took (hook_cam_stick), right after its rates and before its spring reads M+0x30 / +0x50
+ * (0x00097CC4..0x00097CE8): angles and goal together, so the spring keeps the whole turn. */
+void move_cam_turn(struct ppu_context* ctx)
+{
+    const uint32_t m = (uint32_t)ctx->gpr[31];
+    if (!s_mv_on || !gptr(m) || (uint32_t)ctx->gpr[28] != m) return;
+    if (s_mt_dx == 0.0f && s_mt_dy == 0.0f) return;
+    const float k = kRadPerCount * s_mv_sens;
+    float y = rdf(m + kMAng), p = rdf(m + kMAng + 4), gy = rdf(m + kMGoal), gp = rdf(m + kMGoal + 4);
+    const float y0 = y, p0 = p;
+    ps3_mouse_turn_spring(-s_mt_dx * k, s_mt_dy * k, rdf(kMovePitchLimits), rdf(kMovePitchLimits + 4), &y, &p, &gy, &gp);
+    wrf(m + kMAng, y);
+    wrf(m + kMAng + 4, p);
+    wrf(m + kMGoal, gy);
+    wrf(m + kMGoal + 4, gp);
+    /* the view follows at once, as for the free camera: no view speed limit for the rest of this driver frame */
+    if (s_mouse_fast && s_in_free_frame && !s_rate_lifted && rdf(kViewRate) > 0.0f) {
+        for (int i = 0; i < 3; i++) { s_rate_saved[i] = vm_read32(kViewRate + 4 * i); wrf(kViewRate + 4 * i, kViewRateFast); }
+        s_rate_lifted = true;
+    }
+    if (s_mv_turns.fetch_add(1, std::memory_order_relaxed) == 0)
+        fprintf(stderr, "[mouse] move camera (a finisher / stun on an enemy): the mouse turns it directly (GitHub #98)\n");
+    if (s_mouse_log)
+        fprintf(stderr, "[mouse] log t=%.4f move in=(%g,%g) counts, yaw %.5f -> %.5f pitch %.5f -> %.5f\n", now_s(),
+                (double)s_mt_dx, (double)s_mt_dy, (double)y0, (double)y, (double)p0, (double)p);
+}
+
 /* func_0008D7C8 (stick -> target turn rates): called by a camera's manual path only. */
 void hook_cam_rate(struct ppu_context* ctx, ppu_hook_body body)
 {
     const uint32_t lr = (uint32_t)ctx->lr;
     ppu_hook_call(ctx, body);
     if ((s_mt_cam == CAM_FREE && lr == kLrFreeRate) || (s_mt_cam == CAM_AIM && lr == kLrAimRate)) s_mt_rate = true;
+    if (s_mt_cam == CAM_MOVE && lr == kLrMoveRate) {   /* GitHub #98 */
+        s_mt_cam = CAM_NONE;
+        move_cam_turn(ctx);
+        s_mv_on = false;
+    }
 }
 
 /* ---- [map] World Map panning (the menu's Controls page; 2026-11-21) ----------------------------------------
@@ -2321,16 +2378,24 @@ void hook_cam_stick(struct ppu_context* ctx, ppu_hook_body body)
     const uint32_t px = (uint32_t)ctx->gpr[5], py = (uint32_t)ctx->gpr[6];
     ppu_hook_call(ctx, body);
     if (s_mouse_probe == 1 && gptr(px) && gptr(py)) mouse_tally(lr, which, fabsf(rdf(px)) + fabsf(rdf(py)));
+    if (lr == kLrMoveStick && which == 1 && s_mouse_move) {   /* GitHub #98: the move camera's stick read */
+        float aim = 1.0f;
+        s_mv_on = mouse_take(&s_mv_sens, &aim);   /* keeps the mouse the camera's while the move camera runs */
+        s_mt_cam = CAM_MOVE;                      /* its rates come next: hook_cam_rate turns it */
+        s_mt_mask = s_mv_on && s_mouse_tee ? CAM_MOVE : CAM_NONE;
+    }
 #ifdef PS3_MOUSE_CAMERA_HAVE_TEE
     /* the tee: the camera that turns by the mouse itself does not get it as stick deflection too; the axes
      * the mouse did not drive (a pad, the keys) stay as the game read them */
     if (which == 1 && gptr(px) && gptr(py) &&
-        ((s_mt_mask == CAM_FREE && lr == kLrFreeStick) || (s_mt_mask == CAM_AIM && lr == kLrAimStick))) {
+        ((s_mt_mask == CAM_FREE && lr == kLrFreeStick) || (s_mt_mask == CAM_AIM && lr == kLrAimStick) ||
+         (s_mt_mask == CAM_MOVE && lr == kLrMoveStick))) {
         const int ax = cellPad_host_mouse_stick_axes();
         if (ax & 1) wrf(px, 0.0f);
         if (ax & 2) wrf(py, 0.0f);
     }
 #endif
+    if (s_mt_mask == CAM_MOVE) s_mt_mask = CAM_NONE;
     if (s_mt_cam == CAM_FREE && lr == kLrFreeStick && which == 1 && gptr(px) && gptr(py) &&
         (rdf(px) != 0.0f || rdf(py) != 0.0f) && s_tpc_on.load(std::memory_order_relaxed))
         s_tpc_cancel = true;                    /* [spot] the player's own stick: the saved camera's turn ends */
