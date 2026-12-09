@@ -295,6 +295,21 @@ void vk_postfx_set_upscale_mode(int pct)
     PFX_STORE(s_set_mode, pct <= 0 ? 0 : pct < 50 ? 50 : pct > 100 ? 100 : pct);
 }
 int vk_postfx_upscale_mode(void) { pfx_env(); return PFX_LOAD(s_set_mode); }
+/* (ui1) the backend's sizes for the menu (vk_postfx.h) */
+static unsigned s_up_dw, s_up_dh, s_up_ow, s_up_oh;
+static int s_up_ran = -2;
+void vk_postfx_up_sizes(unsigned dw, unsigned dh, unsigned ow, unsigned oh)
+{
+    PFX_STORE(s_up_dw, dw); PFX_STORE(s_up_dh, dh); PFX_STORE(s_up_ow, ow); PFX_STORE(s_up_oh, oh);
+    PFX_STORE(s_up_ran, -2);   /* a new split: nothing ran yet */
+}
+void vk_postfx_up_ran_set(int p) { PFX_STORE(s_up_ran, p); }
+int vk_postfx_up_ran(void) { return PFX_LOAD(s_up_ran); }
+int vk_postfx_up_sizes_get(unsigned* dw, unsigned* dh, unsigned* ow, unsigned* oh)
+{
+    *dw = PFX_LOAD(s_up_dw); *dh = PFX_LOAD(s_up_dh); *ow = PFX_LOAD(s_up_ow); *oh = PFX_LOAD(s_up_oh);
+    return *dw != 0;
+}
 /* [up] PS3RECOMP_UPSCALER=auto|fsr1|fsr3|dlss (the F2 menu's "Upscaler"; fsr2 = fsr3): which upscaler runs at the
  * composite when the render size is below the window. The older test switches PS3RECOMP_UP_FSR2=1 /
  * PS3RECOMP_UP_DLSS=1 still work. The setting: 0 = FSR 1 (the post chain), 1 = FSR 2, 2 = DLSS, 3 = Auto

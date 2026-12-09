@@ -641,15 +641,17 @@ static struct {
 } s_wide;
 /* The 16:9 rectangle of a scaled target t: its guest gw x gh at ONE scale --
  * y's when the picture is wider than 16:9 (1: centred across), x's when it is
- * narrower (2: centred top to bottom) -- so the HUD keeps its shape. */
-static int vk_wide_pin_rect(u32 gw, u32 gh, u32 w, u32 h, u32* ox, u32* oy)
+ * narrower (2: centred top to bottom) -- so the HUD keeps its shape.
+ * (ui1) twin = 1: a display buffer's twin or the display image of a split
+ * session ([up] `scaled` 2, PS3RECOMP_UP_WIDE_SPLIT): s_up's scales. */
+static int vk_wide_pin_rect_t(int twin, u32 gw, u32 gh, u32 w, u32 h, u32* ox, u32* oy)
 {
-    if (s_res.sx >= s_res.s) {
-        const u32 pw = vk_res_px(gw);
+    if (twin ? s_up.kx >= s_up.ky : s_res.sx >= s_res.s) {
+        const u32 pw = twin ? vk_up_px(gw) : vk_res_px(gw);
         *ox = w > pw ? (w - pw) / 2u : 0u; *oy = 0u;
         return 1;
     }
-    const u32 ph = vk_res_px_x(gh);
+    const u32 ph = twin ? vk_up_px_x(gh) : vk_res_px_x(gh);
     *ox = 0u; *oy = h > ph ? (h - ph) / 2u : 0u;
     return 2;
 }
@@ -7800,7 +7802,8 @@ static void vk_wide_bars(const vk_image* di, u32 w, u32 h)
 {
     if (!s_wide.on || !s_wide.bars || !s_wide.black.img || !di || !di->img) return;
     u32 ox = 0u, oy = 0u;
-    const int axis = vk_wide_pin_rect(s_vk.width, s_vk.height, w, h, &ox, &oy);
+    const int twin = s_up.on && w == s_up.w && h == s_up.h;   /* (ui1) a split session's display image: s_up's scales */
+    const int axis = vk_wide_pin_rect_t(twin, s_vk.width, s_vk.height, w, h, &ox, &oy);
     const VkImageSubresourceLayers sl = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     VkImageBlit b[2];
     memset(b, 0, sizeof b);
@@ -7810,13 +7813,13 @@ static void vk_wide_bars(const vk_image* di, u32 w, u32 h)
         b[k].dstOffsets[1].z = 1;
     }
     if (axis == 1 && ox) {                      /* left and right */
-        const u32 pw = vk_res_px(s_vk.width);
+        const u32 pw = twin ? vk_up_px(s_vk.width) : vk_res_px(s_vk.width);
         if (ox + pw >= w) return;
         b[0].dstOffsets[1].x = (int32_t)ox;      b[0].dstOffsets[1].y = (int32_t)h;
         b[1].dstOffsets[0].x = (int32_t)(ox + pw);
         b[1].dstOffsets[1].x = (int32_t)w;       b[1].dstOffsets[1].y = (int32_t)h;
     } else if (axis == 2 && oy) {               /* top and bottom */
-        const u32 ph = vk_res_px_x(s_vk.height);
+        const u32 ph = twin ? vk_up_px_x(s_vk.height) : vk_res_px_x(s_vk.height);
         if (oy + ph >= h) return;
         b[0].dstOffsets[1].x = (int32_t)w;       b[0].dstOffsets[1].y = (int32_t)oy;
         b[1].dstOffsets[0].y = (int32_t)(oy + ph);
@@ -9958,7 +9961,7 @@ static VkSampler vk_eng_sampler(const rsx_be_sampler_desc* d)
         const int temporal = s_up.on && (vk_postfx_upscaler() == 1 || vk_dlss_active());
         const char* o = getenv("PS3RECOMP_UP_MIP_BIAS");
         if (temporal && s_up.w) {
-            const double rw = (double)vk_res_px(s_res.gw ? s_res.gw : 1280u);
+            const double rw = (double)vk_res_px_x(s_res.gw ? s_res.gw : 1280u);   /* (ui1) x's scale (a wide picture's) */
             ub = (float)(log2(rw / (double)s_up.w) - 1.0);
         }
         if (o && *o) ub = !strcmp(o, "off") ? 0.0f : strtof(o, NULL);
@@ -11772,12 +11775,12 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
      * pixels at one scale in the target's 16:9 rectangle (vk_wide_pin_rect),
      * 1 = y's scale, 2 = x's; 0 = x and y at their own scales */
     u32 pin_ox = 0u, pin_oy = 0u;
-    const int pin = (s_wide.pin && rt0->scaled) ? vk_wide_pin_rect(rt0->gw, rt0->gh, rt0->w, rt0->h, &pin_ox, &pin_oy) : 0;
+    const int pin = (s_wide.pin && rt0->scaled) ? vk_wide_pin_rect_t(rt0->scaled == 2, rt0->gw, rt0->gh, rt0->w, rt0->h, &pin_ox, &pin_oy) : 0;
     if (s_e2.have_vp && s_e2.vp[2] > 0.0f && s_e2.vp[3] > 0.0f) {
         const float k = rt0->scaled == 2 ? s_up.ky : rt0->scaled ? s_res.s : 1.0f;   /* [res] the guest's pixels in the target's ([up]) */
         const float kx = rt0->scaled == 2 ? s_up.kx : rt0->scaled ? s_res.sx : 1.0f;   /* [wide] == k at 16:9 */
         if (pin) {
-            const float kp = pin == 1 ? s_res.s : s_res.sx;
+            const float kp = rt0->scaled == 2 ? (pin == 1 ? s_up.ky : s_up.kx) : pin == 1 ? s_res.s : s_res.sx;   /* (ui1) a twin: s_up's */
             vp.x = (float)pin_ox + s_e2.vp[0] * kp; vp.y = (float)pin_oy + s_e2.vp[1] * kp;
             vp.width = s_e2.vp[2] * kp; vp.height = s_e2.vp[3] * kp;
         } else {
@@ -11791,7 +11794,7 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
          * eng_set_scissor); an empty one stays empty */
         u32 sx = s_e2.sc[0], sy = s_e2.sc[1], sx1 = s_e2.sc[0] + s_e2.sc[2], sy1 = s_e2.sc[1] + s_e2.sc[3];
         if (pin) {   /* [wide] the HUD: both axes at the pin's scale, offset into its rectangle */
-            u32 (*const px)(u32) = pin == 1 ? vk_res_px : vk_res_px_x;
+            u32 (*const px)(u32) = rt0->scaled == 2 ? (pin == 1 ? vk_up_px : vk_up_px_x) : pin == 1 ? vk_res_px : vk_res_px_x;   /* (ui1) */
             sx1 = pin_ox + (s_e2.sc[2] ? px(sx1) : px(sx));
             sy1 = pin_oy + (s_e2.sc[3] ? px(sy1) : px(sy));
             sx = pin_ox + px(sx); sy = pin_oy + px(sy);
@@ -14788,9 +14791,9 @@ int rsx_vulkan_backend_init(u32 width, u32 height, const char* title)
       /* [wide] the HUD flags only while the picture is wide: at 16:9 the
        * engine skips its PS3_ASPECT_HUD_AFTER work entirely (no set_hud) */
       if (s_wide.on) { wide = *base; wide.set_hud = vk_eng_set_hud; base = &wide; }
-      /* [up] PS3RECOMP_UPSCALE_MODE at 16:9: the composite flag (vk_upscale.inc; nothing
-       * happens when the engine's init finds no window size) */
-      if ((vk_postfx_upscale_mode() || vk_live_wanted()) && !s_wide.on) {   /* [live] any time: the mode may change */
+      /* [up] PS3RECOMP_UPSCALE_MODE at 16:9 ((ui1) and wide, PS3RECOMP_UP_WIDE_SPLIT): the composite flag
+       * (vk_upscale.inc; nothing happens when the engine's init finds no window size) */
+      if ((vk_postfx_upscale_mode() || vk_live_wanted()) && (!s_wide.on || vk_up_wide_split())) {   /* [live] any time: the mode may change */
           up = *base; up.set_composite = vk_eng_set_composite; base = &up;
       }
       /* [up] PS3RECOMP_UP_JITTER=1: the frame's sub-pixel jitter (vk_upscale.inc) */
@@ -14801,7 +14804,7 @@ int rsx_vulkan_backend_init(u32 width, u32 height, const char* title)
       { const char* ce = getenv("PS3_UP_CAMERA");
         const char* mv = getenv("PS3RECOMP_UP_MV"); const char* md = getenv("PS3RECOMP_UP_MV_DEBUG");
         if (ce && *ce && ((mv && *mv == '1') || (md && *md && *md != '0') || vk_postfx_upscaler() == 1 || vk_dlss_wanted() ||
-                          (vk_live_wanted() && !s_wide.on))) {   /* [live] FSR 2 / DLSS may be chosen in the game */ if (base != &jit) { jit = *base; base = &jit; } jit.set_camera = vk_eng_set_camera; } }
+                          (vk_live_wanted() && (!s_wide.on || vk_up_wide_split())))) {   /* [live] FSR 2 / DLSS may be chosen in the game */ if (base != &jit) { jit = *base; base = &jit; } jit.set_camera = vk_eng_set_camera; } }
       base = vk_sz2_install(base);   /* (sz2) PS3_DBG_VK_SKIP named: a mutable copy of what the engine gets (else base) */
       const rsx_draw_backend* bt = vk_bt_install(base);   /* (rsx-par) PS3RECOMP_VK_BT */
       rsx_draw_engine_set_backend(bt ? bt : base); }
