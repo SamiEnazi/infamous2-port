@@ -257,8 +257,9 @@ enum { LOWEND_N = (int)(sizeof kLowEnd / sizeof kLowEnd[0]) };
  * vendor Valve, product Jupiter = LCD or Galileo = OLED; PS3RECOMP_DECK=0|1 overrides the check): at every start,
  * every one of them the player has not set (no variable at start, no line in the file; the launcher's
  * PS3_OVERLAY_DEFAULTS are not a choice) takes this value, in place of the low-end automatic choice; nothing is
- * written to the file, so a setting the player changes is theirs from then on. The Graphics page's "Steam Deck" pill
- * (on a Deck) sets them all as the player's choice. PS3RECOMP_DECK_PRESET=0: neither (the low-end choice, as before).
+ * written to the file, so a setting the player changes is theirs from then on. The Quality preset row's "Steam Deck"
+ * and "Steam Deck Quality" choices (on a Deck; (ui1): the pill was lost in the v0.6.4 merge) set them all as the
+ * player's choice (vk_overlay_lowend.inc deck_preset_q, kDeckUp). PS3RECOMP_DECK_PRESET=0: neither (the low-end choice, as before).
  * Read before the game's patches (the picture's shape is decided once, at start). 16:10 is the panel's shape; on a
  * 16:9 output (docked to a TV, or Steam's 1280x720 per-game resolution) the 16:10 picture is pillarboxed (the 16:9
  * window's sides black): a docked player picks 16:9 (Display > Aspect ratio). "auto" cannot stand in for it on Linux:
@@ -921,7 +922,6 @@ static int tab_from_name(const char* e)
 }
 
 static void lowend_preset(bool low);   /* (lowend) vk_overlay_lowend.inc */
-static void deck_preset(void);         /* (bx1) vk_overlay_lowend.inc */
 static void menu_script(const char* w);   /* [menu-e] the timed script's menu verbs (vk_overlay_menu.inc) */
 static void quality_preset_script(const char* level);   /* [preset] vk_overlay_menu.inc */
 /* PS3RECOMP_OVERLAY_MENU_AT="40:display,50:audio,60:close" (tests). */
@@ -971,7 +971,7 @@ static void script_poll(double now)
         else if (!SDL_strcasecmp(w, "preset=low")) lowend_preset(true);       /* (lowend) the old Low-end PC / Standard buttons' sets */
         else if (!SDL_strcasecmp(w, "preset=standard")) lowend_preset(false);
         else if (!SDL_strncasecmp(w, "quality=", 8)) quality_preset_script(w + 8);   /* [preset] low|medium|high|ultra, as the row sets it */
-        else if (!SDL_strcasecmp(w, "preset=deck")) deck_preset();             /* (bx1) the Steam Deck pill */
+        else if (!SDL_strcasecmp(w, "preset=deck")) quality_preset_script("deck");   /* (bx1) the old pill = (ui1) the row's Steam Deck */
         else { const int t = tab_from_name(w); if (t >= 0) s_tab_want = t; set_open(1); }
     }
 }

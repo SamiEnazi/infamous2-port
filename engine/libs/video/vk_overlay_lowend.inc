@@ -153,39 +153,90 @@ static void lowend_preset(bool low)
 }
 
 /* ---- (bx1) the Steam Deck preset (kDeck, vk_overlay.cpp) -------------------
- * The Graphics page shows a "Steam Deck" pill on a Steam Deck (deck_pill); it
- * sets every kDeck setting as the player's choice, saved (the picture's shape
- * and the internal resolution at the next start, as the menu's own rows). */
+ * On a Steam Deck (deck_pill) the Quality preset row lists "Steam Deck" and
+ * "Steam Deck Quality" ((ui1); the bx1 pill went in the v0.6.4 merge): each
+ * sets every kDeck setting (and kDeckUp's) as the player's choice, saved (the
+ * picture's shape at the next start, as the menu's own rows). */
 static bool deck_pill(void) { return deck_preset_on() && deck_is_deck(); }
+/* (ui1) the Quality preset row's two Steam Deck choices: "Steam Deck" = kDeck + no upscaler; "Steam Deck Quality" =
+ * kDeck with these in place of / beside its values (NULL = left as it is). Picked by measurement (NOTES.md, ui1). */
+static const struct { const char* var; const char* deck; const char* deckq; } kDeckUp[] = {
+    { "PS3RECOMP_RENDER_SCALE", NULL,  "1.5"     },   /* Internal 1080p (1728x1080 at 16:10) */
+    { "PS3RECOMP_UPSCALE_MODE", "off", "quality" },   /* drawn at 67% of it: 1152x720, the pixels of Steam Deck */
+    { "PS3RECOMP_UPSCALER",     NULL,  "fsr3"    },   /* the temporal FSR (FSR 2.2 on Linux) */
+};
+static int deck_up_pct(const char* v)   /* PS3RECOMP_UPSCALE_MODE as vk_postfx.c reads it */
+{
+    if (!v || !*v || !strcmp(v, "off") || !strcmp(v, "0")) return 0;
+    if (!strcmp(v, "ultra")) return 77;
+    if (!strcmp(v, "quality")) return 67;
+    if (!strcmp(v, "balanced")) return 59;
+    if (!strcmp(v, "performance")) return 50;
+    if (!strcmp(v, "native") || !strcmp(v, "dlaa")) return 100;
+    const double d = atof(v);
+    return d > 0.0 && d <= 1.0 ? (int)(d * 100.0 + 0.5) : (int)(d + 0.5);
+}
+static int deck_up_tech(const char* v)   /* PS3RECOMP_UPSCALER: 0 FSR 1, 1 temporal FSR, 2 DLSS, 3 Auto */
+{
+    if (!v || !*v || !strcmp(v, "auto") || !strcmp(v, "0")) return 3;
+    if (!strcmp(v, "fsr1") || !strcmp(v, "fsr") || !strcmp(v, "1")) return 0;
+    if (!strcmp(v, "fsr3") || !strcmp(v, "fsr2") || !strcmp(v, "2")) return 1;
+    return 2;
+}
 static bool deck_same(const char* var, const char* a, const char* b)
 {
     if (!strcmp(var, "PS3RECOMP_RENDER_SCALE")) return fabs(atof(a) - atof(b)) < 0.01;
+    if (!strcmp(var, "PS3RECOMP_UPSCALE_MODE")) return deck_up_pct(a) == deck_up_pct(b);   /* (ui1) */
+    if (!strcmp(var, "PS3RECOMP_UPSCALER")) return deck_up_tech(a) == deck_up_tech(b);
     return !strcmp(a, b);
 }
-static bool deck_state(void)   /* every kDeck setting has the Deck's value now */
+static const char* deck_value(int d, bool q)   /* kDeck[d]'s value in the choice q (Steam Deck Quality) */
+{
+    for (const auto& u : kDeckUp) if (!strcmp(u.var, kDeck[d].var) && (q ? u.deckq : u.deck)) return q ? u.deckq : u.deck;
+    return kDeck[d].deck;
+}
+static bool deck_state_q(bool q)   /* every setting of the choice has its value now */
 {
     for (int d = 0; d < DECK_N; d++) {
         const char* e = getenv(kDeck[d].var);
         const int le = le_index(kDeck[d].var);
         const char* now = (e && *e) ? e : (le >= 0 ? kLowEnd[le].unset : "");
-        if (!deck_same(kDeck[d].var, now, kDeck[d].deck)) return false;
+        if (!deck_same(kDeck[d].var, now, deck_value(d, q))) return false;
+    }
+    for (const auto& u : kDeckUp) {
+        const char* want = q ? u.deckq : u.deck;
+        if (!want || var_index(u.var) < 0 && le_index(u.var) >= 0) continue;
+        bool in_deck = false;
+        for (int d = 0; d < DECK_N; d++) in_deck = in_deck || !strcmp(kDeck[d].var, u.var);
+        if (in_deck) continue;                 /* checked above */
+        const char* e = getenv(u.var);
+        if (!deck_same(u.var, e ? e : "", want)) return false;
     }
     return true;
 }
-static void deck_preset(void)
+static void deck_set_one(const char* var, const char* v)
 {
-    for (int d = 0; d < DECK_N; d++) {
-        const char* var = kDeck[d].var;
-        const char* v = kDeck[d].deck;
-        const int k = var_index(var);
-        if (k >= 0) apply_setting(k, v);     /* the shape and the internal resolution: saved, used at the next start */
-        else { ps3_setting_apply(var, v); extra_set(var, v); }
+    const int k = var_index(var);
+    if (k >= 0) apply_setting(k, v);     /* the shape and the internal resolution: saved, used at the next start */
+    else { ps3_setting_apply(var, v); extra_set(var, v); }
+}
+static void deck_preset_q(bool q)
+{
+    for (int d = 0; d < DECK_N; d++) deck_set_one(kDeck[d].var, deck_value(d, q));
+    for (const auto& u : kDeckUp) {
+        const char* v = q ? u.deckq : u.deck;
+        bool in_deck = false;
+        for (int d = 0; d < DECK_N; d++) in_deck = in_deck || !strcmp(kDeck[d].var, u.var);
+        if (v && !in_deck) deck_set_one(u.var, v);
     }
     s_ui_stale = true;
-    const bool rs = fabs(1.0 - (double)vk_postfx_render_scale()) > 0.01;
+    /* (ui1) the internal resolution waits for the next start only where it cannot change live */
+    double want_rs = 1.0;
+    for (int d = 0; d < DECK_N; d++) if (!strcmp(kDeck[d].var, "PS3RECOMP_RENDER_SCALE")) want_rs = atof(deck_value(d, q));
+    const bool rs = !ps3_setting_applier(kVar[V_RENDER_SCALE]) && fabs(want_rs - (double)vk_postfx_render_scale_wanted()) > 0.01;
     const bool asp = fabs((double)vk_postfx_aspect_k() - 0.9) > 0.01;    /* 16:10 = 0.9 of 16:9's width */
     char b[200];
-    snprintf(b, sizeof b, "Steam Deck settings on%s", rs || asp ? (rs && asp ? " (the internal resolution and the picture's shape change at the next start)"
+    snprintf(b, sizeof b, "%s settings on%s", q ? "Steam Deck Quality" : "Steam Deck", rs || asp ? (rs && asp ? " (the internal resolution and the picture's shape change at the next start)"
                                                                      : rs ? " (the internal resolution changes at the next start)"
                                                                           : " (the picture's shape changes at the next start)") : "");
     notice_for(b, 5.0);

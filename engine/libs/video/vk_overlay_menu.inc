@@ -487,9 +487,11 @@ static std::string up_fps_note()
  * The row shows that level while every [P] row still has its value; Custom once one differs, or once
  * the player changes one of them by hand (that saves "custom"). Nothing saved: the level the rows
  * match, if any. kPreset's values: a choice's index, or a slider's value. */
-enum { QP_LOW, QP_MEDIUM, QP_HIGH, QP_ULTRA, QP_CUSTOM, QP_LEVELS = 4 };
-static const char* const kQualityName[QP_CUSTOM + 1] = { "Low", "Medium", "High", "Ultra", "Custom" };
-static const char* const kQualityVal[QP_CUSTOM + 1]  = { "low", "medium", "high", "ultra", "custom" };
+/* (ui1) QP_DECK / QP_DECKQ: the two Steam Deck choices, listed only on a Steam Deck (deck_pill: PS3RECOMP_DECK=1 for tests;
+ * vk_overlay_lowend.inc deck_*); they set kDeck's settings (vk_overlay.cpp), not the [P] rows' values below */
+enum { QP_LOW, QP_MEDIUM, QP_HIGH, QP_ULTRA, QP_CUSTOM, QP_DECK, QP_DECKQ, QP_ALL, QP_LEVELS = 4 };
+static const char* const kQualityName[QP_ALL] = { "Low", "Medium", "High", "Ultra", "Custom", "Steam Deck", "Steam Deck Quality" };
+static const char* const kQualityVal[QP_ALL]  = { "low", "medium", "high", "ultra", "custom", "deck", "deck-quality" };
 static const struct { int page; const char* id; float v[QP_LEVELS]; } kPreset[] = {
     /*  page  row          Low   Medium High  Ultra */
     { 1, "res",       {   0,    1,    1,    2 } },   /* 720p, 1080p, 1080p, 1440p */
@@ -504,12 +506,16 @@ static const struct { int page; const char* id; float v[QP_LEVELS]; } kPreset[] 
     { 5, "ao",        {   0,    1,    2,    2 } },   /* PS3, Full, Full high, Full high */
     { 6, "fxres",     {   0,    1,    2,    2 } },   /* As game, High, Full, Full */
 };
-static const char* const kQualitySays[QP_CUSTOM + 1] = {
+static const char* const kQualitySays[QP_ALL] = {
     "Low: 720p, FXAA, 4x filtering, 70% detail, 50% crowd, reduced far shadows, the PS3's shadows, AO and effects. For 4-core PCs and GTX 1050-class cards.",
     "Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Full AO, High effects.",
     "High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).",
     "Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.",
     "Custom: your own mix. Pick a level to set them all.",
+    "Steam Deck: the settings measured for the Steam Deck (the automatic ones on a Deck): 720p (1152x720 at 16:10), FXAA, the PS3's "
+    "shadows and effects with full AO and soft shadow edges, reduced far shadows, 16:10, 60 fps cap. No upscaler.",
+    "Steam Deck Quality: the Steam Deck settings with a sharper picture: Internal 1080p (1728x1080 at 16:10), drawn at 67% "
+    "(1152x720, the same pixels as Steam Deck) and enlarged back by FSR 2.2 (temporal), then fitted to the screen.",
 };
 static bool s_qp_eval;        /* building the [P] rows for the preset: page_graphics leaves the preset row out */
 static int  s_qp_want = -1;   /* the timed script's quality=<level>, applied at the next menu frame */
@@ -549,21 +555,40 @@ static int qp_stored(void)   /* -1 = nothing saved */
 {
     const char* e = getenv(kVar[V_QUALITY]);
     if (!e || !*e) return -1;
-    for (int l = 0; l < QP_CUSTOM; l++) if (!SDL_strcasecmp(e, kQualityVal[l])) return l;
+    for (int l = 0; l < QP_ALL; l++) if (l != QP_CUSTOM && !SDL_strcasecmp(e, kQualityVal[l])) return l;
     return QP_CUSTOM;
 }
 static int qp_shown(QpRows& q)
 {
     const int s = qp_stored(), m = qp_match(q);
+    const bool deck = deck_pill();
     if (s == QP_CUSTOM) return QP_CUSTOM;
+    if (s == QP_DECK || s == QP_DECKQ) return deck && deck_state_q(s == QP_DECKQ) ? s : QP_CUSTOM;   /* (ui1) */
     if (s >= 0) return s == m ? s : QP_CUSTOM;
+    if (deck && deck_state_q(false)) return QP_DECK;   /* (ui1) nothing saved, the Deck's automatic settings in effect */
+    if (deck && deck_state_q(true)) return QP_DECKQ;
     return m >= 0 ? m : QP_CUSTOM;
+}
+/* (ui1) the row's choices: Low .. Ultra, on a Steam Deck the two Deck choices, Custom; menu index <-> level */
+static int qp_level_at(int i)
+{
+    static const int deck_lv[] = { QP_LOW, QP_MEDIUM, QP_HIGH, QP_ULTRA, QP_DECK, QP_DECKQ, QP_CUSTOM };
+    static const int pc_lv[] = { QP_LOW, QP_MEDIUM, QP_HIGH, QP_ULTRA, QP_CUSTOM };
+    const bool deck = deck_pill();
+    const int n = deck ? 7 : 5;
+    return i < 0 || i >= n ? QP_CUSTOM : deck ? deck_lv[i] : pc_lv[i];
 }
 static void quality_preset_set(int l)
 {
-    if (l < 0 || l > QP_CUSTOM) return;
+    if (l < 0 || l >= QP_ALL) return;
+    if ((l == QP_DECK || l == QP_DECKQ) && !deck_pill()) return;
     apply_setting(V_QUALITY, kQualityVal[l]);
     if (l == QP_CUSTOM) { fprintf(stderr, "[overlay] quality preset: custom (the rows as they are)\n"); return; }
+    if (l == QP_DECK || l == QP_DECKQ) {   /* (ui1) the Steam Deck choices: kDeck's settings (+ the upscaler's) */
+        deck_preset_q(l == QP_DECKQ);
+        fprintf(stderr, "[overlay] quality preset: %s\n", kQualityVal[l]);
+        return;
+    }
     QpRows q;
     qp_rows(q);
     int changed = 0;
@@ -584,7 +609,7 @@ static void quality_preset_set(int l)
 }
 static void quality_preset_script(const char* level)
 {
-    for (int l = 0; l <= QP_CUSTOM; l++) if (!SDL_strcasecmp(level, kQualityVal[l])) s_qp_want = l;
+    for (int l = 0; l < QP_ALL; l++) if (!SDL_strcasecmp(level, kQualityVal[l])) s_qp_want = l;
     set_open(1);
 }
 /* A [P] row the player changes by hand: the preset is Custom from then on. */
@@ -609,11 +634,19 @@ static void row_preset(Rows& R)
         qp_rows(q);
         shown = qp_shown(q);
         for (const auto& p : kPreset) { const MRow* r = qp_find(q, p.page, p.id); pending = pending || (r && r->when == WH_PENDING); }
+        if (shown == QP_DECK || shown == QP_DECKQ) {   /* (ui1) the picture's shape: read at the next start */
+            const char* a = getenv(kVar[V_ASPECT]);
+            pending = pending || strcmp(a ? a : "", s_start[V_ASPECT]) != 0;
+        }
     }
     const bool cmp = s_lfx.comparing;
     const std::string pc = lowend_status();
-    MRow& r = mrow_choice(R, "preset", "Quality preset", vs(kQualityName, QP_CUSTOM + 1), shown, [](int i) { quality_preset_set(i); });
-    r.d("Sets resolution, anti-aliasing, texture filtering, detail, crowd, shadows, AO and effects together. Change one of them: Custom.")
+    std::vector<std::string> names;   /* (ui1) the Steam Deck choices on a Steam Deck */
+    int cur = 0;
+    for (int i = 0; i < (deck_pill() ? 7 : 5); i++) { const int l = qp_level_at(i); names.push_back(kQualityName[l]); if (l == shown) cur = i; }
+    MRow& r = mrow_choice(R, "preset", "Quality preset", names, cur, [](int i) { quality_preset_set(qp_level_at(i)); });
+    r.d(std::string("Sets resolution, anti-aliasing, texture filtering, detail, crowd, shadows, AO and effects together. Change one of them: Custom.")
+        + (deck_pill() ? " Steam Deck and Steam Deck Quality: the settings measured for this Steam Deck (some apply at the next start)." : ""))
      .c(shown < QP_CUSTOM ? shown : -1).var(V_QUALITY).wh(pending ? WH_PENDING : WH_INSTANT).off(cmp)
      .st(cmp ? std::string("Showing the PS3 look: press F3 for yours.") : std::string(kQualitySays[shown]), cmp);
     if (!pc.empty()) r.nt("This PC: " + pc + ".");
