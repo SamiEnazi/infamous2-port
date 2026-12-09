@@ -2911,6 +2911,89 @@ callees; the lift only renames the `bisl` callee).
    67.8, 220 28.
 5. **213's lifted code** (~19 us a job) and its ~5 us of GETs; the runner's ~0.7 us a job; 204's run() load stalls.
 
+**The v0.6.4 merge (agent mg64, 2026-12-09; branch `deck-v064`, not pushed, nothing installed; NOTES.md "The v0.6.4
+merge (agent mg64)", work/bench/mg64)**
+
+- **What:** one branch with edge-gpu (hd15, 7f26fdd) on top of upstream main bae14f4 (v0.6.4 + refreshes). deck-perf
+  (PR #119) is recorded as merged first (1ae21a8: upstream folded it in by hand), then edge-gpu's commits (69f9b0b; 25
+  files in conflict, 88 hunks), then the fix-ups a6f4aed, 715e36d, 9d927eb, 793f515, f8ad47f (reverted by 54671b3),
+  54671b3, 279f381. Decisions file by file: work/bench/mg64/merge-notes.txt.
+- **Silent breakages the merge would have shipped** (found by the checks, all fixed):
+  1. the RSX split came back on for the Deck (v0.6.4's #165): off on a Steam Deck again;
+  2. PS3_AUDIO_PRIO's RealtimeKit calls sat under an SDL2 macro v0.6.4 renamed (compiled to nothing): SDL3's calls;
+  3. v0.6.4's Linux build left our job 204 out for its own (lists) one, which is not exact (4.6-5.6 % of jobs' command
+     blocks differ from the lifted job, in v0.6.4 itself too): both are built, PS3_J204_IMPL picks (the Deck: ours);
+  4. v0.6.4's GPU-skinning stand-in and our GPU Edge both took Edge's segments: exclusive (GPU Edge wins when on);
+  5. a positional struct initializer (gp2's w32 landed in v0.6.4's new vi_dyn): RADV crashed with PS3_PC_RENDER=0;
+  6. GPU Edge draws through v0.6.4's raw draws / texture short tail, and **its mid-frame submits drew Edge vertices
+     before Edge's per-frame compute pass made them (characters missing)**: GPU Edge draws stay off those paths, and
+     mid-frame submits are off while GPU Edge is on;
+  7. v0.6.4 reads PS3RECOMP_EDGE_GPU as "no CPU culling" in its Edge native: that fallback cut.
+- **Steam Deck exceptions** (ps3_host_is_steam_deck / natives/spu/deck_host.h: DMI Valve Jupiter / Galileo,
+  PS3RECOMP_DECK=0|1): RSX split off; far work off unless PS3_FAR_WORK=1; Detail distance left to the game unless the
+  player picks one; job 204 = ours; J216L_9DF8_EXACT=1 and PS3_NATIVE_J217_VEC=0 (v0.6.4's inexact defaults changed
+  395/400 and 260/300 replayed jobs; the exact forms are still faster than the lifted code: 216 311 vs 364 us, 217 39 vs
+  47 us a job, replay).
+- **Sound on SDL3:** v0.6.4's SDL3 stream; PS3_AUDIO_FRAMES sets SDL3's device sample frames (256 = before); the
+  priorities on SDL3's calls; the Sound buffer row, the writer's chain priority, hold / pad / stretch unchanged (the
+  mixer's own code). hd15 already ran SDL3 underneath (SteamOS sdl2-compat 2.32.70). Not ported: bx1's "Steam Deck"
+  preset pill (v0.6.4 replaced the pills by its Quality preset row; the Deck preset still applies at start).
+- **Checks (exe dir work/port/mg64a, mg21r profiles as a stand-in):** live PS3_NATIVE_JOBS_VERIFY 260,663 jobs,
+  PS3RECOMP_NATIVE_J204=2 338,944 jobs, PS3_SPU_API_DIRECT=2 12.2 M calls, PS3RECOMP_EDGE_GPU=2 13,645 segments: 0 differ;
+  replays = hd15c's (valP2) + v0.6.4's 216 / 213 / 217 natives exact with the Deck defaults; PS3_SPU_NATIVE_CHECK 4.7 M
+  calls 0 differ; same-frame pictures (PS3RECOMP_SHOT_SEQ): the same scene as hd15c (25.7 dB vs 29-41 dB hd15c run to run;
+  the difference is where Cole and the walkers stand: the simulation differs, cause not isolated); sound: routing to the
+  null sink verified in every run, px2 2.0x auto 0 ms of silence in both builds, the 10 W stand-in 161 ms/min (SE 84) vs
+  hd15c's 580 (SE 216), the Sound buffer row Off / Small / Large at start and live.
+- **Speed (Deck preset 800p, GPU auto; stale profile, not the verdict):** quick street mg64a vs hd15c -0.52 % (SE 0.87, 4
+  rounds), plaza -3.40 % (SE 0.62, 3 rounds; RSX +0.78 ms). In-build A/Bs (3 rounds): PC renderer off -0.41 % (SE 0.36),
+  v0.6.4's 204 with lists -0.91 % (SE 0.45), v0.6.4's 216 natives off -0.16 % (SE 0.24), RSX split on -7.45 % (SE 0.16),
+  GPU Edge off (CPU Edge) -12.5 %, mid-frame submits with GPU Edge off ~0 (estimate) -> nothing given up by keeping them
+  off while GPU Edge is on.
+- **Next (the retrain round):** a fresh PGO training of both halves on deck-v064 (4,923 module and 96+ engine functions
+  have no counts now), then the plaza again; if the gap stays, a no-PGO pair and a leave-one-out of v0.6.4's RSX-side
+  defaults; then hd16. For the upstream PR: the Steam Deck exceptions above, the exactness findings (204 lists, 0x9DF8,
+  217 plain C, GPUSKIN=4 = float skinning), the struct-initializer and mid-frame-submit interactions.
+
+**The switches after the merge (deck-v064, agent mg64; the full list: work/bench/mg64/switches.tsv)**
+
+| switch | default on a Steam Deck | default elsewhere | owner | where / note |
+|---|---|---|---|---|
+| PS3RECOMP_RSX_SPLIT / PS3_RSX_SPLIT | off | on (Linux and Windows, #165) | upstream (Deck: ours) | rsx_tc.c, ps3_host_is_steam_deck |
+| PS3_FAR_WORK | off (=1 turns it on) | on with a "small CPU" | upstream (Deck: ours) | inf2_farwork.c cfg |
+| PS3RECOMP_DETAIL_DISTANCE (automatic Low) | the game's (100 %) unless the player picks one | Low on integrated graphics | upstream (Deck: ours) | vk_overlay_lowend.inc [lod] |
+| PS3_J204_IMPL | deck (job204_native.c, exact) | lists (job204_native_win.c) | both: ours (deck) / upstream (lists) | natives/spu/j204_impl.h; PORT_J204_DECK=1/0 builds one |
+| J216L_9DF8_EXACT | 1 (exact) | 0 ("equivalent", a last bit apart) | upstream (Deck: ours) | job216_lift_native.c |
+| PS3_NATIVE_J216L (216 / 213 natives) | 1 | 1 | upstream | 0x103B8 / 0x10C88 off unless =1 (slower) |
+| PS3_NATIVE_J217_VEC | 0 (the exact natives) | 1 (plain C, inexact) | upstream (Deck: ours) | job217_lift_native.c |
+| PS3_NATIVE_J217 | 1 | 1 | upstream | |
+| PS3RECOMP_EDGE_GPU | 1 (play.sh) | 0 (engine) | ours | with it on: mid-frame submits off, GPUSKIN stand-in off |
+| PS3RECOMP_VK_MIDSUBMIT | off (while PS3RECOMP_EDGE_GPU is on) | 256 draws (threaded recorder) | upstream (Deck: ours) | rsx_vulkan_backend.c vk_ms_split; a value set by hand wins |
+| PS3_PC_GPUSKIN | 4 (0 while PS3RECOMP_EDGE_GPU is on) | 4 with the lists | upstream | edge223_lists_native.c edge_gskin_default |
+| PS3_PC_EDGE_NOCULL | 0 (no fallback to PS3RECOMP_EDGE_GPU) | 0 | upstream | edge223_native.c; edge-gpu's old name PS3RECOMP_EDGE_GPU_CULL kept |
+| PS3_PC_RENDER | 44 | 44 | upstream | lists + executor + GPU vertex conversion |
+| PS3_PC_EDGE_LISTS | 1 | 1 | upstream | |
+| PS3RECOMP_ENG_PREDICT2 | 1 (v0.6.4's per-way prediction) | 1 | upstream (edge-gpu's R3 under this name dropped) | |
+| PS3RECOMP_VK_ARENA_FLOOR_MB / PS3_PC_ARENA_SPOON | larger of both: 64 / 16 / 64 MB | larger of both | both | vk_arena_floor_m |
+| PS3RECOMP_VK_ARENA_PREGROW | 1 | 1 | ours | |
+| PS3RECOMP_VK_PS_WAVE32 | 1 (f384f111ad5956ba) | 1 | ours | shares FSR's subgroup-size-control extension when on |
+| PS3RECOMP_VK_FRAMES | 3 | 3 | ours | |
+| PS3_RSX_FBF1X_RADV | 1 | 1 (RADV only) | ours | |
+| PS3RECOMP_VK_SCALAR_LAYOUT | on (AMD) | on on AMD | upstream | |
+| PS3_AUDIO_FRAMES | 256 (= SDL3 device sample frames) | 256 | ours (upstream fixed 256) | cellAudio.c hint |
+| PS3_AUDIO_PRIO | 2 from play.sh (engine 1) | engine 1 | ours | SDL3 SDL_SetLinuxThreadPriority[AndPolicy] |
+| PS3_AUDIO_CHAIN_PRIO / _NICE | 1 / -10 | 1 / -10 | ours | |
+| PS3_AUDIO_HOLD (Sound buffer row) | 4 (Small) | 4 | ours | Linux mixer; row off on Windows |
+| PS3_AUDIO_HOLD_PAD | 1 | 1 | ours | |
+| PS3_AUDIO_HOLD_STRETCH | 0 | 0 | ours | |
+| PS3_NATIVE_REVERB / BIQUAD / DEQUANT / TWIDDLE / RADIX2 / BITREV / POST / PCM / SCATTER | 1 | 1 | ours | |
+| PS3RECOMP_NATIVE_J220 | 1 | 1 | ours (v0.6.4: 0; its J220_FAST not carried) | |
+| PS3RECOMP_NATIVE_J204 | 1 | 1 | ours / upstream | |
+| PS3_SPU_OVL_LEAN | 1 | 1 | ours | now honours v0.6.4's per-image lift rule |
+| PS3_NATIVE_JOBS_PRIO / PS3RECOMP_ENG_R8 / VK_THREADED | 1 / 3 / 1 (play.sh Deck block) | engine defaults | both | |
+| PS3_GCLOCK_CARRY / PS3_INPUT_PACE / PS3_CAP_SMOOTH / PS3_LIGHTS_NEAR48 | 1 / 2 / on / 1 | same | upstream | v0.6.4's defaults |
+| PS3RECOMP_DECK_PRESET | 1 (applied at start; the menu pill gone) | n/a | ours | |
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
