@@ -7330,6 +7330,7 @@ static int eng_raw_try(const rsx_vertex_layout_plan* layout, const eng_vc_entry*
     return 1;
 }
 
+static int s_eg_cur;   /* (mg64) tentative: defined with the GPU Edge block below (eng_edge_pre) */
 static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
 {
     if (__builtin_expect(gv_on(), 0) && dc.fetch_ok) gv_dry(layout);   /* (gpuvtx) bench only: then as always */
@@ -7561,8 +7562,10 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
         }
         if (ve) ds_vc_miss++;
     }
-    /* (pcr) PS3_PC_RENDER bit 32: the GPU converts (eng_raw_try) */
-    if ((rsx_pcr_mask() & 32) && consecutive && layout->stride && eng_raw_try(layout, ve, vc_content)) {
+    /* (pcr) PS3_PC_RENDER bit 32: the GPU converts (eng_raw_try); (mg64) never a GPU Edge draw (PS3RECOMP_EDGE_GPU): its
+     * binding 1 is the GPU-made record (edge_bind), which draw_raw's one-binding-per-attribute form has no place for --
+     * those draws came out without their Edge vertices (the characters were missing) */
+    if ((rsx_pcr_mask() & 32) && s_eg_cur <= 0 && consecutive && layout->stride && eng_raw_try(layout, ve, vc_content)) {
         if (ve) eng_vc_after_fetch(ve, vc_content, layout->stride);   /* a changed mesh: drops it, as after a fetch */
         if (dso) { ds.ns_fetch += eng_ds_now() - t0; ds.refs += dc.n_source_refs; ds.uniq += dc.n_refs; }
         return;
@@ -10225,7 +10228,9 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
      * texture-change draw too */
     if (dl && (dl_use | dl_chk) & DL_PROG && (dl_use | dl_chk) & DL_RS && (dl_use | dl_chk) & DL_SURF &&
         (!((dl_use | dl_chk) & DL_TEX) || s_mo_hit == 1) && s_mo_hit != 2 && s_fd_on > 0 &&
-        !(s_wide_box && s_hud_after) && eng_texfast_on()) {
+        !(s_wide_box && s_hud_after) && s_eg_cur <= 0 && !s_eg_ref && eng_texfast_on()) {
+        /* (mg64) not a GPU Edge draw nor the one right after it (edge-gpu's rule for the delta engine): the short tail
+         * has no eng_edge_bind, so such draws went out without their Edge vertices ("skipped without binding 1") */
         if (!s_dl.tex_ok || vtex_mask || fdx_vtex0) g_eng_fd_tex[5]++;
         else if (!indexed || !fd_takes(n_draw)) g_eng_fd_tex[6]++;
         else {

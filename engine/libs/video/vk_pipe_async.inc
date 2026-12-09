@@ -576,8 +576,11 @@ static void vk_pw_build(u32 j, u32* buf)
     const VkShaderModule fs = vs ? vk_pw_module(r.fs, buf, &fw32) : VK_NULL_HANDLE;
     VkPipeline p = VK_NULL_HANDLE;
     if (vs && fs) {
-        const vk_ev_in in = { vs, fs, &r.rs, r.nslots, r.stride, r.rt_count, r.sblend, r.fbf_in,
-                              r.topo, r.vk_idx, r.neg, (u32)fw32 };
+        /* (mg64) named fields: v0.6.4 added vi_dyn / skin / dm after neg, so the 12th value (gp2's w32) had become vi_dyn
+         * -- the wave32 program's prewarmed pipelines were built for dynamic vertex input and crashed RADV at a draw */
+        const vk_ev_in in = { .vs = vs, .fs = fs, .rs = &r.rs, .nslots = r.nslots, .stride = r.stride, .rt_count = r.rt_count,
+                              .sblend = r.sblend, .fbf_in = r.fbf_in, .topo_idx = r.topo, .vk_idx = r.vk_idx, .neg = r.neg,
+                              .w32 = (u32)fw32 };
         if (vk_eng_variant_build(&in, &p, 1) != VK_SUCCESS) p = VK_NULL_HANDLE;
         if (p) __atomic_add_fetch(&s_pw.built, 1ull, __ATOMIC_RELAXED);
         else   __atomic_add_fetch(&s_pw.failed, 1ull, __ATOMIC_RELAXED);
