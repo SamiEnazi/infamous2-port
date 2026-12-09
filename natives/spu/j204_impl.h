@@ -18,6 +18,3 @@ static int j204_impl_deck(void)   /* 1 = the Deck's job 204, 0 = v0.6.4's lists 
     return nat_is_steam_deck();
 }
 #endif
-    return deck;
-}
-#endif
