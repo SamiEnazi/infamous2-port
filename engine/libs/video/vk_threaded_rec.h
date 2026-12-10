@@ -740,18 +740,34 @@ static int vk_tq_diag(char* buf, int size)
                     (unsigned long long)s_tq_w, (unsigned long long)s_tq_r, (unsigned long long)s_tq.wlocal,
                     (long)s_tq_sleep, s_tq.direct, (unsigned long long)s_tq_pres_done, (unsigned long long)s_tq_pres_sent);
 }
+/* F2 > Graphics > Multithreaded rendering: whether the recording worker runs in this session. */
+int vk_tq_running(void) { return s_tq.ring != NULL; }
+
+/* Whether the worker is on when PS3RECOMP_VK_THREADED is not set (the menu shows it as the default). */
+int vk_tq_default_on(void)
+{
+#ifdef _WIN32
+    return 1;   /* default on (2026-11-08) */
+#else
+    /* (deck) Linux: on with 6 or more physical cores, off below. On the Steam Deck (RADV, 4 cores at 15 W) it
+     * measured slower in the umbrella plaza, 2026-11-17: off 40.0/37.9 fps, on 38.0/36.8, on with the worker on
+     * the RSX core's other CPU (PS3_CPU_PLACE_VKW=1) 37.2, with PS3RECOMP_VK_BT=1 as well 35.8. On a 6-core
+     * desktop (i7-8700K at 5 GHz, RTX 3080, NVIDIA driver) it is the other way round: the draw engine (rsx_exec)
+     * was the limit at ~89% of a core; with the worker it fell to ~79% (the worker ~25%), the draw-engine time in
+     * the slowest frames 19.4 -> 15.0 ms and the median fps 67 -> 91. */
+    extern int ps3_host_cores(void);
+    return ps3_host_cores() >= 6;
+#endif
+}
+
 static void vk_tq_install(void)
 {
     const char* e = getenv("PS3RECOMP_VK_THREADED");
     const char* b = getenv("PS3RECOMP_VK_BATCH");
-#ifdef _WIN32
-    if ((e && e[0] == '0') || (b && b[0] == '0')) return;   /* default on (2026-11-08) */
-#else
-    /* (deck) Linux: opt-in (PS3RECOMP_VK_THREADED=1). On the Steam Deck (RADV, 4 cores at 15 W) it measured
-     * slower in the umbrella plaza, 2026-11-17: off 40.0/37.9 fps, on 38.0/36.8, on with the worker on the
-     * RSX core's other CPU (PS3_CPU_PLACE_VKW=1) 37.2, with PS3RECOMP_VK_BT=1 as well 35.8. */
-    if (!e || e[0] == '0' || (b && b[0] == '0')) return;
-#endif
+    const int on = (e && e[0]) ? e[0] != '0' : vk_tq_default_on();
+    fprintf(stderr, "[RSX vulkan] multithreaded rendering (recording worker): %s (%s)\n", on ? "on" : "off",
+            (e && e[0]) ? "PS3RECOMP_VK_THREADED" : "default for this CPU");
+    if (!on || (b && b[0] == '0')) return;
     s_tq.ring = (u8*)VirtualAlloc(NULL, TQ_RING_BYTES + 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!s_tq.ring) return;
 #define TQ_SAVE(name) r##name = p##name;
@@ -833,6 +849,8 @@ static void vk_tq_stop(void)
 }
 
 #else   /* neither Windows nor Linux: the switch does not exist */
+int vk_tq_running(void) { return 0; }
+int vk_tq_default_on(void) { return 0; }
 static void vk_tq_install(void) {}
 static void vk_tq_stop(void) {}
 static void vk_tq_sync(void) {}

@@ -695,6 +695,12 @@ static void page_graphics(Rows& R)
     mrow_choice(R, "shlod", "Far shadow detail", vs({ "Full", "Reduced" }), s_ui.shadow_lod, [](int i) {
         s_ui.shadow_lod = i; apply_setting(V_SHADOW_LOD, i ? "20" : "1"); })
         .d("Reduced: small far objects cast no distant shadow (graphics thread ~12% lighter).").c(0).live(V_SHADOW_LOD);
+    /* vk_threaded_rec.h: the driver's recording cost on a worker thread (default per CPU: vk_tq_default_on) */
+    mrow_toggle(R, "vkthr", "Multithreaded rendering", s_ui.vk_threaded, [](bool on) {
+        s_ui.vk_threaded = on; apply_setting(V_VK_THREADED, on ? "1" : "0"); })
+        .d("Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.")
+        .c(0).start(V_VK_THREADED)
+        .st(sfmt("Now: %s (default for this PC: %s).", vk_tq_running() ? "on" : "off", vk_tq_default_on() ? "on" : "off"));
     /* [lod] the game's level-of-detail distances (the title's cheats.cpp; GitHub #42) */
     { const bool have = ps3_setting_applier(kVar[V_DETAIL]) != NULL;
       /* a slider since the idea came in (OutlawsProductions, GitHub EddyGameDev): any point between Low and Ultra, 5% steps; saved as
