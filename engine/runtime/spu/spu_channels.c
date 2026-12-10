@@ -3322,8 +3322,61 @@ void spu_native_probe(spu_context* ctx, uint32_t addr)
         for (int k = 0; k < s_native_n; k++) if ((s_native[k].ck_flags & SPU_NCK_REGION) && s_native[k].ck_seen + s_native[k].ck_n) spu_nck_print(k);
     }
 }
+/* (j211, 2026-12-10) PS3_SPU_NATIVE_ORDER (default 1): an image's own native before an any-image one at the same
+ * address. spu_native_entry takes the FIRST entry whose address and image match and returns its answer, so an
+ * any-image native registered before an image's own native at the same address hides it for good. Since se3
+ * (7bd3d4d, 2026-12-01) the audio output loop "relocmod_008f7300:0x45F8" (any image, audio_xform_native.c) sat in
+ * front of job 211's normal-map native (image 211, 0x45F8, nx_job211_native.c): it declined every job-211 call (not
+ * its code words) and job 211 ran its lifted 0x45F8, ~880 us a job instead of ~410 ("[j211] 0 calls" in every log).
+ * 1 = at the first lookup (every constructor has registered by then), each any-image entry that has an image's own
+ * entry at the same address registered AFTER it moves behind every other entry, the array and the hash chains
+ * rebuilt, registration order kept otherwise: in that image its own native is tried first (the any-image one, which
+ * declined there, is no longer asked), in every other image the own one does not match and the any-image one runs
+ * as before. A declined native changes nothing, so the order decides only which native runs. 0 = registration
+ * order (before). Done once (the first SPU threads may race into spu_native_init); a line names each moved entry. */
+static int s_native_order_st;   /* 0 not done, 1 running, 2 done */
+static __attribute__((noinline, cold)) void spu_native_order(void)
+{
+    int z = 0;
+    if (!__atomic_compare_exchange_n(&s_native_order_st, &z, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&s_native_order_st, __ATOMIC_ACQUIRE) != 2) Sleep(0);
+        return;
+    }
+    const char* o = getenv("PS3_SPU_NATIVE_ORDER");
+    const int on = !(o && o[0] == '0');
+    const int n = s_native_n;
+    unsigned char late[SPU_NATIVE_MAX] = {0};
+    int nl = 0;
+    for (int i = 0; i < n; i++) {
+        if (s_native[i].image_id != SPU_NATIVE_ANY_IMAGE) continue;
+        for (int j = i + 1; j < n; j++) {
+            if (s_native[j].addr != s_native[i].addr || s_native[j].image_id == SPU_NATIVE_ANY_IMAGE) continue;
+            fprintf(stderr, "[spu-native] 0x%X: image %d's own native %s the any-image \"%s\" (PS3_SPU_NATIVE_ORDER=%d)\n",
+                    s_native[i].addr, s_native[j].image_id, on ? "now comes before" : "stays behind (never entered in its image)",
+                    s_native[i].name, on);
+            late[i] = 1;
+        }
+        nl += late[i];
+    }
+    if (on && nl) {
+        static __typeof__(s_native[0]) tmp[SPU_NATIVE_MAX];
+        int k = 0;
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < n; i++)
+                if (late[i] == pass) tmp[k++] = s_native[i];
+        memcpy(s_native, tmp, sizeof(s_native[0]) * (size_t)n);
+        memset(s_native_h, 0, sizeof s_native_h);
+        for (int i = 0; i < n; i++) {
+            unsigned h = spu_native_hk(s_native[i].addr);
+            while (s_native_h[h]) h = (h + 1u) & ((1u << SPU_NATIVE_HBITS) - 1u);
+            s_native_h[h] = (uint8_t)(i + 1);
+        }
+    }
+    __atomic_store_n(&s_native_order_st, 2, __ATOMIC_RELEASE);
+}
 static __attribute__((noinline, cold)) void spu_native_init(void)
 {
+    spu_native_order();
     const char* e = getenv("PS3_SPU_NATIVE");
     const char* h = getenv("PS3_SPU_NATIVE_HASH");
     const int on = !(e && e[0] == '0');
