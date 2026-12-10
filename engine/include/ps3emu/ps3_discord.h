@@ -24,8 +24,7 @@
  * Both may be called before main (static initialisation): they only store.
  * The Vulkan backend calls ps3_discord_start() once the game's window is up.
  *
- * Off unless PS3_DISCORD is set and not 0 (this Steam Deck branch; upstream: on unless PS3_DISCORD=0); the menu's
- * Interface page ("Show on Discord", live) saves PS3_DISCORD=1 / 0 in the settings file;
+ * PS3_DISCORD=0 turns it off (the menu's About page: "Show on Discord", live);
  * PS3_DISCORD_APP_ID=<id> overrides the application ID (a fork's own app).
  * Without an application ID nothing starts.
  */

@@ -1412,10 +1412,10 @@ static void page_about(Rows& R)
     }
     {   /* [discord] Rich Presence (libs/misc/ps3_discord.c): PS3_DISCORD, live */
         const char* e = getenv("PS3_DISCORD");
-        const bool on = e && *e && !(e[0] == '0' && !e[1]);   /* (Steam Deck branch) unset = off, as ps3_discord.c */
+        const bool on = !(e && e[0] == '0' && !e[1]);
         const int ds = ps3_discord_state();
         MRow& r = mrow_toggle(R, "discord", "Show on Discord", on, [](bool v) { fx_set("PS3_DISCORD", v ? "1" : "0"); });
-        r.d("Your Discord friends see the game, your karma and the time played. Off unless you turn it on here.").ex("PS3_DISCORD");
+        r.d("Your Discord friends see the game, your karma and the time played.").ex("PS3_DISCORD");
         switch (ds) {
         case PS3_DISCORD_NO_APP:  r.st("Not in this build (it has no Discord application).", true).off(true); break;
         case PS3_DISCORD_SHOWING: r.st("Now: your Discord profile shows the game."); break;

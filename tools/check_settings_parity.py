@@ -127,7 +127,7 @@ INI = {
     "voice":     dict(ini="PS3_VOICE_LANG", values=("dynamic", "same, then the kLang names of the dubs on this disc"), default="same"),
     "text":      dict(ini="PS3_TEXT_LANG", values=("dynamic", "same, then the kLang names of the text languages on this disc"), default="same"),
     # Interface
-    "discord":   dict(ini="PS3_DISCORD", values=("toggle", "1", "0"), default="0"),
+    "discord":   dict(ini="PS3_DISCORD", values=("toggle", "1", "0"), default="1"),
     "hud":       dict(ini="PS3_OVERLAY_HUD", values=("toggle", "1", "0"), default="1"),
     "corner":    dict(ini="PS3_OVERLAY_HUD_CORNER", values=("index",), default="0"),
     "hudop":     dict(ini="PS3_OVERLAY_HUD_OPACITY", values=("slider", 0.01, "%.2f"), default="0.55"),

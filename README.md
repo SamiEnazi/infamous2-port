@@ -862,8 +862,8 @@ repository (`.github/workflows/setup-exe.yml`) and each release is approved by h
 requested by the user or the person installing or operating it. What it does on its own, both with an off switch
 in Setup and in the F2 menu:
 
-- **Discord** (*Show what I'm playing on Discord*; F2 → Interface → *Show on Discord*; off unless you turn it on in this
-  Steam Deck version): when the Discord app is running on your PC, the game tells it the game's name, your karma and the time played, for your Discord profile.
+- **Discord** (*Show what I'm playing on Discord*; F2 → Interface → *Show on Discord*): when the Discord app is running
+  on your PC, the game tells it the game's name, your karma and the time played, for your Discord profile.
 - **Updates** (*Check GitHub for updates*; F2 → Updates and About): the game asks GitHub for this repository's newest release
   and its supporters list. Nothing about you or your PC is sent.
 

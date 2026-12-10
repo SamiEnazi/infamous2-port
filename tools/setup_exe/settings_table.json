@@ -1761,7 +1761,7 @@
    "off": {
     "PS3_DISCORD": "0"
    },
-   "default": "0"
+   "default": "1"
   },
   {
    "key": "hud",
