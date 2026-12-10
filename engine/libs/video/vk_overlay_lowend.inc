@@ -159,11 +159,14 @@ static void lowend_preset(bool low)
  * picture's shape at the next start, as the menu's own rows). */
 static bool deck_pill(void) { return deck_preset_on() && deck_is_deck(); }
 /* (ui1) the Quality preset row's two Steam Deck choices: "Steam Deck" = kDeck + no upscaler; "Steam Deck Quality" =
- * kDeck with these in place of / beside its values (NULL = left as it is). Picked by measurement (NOTES.md, ui1). */
+ * kDeck with these in place of / beside its values (NULL = left as it is). Picked by measurement (NOTES.md, ui1; Steam
+ * Deck OLED, GPU auto, vs Steam Deck): Internal 720p + Native (100%) + FSR 2.2 street -7.1 % / plaza -7.0 %; Internal
+ * 1080p + Quality 67 % + FSR 2.2 -11.7 % / -10.9 %; 1080p + Ultra Quality 77 % -19.5 % / -20.2 %; standing at spot 2 the
+ * first two equally sharper than Steam Deck. */
 static const struct { const char* var; const char* deck; const char* deckq; } kDeckUp[] = {
-    { "PS3RECOMP_RENDER_SCALE", NULL,  "1.5"     },   /* Internal 1080p (1728x1080 at 16:10) */
-    { "PS3RECOMP_UPSCALE_MODE", "off", "quality" },   /* drawn at 67% of it: 1152x720, the pixels of Steam Deck */
-    { "PS3RECOMP_UPSCALER",     NULL,  "fsr3"    },   /* the temporal FSR (FSR 2.2 on Linux) */
+    { "PS3RECOMP_RENDER_SCALE", NULL,  "1"      },   /* Internal 720p (1152x720 at 16:10), as Steam Deck */
+    { "PS3RECOMP_UPSCALE_MODE", "off", "native" },   /* drawn at 100 % of it; FSR 2.2 anti-aliases and fits it to the screen */
+    { "PS3RECOMP_UPSCALER",     NULL,  "fsr3"   },   /* the temporal FSR (FSR 2.2 on Linux) */
 };
 static int deck_up_pct(const char* v)   /* PS3RECOMP_UPSCALE_MODE as vk_postfx.c reads it */
 {

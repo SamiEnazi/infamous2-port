@@ -512,10 +512,11 @@ static const char* const kQualitySays[QP_ALL] = {
     "High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).",
     "Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.",
     "Custom: your own mix. Pick a level to set them all.",
-    "Steam Deck: the settings measured for the Steam Deck (the automatic ones on a Deck): 720p (1152x720 at 16:10), FXAA, the PS3's "
+    "Steam Deck: the settings measured for the Steam Deck (the automatic ones on a Deck): 720p (1152x720 at 16:10), the PS3's "
     "shadows and effects with full AO and soft shadow edges, reduced far shadows, 16:10, 60 fps cap. No upscaler.",
-    "Steam Deck Quality: the Steam Deck settings with a sharper picture: Internal 1080p (1728x1080 at 16:10), drawn at 67% "
-    "(1152x720, the same pixels as Steam Deck) and enlarged back by FSR 2.2 (temporal), then fitted to the screen.",
+    "Steam Deck Quality: the Steam Deck settings with a sharper picture: drawn at the same 1152x720, then FSR 2.2 (temporal: it "
+    "uses earlier frames) smooths the edges and brings the picture to the screen's size (1280x800 on the Deck's own screen). "
+    "About 7% fewer fps than Steam Deck.",
 };
 static bool s_qp_eval;        /* building the [P] rows for the preset: page_graphics leaves the preset row out */
 static int  s_qp_want = -1;   /* the timed script's quality=<level>, applied at the next menu frame */
