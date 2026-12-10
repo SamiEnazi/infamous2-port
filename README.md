@@ -210,9 +210,10 @@ into the `dlc` folder in the port's folder: they are picked up at the next start
 Double-click **Install inFAMOUS 2** again at any time to play, rebuild (after an update, or to repair it), optimise,
 or add it to Steam. Your saves and settings stay.
 
-**On a Steam Deck the "Steam Deck" settings are the defaults** (F2 → Graphics → Steam Deck): 720p at the screen's
-16:10, far shadows reduced, full ambient occlusion and soft shadows, the 60 fps cap. Settings you change yourself are
-kept. Docked to a 16:9 TV or monitor (or with Steam's 1280x720 per-game resolution), pick **16:9** in F2 → Display →
+**On a Steam Deck the "Steam Deck" settings are the defaults** (F2 → Graphics → Quality preset → Steam Deck): 720p at
+the screen's 16:10, far shadows reduced, full ambient occlusion and soft shadows, the 60 fps cap. Settings you change
+yourself are kept. **Steam Deck Quality** (the same row) is a sharper picture from the same 1152x720: Upscaler quality
+Native (100%) with FSR 2.2, which smooths the edges and brings it to the screen's 1280x800 (about 7 % fewer fps). Docked to a 16:9 TV or monitor (or with Steam's 1280x720 per-game resolution), pick **16:9** in F2 → Display →
 Aspect ratio: a 16:10 picture has black bars at its sides there.
 
 **The GPU clock on a Steam Deck** (a Steam setting the game cannot set: Game Mode, Quick Access (…) → Performance →
@@ -234,7 +235,11 @@ GPU share one 15 W budget, so the best clock depends on your settings:
 - **Upscalers** (F2 → Resolution): *Upscaler* **Auto** (the default: DLSS on NVIDIA RTX cards, else FSR), **FSR 1**,
   **FSR** (AMD FSR 3.1, or FSR 4 on AMD cards that have it) and **DLSS**; *Upscaler quality*: Off, **DLAA / native
   (100%)**, Ultra Quality, Quality, Balanced, Performance. DLAA draws the game at your window's size and uses DLSS or
-  FSR only to smooth the edges ([#147](../../issues/147), [#26](../../issues/26)). The game has no motion data for
+  FSR only to smooth the edges ([#147](../../issues/147), [#26](../../issues/26)). In this Steam Deck version the rows
+  read *Upscaler*: Auto, FSR 1 (spatial: one frame), FSR 2.2 (temporal: uses earlier frames; on Windows the AMD FSR
+  version), DLSS; *Upscaler quality*: Off, Native (100%), Ultra Quality (77%) ... Performance (50%), **a share of the
+  Internal resolution** (it was a share of the window, and the Internal resolution was ignored; the variable
+  `PS3RECOMP_UPSCALE_BASE=window` gives the old way), and it works with a 16:10 or other wide picture too. The game has no motion data for
   people and effects, so those can look a little rougher while they move.
 - **Resolution and upscaler change in the running game,** no restart.
 - **HD texture pack support** (F2 → Image quality → *HD texture pack*, or Setup's checkbox and *add its zip*): sharper textures from the HD

@@ -2998,7 +2998,11 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3_SPU_OVL_LEAN | 1 | 1 | ours | now honours v0.6.4's per-image lift rule |
 | PS3_NATIVE_JOBS_PRIO / PS3RECOMP_ENG_R8 / VK_THREADED | 1 / 3 / 1 (play.sh Deck block) | engine defaults | both | |
 | PS3_GCLOCK_CARRY / PS3_INPUT_PACE / PS3_CAP_SMOOTH / PS3_LIGHTS_NEAR48 | 1 / 2 / on / 1 | same | upstream | v0.6.4's defaults |
-| PS3RECOMP_DECK_PRESET | 1 (applied at start; the menu pill gone) | n/a | ours | |
+| PS3RECOMP_DECK_PRESET | 1 (applied at start; (ui1) the menu choice is back as the Quality preset row's Steam Deck / Steam Deck Quality) | n/a | ours | |
+| PS3RECOMP_UPSCALE_BASE | internal (ui1) | (window: upstream's way) | ours | Upscaler quality = a share of the Internal resolution; window = before |
+| PS3RECOMP_UP_WIDE_SPLIT | 1 (ui1) | (0: no split with a wide picture) | ours | the upscalers at 16:10 / wide; 0 = before |
+| PS3_DISCORD | off unless set to 1 (ui1) | on unless 0 | ours | the Interface page's "Show on Discord" saves 1 / 0 |
+| PS3_PC_PREP_AHEAD / PS3RECOMP_VK_TEXPOOL_MB / PS3RECOMP_VK_TEXSUB_SPARE | 1 / 256 / on | same | upstream (#171, merged by ui1) | |
 
 **hd16 candidate (agent cz4, 2026-12-09; branch `deck-v064` 7e5fd10's code + docs, not pushed, nothing installed; NOTES.md
 "The hd16 install candidate (agent cz4)")**
@@ -3059,6 +3063,71 @@ merge (agent mg64)", work/bench/mg64)**
   the RSX thread and the pool lighter), exact in every check, its pictures right, its sound the same at full power and
   better at 10 W, and the player's settings read as before. The one open point: v0.6.4's longer frame at guest 10.6 s of
   the quick street (~56 ms where hd15 has ~40).
+
+**Menu and upscaler fixes (agent ui1, 2026-12-09; branch `deck-v064`, test build work/port/ui1t, not installed; NOTES.md
+"Menu and upscaler fixes (agent ui1)")**
+- **Merge of upstream's three newest commits** (origin/main e6876ab: #171 work prepared ahead, #124 the PSN installer, #98 the
+  finisher mouse): one conflict (rsx_draw_engine.c, both sides kept); GPU Edge's mid-frame-submit fix unchanged; every Steam
+  Deck setup piece kept (Valve board check, Deck engine flags, engine_profile, only_on, 1,024-character profile names);
+  .port-files = the tree. #171's switches have no Deck default of their own (PS3_PC_PREP_AHEAD=1, PS3RECOMP_VK_TEXPOOL_MB=256,
+  PS3RECOMP_VK_TEXSUB_SPARE on); on the Deck's path (our job 204, GPU Edge) its index-list preparation is nearly idle (~3
+  lists a frame), its longer cache keep and texture pool apply to every draw.
+- **Discord Rich Presence off by default** (PS3_DISCORD unset = off; the Interface page's "Show on Discord" or PS3_DISCORD=1
+  turns it on).
+- **The player's four reports and their causes:**
+  1. no Steam Deck profile: bx1's pill was lost in the v0.6.4 merge (the Quality preset row replaced the pills);
+  2. "DLAA / native (100%)" was the row's name on every PC;
+  3. Upscaler quality ignored the Internal resolution: it drew a share of the window's 16:9 rectangle (720 high on the Deck),
+     so 1080p / 1440p / 4K + Quality all drew 768x480 and Native drew 1152x720;
+  4. switching FSR did nothing: the player's Upscaler quality was Off (the row idle), and a 16:10 picture (the Deck preset's
+     and the player's shape) never split, so no temporal upscaler could run there; two rows were called "FSR 1"
+     (the Upscaler and the old Upscaling filter).
+- **What changed** (one commit each):
+  - Upscaler quality = a share of the **Internal resolution** (PS3RECOMP_UPSCALE_BASE=internal, default; =window = before):
+    Native (100%) draws the Internal resolution and the temporal upscaler only anti-aliases; the output is the Internal
+    resolution's picture (or the window's when larger: the HUD at the window's size), fitted to the screen by the present
+    (above the screen = supersampled). The split now works with a **wide picture** (PS3RECOMP_UP_WIDE_SPLIT=1, default; 0 =
+    before): FSR 2.2 runs at 16:10, the HUD keeps its 16:9 place.
+  - Names: Upscaler quality Off / Native (100%) / Ultra Quality (77%) / Quality (67%) / Balanced (59%) / Performance (50%);
+    Upscaler Auto / FSR 1 (spatial: one frame) / FSR 2.2 (temporal: uses earlier frames) (Windows: AMD's FSR version) /
+    DLSS (NVIDIA RTX, or "not on this graphics card": FSR 1 then); every row says what is drawn now ("Now: drawn at 1152x720,
+    shown as 1728x1080"); the old "Upscaling" row is "Scaling filter".
+  - The Quality preset row lists **Steam Deck** and **Steam Deck Quality** on a Steam Deck (one place: the old pill's
+    script verb is the row's choice). Steam Deck = the Deck preset, no upscaler; **Steam Deck Quality = the same + Upscaler
+    quality Native (100%) + FSR 2.2** (drawn at 1152x720, FSR 2.2 up to the screen's 1280x800), picked by measurement:
+
+    | vs Steam Deck (2 rounds each) | quick street | plaza |
+    |---|---|---|
+    | Steam Deck (fps) | 61.91 (SE 0.26) | 68.65 (SE 0.32) |
+    | 720p + Native + FSR 2.2 (the pick) | -7.08 % (SE 0.59) | -6.97 % (SE 0.70) |
+    | 1080p + Quality 67 % + FSR 2.2 (to 1728x1080) | -11.74 % (SE 1.05) | -10.93 % (SE 0.23) |
+    | 1080p + Ultra Quality 77 % + FSR 2.2 | -19.51 % (SE 0.43) | -20.19 % (SE 0.11) |
+
+    Standing at spot 2 the first two are equally sharper than Steam Deck; the cost is the shared 15 W (the GPU clock rises,
+    the CPU threads slow).
+- **Drawing sizes now** (from the game's own log lines, every Internal resolution x every level x FSR 1 / FSR 2.2; NOTES.md
+  has the whole table): on the Deck's screen at 16:10, 720p: Off 1152x720; Native 1152x720 -> 1280x800; Quality 768x480 ->
+  1280x800. 1080p: Off 1728x1080; Native 1728x1080; Ultra Quality 1344x840, Quality 1152x720, Balanced 1056x660, Performance
+  864x540 -> 1728x1080 (fitted to the screen). Docked at 1920x1080 (16:9): 1080p Quality 1280x720 -> 1920x1080. hd16 drew
+  768x480 at Quality whatever the Internal resolution. FSR 2.2 runs at every level at 16:10 now; FSR 1 when chosen.
+- **The player's own settings** (Upscaler quality Off, FSR 1, 720p, 16:10, fullscreen): before and now the same: drawn at
+  1152x720, no upscaler, fitted to 1280x800 by the Scaling filter (FSR 1 EASU); every key reads as before.
+- **Checks (test build ui1t = c4d7bad on mg22r as a stand-in, no retrain; module every function profiled, engine 24 functions
+  without a profile, the hottest changed by #171):** exact everywhere (jobs verify, job 204, SPU API, GPU Edge, the replays
+  and valP2 = hd16's; SPU natives in px2 0 differ); pictures with Upscaler quality Off within the run-to-run noise of hd16
+  (16:9 and 16:10); Decal rendering Auto / Faster / Safe start and draw alike; Sound buffer Off / Small / Large start and
+  switch live (null sink verified, 0 silence, 0 xruns); Discord: no socket or connection in a default run (strace).
+- **Speed vs hd16c** (the bench's Deck preset 800p, Upscaler quality Off): quick street 58.93 vs 59.00 fps, by round
+  -0.13 % (SE 1.19, 4 rounds); worst frame 58-60 ms on both (the guest 10.6 s hitch: #171 does not shorten it).
+  Plaza (3 rounds, then 3 more with PS3_PC_PREP_AHEAD=0 as a third arm; the plaza's two scene variants compared only
+  like for like): ui1t ~1.5-2 % behind hd16c in the heavy variant (64.57 vs ~65.9 fps), and the same with #171's prep-ahead
+  off (-1.6 %, n 3): not that switch; most likely the stand-in profile (#171 changed the two hottest RSX functions, which
+  now run without counts; the RSX thread +0.7 ms on the street). The next install round's retrain decides. Worst plaza
+  frames 22-25 ms on both.
+- **Test build** work/port/ui1t (not installed): Infamous2Recomp 98de4f2a...e9e, libInfamous2Game.so 94d75e79...e74,
+  libSDL3.so.0 = hd16c's. play-test.sh runs it from its own sandbox (copies of the player's settings, saves, shader cache;
+  its own logs and XDG folders); an strace -f of a 60 s start shows every write in the sandbox (or /dev, trace markers,
+  thread names), none in the install, the player's config or cache folders; failed mkdir -p walks only elsewhere.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
