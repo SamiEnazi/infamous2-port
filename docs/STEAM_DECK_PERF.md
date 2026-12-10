@@ -3003,6 +3003,7 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3RECOMP_UP_WIDE_SPLIT | 1 (ui1) | (0: no split with a wide picture) | ours | the upscalers at 16:10 / wide; 0 = before |
 | PS3_DISCORD | off unless set to 1 (ui1) | on unless 0 | ours | the Interface page's "Show on Discord" saves 1 / 0 |
 | PS3_PC_PREP_AHEAD / PS3RECOMP_VK_TEXPOOL_MB / PS3RECOMP_VK_TEXSUB_SPARE | 1 / 256 / on | same | upstream (#171, merged by ui1) | |
+| PS3_GCM_FLIP_HOLD_MS | 24 (hx1) | 24 | ours | a FIFO flip's present waits for the next frame's words, at most that long; 0 = before (present when the drain reaches the flip) |
 
 **hd16 candidate (agent cz4, 2026-12-09; branch `deck-v064` 7e5fd10's code + docs, not pushed, nothing installed; NOTES.md
 "The hd16 install candidate (agent cz4)")**
@@ -3128,6 +3129,40 @@ merge (agent mg64)", work/bench/mg64)**
   libSDL3.so.0 = hd16c's. play-test.sh runs it from its own sandbox (copies of the player's settings, saves, shader cache;
   its own logs and XDG folders); an strace -f of a 60 s start shows every write in the sandbox (or /dev, trace markers,
   thread names), none in the install, the player's config or cache folders; failed mkdir -p walks only elsewhere.
+
+**The street hitch: the flip hold (agent hx1, 2026-12-10; branch `deck-v064` bfab6de, test build work/port/hx1t, not
+installed; NOTES.md "The street hitch (agent hx1)")**
+- **What the frame was:** at the quick street's streaming moment (guest 10.6 s) main's frame runs long (~45-50 ms of its own
+  CPU work) and the drain of that frame is heavy (~28 ms instead of ~15: 84 new textures, 7 programs, +1,000 draws). Since
+  v0.6.4 (6958eb6, "glitch064") inFAMOUS 2's flips go into the FIFO as a marker and the present comes when the drain reaches
+  it; the drain of frame K starts at the guest's flip request K, so the present lands at "main's frame K + its drain" and
+  both costs stack in one 55-65 ms frame (v0.6.4 itself: 70-75 ms). v0.6.3 / hd15 presented at the flip request (the import
+  way, which could show the next frame's half-drawn target): the same work, split into ~41 + 26 ms. ui1t with
+  PS3_GCM_FLIP_SMALLCTX=0 (the import way back; not exact, a diagnostic) shows hd15's split, 2 of 2. The GPU is not part of
+  that frame (the RSX thread never waited for it there).
+- **The fix, PS3_GCM_FLIP_HOLD_MS (default 24; 0 = before; cellGcmSys.c):** the present of a FIFO flip waits until the next
+  frame's words arrive (put moves, the park is patched, a blocked label comes), at most 24 ms; nothing behind the flip is
+  walked before it. libgcm's 20-word state tail behind inFAMOUS 2's flip (colour target and masks, front face, report DMA,
+  cache invalidations: no draw, label or jump) may wait behind a hold; anything else there ends it. Frames whose drain took
+  less than 4 ms (movies, menus, loading) are not held. The guest's flip still completes on the vblank tick and every word
+  runs in the same order, so the guest sees nothing new; the walker itself is untouched (it keeps its PGO profile).
+- **Results (frame-stepped quick street, the bench's Deck preset 800p, GPU auto):**
+  - the frame at guest 10.6 s: 37 + 33-36 ms (4 of 4) instead of 55-58 ms (ui1t, 4 of 4); main's own long frame at guest
+    16.6 s (in hd15 too) 36-41 ms instead of 50-53; frames over 50 ms 0.00 a run instead of 1.75;
+  - speed: vs ui1t -0.50 % (SE 0.53, 4 rounds); the switch alone in the same binary (=0 as the other arm) +0.16 % (SE 0.86,
+    4 rounds); plaza vs ui1t +1.85 / +10.14 / -0.21 % by round (the +10 % run an outlier at the same draw count; without it
+    +0.82 %, n 2); plaza p99 and frames over 33 ms unchanged (none);
+  - cost: each frame is shown later by the RSX thread's wait for the next frame's words: 2.3-2.5 ms on average at the street
+    (p50 0.7-1.0, p90 6.4-6.9, at most the 24 ms bound). With a 30 fps cap that wait (and the delay) would be ~20 ms a
+    frame (estimated, not measured): PS3_GCM_FLIP_HOLD_MS=0 there if it matters.
+- **Checks:** the live checks on hx1t all 0 differ (jobs verify 263,372 jobs, job 204 319,488 jobs, SPU API 12,649,119
+  calls, GPU Edge 19,225 segments / 4,696,611 vertices, max ulp 0); pictures f100 / 200 / 300 vs ui1t 30.3-32.9 dB where
+  ui1t vs ui1t gives 28.5-30.7 (301 frames shot in each run: none lost or doubled); the luma log's one-frame jumps are the
+  same 10 in every run (the game's own fades while loading). Real clock with the 60 fps cap (the player's way; 2 rounds, a
+  labelled extra): the longest frame 36.9 / 37.5 ms vs ui1t's 48.9 / 58.9 at the same spot, fps 57.86 / 57.25 vs 57.91 /
+  57.93, holds 2.74 / 3.03 ms on average.
+- **Test build** work/port/hx1t (not installed): Infamous2Recomp fcd62667...87e (engine on mg22r, --only engine: as ui1t +
+  three small functions without a profile), libInfamous2Game.so and libSDL3.so.0 = ui1t's.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
