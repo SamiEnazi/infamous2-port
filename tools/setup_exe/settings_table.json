@@ -21,7 +21,8 @@
     {
      "heading": "Advanced",
      "rows": [
-      "capture"
+      "capture",
+      "vkthr"
      ]
     }
    ]
@@ -456,6 +457,25 @@
     "PS3RECOMP_VK_CAPTURE_FRIENDLY": "0"
    },
    "default": "0"
+  },
+  {
+   "key": "vkthr",
+   "page": "Display",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Multithreaded rendering",
+   "kind": "toggle",
+   "hint": "Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.",
+   "ini": "PS3RECOMP_VK_THREADED",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3RECOMP_VK_THREADED": "1"
+   },
+   "off": {
+    "PS3RECOMP_VK_THREADED": "0"
+   },
+   "default": "1"
   },
   {
    "key": "preset",

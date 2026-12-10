@@ -79,6 +79,8 @@
 
 /* ---- what the menu changes: the toolkit's live setters ------------------- */
 extern "C" {
+int   vk_tq_running(void);         /* vk_threaded_rec.h: the recording worker runs now */
+int   vk_tq_default_on(void);      /* vk_threaded_rec.h: on when PS3RECOMP_VK_THREADED is unset */
 int   cellAudio_host_volume(void);
 void  cellAudio_host_set_volume(int pct);
 int   cellPad_host_rumble_strength(void);
@@ -180,6 +182,7 @@ enum {
     V_CROWD,                  /* [crowd] the title's street crowd, percent (cheats.cpp), live */
     V_QUALITY,                /* [preset] the Quality preset last picked: low | medium | high | ultra | custom (menu only) */
     V_HUD_SCALE,              /* (GitHub #174) the game's HUD size, percent (rsx_draw_engine.c eng_hs_*), live */
+    V_VK_THREADED,            /* Vulkan recording on a second thread (vk_threaded_rec.h), read at start */
     V_N
 };
 static const char* const kVar[V_N] = {
@@ -204,6 +207,7 @@ static const char* const kVar[V_N] = {
     "PS3_CROWD_DENSITY",                              /* [crowd] 100 | 75 | 50 | 25 */
     "PS3_QUALITY_PRESET",                             /* [preset] vk_overlay_menu.inc kPreset; no module reads it */
     "PS3RECOMP_HUD_SCALE",                            /* (GitHub #174) percent of the game's HUD size (100 = the game's) */
+    "PS3RECOMP_VK_THREADED",                          /* 1 = record on a second thread, 0 = on the RSX thread; unset = per CPU */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
  * main (zero-initialised storage exists before any of it runs). */
@@ -772,7 +776,7 @@ enum { TAB_MODS = 7, TAB_UPDATE = 8, TAB_TROPHIES = 9, TAB_CHEATS = 10, TAB_ABOU
  * only when the title has cheats). s_tab counts along the visible groups. */
 struct MGroup { const char* name; const char* key; int page; const char* rows; };
 static const MGroup kGroups[] = {
-    { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#Advanced,0:capture" },
+    { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#Advanced,0:capture,1:vkthr" },
     { "Quality",              "quality",   1,            "1:preset,1:res,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,#Advanced,1:up,1:thin" },
     { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,#Advanced,1:trim" },
     { "Lighting and effects", "lighting",  5,            "5:shadowres,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
@@ -1487,6 +1491,7 @@ struct Ui {
     int fov;                  /* (dofov) PS3_FOV: percent of the game's field of view (kFovMin..kFovMax) */
     int hudscale;             /* (GitHub #174) PS3RECOMP_HUD_SCALE: percent (kHudScaleMin..kHudScaleMax) */
     int shadow_lod;           /* (deck) 0 = the game's far shadow detail, 1 = reduced (PS3RECOMP_SHADOW_LOD=20) */
+    bool vk_threaded;         /* PS3RECOMP_VK_THREADED, or this CPU's default (vk_tq_default_on) */
     int detail;               /* [lod] percent of the game's LOD distances (kDetailMin..kDetailMax; 100 = the game's) */
     bool hdtex;               /* (hdtex) */
     int crowd;                /* [crowd] index in kCrowdPct */
@@ -1547,6 +1552,7 @@ static void ui_load(void)
       s_ui.crowd = c > 87 ? 0 : c > 62 ? 1 : c > 37 ? 2 : 3; }
     { const char* e = getenv(kVar[V_EDGE_BLUR]); s_ui.edge_blur = !(e && !strcmp(e, "0")); }
     { const char* e = getenv(kVar[V_SHADOW_LOD]); s_ui.shadow_lod = e && atof(e) > 1.0 ? 1 : 0; }   /* (deck) */
+    { const char* e = getenv(kVar[V_VK_THREADED]); s_ui.vk_threaded = e && *e ? *e != '0' : vk_tq_default_on() != 0; }
     { const int t = spu_patch_find("mesh_trim");   /* [trim] what the SPU code runs now */
       const bool culls = t < 0 || spu_patch_alt(t) == 0;
       const char* e = getenv(kVar[V_EDGE_VP]);       /* [edgevp] culling at the render resolution */

@@ -62,6 +62,8 @@ INI = {
     "present":   dict(ini="PS3RECOMP_VK_PRESENT", values=("array", "kPresent"), default="mailbox"),
     "full":      dict(ini="PS3RECOMP_VK_FULLSCREEN", values=("toggle", "1", "0"), default="0"),
     "capture":   dict(ini="PS3RECOMP_VK_CAPTURE_FRIENDLY", values=("toggle", "1", "0"), default="0"),
+    # unset: on for Windows and for Linux with 6+ physical cores, off below (vk_threaded_rec.h vk_tq_default_on)
+    "vkthr":     dict(ini="PS3RECOMP_VK_THREADED", values=("toggle", "1", "0"), default="1"),
     "aspect":    dict(ini="PS3RECOMP_ASPECT", values=("array", "kAspect"), default="16:9"),
     "fov":       dict(ini="PS3_FOV", values=("slider", 1, "%d"), default="100"),
     "theme":     dict(ini="PS3_OVERLAY_THEME", values=("list", ["hero", "infamous"]), default="hero"),
