@@ -152,10 +152,66 @@ static void gcm_flip_taken(u32 id)
                                            s_display_buffers[id].width, s_display_buffers[id].height);
     rsx_draw_engine_flip_taken(id);
 }
+/* (hx1) PS3_GCM_FLIP_HOLD_MS=<ms> (default 24; 0 = as before): the frame clock holds the present of a FIFO flip the drain
+ * has reached until the title's next words arrive (its next frame's flip request moves put -- the moment v0.6.3's
+ * import-way flip presented, see gcm_flip_into_fifo), at most <ms> after the drain reached it. The present still shows
+ * exactly the finished frame and its own buffer (glitch064), and no word behind the flip is walked before it; the only
+ * words a hold may wait in front of are the flip's own state tail (gcm_flip_tail_only), else there is no hold.
+ * Why: the drain of frame K starts at the title's flip request K, so a present at the marker comes at "main's frame K
+ * + the drain of K". At the quick street's streaming moment (guest 10.6 s) main's frame K (~45 ms) and its drain
+ * (~28 ms: 84 new textures, 7 programs, +1,000 draws) add up into one 57-65 ms frame, where the import way showed
+ * ~41 + 26 ms; held, the frame before it waits for main instead and the two costs fall into two frames (~36 + 35 ms);
+ * the same for main's long frame at guest 16.6 s. Nothing the guest sees changes: its flip completes on the vblank
+ * tick (cellGcmTickFlip) as before, the tail holds no label, reference or report, and every word runs in the same
+ * order. Cost: each frame is shown later by the RSX thread's idle time before the next frame's words, at most <ms>
+ * (the street: 2.3-2.5 ms on average). Only frames whose drain took 4 ms or more; never for the import way. */
+#define PS3_FT_FLIP_HOLD 39u             /* its ftrace span (ps3_ftrace.h's next free kind; defined here so the header and
+                                          * every file that includes it stay as they are): t0 = the drain reached the flip,
+                                          * t1 = its present; a = 1 the next frame's words came, 2 the bound */
+static int s_flip_hold_ms = -1;          /* read once */
+static volatile int s_flip_mark;         /* the pending flip is a FIFO marker the drain reached, held while set */
+static uint64_t s_flip_mark_ns;          /* when the drain reached it (ps3_ft_now) */
+static unsigned long long s_fh_n, s_fh_ns, s_fh_max, s_fh_bound, s_fh_t;   /* the hold's counts (frame clock thread) */
+static int gcm_flip_held(void);
+static unsigned long long s_fh_why[5], s_fh_tail;   /* how holds ended early (gcm_kw_work_hold's answer); flips with a state tail */
+static uint64_t s_fh_dr;                 /* drain time since the last present (ns) */
+static int s_flip_tail_ok;               /* the words behind the held flip are only its state tail (gcm_flip_tail_only) */
+static int gcm_flip_hold_ms(void)
+{
+    if (__builtin_expect(s_flip_hold_ms < 0, 0)) {
+        const char* e = getenv("PS3_GCM_FLIP_HOLD_MS");
+        int v = (e && *e) ? atoi(e) : 24;
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        s_flip_hold_ms = v;
+        if (v) fprintf(stderr, "[gcm] flip hold: a FIFO flip the drain reached is presented when the next frame's words come, "
+                               "at most %d ms later (PS3_GCM_FLIP_HOLD_MS; 0 = at once, as before)\n", v);
+        else fprintf(stderr, "[gcm] flip hold: off (PS3_GCM_FLIP_HOLD_MS=0): a FIFO flip is presented when the drain reaches it\n");
+    }
+    return s_flip_hold_ms;
+}
 int cellGcm_take_flip_pending(void)
 {
+    if (__builtin_expect(s_flip_mark, 0) && s_flip_pending && gcm_flip_held()) return 0;   /* (hx1) */
     const int v = __atomic_exchange_n(&s_flip_pending, 0, __ATOMIC_ACQ_REL);
-    if (v) { s_flips_shown++; ilp_flip_taken(); gcm_flip_taken((u32)(v - 1)); }
+    if (v && __builtin_expect(s_flip_mark, 0)) {   /* (hx1) the hold's counts, its span on the timeline */
+        const uint64_t t = ps3_ft_now(), d = t - s_flip_mark_ns;
+        const int bound = d >= (uint64_t)s_flip_hold_ms * 1000000ull;
+        s_flip_mark = 0;
+        s_fh_n++; s_fh_ns += d; if (d > s_fh_max) s_fh_max = d; s_fh_bound += bound;
+        if (PS3_FT_ON()) ps3_ft_span(PS3_FT_FLIP_HOLD, 0, bound ? 2u : 1u, 0, s_flip_mark_ns, t);
+        if (!s_fh_t) s_fh_t = t;
+        else if (t - s_fh_t >= 30000000000ull) {
+            fprintf(stderr, "[gcm] flip hold 30 s: %llu flips held, mean %.2f ms, longest %.2f ms, %llu ended by the %d ms bound; "
+                            "%llu with the flip's state tail behind them; ended by words: other words behind the flip %llu, put %llu, "
+                            "label %llu, park %llu\n",
+                    s_fh_n, s_fh_n ? (double)s_fh_ns / 1e6 / (double)s_fh_n : 0.0, (double)s_fh_max / 1e6, s_fh_bound, s_flip_hold_ms,
+                    s_fh_tail, s_fh_why[1], s_fh_why[2], s_fh_why[3], s_fh_why[4]);
+            s_fh_n = s_fh_ns = s_fh_max = s_fh_bound = s_fh_tail = 0; s_fh_t = t;
+            memset(s_fh_why, 0, sizeof s_fh_why);
+        }
+    }
+    if (v) { s_flips_shown++; ilp_flip_taken(); gcm_flip_taken((u32)(v - 1)); s_fh_dr = 0; }
     return v != 0;
 }
 
@@ -2117,12 +2173,64 @@ void* cellGcm_fifo_kick_event(void)
  * starved guest still paid the full tick. Waiting here instead costs nothing
  * when no one kicks (the timeout is the old sleep) and drains immediately when
  * someone does. */
+/* (hx1) PS3_GCM_FLIP_HOLD_MS: what may end a hold -- new words for the walker (1 the rest of the frame after the flip,
+ * unless it is only the flip's own state tail below; 2 put moved; 3 a blocked acquire's label now holds its value;
+ * 4 the park patched) -- or 0, nothing to walk yet */
+static int gcm_kw_work_hold(void)
+{
+    if (s_kw_more && !s_flip_tail_ok) return 1;
+    if (vm_read32(GCM_CONTROL_GUEST_ADDR + 0) != s_kw_put) return 2;
+    if (s_sema_live && vm_read32(GCM_LABEL_GUEST_BASE + (s_sema_offset & 0xFFFFu)) == s_sema_wait_val) return 3;
+    if (s_park_off && s_park_off == s_fifo_getoff) {
+        const u32 ea = gcm_io2ea(s_fifo_getoff);
+        if (ea && vm_read32(ea) != s_kw_park_word) return 4;
+    }
+    return 0;
+}
+/* (hx1) the words kicked behind inFAMOUS 2's FIFO flip, up to put, are its flip's state tail (libgcm writes it into the
+ * flip's own 4 KB context right after the flip: 20 words, ten single writes on the 3D subchannel -- colour target 0x0220,
+ * colour masks 0x0324 / 0x0370, front face 0x1834, 0x1FCC, report DMA 0x01A8, 0x1450, vertex cache / file invalidations
+ * 0x1710 / 0x1714, L2 invalidation 0x1FD8): no draw, clear, copy, label, report, reference or jump. Walked after the
+ * present as before; a hold may wait in front of them. Anything else there (or more than 64 words) is the next frame's
+ * work: no hold. */
+static int gcm_flip_tail_only(void)
+{
+    const u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
+    if (put != s_kw_put || put < s_fifo_getoff || put - s_fifo_getoff > 256u) return 0;
+    for (u32 o = s_fifo_getoff; o < put; ) {
+        const u32 ea = gcm_io2ea(o);
+        if (!ea) return 0;
+        const u32 w = vm_read32(ea);
+        if (w == 0) { o += 4; continue; }                              /* NOP */
+        if (w & 0xE0000003u) return 0;                                 /* a jump, call, return or non-increment run */
+        const u32 n = (w >> 18) & 0x7FFu, m = w & 0x1FFCu;
+        if (((w >> 13) & 7u) != 0 || n == 0 || n > 4) return 0;        /* the 3D subchannel, short runs */
+        for (u32 i = 0; i < n; i++) {
+            switch (m + 4u * i) {
+            case 0x0220: case 0x0324: case 0x0370: case 0x1834: case 0x1FCC: case 0x01A8: case 0x1450:
+            case 0x1710: case 0x1714: case 0x1FD8: break;
+            default: return 0;
+            }
+        }
+        o += 4u + 4u * n;
+    }
+    return 1;
+}
+/* (hx1) PS3_GCM_FLIP_HOLD_MS: keep the pending FIFO flip for now -- no word to walk yet and inside the bound */
+static int gcm_flip_held(void)
+{
+    if (!s_flip_mark) return 0;
+    const int w = gcm_kw_work_hold();
+    if (w) { s_fh_why[w]++; return 0; }
+    return ps3_ft_now() - s_flip_mark_ns < (uint64_t)s_flip_hold_ms * 1000000ull;
+}
 /* (critic) Is there work for a drain pass right now? New words behind a moved
  * `put`, the rest of a frame the last pass left at its flip, a flip to present,
  * or the label a blocked acquire waits for now holding its value. */
 static int gcm_kw_ready(void)
 {
-    if (s_kw_more || s_flip_pending) return 1;
+    if (s_flip_pending) return !(s_flip_mark && gcm_flip_held());   /* (hx1) a held flip is no work yet */
+    if (s_kw_more) return 1;
     if (vm_read32(GCM_CONTROL_GUEST_ADDR + 0) != s_kw_put) return 1;
     if (s_sema_live && vm_read32(GCM_LABEL_GUEST_BASE + (s_sema_offset & 0xFFFFu)) == s_sema_wait_val) return 1;
     /* parked on a self-JUMP: inFAMOUS 2 moves put first and patches the park
@@ -2429,6 +2537,10 @@ u32 gcm_label_base(void) { return GCM_LABEL_GUEST_BASE; }
 
 void cellGcm_rsx_process_fifo(void)
 {
+    /* (hx1) PS3_GCM_FLIP_HOLD_MS: a held flip is presented before any word of the next frame is walked (the frame
+     * clock takes it as soon as gcm_kw_work sees them). Here, not in the walker: the walker keeps its PGO profile. */
+    if (__builtin_expect(s_flip_mark, 0) && s_flip_pending) return;
+    const int fh_pend0 = s_flip_pending; const unsigned fh_imp0 = s_flip_import;
     /* The host's frame clock thread drains the FIFO and encodes the draws:
      * the RSX role, once per thread (a guest thread that drains is already
      * placed and keeps its own role). */
@@ -2449,7 +2561,8 @@ void cellGcm_rsx_process_fifo(void)
     s_ha_drain_t0 = ps3_ft_now();
     gcm_rsx_process_fifo_unlocked();
     if (g_rsx_drain_end_hook) g_rsx_drain_end_hook();   /* (rsx-par) PS3RECOMP_VK_BT: the recording worker idle */
-    s_ha_drain_ns += ps3_ft_now() - s_ha_drain_t0;   /* (the present inside may have taken a part) */
+    { const uint64_t dd = ps3_ft_now() - s_ha_drain_t0;   /* (the present inside may have taken a part) */
+      s_ha_drain_ns += dd; s_fh_dr += dd; }                /* (hx1) the frame's drain time, for the hold */
     s_ha_drain_t0 = 0;
     ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
     s_drain_end_ms = ps3_ms_now();
@@ -2465,6 +2578,14 @@ void cellGcm_rsx_process_fifo(void)
     }
 #endif
     s_drain_in_ms = 0; s_drain_count++;
+    /* (hx1) this pass stopped at a FIFO flip (the flag came up in it, and not from the import way, which counts
+     * s_flip_import): from now on the frame clock may hold its present (cellGcm_take_flip_pending) -- for a frame
+     * whose drain took 4 ms or more (a light frame -- a movie, a menu, a loading screen -- has no drain worth hiding) */
+    if (!fh_pend0 && s_flip_pending && s_flip_import == fh_imp0 && gcm_flip_hold_ms() > 0 && s_fh_dr >= 4000000ull) {
+        s_flip_tail_ok = s_kw_more && gcm_flip_tail_only();
+        s_fh_tail += s_flip_tail_ok;
+        s_flip_mark_ns = ps3_ft_now(); s_flip_mark = 1;
+    }
     if (ft_t0) {
         const uint64_t t1 = ps3_ft_now();
         if (t1 - ft_t0 >= ps3_ft_min_ns())
