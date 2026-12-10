@@ -3004,6 +3004,7 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3_DISCORD | off unless set to 1 (ui1) | on unless 0 | ours | the Interface page's "Show on Discord" saves 1 / 0 |
 | PS3_PC_PREP_AHEAD / PS3RECOMP_VK_TEXPOOL_MB / PS3RECOMP_VK_TEXSUB_SPARE | 1 / 256 / on | same | upstream (#171, merged by ui1) | |
 | PS3_GCM_FLIP_HOLD_MS | 24 (hx1) | 24 | ours | a FIFO flip's present waits for the next frame's words, at most that long; 0 = before (present when the drain reaches the flip) |
+| PS3_SPU_NATIVE_ORDER | 1 (j211) | 1 | ours | an image's own SPU native before an any-image one at the same address (job 211's 0x45F8 vs the audio output loop); 0 = before (registration order) |
 
 **hd16 candidate (agent cz4, 2026-12-09; branch `deck-v064` 7e5fd10's code + docs, not pushed, nothing installed; NOTES.md
 "The hd16 install candidate (agent cz4)")**
@@ -3163,6 +3164,37 @@ installed; NOTES.md "The street hitch (agent hx1)")**
   57.93, holds 2.74 / 3.03 ms on average.
 - **Test build** work/port/hx1t (not installed): Infamous2Recomp fcd62667...87e (engine on mg22r, --only engine: as ui1t +
   three small functions without a profile), libInfamous2Game.so and libSDL3.so.0 = ui1t's.
+
+**Job 211's doubled cost: an image's own native first (agent j211, 2026-12-10; branch `deck-v064` 4e3794e, test build
+work/port/j211t, not installed; NOTES.md "Job 211's doubled cost (agent j211)")**
+- **What it was:** job 211 (the water's 64 x 64 wave grid and its normal map, ~1.75 jobs a frame) took 846-878 us a job on the
+  quick street in hd15c / hd16c / hx1t against 407-436 in wide4 (hd7) and v0.6.4. Its hot part, the normal-map stage 0x45F8,
+  has had a native since hd7 (nx_job211_native.c), but the engine hands a lifted function to the FIRST registered native whose
+  address and image match, and since the sound engine speed-up S3 (7bd3d4d, 2026-12-01) the audio output loop
+  "relocmod_008f7300:0x45F8" (registered for any image, audio_xform_native.c) sat in front of it at the same address: it
+  declined every job-211 call (not its code) and the lifted stage ran. Every log since reads "[j211] 0 calls" (its six hooked
+  passes stayed native, so it went unseen); se3's own sitting already had 211 at 864-898 us vs 392-419 just before.
+- **Not scheduling:** perf (user CPU) against the runner's per-job spans: hx1t 864-880 us wall, 838-857 of it the job's own CPU
+  (97 %), 79 % of that in the lifted stage; the pool's run-queue wait is no higher than wide4's.
+- **The fix, PS3_SPU_NATIVE_ORDER (default 1; 0 = before; spu_channels.c):** at the first lookup, once, an any-image native
+  with an image's own native at the same address registered after it moves behind it (array and hash chains rebuilt,
+  registration order otherwise): in that image the own native runs, everywhere else the any-image one runs as before. A
+  declined native changes nothing, so the order only picks which native runs. A log line names each moved entry (today only
+  0x45F8). The lookup function itself is untouched (keeps its PGO profile).
+- **Results (frame-stepped, the bench's Deck preset 800p, GPU auto):**
+  - job 211: street 399 us a job (394-409) vs hx1t 847 (844-852), plaza 413 vs 888: -47 ms (street) / -64 ms (plaza) of pool
+    time a second, ~1.4 ms of pool CPU a frame;
+  - street fps vs hx1t +0.84 % (SE 0.22, 4 rounds; a 5th, disturbed by my own analysis, left out: -13.1 % there); the switch
+    alone in one binary -0.30 % (SE 1.26, 4 rounds) = noise; plaza no measurable change (3 rounds, one light run in each arm:
+    +1.0 %, SE 8.6). The pool does not limit these scenes: free pool time, kept as an exact gain.
+- **Checks:** job 211's own check run (PS3_NATIVE_J211=2: the native against the lifted function on every call) 2,158 calls,
+  0 differ; jobs verify 257,161 jobs, job 204 326,656 jobs, SPU API 12,922,603 calls, GPU Edge 17,607 segments / 4,779,265
+  vertices (max ulp 0): all 0 differ; the replays as before (rec-220-211-208: 211 100 / 100 with the native now running in it);
+  pictures f100 / 200 / 300 within the run-to-run noise (one j211t run came out shifted along the street: as far from the other
+  j211t run as from hx1t).
+- **Test build** work/port/j211t (not installed): Infamous2Recomp d7304f9b...2d6 (engine on mg22r, --only engine, the same 27
+  functions without a profile as hx1t), libInfamous2Game.so and libSDL3.so.0 = hx1t's. The module's stand-in profile never saw
+  the native run (zero counts for it): the next install's retrain gives it counts.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
