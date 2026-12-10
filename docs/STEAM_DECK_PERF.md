@@ -566,6 +566,10 @@ above: main-thread-bound at ~46 fps / 8,300 draws).
   ("PGO: N function(s) changed since the profile"; `work/bench/pgowarn.py <log>` lists them with their discarded
   counts).
 * PGO profiles (`E/work/pgo`; module + engine file per name; never overwrite one, a retrain gets a new name):
+  * **mg23r** (2026-12-10, agent cz5; the hd17 build hd17c on deck-v064 b64c3b9) = mg23 training x5 + `deck.profdata` x2 (read
+    only), in **D/work/pgo-edge17** (a new real dir). mg22's recipe and runs (work/bench/cz5/chain-train.sh, pgotrain-mg23.sh,
+    pgomerge-mg23.sh; instrumented build build-pgogen23 seeded from build-hd16c; sandbox D/work/sandbox/cz5, no network).
+    mg23w (engine only, plaza / street x3): tried, not taken.
   * **mg22r** (2026-12-09, agent cz4; the hd16 candidate hd16c on deck-v064 = v0.6.4 merged with edge-gpu) = mg22
     training x5 + `deck.profdata` x2 (read only), in **D/work/pgo-edge16** (a new real dir; E/work/pgo untouched). mg21's six
     runs (work/bench/cz4/chain-train.sh, pgotrain-mg22.sh, pgomerge-mg22.sh) on the instrumented build build-pgogen22, made
@@ -3195,6 +3199,31 @@ work/port/j211t, not installed; NOTES.md "Job 211's doubled cost (agent j211)")*
 - **Test build** work/port/j211t (not installed): Infamous2Recomp d7304f9b...2d6 (engine on mg22r, --only engine, the same 27
   functions without a profile as hx1t), libInfamous2Game.so and libSDL3.so.0 = hx1t's. The module's stand-in profile never saw
   the native run (zero counts for it): the next install's retrain gives it counts.
+
+**hd17 test build (agent cz5, 2026-12-10; branch `deck-v064` b64c3b9's code, fresh PGO retrain mg23r; stopped early for the
+install; NOTES.md "hd17 candidate (agent cz5), stopped early for the install")**
+- **What it is:** everything since hd16 (ui1's merge of upstream e6876ab with prep-ahead #171, Discord off by default, the upscaler
+  fixes and the Steam Deck / Steam Deck Quality presets; hx1's flip hold; j211's native order) on a fresh Deck training of this
+  exact code. mg23r = the mg22 recipe (spin, spot 1, video A, video B, the plaza, the street, x5) + `deck.profdata` x2.
+- **The retrain fixes the stand-in builds' gaps:** job 211's native now has counts (j211_run 1.6e8, texel_fast 1.5e8 in the
+  training; 0 in mg22r), and so do 480f37f's sink_end_body / dc_fetch / prep thread and the flip-hold code. Functions compiled
+  without a profile: engine 1 (main, as every install), module 0 (ui1t / hx1t / j211t on mg22r: 24-27).
+- **Engine arm:** mg23w (plaza / street weighted x3) vs mg23r, plaza, 6 rounds rotating with hd16c: like for like (same round,
+  heavy scene band) mg23r +0.48 % (SE 0.59, n 3), mg23w +0.33 % (SE 0.66, n 3) vs hd16c; main / RSX within 0.11 ms a frame:
+  the standard recipe mg23r on both halves taken.
+- **Street vs hd16c** (quick street, Deck preset 800p, GPU auto, 6 rounds alternating): 59.06 (SE 0.47) vs 58.86 (SE 0.23) fps,
+  by round +0.35 % (SE 0.99); main / RSX / pool -0.01 / -0.07 / -0.73 ms a frame; p99 34.9 vs 34.5 ms; frames > 33 ms 6.0 vs 5.2
+  a run, **> 50 ms 0.0 vs 1.8**; the longest frame in guest 4-20 s 42-43 ms (2 runs of 6, none over 40 in the others) vs 57-63 ms
+  at g10.63 in every hd16c run. Job 211 404 vs 857 us a job.
+- **Plaza vs hd16c** (4 rounds alternating): like for like (heavy band, 3 rounds) -1.56 % (SE 1.28; -2.36 -3.27 +0.94; hd17c drew
+  5.5 / 9.8 % more draws in the two lower rounds); round 4 left out (hd16c drew the light scene: 7,066 vs 8,015 draws, raw
+  -9.18 %); with step 2's same binary the six heavy-band pairs give -0.54 % (SE 0.78). Within the noise: no switch leave-one-out.
+  Job 211 418 vs 885 us a job.
+- **Not run (stopped for the install):** the live checks, the replays, the pictures, the px2 sound series, the 10 W sound series,
+  the 1080p 16:10 copy, the long run, the menu start test and the sandbox test launcher. The code is j211t's, which passed every
+  live check and replay (a profile changes no results).
+- **Build** work/port/hd17c (build-hd17c / build-hd17c-eng, profiles D/work/pgo-edge17/mg23r-{engine,module}.profdata):
+  Infamous2Recomp ede67f69...2823, libInfamous2Game.so 48e26bdc...f6c6, libSDL3.so.0 4a6d7eba...3630 (= hd16c's).
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
