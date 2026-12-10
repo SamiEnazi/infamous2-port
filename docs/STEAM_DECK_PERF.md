@@ -3225,6 +3225,23 @@ install; NOTES.md "hd17 candidate (agent cz5), stopped early for the install")**
 - **Build** work/port/hd17c (build-hd17c / build-hd17c-eng, profiles D/work/pgo-edge17/mg23r-{engine,module}.profdata):
   Infamous2Recomp ede67f69...2823, libInfamous2Game.so 48e26bdc...f6c6, libSDL3.so.0 4a6d7eba...3630 (= hd16c's).
 
+**v0.6.4-deck2 comparison video and post-install checks (agent rv1, 2026-12-10; hd17 = the installed build work/port/hd17c vs
+upstream main e6876ab built as its setup builds it on a Deck, work/port/u64e; NOTES.md "v0.6.4-deck2 comparison video and
+post-install checks (agent rv1)"; media and RESULTS.md in work/pr/compare-v064, not committed)**
+- **Upstream as a Deck player gets it:** setup's default Linux path: module PGO from the release's shipped profile (trained on
+  Windows; 1,064 functions without counts), engine without PGO (-O2 -msse4.1), the same SDL3 3.4.22.
+- **Video (real clock, the "Steam Deck" preset on both, 1280x800 fullscreen, GPU auto, recorded the same way):** uncapped,
+  street route 2-17 s 49.5 / 48.4 vs **64.7 / 62.7 fps (+30.7 / +29.5 %)**, plaza (route-videoA) 4-20 s 55.7 / 55.3 vs **69.1 /
+  69.4 (+24.1 / +25.5 %)**, p99 25-26 vs 33-34 ms (street), 20 vs 27-31 ms (plaza); with the 60 cap 47.7 / 48.0 vs 57.2 / 57.9
+  (+20 %, the fork at the cap). Upstream as shipped (Detail Low, far work on, 16:9, 60 cap): 50.7 / 51.4. Two takes a side, no SE.
+- **Frame-stepped, like for like** (bench Deck preset 800p): street **+32.4 % (SE 1.33, 4 rounds)** 59.72 vs 45.12 fps, vs
+  upstream as shipped +22.3 % (SE 1.18); plaza **+34.1 % (SE 1.16, 3 rounds)** 65.01 vs 48.50; upstream's main +4.3..4.7 ms a
+  frame, RSX (ps3-rsx + rsx_exec) +5.9..7.2, pool +17..19.
+- **Post-install checks on hd17c:** live checks 0 differ (jobs verify, J204=2, SPU API direct=2, EDGE_GPU=2, J211=2, SPU native
+  check in px2: 4.4 M calls); replays = hd16c's pattern; pictures inside the noise; px2 sound on GPU auto 0 ms silence, 0 xruns;
+  10 W stand-in within noise (1,414 vs 1,203 ms/min, SE 1,121 / 471; xruns 3 vs 0 over 3 runs). **Not run (stopped for the
+  player):** the 1080p 16:10 copy beyond round 1 (raw 50.38 vs 49.30 fps), the 20-minute long run, the start / menu test.
+
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
 v0.6.3 (1f407ee, with 6e7addd) on top of deck-perf 4a30160: the "Powering Up Flood Town" freeze fix in the native job
