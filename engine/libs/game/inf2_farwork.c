@@ -51,6 +51,7 @@
 extern uint8_t* vm_base;
 extern volatile uint32_t g_inf2_ped_mgr;            /* inf2_dlogic.c (cheats.cpp hook_ped_spawn sets it) */
 int ps3_host_small_cpu(void);                         /* runtime/platform/host_place.c */
+int ps3_host_is_steam_deck(void);                     /* runtime/platform/host_place.c (mg64) */
 unsigned long long ps3_ms_now(void);
 int inf2_dlogic_frame(uint32_t* f);                   /* inf2_dlogic.c: the tick's frame number; 0 = no native tick */
 void inf2_dlogic_half_counts(uint64_t* ran, uint64_t* deferred);
@@ -62,7 +63,7 @@ static inline float RF(uint32_t ea) { const uint32_t u = R32(ea); float f; memcp
 static inline int gok(uint32_t ea) { return ea >= 0x10000u && ea < 0xF0000000u; }
 
 /* ---- the switches (read once) ----------------------------------------------------------------------------------- */
-static int s_on = -1, s_small, s_forced, s_probe;
+static int s_on = -1, s_small, s_forced, s_probe, s_deck;
 static double s_near_m = 40.0, s_far_m = 80.0;
 static float s_near_cm2, s_far_cm2;
 static void cfg(void)
@@ -71,7 +72,9 @@ static void cfg(void)
     const char* e = getenv("PS3_FAR_WORK");
     s_small = ps3_host_small_cpu();
     s_forced = e && *e;
-    s_on = s_forced ? atoi(e) != 0 : s_small;
+    s_deck = ps3_host_is_steam_deck();
+    /* (mg64) a Steam Deck: off unless PS3_FAR_WORK says so (a cut of the simulation; v0.6.4 turned it on there) */
+    s_on = s_forced ? atoi(e) != 0 : s_small && !s_deck;
     const char* m = getenv("PS3_FAR_WORK_M");
     if (m && *m) {
         double a = 0, b = 0;
@@ -214,7 +217,8 @@ void inf2_farwork_install(void)
     }
     fprintf(stderr, "[spoons2] far work: %s (%s; small CPU: %s) -- past %.0f m every 2nd frame, past %.0f m every 4th: "
             "poses %s, ground probes %s%s, character controllers off (one time step per batch job, not built)\n",
-            s_on ? "on" : "off", s_forced ? "PS3_FAR_WORK set" : "from the core map", s_small ? "yes" : "no",
+            s_on ? "on" : "off", s_forced ? "PS3_FAR_WORK set" : s_deck && s_small ? "Steam Deck: off unless PS3_FAR_WORK=1" : "from the core map",
+            s_small ? "yes" : "no",
             s_near_m, s_far_m, anim ? "on" : "off", probe ? "on" : "off",
             s_probe && !tick ? " (needs the native tick loop)" : s_probe && !probe ? " (this lift has no hook slot 0x0014936C)" : "");
     if (anim || probe) atexit(at_exit);

@@ -52,6 +52,7 @@
 
 #include "spu_context.h"
 #include "spu_helpers.h"
+#include "deck_host.h"   /* (mg64) J216L_9DF8_EXACT's default */
 
 #include "nat_v2.h"   /* (cpu-compat 2) the module for processors without AVX2 too: SIMDe + the exact RZ fma */
 #if defined(__clang__)
@@ -431,7 +432,10 @@ static void j216l_init(void)
         const char* v = getenv(nm);
         s_nf[i].on = all && (v ? v[0] != '0' : !s_nf[i].defoff);
     }
-    e = getenv("J216L_9DF8_EXACT"); s_9df8_exact = e && e[0] == '1';
+    /* (mg64) unset: the exact 0x9DF8 on a Steam Deck (edge-gpu's rule there: only exact natives on by default; the
+     * "equivalent" one changed 395 of 400 recorded street jobs' output by a last bit, m13rec-216 FULLPUT), v0.6.4's
+     * equivalent one elsewhere */
+    e = getenv("J216L_9DF8_EXACT"); s_9df8_exact = e && *e ? e[0] == '1' : nat_is_steam_deck();
     s_dir_4d80 = s_nf[0].on; s_dir_9df8 = s_nf[1].on; s_dir_fc80 = s_nf[2].on;
     if (s_9df8_exact) s_nf[1].tol = 0;
     e = getenv("J216L_CHECK"); s_check = e ? (atoi(e) > 0 ? atoi(e) : 1) : 0;

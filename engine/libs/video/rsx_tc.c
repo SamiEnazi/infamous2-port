@@ -3,6 +3,7 @@
  * draw digest / check. See rsx_tc.h.
  */
 #include "rsx_tc.h"
+#include "../../runtime/platform/host_place.h"   /* (mg64) ps3_host_is_steam_deck: the split's default */
 #include "rsx_dispatch.h"
 
 #include <stdio.h>
@@ -26,7 +27,7 @@ static unsigned long long tc_ms(void)
 static const struct { const char* env; int def; const char* what; } s_tc_tab[TC_N] = {
     [TC_LBLWAIT] = { "PS3_RSX_LBLWAIT", 1, "split acquires wait only for a queued write of their label" },
     [TC_WALKON]  = { "PS3_RSX_WALKON",  1, "split walker keeps walking while the engine thread works" },
-    [TC_SPLIT]   = { "PS3_RSX_SPLIT",  -1, "FIFO walker + dispatch / draw engine on two threads (default: on)" },
+    [TC_SPLIT]   = { "PS3_RSX_SPLIT",  -1, "FIFO walker + dispatch / draw engine on two threads (default: on, off on a Steam Deck)" },
     [TC_BT]      = { "PS3_RSX_BT",      0, "backend draw work on the recording worker" },
     [TC_SPWAKE]  = { "PS3_RSX_SPWAKE",  1, "split exec thread wakes the walker only when its wait is over" },
     [TC_BARBATCH]= { "PS3_RSX_BARBATCH",-1, "Vulkan barriers the GPU does not need left out (default: on, off on AMD)" },
@@ -53,7 +54,10 @@ static void tc_init(void)
          * the one RSX thread (main ~70% idle, split off by the old rule). Home box (i9-10900 held to 6C/12T with
          * taskset, RX 550, docks at High, 2 alternating pairs): split on +0.4..+4.5% fps, 1% low +0..+6% in each
          * of the 4 windows, never worse (that box's GPU caps it near 27 fps, so the CPU side gains are muted). */
-        if (s_tc_val[i] < 0 && i == TC_SPLIT) s_tc_val[i] = 1;
+        /* (mg64) but not on a Steam Deck (4C/8T sharing one 15 W budget with the GPU): there one RSX thread is faster --
+         * v0.6.4 with the split -7.1 % on the quick street (agent up64, SE 0.73, 3 rounds; edge-gpu's old rule, off
+         * when cores are scarce, kept it off there). PS3_RSX_SPLIT / PS3RECOMP_RSX_SPLIT still win. */
+        if (s_tc_val[i] < 0 && i == TC_SPLIT) s_tc_val[i] = !ps3_host_is_steam_deck();
     }
     __atomic_store_n(&s_tc_init, 1, __ATOMIC_RELEASE);
 }

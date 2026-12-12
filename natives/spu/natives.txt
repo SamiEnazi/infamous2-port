@@ -2,6 +2,8 @@
 # directory (natives/spu, built by default: tools/rebuild_win.py; PORT_SPU_NATIVES=0 = none) may take over (toolkit tools/spu_lifter.py SPU_NATIVE_FILE; the rewrite registers
 # with spu_native_register, runtime/spu/spu_channels.c, and declines -> the lifted body runs).
 # <image name> <addr>[:<continuation>] ...
+# (se1) or a region native: <T>@<H>:<C> = the stretch of a lifted function from T, entered from the instruction at H
+# (a branch to T, or H + 4 = T), going on at C (spu_lifter.py load_native_edges; PS3_SPU_NATIVE_CHECK checks it live).
 #
 # image 218 (jobmod_ab654d30fd90_efe70): skeletal animation -- the layer blend 0x16320
 # (native_218.c, Track B2: AVX2, eight bones per op, byte-exact by the job replay)
@@ -48,6 +50,18 @@ jobmod_ab654d30fd90_efe70 0x16320
 jobmod_ab654d30fd90_efe70 0x179C0 0x17780 0x18B80 0x5814:0x5928
 # image 218: the clip sampler 0x18EC0 (Edge Animation evaluate + its decoders; job218_clip_native.c, spec work/bench/job218-decoders-spec.md)
 jobmod_ab654d30fd90_efe70 0x18EC0
+# (deck, j218 2026-11-19) image 218: the float-channel blend 0x17280, 0x16320's companion (native_218.c; the model is the
+# Switch fork's j218_chan, github.com/4evry1/infamous2-port-NX, MIT; PS3_NATIVE_ANIM_CHAN=0 or PS3_NATIVE_ANIM_OFF=17280 turns it
+# off). (an1, 2026-11-25) committed with the j218 round's other two pieces (PS3_NATIVE_ANIM_ZSKIP, J218_FKRAW).
+jobmod_ab654d30fd90_efe70 0x17280
+# (an1, 2026-11-25) image 218: the world matrices' 3x4 -> 4x4 expansion 0x4F60 (native_218.c k4F60; PS3_NATIVE_ANIM_4F60=0 off)
+# the pose-slot lookup 0x14450 with its tag wait (job218_ctl_native.c; J218_SLOT=0 off) and the blend node 0x145C8 (J218_BLENDNODE=0 off)
+jobmod_ab654d30fd90_efe70 0x4F60 0x14450 0x145C8
+# (an1) the node program's type-9 kernel 0x6CE0 (job218_node_native.c; J218_NODE9=0 off)
+jobmod_ab654d30fd90_efe70 0x6CE0
+# (an1) the blend-tree evaluator's loop 0x14E58 as one native chunk going on at its exit 0x162A0 (job218_eval_native.c,
+# generated from the lift by natives/spu/gen/j218_relift.py; J218_EVAL=0 off)
+jobmod_ab654d30fd90_efe70 0x14E58:0x162A0
 #
 # From the Switch fork github.com/4evry1/infamous2-port-NX (switch-nx @ 49fc23333713, switch/natives-switch.txt):
 # job 211 water normal map + FFT passes, job 209 worker, job 208 worker, job 201 depth sort, the crt0 data-clear
@@ -69,7 +83,6 @@ jobmod_d0d15ec83992_ea2a0 0x7EC0
 # (m4c, 2026-11-28) image 223's segment claim 0x5428 (edge223_lists_native.c): PS3_PC_GPUSKIN=4 stands in for known
 # segments (owned meshes) before the lifted claim runs (never taken)
 jobmod_d0d15ec83992_ea2a0 0x5428
-jobmod_cbb4b5c85d75_e59f8 0x7470
 #
 # (j213-216 natives, 2026-11-28) natives that call lifted functions (job216_lift_native.c, job216_lift_gen*.inc): image
 # 216's triangle fans 0x55A0 and BSP input builder 0x7C40 (6.6% / 6.3% of job 216), image 213's AABB-tree walk 0x103B8
@@ -85,3 +98,42 @@ jobmod_3af9ed8fe0d4_e14ff0 0xA4A8
 # many): 0x46D0 particles, 0x6740 arc segments, 0x5E58 -- the lift with its small callees inlined and the registers in
 # C locals (job217_lift_native.c, natives/spu/gen/inline_lift.py; exact: LS and all registers). GitHub #15.
 jobmod_a8878f357356_e58a0 0x46D0 0x6740 0x5E58
+# (edge2, 2026-11-23) PS3RECOMP_EDGE_GPU (edge223_native.c eg_hook_*, docs/EDGE_GPU.md section 8): the normal offset 0x41F8,
+# the vertex PUT 0x76C0 and the format-0 / format-1 packing chunks of 0x9780 (on at 0x98B0). Their rewrites are registered
+# only when the switch is set at start; unset, each new entry finds none and the lifted code runs as before.
+jobmod_d0d15ec83992_ea2a0 0x41F8 0x76C0 0x9950:0x98B0 0x99E8:0x98B0
+# (edge3, 2026-11-23) parts B + C (docs/EDGE_GPU.md section 9): the descriptor / DMA-list builder 0x4DF8, the index
+# decompression's caller 0xD030 and the index PUT 0x7570. Registered only with the switch set, as the four above.
+jobmod_d0d15ec83992_ea2a0 0x4DF8 0xD030 0x7570
+# (fe1, 2026-11-24) part D (docs/EDGE_GPU.md section 12): the job's loop head as a native chunk going on at 0x61D8 (the
+# loop's end): edge223_job.inc runs whole passes natively (claim, ring, hole, record) or leaves a pass to the lifted loop.
+# Registered only with PS3RECOMP_EDGE_GPU set (as edge2's), so mode 0 finds no rewrite and runs the lifted loop.
+jobmod_d0d15ec83992_ea2a0 0x6020:0x61D8
+# image 220 (jobmod_cbb4b5c85d75_e59f8): the BSP traversal + hit sort 0x7470 (job220_native.c, spec work/bench/job220-spec.md;
+# PS3RECOMP_NATIVE_J220=0 off); (cq1, 2026-11-25) the timing hooks of job220_time.c (registered only with J220_TSC=1):
+# main 0x47F0, the work function 0x4030, the BVH traversal 0x6BA0, its callback 0x41B8 and node fetch 0x65E8, the phase-2
+# driver 0x8B48 and its atomic 0x9B40
+jobmod_cbb4b5c85d75_e59f8 0x7470 0x47F0 0x4030 0x6BA0 0x41B8 0x65E8 0x8B48 0x9B40
+# (cq1) the candidate filter 0x9670, a small opcode interpreter (job220_filter_native.c; J220_FILTER=0 off)
+jobmod_cbb4b5c85d75_e59f8 0x9670
+#
+# (se1) the title's audio writer: the reverb-like bus effect 0x16D8 of relocmod_0090ce80 (a relocatable Wwise module on the
+# audio SPU), its 4-line FDN loop 0x2AF8 and its block-delay allpass loop 0x22C0 as region natives
+# (audio_reverb_native.c; PS3_NATIVE_REVERB=0 = the lifted loops)
+relocmod_0090ce80 0x2AF8@0x2ADC:0x2D98 0x22C0@0x22BC:0x2338
+#
+# (se2) the title's audio writer: the two per-voice biquad filters' loops as region natives (audio_biquad_native.c;
+# PS3_NATIVE_BIQUAD=0 = the lifted loops): relocmod_008f4300:0x30's loop 0xC4 and relocmod_00907980:0x30's loop 0x118
+relocmod_008f4300 0xC4@0xC0:0x110
+relocmod_00907980 0x118@0x100:0x158
+# (se2) its voice decoder relocmod_008f7300 (audio_decode_native.c): the dequantisation loop 0x2568 (PS3_NATIVE_DEQUANT=0 =
+# lifted), the inverse transform's three twiddle loops 0x36C0 / 0x3738 / 0x37C8 (PS3_NATIVE_TWIDDLE=0 = lifted) and its two
+# radix-2 passes 0x3948 / 0x39B8 (PS3_NATIVE_RADIX2=0 = lifted)
+relocmod_008f7300 0x2568@0x2564:0x25D0 0x36C0@0x36BC:0x3730 0x3738@0x3734:0x37A8 0x37C8@0x37C4:0x3898 0x3948@0x3944:0x39B0 0x39B8@0x39B4:0x3A20
+# (se3) the voice decoder's transform, the rest (audio_xform_native.c): the bit-reversal 0x3D48 (PS3_NATIVE_BITREV=0 = lifted;
+# it also leaves by its swap's `br 0x3DF8` at 0x411C: the live check's probe goes there too) and the post loops 0x3E90 /
+# 0x3F68 / 0x4068 (PS3_NATIVE_POST=0 = lifted)
+relocmod_008f7300 0x3D48@0x3D44:0x3DF8+0x411C 0x3E90@0x3E8C:0x3F58 0x3F68@0x3F64:0x4028 0x4068@0x4064:0x40A8
+# (se3) its unpack stage's scatter-add loop 0x1B10 (audio_unpack_native.c; PS3_NATIVE_SCATTER=0 = lifted), and the transform's
+# output stage (0x4398) loops 0x45F8 / 0x4728: float to 16-bit PCM (audio_xform_native.c; PS3_NATIVE_PCM=0 = lifted)
+relocmod_008f7300 0x1B10@0x1B0C:0x1B70 0x45F8@0x45F4:0x46B0 0x4728@0x4724:0x47EC

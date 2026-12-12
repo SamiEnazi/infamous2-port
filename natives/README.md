@@ -10,6 +10,7 @@ written as ordinary C with AVX2, checked bit for bit against the translated code
 | `spu/edge223_native.c` | 223, Edge geometry | skinning, cull transform, culling, vertex decompression | `PS3_NATIVE_EDGE=0` (per kernel: `PS3_NATIVE_EDGE_SKIN`, `_XF`, `_CULL`, `_DEC` = 0) |
 | `spu/job204_native.c` | 204, render list | builds the draw command blocks of a frame | `PS3RECOMP_NATIVE_J204=0` |
 | `spu/job216_bsp_native.c` | 216, BSP | the polygon clipper | `PS3_NATIVE_J220=0` |
+| `spu/audio_reverb_native.c` | the audio writer's reverb (Wwise module `relocmod_0090ce80`, not a job) | its FDN loop and its allpass loop (region natives: the last iteration in the lift's own statements, `audio_reverb_tr_*.inc`); checked live with `PS3_SPU_NATIVE_CHECK=1` | `PS3_NATIVE_REVERB=0` |
 
 `PS3_SPU_NATIVE=0` turns all of them off at once. `PS3_NATIVE_FLOAT_LEAN=0` makes their float arithmetic go through the engine's
 per-lane reference helpers again (`spu/native_float.h`: the same results, slower). A build without them: `PORT_SPU_NATIVES=0` before Setup.

@@ -67,6 +67,7 @@ int ps3_host_core_scarce(void);
 int ps3_host_fast_cores(void);
 int ps3_host_slow_cores(void);       /* efficiency-class cores in the mask (0 on a uniform CPU) */
 int ps3_host_small_cpu(void);
+int ps3_host_is_steam_deck(void);   /* (mg64) DMI Valve Jupiter / Galileo; PS3RECOMP_DECK=0|1 forces it */
 void ps3_host_place_self_once(int role);   /* no-op if this thread was placed */
 void ps3_host_name_self(const char* nm);   /* (mainperf) thread name unless it has one (Windows) */
 int  ps3_host_place_rsx_sibling(void);      /* (deck, Linux rsxcore) this thread on the RSX core's other CPU */

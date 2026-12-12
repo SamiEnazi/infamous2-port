@@ -64,13 +64,23 @@ float vk_postfx_render_scale(void);          /* the scale in effect this session
 float vk_postfx_render_scale_wanted(void);
 void  vk_postfx_render_scale_active(float s);
 /* [up] PS3RECOMP_UPSCALE_MODE=off|ultra|quality|balanced|performance|<percent 50..100>
- * ([dlaa] native|dlaa|100: the window's size, FSR 2 / DLSS as anti-aliasing only),
- * read once at start (vk_upscale.inc): the game drawn at that share of the
- * window's height (77 / 67 / 59 / 50 %), FSR 1 (or the Upscaling choice) up to
- * the window at the game's final composite, the HUD and menus drawn after it
- * at the window's size. Off (the default) = PS3RECOMP_RENDER_SCALE as before. */
+ * ([dlaa] native|dlaa|100: FSR 2 / DLSS as anti-aliasing only), vk_upscale.inc:
+ * the game drawn at that share (77 / 67 / 59 / 50 %) of (ui1) the Internal
+ * resolution (PS3RECOMP_UPSCALE_BASE=internal, this branch's default) or of
+ * the window's height (=window, upstream's), the Upscaler up to the Internal
+ * resolution's picture (or the window's, when larger) at the game's final
+ * composite, the HUD and menus drawn after it at that size. Off (the default)
+ * = PS3RECOMP_RENDER_SCALE as before. */
 int   vk_postfx_upscale_mode(void);          /* the setting: 0 = off, else the percent */
 void  vk_postfx_set_upscale_mode(int pct);
+/* (ui1) the sizes the backend found at its init / last live change (the menu's "Now" lines): drawn at dw x dh,
+ * the upscaler's output (the HUD's size) ow x oh; 0 = no split (ow, oh) / no Upscaler quality (all). */
+void  vk_postfx_up_sizes(unsigned dw, unsigned dh, unsigned ow, unsigned oh);
+int   vk_postfx_up_sizes_get(unsigned* dw, unsigned* dh, unsigned* ow, unsigned* oh);
+/* (ui1) what ran at the last composite (vk_upscale.inc): 1 DLSS, 2 AMD's FSR 3.1 / 4, 3 FSR 2.2, 0 FSR 1 (the post
+ * chain), -1 a linear stretch, -2 nothing yet (no split, or no composite since the start / the last change) */
+void  vk_postfx_up_ran_set(int p);
+int   vk_postfx_up_ran(void);
 /* [up] the backend runs the post chain (AA, FSR / CAS) at the composite: the
  * present's own pass of a frame of the window's size is then nothing. */
 void  vk_postfx_split_active(int on);

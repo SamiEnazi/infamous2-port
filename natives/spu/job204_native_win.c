@@ -1178,7 +1178,18 @@ static int j204_main(spu_context* ctx)
     return 1;
 }
 
+/* (mg64) a Linux module may hold the Steam Deck's job204_native.c too: j204_impl.h picks the one that registers */
+#ifndef _WIN32
+#include "j204_impl.h"
+int g_j204_have_lists = 1;
+extern int g_j204_have_deck __attribute__((weak));
+#endif
 __attribute__((constructor)) static void j204_register(void)
 {
+#ifndef _WIN32
+    if (&g_j204_have_deck && g_j204_have_deck && j204_impl_deck()) return;   /* the Deck's file registers */
+    fprintf(stderr, "[j204] job 204 native: v0.6.4's with native draw lists (job204_native_win.c%s)\n",
+            &g_j204_have_deck && g_j204_have_deck ? "; PS3_J204_IMPL=deck = the Steam Deck's" : ", the only one in this module");
+#endif
     spu_native_register(EC5F_IMAGE, EC5F_MAIN, j204_main);
 }

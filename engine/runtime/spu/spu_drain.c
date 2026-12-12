@@ -54,7 +54,7 @@ extern void spu_halt(spu_context*);
 /* Last 32 drain steps on this host thread (pc), for post-mortems of a run that
  * ended where it should not have (spurs_policy.c, [pm-end]). */
 /* For the drain's inline copy of the plain path below. */
-extern uint8_t g_spu_stack_reset_hint[1024];   /* spu_channels.c */
+extern uint8_t g_spu_stack_reset_hint[SPU_HINT_SLOTS];   /* spu_channels.c */
 extern void spu_check_stack_reset(spu_context*, void (*)(spu_context*));
 /* 1: none of spu_task_launch_check's diagnostics is set and the inline copy is
  * on (PS3_SPU_DRAIN_INLINE=0 calls the function on every step, as before the
@@ -78,12 +78,26 @@ static void spu_tlc_plain_init(void)
  * PM flow trace) keep it off. */
 PS3_MV_DEF(volatile int, g_spu_direct, , = -1)   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
 /* SPU_CONST_BI_OK (spu_context.h): constant-target `bi` gotos in --const-bi lifts.
- * PS3_SPU_CONST_BI=0 makes every one take the indirect branch again (no re-lift). */
-PS3_MV_DEF(volatile int, g_spu_const_bi, , = 1)   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
+ * PS3_SPU_CONST_BI=0 makes every one take the indirect branch again (no re-lift).
+ * (dm1, 2026-11-25) 2 = also the sites of SPU_LIFT_GETPC_BI lifts (the get-PC interrupt windows and the conditional
+ * forms; spu_lifter.py), which test g_spu_const_bi > 1: PS3_SPU_GETPC_BI=0 sets 1 = those sites take the indirect
+ * branch as before, every other const-bi site stays a goto. */
+PS3_MV_DEF(volatile int, g_spu_const_bi, , = 2)   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
 __attribute__((constructor)) static void spu_const_bi_init(void)
 {
     const char* e = getenv("PS3_SPU_CONST_BI");
+    const char* g = getenv("PS3_SPU_GETPC_BI");
     if (e && e[0] == '0') g_spu_const_bi = 0;
+    else if (g && g[0] == '0') g_spu_const_bi = 1;
+}
+/* (cp1, 2026-11-29) SPU_LIFT_GROUP_ENTRY lifts (spu_lifter.py): the single-chunk function of a chunk inside a merged
+ * group enters the group at that chunk while this is > 0. PS3_SPU_GROUP_ENTRY=0: the chunk functions run their own
+ * bodies, as before (no re-lift). */
+PS3_MV_DEF(volatile int, g_spu_group_entry, , = 1)   /* the game module's copy once bound: ps3_module_vars.h */
+__attribute__((constructor)) static void spu_group_entry_init(void)
+{
+    const char* e = getenv("PS3_SPU_GROUP_ENTRY");
+    if (e && e[0] == '0') g_spu_group_entry = 0;
 }
 static int spu_step_diag(void)
 {
@@ -114,8 +128,8 @@ static __attribute__((noinline)) void spu_task_launch_check_job_end(spu_context*
 void spu_task_launch_check(spu_context* ctx, void* fn)
 {
     extern void spu_check_stack_reset(spu_context*, void (*)(spu_context*));
-    extern uint8_t g_spu_stack_reset_hint[1024];   /* spu_channels.c */
-    if (g_spu_stack_reset_hint[(ctx->pc >> 2) & 1023u])
+    extern uint8_t g_spu_stack_reset_hint[SPU_HINT_SLOTS];   /* spu_channels.c */
+    if (g_spu_stack_reset_hint[SPU_HINT_IDX(ctx->pc)])
         spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);
     /* This runs on every drain step -- 3% of all SPU time in a profile of the
      * docks cutscene. The diagnostics below each read an _Atomic flag per call;
@@ -652,7 +666,7 @@ static void spu_drain_call_full(spu_context* ctx, uint32_t return_pc)
             /* spu_task_launch_check's no-diagnostics path, inline: the call on
              * every drain step was ~2% of SPU samples on its own. */
             if (__builtin_expect(__atomic_load_n(&s_tlc_plain, __ATOMIC_RELAXED) > 0, 1) && !g_pm_flow_ctx) {
-                if (g_spu_stack_reset_hint[(ctx->pc >> 2) & 1023u])
+                if (g_spu_stack_reset_hint[SPU_HINT_IDX(ctx->pc)])
                     spu_check_stack_reset(ctx, fn);
                 if (ctx->steps++ && (ctx->pc & SPU_LS_MASK) == 0 &&
                     !ctx->policy_mode && ctx->image_id > 0)

@@ -7,14 +7,18 @@
  * map: work\maps\upscale.md (the split point, the evidence, what is left).
  *
  *   off (the default)  PS3RECOMP_RENDER_SCALE as before; nothing here runs.
- *   ultra / quality / balanced / performance = 77 / 67 / 59 / 50 % of the
- *                      height of the window's 16:9 rectangle (or a percent
- *                      50..100; native / dlaa = 100: FSR 2 or DLSS as
- *                      anti-aliasing only), read once at the engine's init. That gives
+ *   ultra / quality / balanced / performance = 77 / 67 / 59 / 50 % of
+ *                      (ui1) the Internal resolution (PS3RECOMP_UPSCALE_BASE=internal,
+ *                      this branch's default) or of the height of the window's
+ *                      rectangle (=window, upstream's) (or a percent 50..100;
+ *                      native / dlaa = 100: FSR 2 or DLSS as anti-aliasing only),
+ *                      read at the engine's init and at a live change. That gives
  *                      the [res] scale (twelfths of 720p: 1080p at 67 % =
  *                      720p, at 50 % = 540p; 1440p at 67 % = 960p).
  *
- * How (16:9 only; with PS3RECOMP_ASPECT wide the scale is set, the split is not):
+ * How (16:9, and (ui1) a wide picture with PS3RECOMP_UP_WIDE_SPLIT=1, the default here: the twins take the
+ * wide shape and the HUD's 16:9 rectangle is pinned inside them; =0: with PS3RECOMP_ASPECT wide the scale is
+ * set, the split is not):
  *   - In this game the display buffers are also the scene's colour target
  *     (cutscene characters, forward draws and the GPU light pass write into
  *     them before the composite: PS3RECOMP_UP_LOG, upscale.md section 6), so
@@ -38,7 +42,38 @@
  * on it, PS3RECOMP_VK_BT), or after a drain with s_tq.direct set.
  */
 
-/* the window's 16:9 rectangle at the engine's init */
+/* (ui1) PS3RECOMP_UPSCALE_BASE=internal|window (settings key and variable; read at the engine's init and at every
+ * live change): what Upscaler quality's percent is a share of.
+ *   internal (default on this branch): of the Internal resolution (PS3RECOMP_RENDER_SCALE). Native (100 %) draws at
+ *            the Internal resolution itself (the temporal upscaler then only anti-aliases); the upscaler's output is
+ *            the Internal resolution's picture, or the window's when the window is larger (then the HUD is drawn
+ *            at the window's size too); the present fits it to the window as it fits any frame (an Internal
+ *            resolution above the window = supersampling).
+ *   window   (upstream's, the way before): of the window's height, up to the window's picture; the Internal
+ *            resolution is not used while Upscaler quality is on. */
+static int vk_up_base_window(void)
+{
+    const char* e = getenv("PS3RECOMP_UPSCALE_BASE");
+    return e && (!strcmp(e, "window") || !strcmp(e, "0"));
+}
+/* (ui1) PS3RECOMP_UP_WIDE_SPLIT (default 1; 0 = before): the split also with a wide picture (PS3RECOMP_ASPECT
+ * 16:10, 21:9 ...; [wide]): the display buffers' twins take the wide picture's shape and the title's HUD keeps its
+ * 16:9 rectangle inside them (vk_wide_pin_rect at the twin's scale). 0: a wide picture is only drawn at the
+ * upscaler's size and enlarged by the present's post chain (the Scaling filter row); the Upscaler row does
+ * nothing then. Read at the engine's init (the hooks are installed once). */
+static int s_up_wide_split = -1;
+static int vk_up_wide_split(void)
+{
+    if (s_up_wide_split < 0) { const char* e = getenv("PS3RECOMP_UP_WIDE_SPLIT"); s_up_wide_split = !(e && *e == '0'); }
+    return s_up_wide_split;
+}
+/* (ui1) the "[up] upscaler now" line: the path it last named (-9: say the next one), lines said (at most 40 a session) */
+static int s_up_said_last = -9;
+static u32 s_up_said_n;
+/* the picture's guest width: the title's cameras' with a wide picture, else the guest's */
+static u32 vk_up_gw(void) { return s_wide.on && s_wide.cw ? s_wide.cw : s_vk.width; }
+
+/* the window's rectangle of the picture's shape (16:9, or the wide picture's) at the engine's init */
 static int vk_up_window(u32* ww, u32* wh)
 {
     u32 w = s_vk.sc_extent.width, h = s_vk.sc_extent.height;
@@ -48,50 +83,71 @@ static int vk_up_window(u32* ww, u32* wh)
         if (a > 0 && b > 0) { w = (u32)a; h = (u32)b; }
     }
     if (!w || !h || !s_vk.width || !s_vk.height) return 0;
-    /* the guest's shape (16:9) fitted into the window */
-    if ((u64)w * s_vk.height >= (u64)h * s_vk.width) {
-        *wh = h; *ww = (u32)(((u64)h * s_vk.width + s_vk.height / 2u) / s_vk.height);
+    /* the picture's shape fitted into the window ((ui1) the wide picture's own shape when it is wide) */
+    const u32 gw = vk_up_gw();
+    if ((u64)w * s_vk.height >= (u64)h * gw) {
+        *wh = h; *ww = (u32)(((u64)h * gw + s_vk.height / 2u) / s_vk.height);
     } else {
-        *ww = w; *wh = (u32)(((u64)w * s_vk.height + s_vk.width / 2u) / s_vk.width);
+        *ww = w; *wh = (u32)(((u64)w * s_vk.height + gw / 2u) / gw);
     }
     *ww &= ~1u; *wh &= ~1u;
     return *ww >= 64u && *wh >= 64u;
 }
 
 /* vk_res_init: the internal scale q (twelfths) from the mode, and whether the
- * session splits; q as it was when the mode is off. */
+ * session splits; q as it was when the mode is off. q in = the Internal
+ * resolution (PS3RECOMP_RENDER_SCALE's twelfths). */
 static u32 vk_up_init_scale(u32 q)
 {
     memset(&s_up, 0, sizeof s_up);
     const int pct = vk_postfx_upscale_mode();
+    vk_postfx_up_sizes(0, 0, 0, 0);
+    s_up_said_last = -9;                              /* (ui1) a new split: name what runs at its first composite */
     if (!pct) return q;
+    const int by_window = vk_up_base_window();
+    const u32 gw = vk_up_gw();
     u32 ww = 0, wh = 0;
-    if (!vk_up_window(&ww, &wh)) {
-        VK_LOG("[up] upscaling mode %d%%: no window size at init -- off\n", pct);
-        return q;
+    const int have_win = vk_up_window(&ww, &wh);
+    u32 nq;
+    if (by_window) {
+        if (!have_win) {
+            VK_LOG("[up] upscaling mode %d%%: no window size at init -- off\n", pct);
+            return q;
+        }
+        /* the internal height: pct of the window's, in twelfths of the guest's */
+        nq = (u32)(((double)wh * pct / 100.0) * 12.0 / (double)s_vk.height + 0.5);
+    } else {
+        nq = (u32)((double)q * pct / 100.0 + 0.5);   /* (ui1) pct of the Internal resolution, in twelfths */
     }
-    /* the internal height: pct of the window's, in twelfths of the guest's */
-    u32 nq = (u32)(((double)wh * pct / 100.0) * 12.0 / (double)s_vk.height + 0.5);
     if (nq < 6u) nq = 6u;
     if (nq > 48u) nq = 48u;
-    if (s_wide.on) {
-        VK_LOG("[up] upscaling mode %d%%: internal %u%% of 720p; wide picture: the HUD is scaled with it (no split)\n",
-               pct, (nq * 100u + 6u) / 12u);
+    const u32 dw = (gw * nq + 6u) / 12u, dh = (s_vk.height * nq + 6u) / 12u;   /* drawn at */
+    if (s_wide.on && !vk_up_wide_split()) {
+        VK_LOG("[up] upscaling mode %d%% of the %s: internal %u%% of 720p; wide picture: the HUD is scaled with it (no split, "
+               "PS3RECOMP_UP_WIDE_SPLIT=0)\n", pct, by_window ? "window" : "Internal resolution", (nq * 100u + 6u) / 12u);
+        vk_postfx_up_sizes(dw, dh, 0, 0);
         return nq;
     }
-    /* [dlaa] 100 % (GitHub #147): FSR 2 / DLSS as anti-aliasing only (DLSS's DLAA). The twins take the
-     * internal size itself, so the upscaler's input and output are the same size even when the window's
-     * height is not a whole number of twelfths of 720 (1600p: 1620); the present's blit fits that to the
-     * window as it fits any frame. 1080p, 1440p, 4K: the window's size exactly. */
-    if (pct >= 100) {
-        const u32 iw = (s_vk.width * nq + 6u) / 12u, ih = (s_vk.height * nq + 6u) / 12u;
-        if (iw != ww || ih != wh)
-            VK_LOG("[up] 100%%: the window's %ux%u is not a twelfth step of 720p: the game and the HUD at %ux%u, fitted at the present\n",
-                   ww, wh, iw, ih);
-        ww = iw; wh = ih;
+    if (by_window) {
+        /* [dlaa] 100 % (GitHub #147): FSR 2 / DLSS as anti-aliasing only (DLSS's DLAA). The twins take the
+         * internal size itself, so the upscaler's input and output are the same size even when the window's
+         * height is not a whole number of twelfths of 720 (1600p: 1620); the present's blit fits that to the
+         * window as it fits any frame. 1080p, 1440p, 4K: the window's size exactly. */
+        if (pct >= 100) {
+            if (dw != ww || dh != wh)
+                VK_LOG("[up] 100%%: the window's %ux%u is not a twelfth step of 720p: the game and the HUD at %ux%u, fitted at the present\n",
+                       ww, wh, dw, dh);
+            ww = dw; wh = dh;
+        }
+    } else {
+        /* (ui1) the output: the Internal resolution's picture, or the window's when that is larger */
+        const u32 iw = ((gw * q + 6u) / 12u) & ~1u, ih = ((s_vk.height * q + 6u) / 12u) & ~1u;
+        if (!have_win || wh <= ih) { ww = iw; wh = ih; }
+        if (ww < dw || wh < dh) { ww = dw; wh = dh; }   /* never below the drawing size */
     }
     s_up.on = 1; s_up.w = ww; s_up.h = wh;
     s_up.kx = (float)ww / (float)s_vk.width; s_up.ky = (float)wh / (float)s_vk.height;
+    vk_postfx_up_sizes(dw, dh, ww, wh);
     VkFormatProperties fp;
     memset(&fp, 0, sizeof fp);
     pvkGetPhysicalDeviceFormatProperties(s_vk.phys, s_vk.depth_format, &fp);
@@ -101,13 +157,14 @@ static u32 vk_up_init_scale(u32 q)
      * anywhere. PS3RECOMP_UP_HUDZ=0: that path as it was (the HUD on the shared scratch depth, never cleared). */
     { const char* e = getenv("PS3RECOMP_UP_DBLIT"); if (e && *e == '0') s_up.dblit = 0;
       e = getenv("PS3RECOMP_UP_HUDZ"); s_up.hudz = !(e && *e == '0'); }
-    VK_LOG("[up] upscaling mode %d%%: the game at %ux%u (%u%% of 720p), FSR at its composite up to %ux%u, "
-           "the HUD after it at %ux%u; HUD depth: %s\n",
-           pct, (s_vk.width * nq + 6u) / 12u, (s_vk.height * nq + 6u) / 12u, (nq * 100u + 6u) / 12u, ww, wh, ww, wh,
+    VK_LOG("[up] upscaling mode %d%% of the %s (PS3RECOMP_UPSCALE_BASE): the game at %ux%u (%u%% of 720p), the upscaler at its "
+           "composite up to %ux%u%s, the HUD after it at %ux%u; HUD depth: %s\n",
+           pct, by_window ? "window" : "Internal resolution", dw, dh, (nq * 100u + 6u) / 12u, ww, wh,
+           s_wide.on ? " (wide picture: the HUD pinned 16:9 inside)" : "", ww, wh,
            s_up.dblit ? "the scene's, copied up"
            : !s_up.hudz ? "the scratch depth (the depth format does not blit; PS3RECOMP_UP_HUDZ=0)"
-           : pct >= 100 ? "the scene's, copied (the depth format does not blit, the same size copies)"
-                        : "its own, cleared at the composite (the depth format does not blit)");
+           : (dw == ww && dh == wh) ? "the scene's, copied (the depth format does not blit, the same size copies)"
+                                    : "its own, cleared at the composite (the depth format does not blit)");
     return nq;
 }
 static void vk_up_init_done(void)
@@ -238,6 +295,7 @@ static void vk_up_finish(void)
     /* [up] PS3RECOMP_UP_FSR2=1: FSR 2 (vk_fsr2.inc) from this colour, the scene depth and the vectors; the
      * post chain (AA + FSR 1) when it cannot run (no camera yet, no depth view, a device without its formats) */
     int chain = 0;
+    int path = 0;                                     /* (ui1) what ran: 1 DLSS, 2 AMD's FSR, 3 FSR 2.2, 0 the post chain */
     /* [up] the reactive mask both temporal upscalers read (characters + particle layer, vk_postfx_reactive) */
     VkImage rimg = VK_NULL_HANDLE; VkImageView rview = VK_NULL_HANDLE;
     if ((vk_dlss_active() || vk_postfx_upscaler() == 1) && s_cam.view && s_cam.n_prev) {
@@ -288,7 +346,7 @@ static void vk_up_finish(void)
                                      s_cam.cur[26] > 0.5f || s_up_reset, ms);   /* [live] reset after a change */
             vk_bb_forget();
             vk_barrier_all();
-            if (chain) { out = dl_out.img; ow = d->w; oh = d->h; s_up_reset = 0; }
+            if (chain) { out = dl_out.img; ow = d->w; oh = d->h; s_up_reset = 0; path = 1; }
         }
     }
     if (!chain && vk_postfx_upscaler() == 1 && s_cam.view && s_cam.n_prev) {   /* [live] the choice now */
@@ -335,12 +393,13 @@ static void vk_up_finish(void)
                                           s_cam.cur[27], s_cam.cur[28], 2.0f * atanf(s_cam.cur[30]));
                 vk_bb_forget();
                 vk_barrier_all();
-                if (chain) { out = fx_out.img; ow = d->w; oh = d->h; }
+                if (chain) { out = fx_out.img; ow = d->w; oh = d->h; path = 2; }
             }
         }
         if (!chain && z && z->zv.view && z->w == s->w && z->h == s->h)
             chain = vk_postfx_fsr2(s_vk.cmd, s_up.lo.view, z->zv.view, s_cam.view, rview, s->w, s->h, d->w, d->h, cam,
                                    s_cam.cur[26] > 0.5f || s_up_reset, &out, &ow, &oh) && out && ow == d->w && oh == d->h;
+        if (chain && !path) path = 3;
         if (chain) s_up_reset = 0;
         if (chain && s_cam.cur[26] > 0.5f && s_cam.n_fsr2++ < 20u) VK_LOG("[up] FSR 2: history reset (camera cut)\n");
     }
@@ -355,6 +414,21 @@ static void vk_up_finish(void)
         chain = vk_postfx_apply_split(s_vk.cmd, s_up.lo.img, s_up.lo.view, s->w, s->h, d->w, d->h, &out, &ow, &oh) &&
                 out && ow == d->w && oh == d->h;
     vk_bb_forget();                                   /* commands the barrier tracker did not see */
+    /* (ui1) say what ran, at the first composite and whenever it changes (at most 40 lines): a temporal choice that
+     * fell back to FSR 1 says why (no camera yet: the first frames and after a load; no depth of the scene's size) */
+    { const int p = chain ? path : -1;
+      if (p != vk_postfx_up_ran()) vk_postfx_up_ran_set(p);
+      if (p != s_up_said_last && s_up_said_n < 40u) {
+          s_up_said_n++; s_up_said_last = p;
+          const int want = vk_dlss_active() ? 1 : vk_postfx_upscaler();
+          const char* why = !(want == 1 || want == 2) || p > 0 ? ""
+                          : !s_cam.view || !s_cam.n_prev ? " (the temporal upscaler waits: no camera or motion vectors yet)"
+                          : " (the temporal upscaler could not run: no scene depth of the drawing size)";
+          VK_LOG("[up] upscaler now: %s, %ux%u -> %ux%u%s\n",
+                 p == 1 ? "DLSS (temporal)" : p == 2 ? "AMD FSR 3.1 / 4 (temporal)" : p == 3 ? "FSR 2.2 (temporal)"
+                 : p == 0 ? "FSR 1 (spatial: the post chain, the Scaling filter row)" : "a linear stretch (no post chain)",
+                 s->w, s->h, d->w, d->h, why);
+      } }
     if (chain) {
         VkImageCopy c;
         memset(&c, 0, sizeof c);
@@ -560,7 +634,7 @@ static u32 s_jit_phases, s_jit_rw, s_jit_rh;
 static int vk_up_jitter_env(void)
 {
     if (s_jit_env < 0) { const char* e = getenv("PS3RECOMP_UP_JITTER");
-                         s_jit_env = (e && *e == '1') || !s_wide.on; }   /* FSR 2 / DLSS need it ([live] any time at 16:9) */
+                         s_jit_env = (e && *e == '1') || !s_wide.on || vk_up_wide_split(); }   /* FSR 2 / DLSS need it ([live] any time at 16:9; (ui1) wide too) */
     return s_jit_env;
 }
 static void vk_eng_get_jitter(void* user, u32 frame, float out[2])
@@ -569,7 +643,7 @@ static void vk_eng_get_jitter(void* user, u32 frame, float out[2])
     out[0] = out[1] = 0.0f;
     if (!vk_live_jitter_on()) return;                  /* [live] FSR 2 / DLSS not running now */
     if (!s_jit_phases) {                               /* once: s_res / s_up are set at init */
-        s_jit_rw = vk_res_px(s_res.gw ? s_res.gw : 1280u);
+        s_jit_rw = vk_res_px_x(s_res.gw ? s_res.gw : 1280u);   /* (ui1) x's scale: a wide picture's width */
         s_jit_rh = vk_res_px(s_res.gh ? s_res.gh : 720u);
         const double k = s_up.on && s_jit_rw ? (double)s_up.w / (double)s_jit_rw : 1.0;
         u32 n = (u32)(8.0 * k * k);                    /* ffxFsr2GetJitterPhaseCount */

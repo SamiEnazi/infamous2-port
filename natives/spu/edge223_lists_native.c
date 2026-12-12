@@ -394,6 +394,11 @@ static uint64_t seg_crc(const EdgePeek* pk)
 int edge_gskin_default(void)
 {
     const char* e = getenv("PS3_PC_EDGE_LISTS");
+    /* (mg64) not with edge-gpu's GPU Edge (PS3RECOMP_EDGE_GPU set and not 0): the two do the same job two ways, and its
+     * check mode (=2) found the stand-in's segments compared against words the job never made; PS3_PC_GPUSKIN=4 set
+     * by hand still turns the stand-in on */
+    const char* g = getenv("PS3RECOMP_EDGE_GPU");
+    if (g && *g && *g != '0') return 0;
     /* GitHub #157 / #162: and the GPU vertex conversion works here (the skinning twins are raw draws) */
     return !(e && *e == '0') && rsx_pcr_lists_on() && rsx_pcr_raw_on() && !g_spu_jobrec_mode ? 4 : 0;
 }

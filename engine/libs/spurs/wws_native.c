@@ -89,18 +89,76 @@ enum {
 
 /* ---- page masks: 256 pages, page p = bit (7 - p%8) of byte p/8 ----------------------------- */
 typedef struct { uint8_t b[32]; } pgmask;
+/* (jw1, 2026-12-01) PS3_WWS_PGMASK_LEAN (default 1; 0 = the byte loops below, as before): the page masks a whole word
+ * at a time. pg_range set its bits one page at a time (up to 256 iterations: a buffer set's pages), and the other three
+ * walked 32 bytes with ctx->ls reloaded at every byte (a uint8_t store may alias it): ~60 % of wws_native_run's time,
+ * ~1.2 us of every lifted job (agent jw1's profile). The lean forms write / test the same bytes: pg_range fills the bytes
+ * the page range covers whole with 0xFF and the partial first / last byte with the same MSB-first bits; pg_or / pg_clr /
+ * pg_overlap do the same OR / AND-NOT / test on four 8-byte words of the same 32 bytes. Read once. */
+static int s_pgmask_lean = -1;
+static __attribute__((noinline, cold)) int pgmask_lean_init(void)
+{
+    const char* e = getenv("PS3_WWS_PGMASK_LEAN");
+    const int on = !(e && e[0] == '0');
+    fprintf(stderr, "[wws] the runner's page masks word-wise (PS3_WWS_PGMASK_LEAN): %s\n", on ? "on" : "off");
+    __atomic_store_n(&s_pgmask_lean, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline int pgmask_lean(void)
+{
+    const int v = __atomic_load_n(&s_pgmask_lean, __ATOMIC_RELAXED);
+    return __builtin_expect(v >= 0, 1) ? v : pgmask_lean_init();
+}
 static void pg_range(pgmask* m, uint32_t first, uint32_t n)
 {
     memset(m, 0, sizeof *m);
+    if (pgmask_lean()) {
+        const uint32_t hi = first + n < 256u ? first + n : 256u;   /* pages [first, hi); first + n cannot wrap (both < 2^16) */
+        if (first >= hi) return;
+        const uint32_t b0 = first >> 3, b1 = (hi - 1u) >> 3;
+        const uint8_t fm = (uint8_t)(0xFFu >> (first & 7)), lm = (uint8_t)(0xFFu << (7 - ((hi - 1u) & 7)));
+        if (b0 == b1) { m->b[b0] = (uint8_t)(fm & lm); return; }
+        m->b[b0] = fm;
+        if (b1 > b0 + 1) memset(&m->b[b0 + 1], 0xFF, b1 - b0 - 1);
+        m->b[b1] = lm;
+        return;
+    }
     for (uint32_t p = first; p < first + n && p < 256; p++) m->b[p >> 3] |= (uint8_t)(0x80u >> (p & 7));
 }
 static int pg_overlap(const spu_context* c, uint32_t at, const pgmask* m)
 {
+    if (pgmask_lean()) {
+        uint64_t a[4], b[4];
+        memcpy(a, c->ls + at, 32); memcpy(b, m->b, 32);
+        return ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) != 0;
+    }
     for (int i = 0; i < 32; i++) if (c->ls[at + i] & m->b[i]) return 1;
     return 0;
 }
-static void pg_or(spu_context* c, uint32_t at, const pgmask* m) { for (int i = 0; i < 32; i++) c->ls[at + i] |= m->b[i]; }
-static void pg_clr(spu_context* c, uint32_t at, const pgmask* m) { for (int i = 0; i < 32; i++) c->ls[at + i] &= (uint8_t)~m->b[i]; }
+static void pg_or(spu_context* c, uint32_t at, const pgmask* m)
+{
+    if (pgmask_lean()) {
+        uint8_t* p = c->ls + at;
+        uint64_t a[4], b[4];
+        memcpy(a, p, 32); memcpy(b, m->b, 32);
+        a[0] |= b[0]; a[1] |= b[1]; a[2] |= b[2]; a[3] |= b[3];
+        memcpy(p, a, 32);
+        return;
+    }
+    for (int i = 0; i < 32; i++) c->ls[at + i] |= m->b[i];
+}
+static void pg_clr(spu_context* c, uint32_t at, const pgmask* m)
+{
+    if (pgmask_lean()) {
+        uint8_t* p = c->ls + at;
+        uint64_t a[4], b[4];
+        memcpy(a, p, 32); memcpy(b, m->b, 32);
+        a[0] &= ~b[0]; a[1] &= ~b[1]; a[2] &= ~b[2]; a[3] &= ~b[3];
+        memcpy(p, a, 32);
+        return;
+    }
+    for (int i = 0; i < 32; i++) c->ls[at + i] &= (uint8_t)~m->b[i];
+}
 
 /* ---- the worker ---------------------------------------------------------------------------- */
 typedef struct cached_buf {   /* a shareable buffer the previous job of this worker left in its local store */
@@ -162,20 +220,66 @@ static void pm_template(wws_worker* w)
 }
 
 /* ---- DMA through the context's MFC (the engine's own semantics: lists, overlay notes) ---- */
+/* (dm1, 2026-11-25) PS3_WWS_DMA_LEAN (default 1; 0 = every channel access through spu_wrch / spu_rdch, as before):
+ * the staging DMAs' channel accesses the way the lifted code makes them (spu_helpers.h spu_wrch_inl / spu_rdch_inl,
+ * under the same conditions: the inline stores published by spu_wrch, the fast channels on, the recorder off) --
+ * the parameter channels as context-field stores, MFC_Cmd through spu_wrch_cmd_fast, MFC_WrTagUpdate through
+ * spu_wrch_tagupd_fast, MFC_RdTagStat as the context field -- instead of six out-of-line spu_wrch calls (the u128
+ * through memory, its gates and channel switch) a DMA: 85 % of all spu_wrch calls on the street (~14 k a frame).
+ * Each form does what spu_wrch does for that channel under those conditions. */
+extern void spu_wrch_cmd_fast(spu_context* ctx, uint32_t cmd);
+extern void spu_wrch_tagupd_fast(spu_context* ctx, uint32_t v);
+static int s_wws_dma_lean = -1;
+static __attribute__((noinline, cold)) int wws_dma_lean_init(void)
+{
+    const char* e = getenv("PS3_WWS_DMA_LEAN");
+    const int on = !(e && e[0] == '0');
+    fprintf(stderr, "[wws] the staging DMAs' channel accesses inline (PS3_WWS_DMA_LEAN): %s\n", on ? "on" : "off");
+    __atomic_store_n(&s_wws_dma_lean, on, __ATOMIC_RELAXED);
+    return on;
+}
+static inline int wws_dma_lean(void)
+{
+    const int v = __atomic_load_n(&s_wws_dma_lean, __ATOMIC_RELAXED);
+    return __builtin_expect(v >= 0, 1) ? v : wws_dma_lean_init();
+}
+/* a parameter channel (LSA, EAH, EAL, Size, TagID, WrTagMask) */
+static inline __attribute__((always_inline)) void WRP(spu_context* c, uint32_t ch, uint32_t v)
+{
+    if (wws_dma_lean() && __builtin_expect(g_spu_wrch_inline > 0 && !g_spu_jobrec_mode, 1)) {
+        switch (ch) {
+        case MFC_LSA:       c->mfc_lsa = v; return;
+        case MFC_EAH:       c->mfc_eah = v; return;
+        case MFC_EAL:       c->mfc_eal = v; return;
+        case MFC_Size:      c->mfc_size = v; return;
+        case MFC_TagID:     c->mfc_tag = v & 0x1F; return;
+        case MFC_WrTagMask: c->mfc_tag_mask = v; return;
+        default: break;
+        }
+    }
+    WR(c, ch, v);
+}
+static inline __attribute__((always_inline)) void WRC(spu_context* c, uint32_t cmd)
+{
+    if (wws_dma_lean() && __builtin_expect(g_spu_fastch > 0 && !g_spu_jobrec_mode, 1)) { spu_wrch_cmd_fast(c, cmd); return; }
+    WR(c, MFC_Cmd, cmd);
+}
 static void dma(spu_context* c, uint32_t lsa, uint32_t ea, uint32_t size, uint32_t tag, uint32_t cmd)
 {
-    WR(c, MFC_LSA, lsa);
-    WR(c, MFC_EAH, 0);
-    WR(c, MFC_EAL, ea);
-    WR(c, MFC_Size, size);
-    WR(c, MFC_TagID, tag);
-    WR(c, MFC_Cmd, cmd);
+    WRP(c, MFC_LSA, lsa);
+    WRP(c, MFC_EAH, 0);
+    WRP(c, MFC_EAL, ea);
+    WRP(c, MFC_Size, size);
+    WRP(c, MFC_TagID, tag);
+    WRC(c, cmd);
 }
 static void dma_wait_all(spu_context* c)
 {
-    WR(c, MFC_WrTagMask, 0xFFFFFFFFu);
-    WR(c, MFC_WrTagUpdate, 2);
-    (void)spu_rdch(c, MFC_RdTagStat);
+    WRP(c, MFC_WrTagMask, 0xFFFFFFFFu);
+    if (wws_dma_lean() && __builtin_expect(g_spu_fastch > 0 && !g_spu_jobrec_mode, 1)) spu_wrch_tagupd_fast(c, 2);
+    else WR(c, MFC_WrTagUpdate, 2);
+    if (wws_dma_lean() && __builtin_expect(g_spu_rdch_inline > 0 && !g_spu_jobrec_mode, 1)) (void)c->mfc_tag_status;
+    else (void)spu_rdch(c, MFC_RdTagStat);
 }
 
 /* ---- the command list (0x1AE8 and its handlers), for ONE job in load slot `L` -------------- */
@@ -237,9 +341,9 @@ static int cmd_use(wws_worker* w, stage_state* st, uint32_t F, uint32_t D)
                 const uint32_t list_bytes = size16 << 4;
                 const uint32_t lls = ((page + ppb) << 10) - list_bytes - ((D & 7) << 4);
                 dma(c, lls, D & ~15u, list_bytes, tag, 0x40);
-                WR(c, MFC_LSA, lsa);
-                WR(c, MFC_EAL, lls);
-                WR(c, MFC_Cmd, 0x45);                  /* GETLB (size and tag as above) */
+                WRP(c, MFC_LSA, lsa);
+                WRP(c, MFC_EAL, lls);
+                WRC(c, 0x45);                          /* GETLB (size and tag as above) */
             } else {
                 uint32_t left = size16 << 4, at = lsa, ea = D & ~15u;
                 for (;;) {                             /* 16 KB pieces, as the module issues them */

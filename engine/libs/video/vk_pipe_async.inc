@@ -188,7 +188,7 @@ static u32 vk_pw_today(void) { const time_t t = time(NULL); return t > 0 ? (u32)
  * its shaders are gone, 4 claimed by a draw (built there), 5 taken by a draw */
 enum { VK_PW_QUEUED = 0, VK_PW_BUILDING, VK_PW_READY, VK_PW_FAILED, VK_PW_CLAIMED, VK_PW_TAKEN };
 typedef struct { u64 h; VkPipeline pipe; volatile int st; u32 rec; } vk_pw_ent;
-typedef struct { vk_sc_key k; VkShaderModule m; u32* w; u32 n; volatile int st; } vk_pw_mod;  /* st 0 empty..3 */
+typedef struct { vk_sc_key k; VkShaderModule m; u32* w; u32 n; volatile int st; int w32; } vk_pw_mod;  /* st 0 empty..3; w32: (gp2) the words carry PS3RECOMP_VK_PS_WAVE32's mark */
 typedef struct { u64 h; u32 idx; u32 pad; } vk_pw_slot;     /* idx: rec index + 1, 0 = empty */
 
 static struct {
@@ -497,8 +497,9 @@ static void vk_pw_plan(void)
 
 /* The prewarm's module for one .spv (read once, shared by its recipes); its
  * words stay for the engine's own lookups (vk_pw_spv_get). Any thread. */
-static VkShaderModule vk_pw_module(vk_sc_key k, u32* buf)
+static VkShaderModule vk_pw_module(vk_sc_key k, u32* buf, int* w32)
 {
+    if (w32) *w32 = 0;
     if (!s_pw.modcap || (!k.a && !k.b)) return VK_NULL_HANDLE;
     vk_pw_lock();
     u32 i = (u32)(k.a ^ (k.b >> 7)) & (s_pw.modcap - 1u);
@@ -510,7 +511,7 @@ static VkShaderModule vk_pw_module(vk_sc_key k, u32* buf)
     vk_pw_mod* m = &s_pw.mods[i];
     for (;;) {
         if (m->st == 0) { m->k = k; m->st = 1; break; }   /* this thread reads it */
-        if (m->st == 2) { const VkShaderModule r = m->m; vk_pw_unlock(); return r; }
+        if (m->st == 2) { const VkShaderModule r = m->m; if (w32) *w32 = m->w32; vk_pw_unlock(); return r; }
         if (m->st == 3) { vk_pw_unlock(); return VK_NULL_HANDLE; }
         vk_pw_unlock(); vk_pa_yield(); vk_pw_lock();       /* another worker is reading it */
     }
@@ -526,8 +527,10 @@ static VkShaderModule vk_pw_module(vk_sc_key k, u32* buf)
         if (pvkCreateShaderModule(s_vk.device, &ci, NULL, &mod) != VK_SUCCESS) mod = VK_NULL_HANDLE;
         if (mod && (w = (u32*)malloc(got)) != NULL) memcpy(w, buf, got);
     }
+    const int mk = mod ? vk_w32_words(buf, (u32)(got / 4u)) : 0;   /* (gp2) PS3RECOMP_VK_PS_WAVE32 */
+    if (w32) *w32 = mk;
     vk_pw_lock();
-    m->m = mod; m->w = w; m->n = (u32)(got / 4u);
+    m->m = mod; m->w = w; m->n = (u32)(got / 4u); m->w32 = mk;
     m->st = mod ? 2 : 3;
     vk_pw_unlock();
     return mod;
@@ -568,12 +571,16 @@ static void vk_pw_build(u32 j, u32* buf)
     r = s_pw.rec[e->rec];                                  /* rec may be reallocated by a note */
     vk_pw_unlock();
     const u64 t0 = ps3_ft_now();
-    const VkShaderModule vs = vk_pw_module(r.vs, buf);
-    const VkShaderModule fs = vs ? vk_pw_module(r.fs, buf) : VK_NULL_HANDLE;
+    int fw32 = 0;
+    const VkShaderModule vs = vk_pw_module(r.vs, buf, NULL);
+    const VkShaderModule fs = vs ? vk_pw_module(r.fs, buf, &fw32) : VK_NULL_HANDLE;
     VkPipeline p = VK_NULL_HANDLE;
     if (vs && fs) {
-        const vk_ev_in in = { vs, fs, &r.rs, r.nslots, r.stride, r.rt_count, r.sblend, r.fbf_in,
-                              r.topo, r.vk_idx, r.neg };
+        /* (mg64) named fields: v0.6.4 added vi_dyn / skin / dm after neg, so the 12th value (gp2's w32) had become vi_dyn
+         * -- the wave32 program's prewarmed pipelines were built for dynamic vertex input and crashed RADV at a draw */
+        const vk_ev_in in = { .vs = vs, .fs = fs, .rs = &r.rs, .nslots = r.nslots, .stride = r.stride, .rt_count = r.rt_count,
+                              .sblend = r.sblend, .fbf_in = r.fbf_in, .topo_idx = r.topo, .vk_idx = r.vk_idx, .neg = r.neg,
+                              .w32 = (u32)fw32 };
         if (vk_eng_variant_build(&in, &p, 1) != VK_SUCCESS) p = VK_NULL_HANDLE;
         if (p) __atomic_add_fetch(&s_pw.built, 1ull, __ATOMIC_RELAXED);
         else   __atomic_add_fetch(&s_pw.failed, 1ull, __ATOMIC_RELAXED);
