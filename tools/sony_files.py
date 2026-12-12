@@ -7,8 +7,12 @@ library only (ps3tool runs much faster when the Python running it has pycryptodo
     python tools/sony_files.py firmware                 the 3 firmware modules -> game/dev_flash/sys/external
     python tools/sony_files.py all --disc <folder>      all three
 Options: --root <port folder> (default: the folder above tools/), --downloads <folder> (where downloads go
-and where already downloaded files are looked for; default work/sony-downloads, emptied at the end),
---keep-downloads.
+and where already downloaded files are looked for; default work/sony-downloads, of which what Setup downloaded
+is deleted at the end), --keep-downloads.
+
+A player's own downloads: "Sony files" in the port folder (OWN_DIR; tools/sony_links.ps1 writes the list of links for
+it). A file there is used when its size and checksum are right, whatever its name; it is only ever read. A file a
+player put into work/sony-downloads stays too: only what DL_MARK lists (this script's own downloads) is deleted.
 
 What it gets, all checked before use:
   update    a disc's updates 1.01, 1.03 and 1.04 (247 MB), unpacked in that order like a PS3 installs them.
@@ -41,6 +45,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UA = "inFAMOUS2-port-setup"
 REPO = "SamiEnazi/infamous2-port"
 FW_MODULES = ("liblv2", "libsysmodule", "libsre")
+OWN_DIR = "Sony files"                  # in the port folder: files the player downloaded; never written or deleted
+DL_MARK = ".downloaded-by-setup"        # in work/sony-downloads: the names of the files this script downloaded
 
 # Sony's update packages per disc (http://b0.ww.np.dl.playstation.net, as listed in
 # https://a0.ww.np.dl.playstation.net/tpl/np/<title>/<title>-ver.xml): version, size, SHA-1, address.
@@ -229,6 +235,60 @@ def download(url, path, size, what, prog, check):
             time.sleep(3 * attempt)
 
 
+def marked(dl):
+    try:
+        with open(os.path.join(dl, DL_MARK), encoding="utf-8") as f:
+            return {os.path.basename(ln.strip()) for ln in f if ln.strip()}
+    except OSError:
+        return set()
+
+
+def obtain(root, dl, url, size, what, prog, check):
+    """A Sony file -> its path: the player's own copy in "Sony files" (right size and checksum), else downloaded
+    into dl. A player's file in the way there (same name, not this one) is renamed, never overwritten."""
+    name = url.rsplit("/", 1)[1]
+    own = os.path.join(root, OWN_DIR)
+    if size is not None and os.path.isdir(own):
+        for f in sorted(os.listdir(own)):
+            p = os.path.join(own, f)
+            if not os.path.isfile(p):
+                continue
+            why = check(p) if os.path.getsize(p) == size else f"it has {os.path.getsize(p)} bytes, not {size}"
+            if why is None:
+                say(f"  {what}: your own file ({OWN_DIR}/{f}), checked")
+                prog.add(size, what)
+                return p
+            if f.lower() == name.lower():
+                say(f"  note: {OWN_DIR}/{f} is not the right file or is damaged ({why}): not used, Setup gets it from Sony")
+    path = os.path.join(dl, name)
+    if name not in marked(dl):
+        if os.path.isfile(path):
+            if (size is None or os.path.getsize(path) == size) and check(path) is None:
+                say(f"  {what}: already there ({path})")
+                prog.add(os.path.getsize(path), what)
+                return path                       # (not this script's download: not deleted at the end)
+            os.replace(path, path + time.strftime(".kept-%Y%m%d-%H%M%S"))
+        with open(os.path.join(dl, DL_MARK), "a", encoding="utf-8") as f:
+            f.write(name + "\n")
+    download(url, path, size, what, prog, check)
+    return path
+
+
+def delete_downloads(dl):
+    """This script's own downloads in dl go; anything else there is the player's and stays."""
+    for name in marked(dl):
+        for p in (os.path.join(dl, name), os.path.join(dl, name + ".part")):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    for gone, p in ((os.remove, os.path.join(dl, DL_MARK)), (os.rmdir, dl)):   # (rmdir: only an empty folder)
+        try:
+            gone(p)
+        except OSError:
+            pass
+
+
 def run_ps3tool(py, ps3tool, mode, src, dst, what):
     """ps3tool as a program: python tools/ps3tool.py <mode> <in> <out>"""
     t0 = time.time()
@@ -322,18 +382,17 @@ def get_update(root, title, py, ps3tool, dl, prog):
                    f"BCES01229, BCUS98125, BCAS20181). For the digital version, install the game in RPCS3 and run Setup again")
     pkgs = UPDATES[title]
     stage = os.path.join(root, "work", "sony-unpack")
+    paths = {}
     for ver, size, sha1, url in pkgs:
-        name = url.rsplit("/", 1)[1]
-        path = os.path.join(dl, name)
 
         def check(p, sha1=sha1):
             # Sony's SHA-1 covers the file without its last 32 bytes (they hold the same digest)
             got = file_hash(p, "sha1", 32)
             return None if got == sha1 else f"the update {ver} has the wrong SHA-1 ({got})"
-        download(url, path, size, f"the game's update {ver}", prog, check)
+        paths[ver] = obtain(root, dl, url, size, f"the game's update {ver}", prog, check)
     os.makedirs(dst, exist_ok=True)
     for ver, size, sha1, url in pkgs:
-        path = os.path.join(dl, url.rsplit("/", 1)[1])
+        path = paths[ver]
         out = os.path.join(stage, ver)
         if os.path.isdir(out):
             shutil.rmtree(out)
@@ -379,26 +438,22 @@ def get_firmware(root, py, ps3tool, dl, prog):
     if fw_ok(root):
         say("  the firmware modules: already in game/dev_flash/sys/external")
         return 0
-    pup = os.path.join(dl, "PS3UPDAT.PUP")
-    done = False
+    pup = None
     for url in FW_URLS:
         try:
-            download(url, pup, FW_SIZE, "the PS3 system software 4.93", prog,
-                     lambda p: None if file_hash(p, "sha256") == FW_SHA256 else "PS3UPDAT.PUP has the wrong SHA-256")
-            done = True
+            pup = obtain(root, dl, url, FW_SIZE, "the PS3 system software 4.93", prog,
+                         lambda p: None if file_hash(p, "sha256") == FW_SHA256 else "PS3UPDAT.PUP has the wrong SHA-256")
             break
         except Fail as e:
             say(f"  {e}")
-    if not done:
+    if not pup:
         new = newest_pup()
         if not new:
             raise Fail("Sony's PS3 system software could not be downloaded (neither 4.93 nor the newest one)")
         url, md5 = new
         say(f"  Sony serves another system software now: {url} (the build will say if its modules differ)")
-        if os.path.isfile(pup):
-            os.remove(pup)
-        download(url, pup, None, "the PS3 system software", prog,
-                 lambda p: None if file_hash(p, "md5") == md5 else "PS3UPDAT.PUP has the wrong MD5")
+        pup = obtain(root, dl, url, None, "the PS3 system software", prog,
+                     lambda p: None if file_hash(p, "md5") == md5 else "PS3UPDAT.PUP has the wrong MD5")
     tmp = os.path.join(root, "work", "sony-unpack", "dev_flash")
     if os.path.isdir(tmp):
         shutil.rmtree(tmp)
@@ -455,9 +510,9 @@ def main():
         if a.what in ("firmware", "all"):
             got += get_firmware(root, sys.executable, ps3tool, dl, prog)
         if not a.keep_downloads and os.path.isdir(dl) and not a.downloads:
-            shutil.rmtree(dl, ignore_errors=True)
+            delete_downloads(dl)
         say("  progress: 100% the game's update and the firmware files are ready")
-        say(f"  from Sony: {mb(got)} in {time.time() - t0:.0f} s")
+        say(f"  Sony's files: {mb(got)} in {time.time() - t0:.0f} s")
         return 0
     except Fail as e:
         say(f"error: {e}")

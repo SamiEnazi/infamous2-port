@@ -62,7 +62,7 @@ function Update-PortShortcut([string]$Root) {
             if (Test-Path -LiteralPath $t) { return }                     # another install's, which is there: left alone
         } elseif ($lnk.Arguments -match '^\s*--launcher' -and $lnk.TargetPath -match '\\Setup\.exe$') {
             $t = $lnk.TargetPath                                          # the launcher's shortcut
-            if ($t -ieq (Join-Path $Root "Setup.exe")) { return }         # ours
+            if ($t -ieq (Join-Path $Root "Setup.exe") -and (Test-Path -LiteralPath $t)) { return }   # ours (Setup.exe gone: made again, to play.ps1)
             if (Test-Path -LiteralPath $t) { return }                     # another install's, which is there: left alone
         } else { return }                                               # not a port shortcut: left alone
         $p = New-PortShortcut $Root

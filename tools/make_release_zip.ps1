@@ -8,13 +8,24 @@
 # release next to Setup.exe.
 #   tools\make_release_zip.ps1 -Version 0.6.0 -SetupExe <Setup.exe built from the same commit> [-RequireSigned]
 #       [-Repo <a clone of SamiEnazi/infamous2-port>] [-Commit HEAD] [-Out <folder>]
+# -Full makes the other Windows zip instead, inFAMOUS2-port-v<version>-Windows-full.zip, for players who install by hand:
+#   tools\make_release_zip.ps1 -Full -Version 0.6.4 -ToolsFrom <folder>[,<folder>] -Repo <clone> [-WithPs3Tool]
+# no Setup.exe ("Install inFAMOUS 2.cmd" opens tools\setup.ps1, a script), and the four tool files of
+# tools\slim_assets.json are inside, in setup-files\, as published (size and SHA-256 checked here and again on the
+# player's PC). tools\ps3tool.py is left out like in every release zip: Setup gets that one file from the port's GitHub
+# (-WithPs3Tool puts it in: a local test without any download, not for a release). Plus the
+# license texts (licenses\), the links to Sony's files (made from tools\sony_files.py) and "How to install.txt".
+# Nothing of Sony's, no game file. The RecompLauncher zip stays the one above (it needs Setup.exe).
 # Setup.exe is not code-signed: an unsigned exe is what a release carries, and it is taken as it is (one line
 # says so). -RequireSigned refuses an unsigned one, for the day the releases are signed. A signature Windows
 # does not accept is always refused.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
-    [Parameter(Mandatory = $true)][string]$SetupExe,
+    [string]$SetupExe = "",
     [switch]$RequireSigned,
+    [switch]$Full,
+    [string[]]$ToolsFrom = @(),
+    [switch]$WithPs3Tool,
     [string]$Repo = (Split-Path -Parent $PSScriptRoot),
     [string]$Commit = "HEAD",
     [string]$Out = ""
@@ -24,7 +35,9 @@ Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $Version = $Version.TrimStart('v')
 $Repo = (Resolve-Path $Repo).Path
 if (-not $Out) { $Out = Join-Path $Repo "work\release" }
-$name = "inFAMOUS2-port-v$Version-Windows-x64"
+$name = "inFAMOUS2-port-v$Version-Windows-$(if ($Full) { 'full' } else { 'x64' })"
+if (-not $Full -and -not $SetupExe) { throw "-SetupExe <Setup.exe built from the same commit> is needed (or -Full: the zip without it)" }
+if ($Full -and $SetupExe) { throw "-Full makes a zip without Setup.exe: no -SetupExe" }
 
 function GitOut([string]$Dir, [string[]]$GitArgs) {
     $r = & git -C $Dir @GitArgs
@@ -51,6 +64,7 @@ foreach ($f in "recomplauncher.json", "supporters.json", "tools/setup_common.ps1
     try { & git -C $Repo cat-file -e "$($script:sha):$f" 2>$null } finally { $ErrorActionPreference = $eap }
     if ($LASTEXITCODE) { throw "$f is not in $($script:sha)" }
 }
+if (-not $Full) {
 $exeBytes = [System.IO.File]::ReadAllBytes((Resolve-Path $SetupExe).Path)
 # (a UTF-16 string of the exe: at an even or an odd byte offset, as the compiler laid it out)
 if ([System.Text.Encoding]::Unicode.GetString($exeBytes).IndexOf("--prepare") -lt 0 -and
@@ -67,6 +81,7 @@ elseif ($sig.Status -eq "NotSigned") {
     $signedBy = "  Setup.exe: not code-signed (as every release so far)"
 }
 else { throw "$SetupExe has a signature Windows does not accept ($($sig.Status): $($sig.StatusMessage)): not for a release" }
+} else { $signedBy = "  no Setup.exe in this one" }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 $stage = Join-Path $Out $name
@@ -85,20 +100,23 @@ if (Test-Path -LiteralPath (Join-Path $stage "engine\fw_spu")) { throw "engine\f
 foreach ($own in @(Get-ChildItem -LiteralPath (Join-Path $stage "tools") -File -Filter "ps3tool*" -ErrorAction SilentlyContinue) +
                  @(Get-Item -LiteralPath (Join-Path $stage "tools\keys\disc_keys.example.json") -ErrorAction SilentlyContinue)) {
     if (-not $own) { continue }
+    if ($Full -and $WithPs3Tool -and $own.Name -eq "ps3tool.py") { "  kept in the full zip: tools\ps3tool.py"; continue }
     "  left out (setup fetches it): $($own.FullName.Substring($stage.Length + 1))"
     Remove-Item -LiteralPath $own.FullName -Force
 }
-Copy-Item -LiteralPath (Resolve-Path $SetupExe).Path (Join-Path $stage "Setup.exe")
+if (-not $Full) { Copy-Item -LiteralPath (Resolve-Path $SetupExe).Path (Join-Path $stage "Setup.exe") }
+else { . (Join-Path $PSScriptRoot "full_zip\fill_stage.ps1"); Add-FullZipFiles $stage $ToolsFrom ([bool]$WithPs3Tool) }
 # the same lines Setup.exe writes after its own download (its update compares them with GitHub)
 [System.IO.File]::WriteAllText((Join-Path $stage "port-version.txt"),
-    "Release v$Version ($name.zip)`r`nSamiEnazi/infamous2-port $($script:sha)`r`n")
+    # ("Full zip", not "Release": update_check.ps1 then compares the commit, so a refresh of the same version shows up)
+    "$(if ($Full) { 'Full zip' } else { 'Release' }) v$Version ($name.zip)`r`nSamiEnazi/infamous2-port $($script:sha)`r`n")
 
 # never a game file, firmware or key (the repository holds none; this makes sure)
 $game = '\.(elf|self|sprx|prx|pkg|rap|edat|sdat|pup|iso)$|\.psarc|(^|\\)(EBOOT\.BIN|PARAM\.SFO|TROPHY\.TRP|TROPUSR\.DAT|TROPCONF\.SFM)$|(^|\\)TROP_?\d*\.SFM$|(^|\\)recomp_achievements[^\\]*\.json$'
 $bad = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object { $_.FullName.Substring($stage.Length + 1) -match $game }
 if ($bad) { $bad | ForEach-Object { "  GAME FILE: $($_.FullName.Substring($stage.Length + 1))" }; throw "game files in the zip: nothing made" }
 $json = Get-Content -LiteralPath (Join-Path $stage "recomplauncher.json") -Raw | ConvertFrom-Json
-foreach ($p in @($json.start.program) + @($json.prepare.program)) {
+foreach ($p in $(if ($Full) { @() } else { @($json.start.program) + @($json.prepare.program) })) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage $p))) { throw "recomplauncher.json starts $p, which is not in the zip" }
 }
 # its settings are the F2 menu's (the table Setup.exe's launcher is built from): tools\make_rl_settings.py makes them
@@ -107,6 +125,11 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
     if ($LASTEXITCODE) { throw "recomplauncher.json's settings are not the F2 table's: run python -I tools\make_rl_settings.py and commit" }
 } else { Write-Warning "no python here: recomplauncher.json's settings were not checked against the F2 table" }
 
+if ($Full) {
+    Remove-Item -LiteralPath (Join-Path $stage "recomplauncher.json")   # (it starts Setup.exe: RecompLauncher uses the other zip)
+    $exes = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | Where-Object { $_.Extension -in ".exe", ".dll", ".scr", ".com", ".msi" })
+    if ($exes) { $exes | ForEach-Object { "  PROGRAM: $($_.FullName.Substring($stage.Length + 1))" }; throw "programs outside setup-files' archives: nothing made" }
+}
 $zip = Join-Path $Out "$name.zip"
 Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue
 # Entry by entry with "/" in the names: Windows PowerShell's ZipFile.CreateFromDirectory writes "\", which the
@@ -120,7 +143,8 @@ try {
     foreach ($f in Get-ChildItem -LiteralPath $stage -Recurse -File -Force) {
         $rel = $f.FullName.Substring($stage.Length + 1).Replace('\', '/')
         $f.LastWriteTime = $stamp.LocalDateTime     # the staged copy (an entry takes its file's time)
-        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $f.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal)
+        $lv = if ($rel -match '^setup-files/.+\.(zip|whl|xz)$') { "NoCompression" } else { "Optimal" }   # (archives already)
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $f.FullName, $rel, [System.IO.Compression.CompressionLevel]::$lv)
     }
 } finally { $za.Dispose(); $fs.Dispose() }
 Remove-Item -LiteralPath $stage -Recurse -Force
@@ -130,7 +154,7 @@ try {
     $top = @($names | Where-Object { $_ -notmatch '/' })
 } finally { $z.Dispose() }
 if ($names | Where-Object { $_ -match '\\' }) { throw "$zip has entries with a backslash" }
-foreach ($f in "recomplauncher.json", "Setup.exe", "port-version.txt") { if ($top -notcontains $f) { throw "$f is not at the top of $zip" } }
+foreach ($f in $(if ($Full) { "Install inFAMOUS 2.cmd", "How to install.txt", "Sony files - download links.txt", "port-version.txt" } else { "recomplauncher.json", "Setup.exe", "port-version.txt" })) { if ($top -notcontains $f) { throw "$f is not at the top of $zip" } }
 foreach ($f in "engine/CMakeLists.txt", "base/infamous2-lle/CMakeLists.txt") { if ($names -notcontains $f) { throw "$f is not in $zip" } }
 "  $($names.Count) files, $([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB, at the top: $($top -join ', ')"
 "  sha256 $((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())"

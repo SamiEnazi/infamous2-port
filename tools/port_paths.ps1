@@ -185,6 +185,6 @@ function Get-MissingGameHelp([string]$Root, [string[]]$Missing) {
     "To fix it:`n" +
     "  1. Open Windows Security > Virus & threat protection > Manage settings > Exclusions > Add or remove exclusions > Add an exclusion > Folder, and choose the port's folder: $Root`n" +
     "  2. If it was quarantined: Windows Security > Virus & threat protection > Protection history, pick the item and choose Restore (or Allow on device).`n" +
-    "  3. Run Setup.exe in that folder again and press Install (or Update): it builds the game again.`n" +
+    "  3. Run Setup again (Setup.exe, or Install inFAMOUS 2.cmd, in that folder) and press Install (or Update): it builds the game again.`n" +
     "Another antivirus (Avast, AVG, Norton, Bitdefender...) has the same kind of exclusion list and quarantine in its own settings."
 }

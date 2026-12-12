@@ -1,0 +1,24 @@
+LICENSES OF WHAT THIS ZIP BRINGS ALONG
+
+The port itself: LICENSE (this folder's top). Its engine: engine\LICENSE. The port base: base\LICENSE.
+
+setup-files\Infamous2-engine-win-x64.zip
+  Infamous2Recomp.exe     the port's engine, built from engine\ and base\ in this zip. Built into it:
+                          SDL_GameControllerDB, Dear ImGui, SMAA, FXAA, FidelityFX CAS / FSR 1 / FSR 2, Recomp
+                          Achievements with rcheevos and cJSON, at3_standalone (LGPL 2.1; its source is here too):
+                          license texts in engine\third_party\<name>\;
+                          SIMDe: natives\spu\simde-0.8.2\COPYING; glslang: glslang.txt; Vulkan headers: Vulkan-Headers.txt
+  SDL3.dll                SDL 3 (zlib license): SDL3.txt. https://libsdl.org
+  nvngx_dlss.dll          NVIDIA DLSS, signed by NVIDIA, unchanged: NVIDIA-DLSS.txt
+  amd_fidelityfx_*.dll    AMD FidelityFX, signed by AMD, unchanged: AMD-FidelityFX.txt
+setup-files\llvm-*.tar.xz
+  clang, lld, llvm-profdata and clang's headers, from the official LLVM release, unchanged (Apache License 2.0 with
+  LLVM exceptions): LLVM.txt. https://github.com/llvm/llvm-project
+setup-files\python-*-embed-amd64.zip
+  Python's official embeddable package, signed by the Python Software Foundation, unchanged: Python.txt.
+  https://www.python.org
+setup-files\pycryptodome-*.whl
+  PyPI's package, unchanged (BSD 2-clause / public domain; parts Apache 2.0): pycryptodome.txt and the two beside it.
+  https://www.pycryptodome.org
+
+All of these allow passing the files on with their license texts, which are in this folder (and inside the archives).

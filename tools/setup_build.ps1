@@ -211,7 +211,19 @@ $keepMark = Join-Path $root "work\setup-keep-link"
 $ps3tool = Join-Path $PSScriptRoot "ps3tool.py"
 # tools\ps3tool.py first (a release zip comes without it: from GitHub): game_source.py needs it for a .pkg
 $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-try { & $py -I (Join-Path $PSScriptRoot "sony_files.py") ps3tool --root $root 2>&1 | ForEach-Object { "  $_" } } finally { $ErrorActionPreference = $eap }
+$toolWhy = ""
+try { & $py -I (Join-Path $PSScriptRoot "sony_files.py") ps3tool --root $root 2>&1 | ForEach-Object { $s = "$_"; if ($s -match 'from GitHub \((.+)\)\s*$') { $toolWhy = $Matches[1] -replace '^<urlopen error (.*)>$', '$1' }; "  $s" } } finally { $ErrorActionPreference = $eap }
+# not there, and nothing else can do its work (the game's code unlocked already, RPCS3, the player's own decryptor): said
+# now, before 9 GB are copied
+if (-not (Test-Path -LiteralPath $ps3tool) -and -not (Test-Path -LiteralPath (Join-Path $root "eboot\EBOOT_upd104.elf")) -and -not $Rpcs3) {
+    $ownTool = $false
+    try { . (Join-Path $PSScriptRoot "decrypt.ps1"); $ownTool = [bool](Get-DecryptorTemplate) } catch {}
+    if (-not $ownTool) {
+        throw ("one small file is missing: tools\ps3tool.py, which unpacks and decrypts your game's files. Setup gets it from the port's " +
+               "GitHub page, and GitHub could not be reached$(if ($toolWhy) { " ($toolWhy)" }). Check your internet connection (and any VPN, firewall or web filter), " +
+               "then press Try again. Nothing of your game was copied yet.")
+    }
+}
 # Before anything large is copied: can this ps3tool do what this pick needs (tools\setup_common.ps1 Get-Ps3ToolModes)?
 # An encrypted disc image needs its "iso" mode, a PSN copy its license lookup ("psn-rap": tools\game_source.py modes),
 # or RPCS3 holding the license. Both are there in the current ps3tool; an older one stops here with what to do. A

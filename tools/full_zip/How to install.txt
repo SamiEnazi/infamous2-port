@@ -1,0 +1,38 @@
+INFAMOUS 2 PC PORT
+
+You need: your own copy of inFAMOUS 2 (the disc's files, a disc image .iso, or the digital version), Windows 10
+or 11, a graphics card with a current driver, and about 16 GB of free space.
+
+INSTALL
+  1. Unpack the whole zip into a folder of its own, for example C:\Games\inFAMOUS2. Don't start it from inside the
+     zip, and don't use Program Files.
+  2. Double-click "Install inFAMOUS 2.cmd". Windows may ask if you want to run it, because it came from the
+     internet.
+  3. Choose your game and press Install. It takes about 10 to 40 minutes, once.
+  4. Press Play. Later, use the shortcut on your desktop or "Play inFAMOUS 2.cmd".
+
+WHAT IS IN HERE
+  There is no Setup.exe. The installer is made of plain scripts in the folder "tools", and you can read them. The
+  folder "setup-files" holds four archives that the scripts check and unpack: the port's game engine, the LLVM
+  compiler, Python, and a Python library. Their licenses are in "licenses".
+  Nothing of the game and nothing of Sony's is in this zip.
+
+WHAT IT STILL DOWNLOADS
+  - One small file from the port's GitHub page: tools\ps3tool.py, the script that unpacks and decrypts your game's
+    files.
+  - From Sony's own servers, if you don't have them: the game's 1.04 update (about 236 MB, disc versions) and the PS3
+    firmware (197 MB). You can also download these yourself: see "Sony files - download links.txt".
+  While you play, the port asks GitHub now and then if there is a newer version. You can turn that off (F2 > Update).
+
+IF YOUR ANTIVIRUS STOPS IT
+  The game's program is built on your own PC, so no antivirus has seen it before, and some block what they don't know.
+  Don't go on if you are not sure: look at what it names, and ask on the GitHub page with that name.
+
+UPDATE
+  In the game, press F2 and open Update. Your saves, settings, controls and mods stay. Or unpack a newer full zip
+  over this folder and run "Install inFAMOUS 2.cmd" again.
+
+REMOVE IT
+  Delete this folder and the desktop shortcut. Your saves are in game\gamedata: copy them first if you want them.
+
+https://github.com/SamiEnazi/infamous2-port

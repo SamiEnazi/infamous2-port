@@ -17,7 +17,7 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 [![License: MIT](https://img.shields.io/badge/license-MIT-1baf7a)](LICENSE)
 [![Visitors](https://komarev.com/ghpvc/?username=SamiEnazi-infamous2-port&label=visitors&color=3fa9ff&style=flat)](https://github.com/SamiEnazi/infamous2-port)
 
-<a href="../../releases/latest"><img alt="Download Setup.exe" src="https://img.shields.io/badge/Download-Setup.exe-f2b200?style=for-the-badge&logo=windows&logoColor=black" height="48"></a>
+<a href="../../releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows%20zip-f2b200?style=for-the-badge&logo=windows&logoColor=black" height="48"></a>
 <a href="https://recomplauncher.com/game/infamous2-port"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 <a href="https://paypal.me/samiEnazi"><img alt="Support the port on PayPal" src="https://img.shields.io/badge/Support%20the%20port-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" height="48"></a>
 
@@ -26,7 +26,7 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 ## New: the December update
 
 **Smoother, faster on everyday PCs, and a whole new look.** Already playing? Press **F2 → Updates and About →
-Update**, or run the new `Setup.exe` on your folder. Your saves and settings stay.
+Update**. Your saves and settings stay.
 
 <p align="center">
   <img alt="The new Setup: pick your game, tick your options, press INSTALL" src="docs/setup-r7.jpg" width="49%">
@@ -140,16 +140,27 @@ Measured on the test PC (i5-13600K, RTX 2070 Super) with the same save and the s
 
 ## Install in 3 steps
 
-1. Download **`Setup.exe`** from the [latest release](../../releases/latest) and put it in a folder on a local
-   drive, for example `C:\Games\inFAMOUS2`.
-2. Run it and pick **your game**: its folder, a disc image (`.iso`) or a PSN package (`.pkg`). Use the button or
-   drop it on the window. Setup says which game it is before anything is downloaded.
-3. Press **Install**, wait, press **Play**.
+1. Download **`inFAMOUS2-port-v…-Windows-full.zip`** from the [latest release](../../releases/latest) and unpack the
+   whole zip into a folder of its own, for example `C:\Games\inFAMOUS2`. Don't start it from inside the zip, and don't
+   use Program Files.
+2. Double-click **Install inFAMOUS 2.cmd**. Windows may ask if you want to run it, because it came from the internet.
+3. Choose **your game** (its folder, a disc image `.iso` or a PSN package `.pkg`), press **Install**, wait, press
+   **Play**. Later, use the shortcut on your desktop or **Play inFAMOUS 2.cmd**.
 
 That's all. No RPCS3, no Git, no Python, no Visual Studio, no admin rights, and nothing is installed into Windows.
-Setup downloads about 150 MB from GitHub (the port and its own tools) and 433 MB from Sony's servers (the game's
-1.04 update and the PS3 system software, the same files a PS3 downloads), copies your game into the port's folder
-and builds it once. On the test PC the whole install took 12 to 15 minutes.
+There is no `Setup.exe` in this zip: the installer is made of plain scripts in its `tools` folder that you can read, and
+the port's own tools are inside. It still downloads one small script from GitHub, and 433 MB from Sony's servers (the
+game's 1.04 update and the PS3 system software, the same files a PS3 downloads; you can also
+[get those yourself](#sony-files)). Then it copies your game into the port's folder and builds it once. The install
+takes about 10 to 40 minutes.
+
+<a name="sony-files"></a>
+**Sony's files by hand:** the zip has *Sony files - download links.txt*. Put what you downloaded into its `Sony files`
+folder before you press Install.
+
+**The other way, `Setup.exe`:** download only that file from the same page, put it in a folder of its own, run it and do
+the same steps in its window. It downloads the port and its tools itself (about 150 MB) and also has the launcher. It
+isn't code-signed, and many antivirus programs warn about it or block it ([FAQ](#faq)).
 
 ![Setup: pick your game, tick your options, press INSTALL](docs/setup-r7.jpg)
 
@@ -385,7 +396,8 @@ A stability update.
   there until they are tested on AMD hardware. The CPU-side gains apply.
 - **Linux:** this version was built and run by us on one Linux PC only (Ubuntu 22.04, Radeon RX 550, RADV). Other
   distributions and graphics cards: please [report](../../issues).
-- **`Setup.exe` is not code-signed,** so Windows or an antivirus may warn about it ([FAQ](#faq)).
+- **`Setup.exe` is not code-signed,** so Windows or an antivirus may warn about it or block it ([FAQ](#faq)). The
+  Windows-full zip installs without it.
 
 Every version and its changes: [Releases](../../releases).
 
@@ -587,6 +599,8 @@ cd infamous2-port
   offline it just starts). **F2 → Updates and About** shows what's new and installs it. Your saves, settings, mods and
   controls are kept, and the saves are copied to `saves-backup\` first.
 - An update rebuilds only what changed, so it takes minutes.
+- An install made from the Windows-full zip is updated by the port's scripts, in the install window. By hand: unpack a
+  newer full zip over the folder and run **Install inFAMOUS 2.cmd** again.
 - **From v0.5.x:** F2 → Updates and About (or `Setup.exe` on your folder) moves the install to the new layout. It deletes the
   old 2 GB of build tools and copies your game folder into the port's folder (it asks once and shows the size;
   your folder is not changed).
@@ -596,7 +610,7 @@ cd infamous2-port
 
 ## Playing
 
-Start with `Play inFAMOUS 2.cmd` or the desktop shortcut. The shortcut opens the launcher (`Setup.exe --launcher`):
+Start with `Play inFAMOUS 2.cmd` or the desktop shortcut. With `Setup.exe` in the folder, the shortcut opens the launcher (`Setup.exe --launcher`):
 comic art taken from your own game, the main settings (fullscreen, resolution, upscaler, detail distance, frame rate
 cap, HD textures, lightning colour, Discord, update check) and a big PLAY button; *Repair / update* opens Setup. For Steam, Playnite and other launchers, add
 `work\port\build\Infamous2Recomp.exe` from the port's folder; Steam Input and the Steam overlay work.
@@ -645,11 +659,15 @@ A decrypted image is read directly. An encrypted one (a raw copy of the disc) ne
 `.ird` file: put it beside the image with the same name (`game.iso` + `game.dkey`), otherwise Setup asks for it. A
 3K3Y image carries its key. No key is shipped with the port. New in this version.
 
-**Windows or my antivirus warns about Setup.exe.**
-`Setup.exe` is not code-signed, because signing a program costs money. So Windows SmartScreen or an antivirus may
-warn about it, as they can for any new, unsigned file. On the Windows message, click **More info**, then **Run
-anyway**. The source is open (`tools/setup_exe/` in this repository), and here is the VirusTotal scan of this
-release's `Setup.exe`: https://www.virustotal.com/gui/file/648c45ed01ec7c697f95e1e789790badfca6c42ed236c5d66f3bd5c4756731ac
+**Windows or my antivirus warns about Setup.exe, or about the download.**
+`Setup.exe` is not code-signed, and it downloads tools and starts scripts, which looks suspicious to an antivirus. Many
+of them flag it ([VirusTotal's report for the current one](https://www.virustotal.com/gui/file/0409c899c36dfb8a65ed4f742f80b9edbb2fd6e0d93a0f26225c80828d8fb197)).
+Use **`inFAMOUS2-port-v…-Windows-full.zip`** instead: it has no `Setup.exe`, only scripts you can read and the port's
+tools. A build of that zip was scanned on VirusTotal on December 12, 2026:
+[0 of 57 engines flagged it](https://www.virustotal.com/gui/file/b837c985184f842b306e3728f4c6d61e5cfe4e3de44ce4ae7b2fce5bd6662bd3).
+The released zip is made again from the same files, so its checksum is different. A clean scan is no promise: if Windows,
+your browser or your antivirus still stops it, don't go on if you are not sure, and [tell us](../../issues) the name it
+shows. The source of both is in this repository (`tools/`, `tools/setup_exe/`).
 
 **Setup said it was ready, but Play does nothing / the game is missing.**
 Your antivirus most likely removed the game right after Setup built it (`work\port\build\Infamous2Recomp.exe` or

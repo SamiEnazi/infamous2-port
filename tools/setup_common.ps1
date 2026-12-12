@@ -522,7 +522,7 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
     # (v0.6.0) the port's folder holds everything itself, no link out: any local drive works. A network drive is
     # too slow for the build (and the game reads its files from there).
     $fsProblem = Get-DriveProblem $root
-    if ($fsProblem -eq "a network drive") { Add $false "Port folder's drive" "the port's folder is on a network drive. Put Setup.exe in a folder on a drive in this PC, for example C:\Games\inFAMOUS2, and run it again" }
+    if ($fsProblem -eq "a network drive") { Add $false "Port folder's drive" "the port's folder is on a network drive. Put it in a folder on a drive in this PC, for example C:\Games\inFAMOUS2, and run Setup again" }
     elseif ($fsProblem) { Add $null "Port folder's drive" "$fsProblem (it works; an internal NTFS drive builds faster)" }
     else { Add $true "Port folder's drive" "a local drive" }
     # The build tools (the compilers, cmd) can't take every folder name (GitHub #19, #34: "&", other alphabets, very
@@ -543,6 +543,7 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
         $mb = [math]::Round(((@($man.assets) | Measure-Object -Property size -Sum).Sum) / 1MB)
         Add $(if ($sp.Engine -and $sp.Llvm -and $sp.Python) { $true } else { $null }) "The port's tools" $(
             if ($sp.Engine -and $sp.Llvm -and $sp.Python) { "tools-cache\slim (the engine, clang + lld, Python)" }
+            elseif (-not @($man.assets | Where-Object { -not (Test-SlimLocal $_) }).Count) { "in this folder already (setup-files): the prebuilt engine, clang + lld and Python ($mb MB, nothing to download, nothing is installed)" }
             else { "downloaded during the build from the GitHub release $($man.release): the prebuilt engine, clang + lld and Python ($mb MB, nothing is installed)" })
     } catch { Add $false "The port's tools" "$($_.Exception.Message)" }
 
@@ -599,6 +600,14 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
             $ownUpd = ($v -eq "01.04" -or ($digital -and $v -eq "01.03")) -and (Test-Path -LiteralPath (Join-Path $u "USRDIR\EBOOT.BIN"))
         }
     }
+    # files the player downloaded from Sony into the "Sony files" folder (by size here; sony_files.py checks them)
+    $mineFw = $false; $mineUpd = $false
+    try {
+        . (Join-Path $PSScriptRoot "sony_links.ps1")
+        $sl = @(Get-SonyLinks $title)
+        $mineFw = [bool](Get-SonyOwnFile $sl[0])
+        $mineUpd = $title -like "BC*" -and $sl.Count -gt 1 -and -not @($sl | Select-Object -Skip 1 | Where-Object { -not (Get-SonyOwnFile $_) }).Count
+    } catch {}
     $ownFw = -not (@("liblv2", "libsysmodule", "libsre") | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root "game\dev_flash\sys\external\$_.sprx")) })
     $rpOk = [bool]$Rpcs3 -and (Test-Path -LiteralPath (Join-Path $Rpcs3 "rpcs3.exe"))
     if ($Rpcs3 -and -not $rpOk) { Add $null "RPCS3" "no rpcs3.exe in ${Rpcs3}: not used" }
@@ -612,6 +621,7 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
     if ($rpFw) { $v = Get-FirmwareVersion $rpFlash; if ($v -and $v -ne "4.93") { $rpFwOther = $v; $rpFw = $false } }
     if ($ownFw) { Add $true "PS3 firmware files" "in game\dev_flash" }
     elseif ($rpFw) { Add $true "PS3 firmware files" "copied from RPCS3 ($rpFlash)" }
+    elseif ($mineFw) { Add $true "PS3 firmware files" "your own download, in the folder 'Sony files'" }
     else { Add $null "PS3 firmware files" "downloaded from Sony's servers during the build: the system software 4.93 (197 MB), of which the 3 modules the build translates are kept$(if ($rpFwOther) { " (RPCS3 has firmware ${rpFwOther}: not used, the port is made with 4.93)" })" }
     $fwv = if ($ownFw) { Get-FirmwareVersion (Join-Path $root "game\dev_flash") } else { $null }
     if ($fwv -and $fwv -ne "4.93") { Add $null "PS3 firmware version" "$fwv. The port is tested with 4.93: if the build stops at [firmware], delete the port's game\dev_flash folder and press Try again (Setup then gets 4.93 from Sony's servers)" }
@@ -647,6 +657,7 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
             else { Add $null "License (.rap)" "the PSN version's code is unlocked with your license for it. Whether this version can use a .rap file is checked when the port's tools are downloaded, before anything is copied; the file is asked for only if it can" }
         } elseif ($ownUpd) { Add $true "Game update 1.04" "in game\dev_hdd0\game\$title" }
         elseif ($rpUpd) { Add $true "Game update 1.04" "copied from RPCS3 ($upd)" }
+        elseif ($mineUpd) { Add $true "Game update 1.04" "your own downloads, in the folder 'Sony files'" }
         elseif ($script:SonyUpdates -contains $title) {
             Add $null "Game update 1.04" "downloaded from Sony's servers during the build: the updates 1.01, 1.03 and 1.04 (236 MB)$(if ($ver) { " (RPCS3 has version $ver)" })"
         } else { Add $false "Game update 1.04" "Setup knows no update packages for $title" }

@@ -3,6 +3,9 @@
 #   tools\update_check.ps1 [-Root <port folder>] [-Force] [-CacheOnly]   one check; prints the status file
 #   tools\update_check.ps1 -StartUpdate [-DryRun]                         start Setup.exe --update (play.ps1,
 #                                                                         after the game asked for the update)
+# An install without Setup.exe (made from the full zip: "Install inFAMOUS 2.cmd") is updated by a script instead, in the
+# install window: tools\setup.ps1 -Update (tools\update_port.ps1). Also when Setup.exe is gone or Windows does not start
+# it: the window then says so. No program is built or started for it.
 # It compares this copy (port-version.txt: the commit Setup.exe downloaded, or the release a zip came from)
 # with the newest GitHub release. GitHub's public API, no sign-in (60 questions an hour per network): the
 # latest release and the repository's tags, each asked with the ETag of the last answer (an unchanged
@@ -385,14 +388,36 @@ function Get-UpdateSetup {
     $null
 }
 
+# The update by script, in the install window. $Why: a line for the player when Setup.exe should have done it.
+function Start-ScriptUpdate([string]$To, [string]$Why) {
+    $a = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $Root "tools\setup.ps1"), "-Update")
+    if ($To) { $a += "-To", $To }
+    if ($Why) { $a += "-Note", $Why }
+    try {
+        $cfg = [IO.File]::ReadAllText((Join-Path $Root "config.local.json")) | ConvertFrom-Json
+        if ($cfg.rpcs3 -and (Test-Path -LiteralPath (Join-Path $cfg.rpcs3 "rpcs3.exe"))) { $a += "-Rpcs3", [string]$cfg.rpcs3 }
+    } catch {}
+    $line = ($a | ForEach-Object { ConvertTo-Arg $_ }) -join " "
+    if ($Why) { $Why }
+    if ($DryRun) { "dry run: would start powershell.exe $line"; return }
+    "Starting the update$(if ($To) { " to $To" }): the install window shows how far it is, then Play."
+    Start-Process -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList $line -WorkingDirectory $Root
+}
+
 function Start-PortUpdate {
     $latest = ""
     if (Test-Path -LiteralPath $StatusFile) {
         foreach ($l in [IO.File]::ReadAllLines($StatusFile)) { if ($l -match '^latest=(.+)$') { $latest = $Matches[1].Trim() } }
     }
+    $own = Join-Path $Root "Setup.exe"
+    if (-not (Test-Path -LiteralPath $own)) {
+        # made from the full zip: there never was one. Else it was deleted, or taken away
+        $full = try { ([IO.File]::ReadAllLines((Join-Path $Root "port-version.txt")))[0] -match 'Windows-full' } catch { $false }
+        Start-ScriptUpdate $latest $(if ($full) { "" } else { "Setup.exe is not in this folder any more (deleted, or removed by an antivirus program). The update runs with the port's scripts instead." })
+        return
+    }
     $exe = Get-UpdateSetup
     if (-not $exe) {
-        $own = Join-Path $Root "Setup.exe"
         "No Setup.exe here knows the update switch. Run Setup.exe in $Root and choose 'Update to the latest version'."
         if (-not $DryRun -and (Test-Path -LiteralPath $own)) { Start-Process -FilePath $own -WorkingDirectory $Root }
         return
@@ -412,7 +437,13 @@ function Start-PortUpdate {
     $line = ($a | ForEach-Object { ConvertTo-Arg $_ }) -join " "
     if ($DryRun) { "dry run: would start $exe $line"; return }
     "Starting the update$(if ($latest) { " to $latest" }): Setup.exe shows how far it is, then Play."
-    Start-Process -FilePath $exe -ArgumentList $line -WorkingDirectory $Root
+    $why = ""
+    try {
+        $p = Start-Process -FilePath $exe -ArgumentList $line -WorkingDirectory $Root -PassThru
+        Start-Sleep -Seconds 4
+        if ($p.HasExited -and -not (Test-Path -LiteralPath $exe)) { $why = "it was stopped and removed" }
+    } catch { $why = $_.Exception.GetBaseException().Message.Trim().TrimEnd('.') }
+    if ($why) { Start-ScriptUpdate $latest "Windows or an antivirus program did not let Setup.exe run ($why). The update runs with the port's scripts instead." }
 }
 
 if ($StartUpdate) { Start-PortUpdate }

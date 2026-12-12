@@ -56,7 +56,16 @@ foreach ($r in Get-ChildItem -LiteralPath (Join-Path $root "work\pgo-setup\runs"
 foreach ($d in "tools-cache\slim\dl", "tools-cache\downloads", "work\sony-unpack", "game\disc.unpack", "game\pkg.unpack", "work\port-keep") {
     Remove-Tree (Join-Path $root $d)
 }
-if (-not $env:PORT_SONY_DOWNLOADS) { Remove-Tree (Join-Path $root "work\sony-downloads") }
+# Sony's files Setup downloaded (tools\sony_files.py lists them in .downloaded-by-setup); a file a player put there stays
+if (-not $env:PORT_SONY_DOWNLOADS) {
+    $sd = Join-Path $root "work\sony-downloads"; $sm = Join-Path $sd ".downloaded-by-setup"
+    if (Test-Path -LiteralPath $sm) {
+        foreach ($n in @(Get-Content -LiteralPath $sm | Where-Object { $_.Trim() } | ForEach-Object { Split-Path -Leaf $_.Trim() }) + ".downloaded-by-setup") {
+            foreach ($f in $n, "$n.part") { Remove-Item -LiteralPath (Join-Path $sd $f) -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    if ((Test-Path -LiteralPath $sd) -and -not @(Get-ChildItem -LiteralPath $sd -Force).Count) { Remove-Item -LiteralPath $sd -Force -ErrorAction SilentlyContinue }
+}
 foreach ($l in Get-ChildItem -LiteralPath (Join-Path $root "work\logs") -Filter "compile*.log" -ErrorAction SilentlyContinue) {
     try { Remove-Item -LiteralPath $l.FullName -Force -ErrorAction Stop } catch { "  could not delete $($l.Name)" }
 }

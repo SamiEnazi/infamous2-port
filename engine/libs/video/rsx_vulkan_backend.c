@@ -5356,6 +5356,100 @@ static void vk_wait_until_us(unsigned long long t_us)
     }
 #endif
 }
+/* (cap-pacing, GitHub #15) PS3_CAP_SMOOTH=2 (the default; 1 = the #171 hold above, 0 = none): the present on a grid.
+ * Mode 1 held the present on the RSX thread before the frame went to the present worker, timed from the last present,
+ * and drained to no hold in calm play: the vkQueuePresentKHR call still came whenever the frame's build and then the
+ * worker's own part (the frame's queued records, the acquire, the post-processing, the submit) were done, so their
+ * jitter went straight to the screen. A player on an i7-3770 at a 30 cap: "not locked at 33.33 ms like RTSS".
+ * Mode 2 holds on the present's own thread, after the submit and right before vkQueuePresentKHR (where RTSS waits),
+ * until the frame's read beat plus an offset O. The read beats (cellPad.c pad_front_pace) are a fixed grid -- start +
+ * n x period, re-based only after a real long frame -- so the presents are that grid shifted by O. O is the recent
+ * longest read-to-ready time plus PS3_CAP_GRID_SLACK_US (default 250): a frame ready later than rd + O goes at once and
+ * raises O to its own time (one longer interval, then the grid again: no short one after it, nothing to catch up);
+ * O falls by PS3_CAP_SMOOTH_DRAIN_US a second (default 1000 here: 33 us a frame at 30 fps), and never past the next
+ * read's beat less PS3_CAP_SMOOTH_MARGIN_US (1500). A frame a read behind goes at once, as in mode 1. The wait is the
+ * high-resolution waitable timer to 1 ms short, then a spin. The cost is latency: read-to-present is O, the recent
+ * slowest build, instead of each frame's own (the PS3_CAP_STATS lines below show both). */
+static int s_cs_mode = -1;                         /* PS3_CAP_SMOOTH, read once (vk_cap_smooth) */
+static unsigned long long s_cs_rd, s_cs_per;       /* RSX thread -> present: this frame's read beat (us), the period */
+static unsigned s_cs_ok;                           /* exactly one read since the last present: the frame may be held */
+static unsigned long long s_cg_drain = 1000, s_cg_slack = 250, s_cg_margin = 1500;
+/* PS3_CAP_SMOOTH_AB=<s> (test): mode 1 and mode 2 by turns, <s> seconds each (an in-run A/B; the stats lines say which) */
+static unsigned long long s_cs_ab_us;
+/* Right before vkQueuePresentKHR (the worker's vk_present_finish, or the RSX thread's direct present): mode 2's hold,
+ * and in every mode under a cap the present-to-present stats: a line every PS3_CAP_STATS seconds (default 30; 0 off),
+ * and when the mode changes. */
+static void vk_cap_present(unsigned long long rd, unsigned long long per, unsigned ok)
+{
+    extern unsigned long long cellPad_pace_now_us(void);
+    static long long off;                           /* O, us */
+    static unsigned long long last_per, last_p, st_t, held_us, lat_us, sum, sumsq;
+    static unsigned n, nsd, nlat, nheld, nin, nover, nlong, stats = ~0u;
+    static int st_mode;
+    enum { BINS = 10000 };                          /* 10 us bins to 100 ms */
+    static unsigned hist[BINS];
+    if (stats == ~0u) { const char* e = getenv("PS3_CAP_STATS"); stats = e && *e ? (unsigned)atoi(e) : 30u; }
+    if (!per) { last_per = 0; last_p = 0; return; }
+    if (per != last_per) {                          /* the cap changed: a new grid, new stats */
+        last_per = per; off = 0; last_p = 0; st_t = 0;
+        n = nsd = nlat = nheld = nin = nover = nlong = 0; held_us = lat_us = sum = sumsq = 0;
+        memset(hist, 0, sizeof hist);
+    }
+    unsigned long long now = cellPad_pace_now_us();
+    const int mode = s_cs_mode;                     /* (PS3_CAP_SMOOTH_AB flips it on the RSX thread) */
+    if (mode == 2 && ok && rd && rd <= now) {
+        const long long d = (long long)(s_cg_drain * per / 1000000ull);
+        const long long lim = per > s_cg_margin ? (long long)(per - s_cg_margin) : 0;
+        off = off > d ? off - d : 0;
+        if (off > lim) off = lim;
+        const long long ready = (long long)(now - rd);
+        if (ready < off) {
+            const unsigned long long t = rd + (unsigned long long)off;
+            vk_wait_until_us(t);
+            held_us += t - now; nheld++;
+            now = cellPad_pace_now_us();
+        } else {
+            off = ready + (long long)s_cg_slack;    /* late for the grid: goes now, the grid moves to it */
+            if (off > lim) off = lim;
+        }
+    }
+    if (!stats) { last_p = now; return; }
+    if (ok && rd && rd <= now) { lat_us += now - rd; nlat++; }
+    const long long off_now = off;                  /* for the line: the A/B resets it below */
+    if (mode != st_mode) {                          /* a new mode: its own stats line from here (the A/B) */
+        off = 0;
+        if (n >= 30) st_t = 1;                      /* print what the last mode had */
+        else { n = nsd = nlat = nheld = nin = nover = nlong = 0; held_us = lat_us = sum = sumsq = 0;
+               memset(hist, 0, sizeof hist); st_t = 0; st_mode = mode; }
+    }
+    if (last_p && mode == st_mode) {
+        const unsigned long long iv = now - last_p;
+        unsigned b = (unsigned)(iv / 10); if (b >= BINS) b = BINS - 1;
+        hist[b]++; n++;
+        if (iv < 2 * per) { sum += iv; sumsq += iv * iv; nsd++; }
+        const long long dv = (long long)iv - (long long)per;
+        if (dv >= -300 && dv <= 300) nin++;
+        if (dv > 1000) nover++;
+        if (iv * 2 >= per * 3) nlong++;
+    }
+    last_p = now;
+    if (!st_t) st_t = now;
+    else if ((now - st_t >= stats * 1000000ull || mode != st_mode) && n) {
+        unsigned q[3] = { 0, 0, 0 };
+        const unsigned want[3] = { n / 100, n / 2, n - n / 100 - 1 };
+        unsigned acc = 0, k = 0;
+        for (unsigned b = 0; b < BINS && k < 3; b++) { acc += hist[b]; while (k < 3 && acc > want[k]) q[k++] = b; }
+        const double mean = nsd ? (double)sum / nsd : 0.0;
+        const double var = nsd ? (double)sumsq / nsd - mean * mean : 0.0;
+        vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap pace (PS3_CAP_SMOOTH=%d, %.2f ms): %u presents, interval p1 %.2f p50 %.2f "
+                      "p99 %.2f ms, sd %.3f ms, within 0.3 ms %.1f%%, over +1 ms %u, over 1.5x %u; read to present %.2f ms; "
+                      "grid hold %u (mean %.2f ms), offset %.2f ms\n", st_mode, per / 1000.0, n, q[0] / 100.0, q[1] / 100.0,
+                      q[2] / 100.0, var > 0 ? sqrt(var) / 1000.0 : 0.0, 100.0 * nin / n, nover, nlong,
+                      nlat ? lat_us / 1000.0 / nlat : 0.0, nheld, nheld ? held_us / 1000.0 / nheld : 0.0, off_now / 1000.0);
+        n = nsd = nlat = nheld = nin = nover = nlong = 0; held_us = lat_us = sum = sumsq = 0;
+        memset(hist, 0, sizeof hist); st_t = now; st_mode = mode;
+    }
+}
 static void vk_cap_smooth(double period_s)
 {
     extern volatile unsigned long long g_ps3_pace_read_us;
@@ -5367,10 +5461,18 @@ static void vk_cap_smooth(double period_s)
     static unsigned long long st_f, st_held, st_held_us, st_max, st_behind;
     if (on < 0) {
         const char* e = getenv("PS3_CAP_SMOOTH");
-        on = !(e && e[0] == '0');
-        const char* d = getenv("PS3_CAP_SMOOTH_DRAIN_US"); if (d && *d) drain = strtoull(d, NULL, 10);
-        const char* m = getenv("PS3_CAP_SMOOTH_MARGIN_US"); if (m && *m) margin = strtoull(m, NULL, 10);
-        if (on) vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap smoothing (#171): on -- under a frame cap the present keeps an even "
+        on = !e || !*e ? 2 : e[0] == '0' ? 0 : e[0] == '1' ? 1 : 2;
+        s_cs_mode = on;
+        const char* d = getenv("PS3_CAP_SMOOTH_DRAIN_US"); if (d && *d) drain = s_cg_drain = strtoull(d, NULL, 10);
+        const char* m = getenv("PS3_CAP_SMOOTH_MARGIN_US"); if (m && *m) margin = s_cg_margin = strtoull(m, NULL, 10);
+        const char* sl = getenv("PS3_CAP_GRID_SLACK_US"); if (sl && *sl) s_cg_slack = strtoull(sl, NULL, 10);
+        const char* ab = getenv("PS3_CAP_SMOOTH_AB"); if (ab && *ab) s_cs_ab_us = strtoull(ab, NULL, 10) * 1000000ull;
+        if (s_cs_ab_us) vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap pacing A/B: modes 1 and 2 by turns, %llu s each\n", s_cs_ab_us / 1000000ull);
+        if (on == 2) vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap pacing (#15): grid -- under a frame cap the present waits, right "
+                                               "before vkQueuePresentKHR, for its read beat + the recent slowest build (+%llu us, falling "
+                                               "%llu us a second, at most the next beat less %llu us); PS3_CAP_SMOOTH=1 the #171 hold, "
+                                               "=0 none\n", s_cg_slack, s_cg_drain, s_cg_margin);
+        else if (on) vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap smoothing (#171): on -- under a frame cap the present keeps an even "
                                           "beat, carrying a build spike's delay and draining it at %llu us a second (at most up to "
                                           "the next read less %llu us; PS3_CAP_SMOOTH=0 off)\n", drain, margin);
         else vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] cap smoothing: off (PS3_CAP_SMOOTH=0)\n");
@@ -5380,6 +5482,9 @@ static void vk_cap_smooth(double period_s)
     const unsigned long long rd = __atomic_load_n(&g_ps3_pace_read_us, __ATOMIC_RELAXED);
     const unsigned adv = n - last_n;
     last_n = n;
+    s_cs_rd = rd; s_cs_ok = adv == 1 && rd && rd <= now;   /* (cap-pacing) for the present (every mode: its stats) */
+    if (s_cs_ab_us) { on = (int)((now / s_cs_ab_us) & 1u) + 1; s_cs_mode = on; }
+    if (on == 2) return;                            /* the grid: the present's thread holds (vk_cap_present) */
     if (!on || period_s <= 0.0) { last = 0; return; }
     const unsigned long long per = (unsigned long long)(period_s * 1e6);
     const unsigned long long d = drain * per / 1000000ull;
@@ -5416,6 +5521,8 @@ static void vk_frame_limit(void)
         if (f > 0.0) fprintf(stderr, "[RSX vulkan] frame cap %.1f fps (PS3RECOMP_FPS_CAP)\n", f);
         else if (live) fprintf(stderr, "[RSX vulkan] frame cap off (PS3RECOMP_FPS_CAP)\n");
     }
+    s_cs_rd = 0; s_cs_ok = 0;                       /* (cap-pacing) set by vk_cap_smooth when the read keeps the beat */
+    s_cs_per = period_s > 0.0 ? (unsigned long long)(period_s * 1e6) : 0;
     {   /* (input064) PS3_INPUT_PACE: the beat is kept before the game's pad read instead (cellPad.c) */
         extern int ps3_input_pace_on(void);
         extern volatile unsigned g_ps3_input_pace_us;
@@ -5648,7 +5755,8 @@ static int vk_present_async_ok(void)
 }
 /* The worker's half (also run on the RSX thread, direct, when no record fits). */
 static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore acq,
-                              VkImage cimg, VkImageView cview, u32 cw, u32 ch, int hold)
+                              VkImage cimg, VkImageView cview, u32 cw, u32 ch, int hold,
+                              unsigned long long cap_rd, unsigned long long cap_per, unsigned cap_ok)
 {
     int sc = s_vk.windowed && s_vk.swapchain && !s_sc_minimized;
     if (hold) sc = 0;                           /* (freeze) submitted, not shown: the last picture stays */
@@ -5761,6 +5869,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     VkPresentIdKHR ilp_id = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &ilp_pid };
     if (ilp_pid) pi.pNext = &ilp_id;
     const VkSwapchainKHR ilp_sc = s_vk.swapchain;
+    vk_cap_present(cap_rd, cap_per, cap_ok); /* (cap-pacing) the grid's hold, after the submit; the stats */
     const u64 tp = ps3_ft_now();             /* (rsx5) */
     const VkResult r = pvkQueuePresentKHR(s_vk.queue, &pi);
     vk_pt_note(1, ps3_ft_now() - tp);
@@ -5774,7 +5883,8 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
 }
 static void vk_present_exec(const tq_present_rec* r)
 {
-    vk_present_finish(r->h.cb, r->fence, r->acq, r->img, r->view, r->w, r->ht, (int)r->hold);
+    vk_present_finish(r->h.cb, r->fence, r->acq, r->img, r->view, r->w, r->ht, (int)r->hold,
+                      r->cap_rd, r->cap_per, r->cap_ok);
 }
 static void vk_present_async(void)
 {
@@ -5796,6 +5906,7 @@ static void vk_present_async(void)
         p->hold = (u32)hold;
         p->fence = s_vk.fence; p->acq = s_vk.sem_acquire;
         p->img = di->img; p->view = di->view; p->w = vk_disp_w(); p->ht = vk_disp_h();
+        p->cap_rd = s_cs_rd; p->cap_per = (u32)s_cs_per; p->cap_ok = s_cs_ok;   /* (cap-pacing) */
         p->seq = ++s_tq_pres_sent;
         tq_commit((const u8*)p);
         tq_wake_force();                    /* the frame goes now, whatever the wake threshold */
@@ -5804,7 +5915,7 @@ static void vk_present_async(void)
         const int was = s_tq.direct;
         s_tq.direct = 1;
         vk_present_finish(s_vk.cmd, s_vk.fence, s_vk.sem_acquire, di->img, di->view,
-                          vk_disp_w(), vk_disp_h(), hold);
+                          vk_disp_w(), vk_disp_h(), hold, s_cs_rd, s_cs_per, s_cs_ok);
         s_tq.direct = was;
     }
     s_fif_pending[s_fif_cur] = 1;           /* waited for when the slot comes round */
@@ -6041,6 +6152,7 @@ static void vk_present_window_body(void)
     if (ilp_pid) pi.pNext = &ilp_id;
     const VkSwapchainKHR ilp_sc = s_vk.swapchain;
     const u64 tp = ps3_ft_now();             /* (rsx5) */
+    vk_cap_present(s_cs_rd, s_cs_per, s_cs_ok);   /* (cap-pacing) */
     r = pvkQueuePresentKHR(s_vk.queue, &pi);
     vk_pt_note(1, ps3_ft_now() - tp);
     if (ilp_on()) {

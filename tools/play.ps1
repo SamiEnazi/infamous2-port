@@ -78,6 +78,8 @@ try { $root = Get-BuildRoot $realRoot -Create } catch { $root = $realRoot }
 $exeGiven = [bool]$Exe
 if (-not $Exe) { $Exe = Join-Path $root "work\port\build\Infamous2Recomp.exe" }
 if ($exeGiven -and -not (Test-Path -LiteralPath $Exe)) { throw "no such game program: $Exe" }
+# what this folder is set up with (the full zip has no Setup.exe), for the messages below
+$setupName = if (Test-Path -LiteralPath (Join-Path $realRoot "Setup.exe")) { "Setup.exe" } elseif (Test-Path -LiteralPath (Join-Path $realRoot "Install inFAMOUS 2.cmd")) { "Install inFAMOUS 2.cmd" } else { "Setup.cmd" }
 # (GitHub #40) the game program or its module missing or empty: never built, or (built once) removed by antivirus.
 # Plain words, also in a box that closes by itself after 2 minutes (this window is minimized or hidden).
 $gone = if ($exeGiven) { @() } else { @(Get-MissingGameFiles (Split-Path $Exe)) }
@@ -86,7 +88,7 @@ if ($gone.Count) {
     $built = (Test-Path -LiteralPath (Join-Path $root "work\setup.log")) -or (Test-Path -LiteralPath (Join-Path $root "work\launcher-built.txt")) -or
              (Test-Path -LiteralPath (Join-Path $root "work\port\.lift"))
     $msg = if ($built) { Get-MissingGameHelp $realRoot $gone }
-           else { "inFAMOUS 2 isn't built yet in $realRoot.`nRun Setup.exe in that folder and press Install: it builds the game from your copy (about 10 minutes)." }
+           else { "inFAMOUS 2 isn't built yet in $realRoot.`nRun $setupName in that folder and press Install: it builds the game from your copy (about 10 minutes)." }
     $msg
     if ($env:PORT_SETUP_NO_BOX -ne "1") { try { [void](New-Object -ComObject WScript.Shell).Popup($msg, 120, "inFAMOUS 2", 0x30) } catch {} }
     exit 1
@@ -119,7 +121,7 @@ if (-not $Attach) {
     $noRt = @(Get-MissingRuntime $Exe)
     if ($noRt.Count) {
         "This PC doesn't have Microsoft's Visual C++ runtime ($($noRt -join ', ')), and this version of the game needs it."
-        "Either update the port (run Setup.exe in this folder: v0.6.2 and newer do not need it),"
+        "Either update the port (run $setupName in this folder: v0.6.2 and newer do not need it),"
         "or install the runtime from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe  Then start the game again."
         exit 1
     }
@@ -129,7 +131,7 @@ if (-not $Attach) {
 Update-PortShortcut $realRoot
 if (-not (Test-Path -LiteralPath (Join-Path $game "disc"))) {
     "Your game's files are not in this folder (game\disc is missing)."
-    "Run Setup.exe in this folder and press Install: it copies your game in again."
+    "Run $setupName in this folder and press Install: it copies your game in again."
     exit 1
 }
 
@@ -157,7 +159,7 @@ if ($discItem -and $discItem.LinkType -eq "Junction" -and -not (Test-Path -Liter
         "Your game folder moved (it was $old): game\disc links to $found now."
     } else {
         "Your game folder is not where it was: game\disc still points to $old, and that folder is gone."
-        "Move it back there, or run Setup.exe and press Install to choose your game folder again."
+        "Move it back there, or run $setupName and press Install to choose your game folder again."
         "(Renaming or moving the port's own folder is fine; this is about the folder that holds PS3_GAME.)"
         exit 1
     }
@@ -414,7 +416,8 @@ if ($NoLog -and $null -eq $env:PS3RECOMP_HITCHCATCH) { $vars["PS3RECOMP_HITCHCAT
 # A copy Setup.exe installed (port-version.txt) asks GitHub for a newer version in the background while
 # the game starts (at most every 6 hours; the game never waits, offline it just starts). The game shows
 # the answer (a notice, F2 > Update), and when the player picks "Update when I quit" or "Quit and update
-# now" it ends with exit code 0x55504454 ("UPDT"): Setup.exe --update then installs the new version
+# now" it ends with exit code 0x55504454 ("UPDT"): Setup.exe --update, or the port's scripts when the folder has no
+# Setup.exe (tools\update_check.ps1 -StartUpdate), then installs the new version
 # (below, after the game ended). Not for RecompLauncher (it updates from the releases itself, and
 # Setup.exe --play says so), a git clone, a folder without port-version.txt, or a -RecordRoute test.
 # PS3_UPDATE_CHECK=0 in the settings file (F2 > Update's checkbox): only "Check now" asks GitHub.
@@ -627,7 +630,7 @@ Remove-Item -LiteralPath $myTicket -ErrorAction SilentlyContinue
 # Setup.exe --update installs the new version in its own window (the saves, settings, mods and
 # controls are kept) and offers Play when it is done.
 if ($p.ExitCode -eq 0x55504454 -and $vars["PS3_UPDATE_DIR"]) {
-    try { & (Join-Path $PSScriptRoot "update_check.ps1") -Root $realRoot -StartUpdate } catch { "Could not start the update: $_ (run Setup.exe in $realRoot)" }
+    try { & (Join-Path $PSScriptRoot "update_check.ps1") -Root $realRoot -StartUpdate } catch { "Could not start the update: $_ (run $setupName in $realRoot)" }
 }
 if (Test-Path -LiteralPath "$out\playlog.tsv") {
     # the cap the session ended at: the menu can change it while playing

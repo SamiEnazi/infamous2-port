@@ -9,6 +9,8 @@
 # Where from: https://github.com/SamiEnazi/infamous2-port/releases/download/<release>/<name>, or for tests and offline
 # installs PORT_SETUP_RELEASES=<base url> (http://127.0.0.1:8765/releases/download), or PORT_SLIM_ASSETS=<folder
 # holding the files>. A file is used only when its size and SHA-256 are the manifest's.
+# The full zip (tools\make_release_zip.ps1 -Full) brings the files along in <port folder>\setup-files: found there, they
+# are used the same way (size and SHA-256 checked) and nothing is downloaded.
 
 $script:SlimRepo = "SamiEnazi/infamous2-port"
 
@@ -17,6 +19,19 @@ function Get-SlimManifest {
     $p = Join-Path $root "tools\slim_assets.json"
     if (-not (Test-Path -LiteralPath $p)) { throw "tools\slim_assets.json is missing: download the port again with Setup.exe" }
     Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+}
+
+# The folders that may hold the files already: PORT_SLIM_ASSETS, then the full zip's setup-files.
+function Get-SlimLocalDirs {
+    @($env:PORT_SLIM_ASSETS, (Join-Path (Split-Path -Parent $PSScriptRoot) "setup-files")) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }
+}
+# Is this file there with the right size? (its SHA-256 is checked when it is used)
+function Test-SlimLocal($A) {
+    foreach ($d in @(Get-SlimLocalDirs)) {
+        $f = Get-Item -LiteralPath (Join-Path $d $A.name) -ErrorAction SilentlyContinue
+        if ($f -and $f.Length -eq [long]$A.size) { return $true }
+    }
+    $false
 }
 
 function Get-SlimDir([string]$Role) {
@@ -110,15 +125,14 @@ function Get-SlimAsset($A, [string]$Out) {
     $sha = ([string]$A.sha256).ToUpperInvariant()
     if ((Test-Path -LiteralPath $Out) -and (Get-Item -LiteralPath $Out).Length -eq [long]$A.size -and
         (Get-FileHash -LiteralPath $Out -Algorithm SHA256).Hash -eq $sha) { return }
-    if ($env:PORT_SLIM_ASSETS) {
-        $local = Join-Path $env:PORT_SLIM_ASSETS $A.name
-        if (Test-Path -LiteralPath $local) {
-            "  $($A.name): from $env:PORT_SLIM_ASSETS"
-            Copy-Item -LiteralPath $local -Destination $Out -Force
-            if ((Get-FileHash -LiteralPath $Out -Algorithm SHA256).Hash -eq $sha) { return }
-            Remove-Item -LiteralPath $Out -Force
-            "  $($A.name) in $env:PORT_SLIM_ASSETS has the wrong SHA-256: downloading it instead"
-        }
+    foreach ($d in @(Get-SlimLocalDirs)) {
+        $local = Join-Path $d $A.name
+        if (-not (Test-Path -LiteralPath $local)) { continue }
+        "  $($A.name): from $d"
+        Copy-Item -LiteralPath $local -Destination $Out -Force
+        if ((Get-FileHash -LiteralPath $Out -Algorithm SHA256).Hash -eq $sha) { return }
+        Remove-Item -LiteralPath $Out -Force
+        "  $($A.name) in $d has the wrong SHA-256 (a damaged or older file): not used"
     }
     $rel = if ($A.release) { [string]$A.release } else { [string](Get-SlimManifest).release }
     $base = if ($env:PORT_SETUP_RELEASES) { $env:PORT_SETUP_RELEASES.TrimEnd('/') } else { "https://github.com/$script:SlimRepo/releases/download" }
@@ -138,7 +152,8 @@ function Install-SlimTools {
     $assets = @($man.assets)
     $want = @($assets | Where-Object { -not (Test-SlimReady (Get-SlimDir $_.role) $_.role ([string]$_.sha256).ToUpperInvariant() $_.same_as) })
     $total = ($want | Measure-Object -Property size -Sum).Sum
-    if ($want.Count) { "  the port's tools: {0} file(s), {1:N1} MB from the port's GitHub releases ({2})" -f $want.Count, ($total / 1MB), ((@($want | ForEach-Object { if ($_.release) { [string]$_.release } else { [string]$man.release } }) | Sort-Object -Unique) -join ", ") }
+    if ($want.Count -and -not @($want | Where-Object { -not (Test-SlimLocal $_) }).Count) { "  the port's tools: {0} file(s), {1:N1} MB, all here already: nothing to download" -f $want.Count, ($total / 1MB) }
+    elseif ($want.Count) { "  the port's tools: {0} file(s), {1:N1} MB from the port's GitHub releases ({2})" -f $want.Count, ($total / 1MB), ((@($want | ForEach-Object { if ($_.release) { [string]$_.release } else { [string]$man.release } }) | Sort-Object -Unique) -join ", ") }
     $doneBytes = 0L
     # Python first: it unpacks the compiler (.tar.xz), and pycryptodome goes into its folder; the engine last (the
     # build copies it beside the game)
@@ -162,6 +177,7 @@ function Install-SlimTools {
                 throw
             }
             $doneBytes += [long]$a.size
+            "  progress: {0}% the port's tools ({1})" -f [int][Math]::Min(99, 100 * $doneBytes / [Math]::Max(1, $total)), $a.name
             "  {0}: {1:N1} MB, SHA-256 checked" -f $a.name, ($a.size / 1MB)
             if ($role -eq "pycrypto") {
                 $site = Join-Path $dir "Lib\site-packages"
