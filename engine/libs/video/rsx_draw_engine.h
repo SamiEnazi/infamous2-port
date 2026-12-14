@@ -74,6 +74,9 @@ typedef struct rsx_be_sampler_desc {
      * to the edge texel instead, which is nearer than black for the colours
      * seen (inFAMOUS 2's video chroma planes border at 0x80 = neutral). */
     u8  border;
+    /* 1: the guest's own filtering only (SET_TEXTURE_CONTROL0's anisotropy, no mip bias of ours): the title's HUD,
+     * which the anisotropy setting and a temporal upscaler's mip bias would sharpen past the console's. */
+    u8  guest_only, pad[3];
     float min_lod, max_lod;
     /* [aa] SET_TEXTURE_FILTER [12:0], the guest's LOD bias (signed 4.8 fixed
      * point, RPCS3's decode_fxp<4, 8>); a backend applies it only when asked
@@ -492,6 +495,18 @@ typedef struct rsx_draw_backend {
      * u32) instead of host memory: the native executor's skinned meshes keep their remapped indexes on the GPU. */
     void (*draw_raw_ib)(void* user, rsx_topology topology, const struct rsx_be_raw_attr* attrs, u32 nattr,
                         const void* data, u32 bytes, u32 vertex_count, u32 ib, u32 index_count);
+    /* Optional (drawpath, PS3_PC_DRAWRUN): the next draw of the native executor's material, when nothing was bound since
+     * its previous draw, appended to the backend's open merged run of that material (one indirect-count draw on the
+     * GPU, its constants read by instance). rows / first / count / tail / tail_bytes / total_bytes as
+     * bind_vs_constants_range takes them, gen as vs_constants_gen; the buffers as draw_vbuf_ib_again. It must draw
+     * exactly what vs_constants_gen + bind_vs_constants_range + draw_vbuf_ib_again would, and leave the same state.
+     * 1 = drawn; 0 = nothing done (no open run, anything else changed): the caller draws the normal way. */
+    int (*draw_run_append)(void* user, const void* rows, u32 first, u32 count, const void* tail, u32 tail_bytes,
+                           u32 total_bytes, u32 gen, u32 vbuf, u32 vertex_count, u32 stride, u32 ibuf, u32 index_count);
+    /* Optional (native/shadow, [shcache]): depth target `depth`'s top-left gets the R32F texture `tex` (a
+     * depth_snapshot of it from an earlier frame) back as its depth, at this point in the stream: the far shadow
+     * cascade's kept map under the casters a reused frame still draws. 0 = done. */
+    int (*depth_restore)(void* user, u32 depth, u32 tex);
 } rsx_draw_backend;
 
 /* (pcr) one layout slot of a draw_raw: `type` RSX_VTX_TYPE_* (1 snorm16, 2 float32, 3 half, 4 unorm8, 5 sint16,
@@ -557,6 +572,10 @@ void rsx_draw_engine_tex_stats(unsigned* entries, unsigned long long* bytes);
 unsigned long long rsx_draw_engine_tex_limit(void);
 void rsx_draw_engine_tex_pressure(unsigned long long limit_bytes);
 void rsx_draw_engine_tex_dropped(unsigned long long* n, unsigned long long* bytes);
+/* (preload) PS3_TEX_RESIDENT: textures that left the cache kept in VRAM by content (rsx_draw_engine.c). The
+ * backend sets their byte budget (from the card's memory; lowered near the driver's budget) and reads what they hold. */
+void rsx_draw_engine_tex_resident_cap(unsigned long long bytes);
+void rsx_draw_engine_tex_resident_stats(unsigned* n, unsigned long long* bytes);
 
 /* One FIFO method, with its subchannel bits still on: the engine masks them
  * out itself, as rsx_live_draw_method (6902-6976) does, because a title whose
@@ -599,6 +618,16 @@ int rsx_draw_engine_gpu_light_dst_dead(int dst_local, u32 dst_offset, u32 pitch)
  * 0x100 bytes, big-endian: matrix at +0x10, scale at +0x98) and light records
  * (0x30 bytes each), as the SPU job would read them this frame. Any thread. */
 void rsx_draw_engine_gpu_light_data(const void* frame_be, const void* lights_be, u32 count);
+/* (preload, shader harvest) The game's own shader file (/all_shaders.xpps, inflated: ps3_fs_game_shaders) indexed
+ * by the engine's program hashes (rsx_eng_harvest.inc), and the shader text of one shader recipe (an eng_xlate blob
+ * out of shaders.xrc) made from its programs by the draw path's own function (eng_make_text). For the backend's
+ * title-screen harvest; any thread. harvest_text: 1 = made, 0 = a program is not in the file, -1 = not makeable. */
+typedef struct rsx_eng_harvest rsx_eng_harvest;
+u32  rsx_eng_xlate_size(void);
+rsx_eng_harvest* rsx_eng_harvest_open(const u8* file, u32 size, u32* out_nfp, u32* out_nvp);
+void rsx_eng_harvest_close(rsx_eng_harvest* hv);
+int  rsx_eng_harvest_text(const rsx_eng_harvest* hv, const void* blob, u32 blob_size, int no_fbf,
+                          char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, rsx_be_render_state* out_rs);
 /* PS3RECOMP_ENG_GPU_SSAO=<local offset>: hand the engine the SSAO shader
  * constants for this frame (an opaque block for the backend's ssao_pass, at
  * most 512 bytes) and the full/half sizes. Needs PS3RECOMP_ENG_GPU_LIGHT's

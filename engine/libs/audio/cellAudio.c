@@ -405,6 +405,35 @@ static IAudioRenderClient*  s_wasapi_render = NULL;
 static HANDLE               s_wasapi_event  = NULL;
 static UINT32               s_wasapi_buf_frames = 0;
 
+/* (native/frame, 2026-12-10; CENSUS AU2) how full the mixer keeps the device buffer. It used to fill all 60 ms, so
+ * the sound left ~60 ms after the game wrote it. Now: PS3_AUDIO_FILL_MS unset = from the device, 3 of its periods
+ * (GetDevicePeriod, usually 10 ms), at least 30 ms; N = N ms; 0 = to the top as before. Each "output gap" (the
+ * device ran dry) raises it by 10 ms up to the buffer: a PC that needs more gets it after one gap. */
+static UINT32 s_wasapi_fill = 0;   /* frames; 0 = the whole buffer */
+static void wasapi_fill_target(void)
+{
+    s_wasapi_fill = 0;
+    const char* e = getenv("PS3_AUDIO_FILL_MS");
+    double ms = 0.0, period_ms = 0.0;
+    if (e && *e) ms = atof(e);
+    else {
+        REFERENCE_TIME def = 0, mn = 0;
+        if (s_wasapi_client && SUCCEEDED(s_wasapi_client->lpVtbl->GetDevicePeriod(s_wasapi_client, &def, &mn)) && def > 0)
+            period_ms = (double)def / 10000.0;
+        ms = 3.0 * (period_ms > 0.0 ? period_ms : 10.0);
+        if (ms < 30.0) ms = 30.0;
+    }
+    if (ms > 0.0) {
+        const double f = ms * CELL_AUDIO_SAMPLE_RATE / 1000.0;
+        s_wasapi_fill = f >= (double)s_wasapi_buf_frames ? 0u : (UINT32)f;
+    }
+    static int logged;
+    if (logged++ < 3)
+        fprintf(stderr, "[cellAudio] output fill: %s (%.1f ms; device period %.1f ms, buffer %u frames) (PS3_AUDIO_FILL_MS)\n",
+                s_wasapi_fill ? "kept low" : "to the top", s_wasapi_fill ? s_wasapi_fill * 1000.0 / CELL_AUDIO_SAMPLE_RATE :
+                s_wasapi_buf_frames * 1000.0 / CELL_AUDIO_SAMPLE_RATE, period_ms, (unsigned)s_wasapi_buf_frames);
+}
+
 #ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
 #define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
 #endif
@@ -570,6 +599,8 @@ static int audio_backend_init(void)
      * core busy running SPU/PPU code that was often, and each time is an
      * audible stutter (Bink cutscenes most of all). Upstream #514, measured on
      * inFAMOUS 2 on Windows: 0 device underruns. */
+    /* (native/frame, 2026-12-10) the buffer stays 60 ms as the safety room, but the mixer no longer fills it to the
+     * top: see wasapi_fill_target. */
     REFERENCE_TIME buf_duration = 600000; /* 60 ms in 100 ns units */
     { const char* e = getenv("PS3_AUDIO_BUF_MS"); const int ms = e ? atoi(e) : 0;
       if (ms >= 10 && ms <= 500) buf_duration = (REFERENCE_TIME)ms * 10000; }
@@ -619,6 +650,7 @@ static int audio_backend_init(void)
     }
 
     s_wasapi_client->lpVtbl->GetBufferSize(s_wasapi_client, &s_wasapi_buf_frames);
+    wasapi_fill_target();
 
     hr = s_wasapi_client->lpVtbl->GetService(
         s_wasapi_client, &IID_IAudioRenderClient, (void**)&s_wasapi_render);
@@ -955,6 +987,9 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
         const int room = audio_backend_room();
         if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
 #if AUDIO_BACKEND_WASAPI
+        /* (native/frame) kept to the fill target, not the top (wasapi_fill_target) */
+        if (room >= 0 && s_wasapi_fill && s_wasapi_buf_frames >= (UINT32)room &&
+            s_wasapi_buf_frames - (UINT32)room >= s_wasapi_fill) { audio_backend_wait(); continue; }
         /* (night 2026-12-01) the device found nothing to play: an audible gap the
          * recorded mix (AUDIO_WAV) cannot show. One line a second at most, with
          * the count since the last one (the test suite's ear reads it). */
@@ -965,6 +1000,11 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
             if (now_ms - last_ms >= 1000) {
                 fprintf(stderr, "[cellAudio] output gap: the device ran dry (%u time(s) since the last line)%c", n_gap, 10);
                 n_gap = 0; last_ms = now_ms;
+                if (s_wasapi_fill) {   /* (native/frame) more room from now on */
+                    s_wasapi_fill += CELL_AUDIO_SAMPLE_RATE / 100;
+                    if (s_wasapi_fill >= s_wasapi_buf_frames) s_wasapi_fill = 0;
+                    fprintf(stderr, "[cellAudio] output fill raised to %s%c", s_wasapi_fill ? "+10 ms" : "the whole buffer", 10);
+                }
             }
         }
 #endif

@@ -9,6 +9,9 @@
 # (job218_native.c) says which file takes each (the lift hooks an address once either way); default ttt (upstream's:
 # live 218 jobs 241-248 us vs 277-284 us with ours, both replay-exact).
 jobmod_ab654d30fd90_efe70 0x16320 0x17780 0x18B80 0x13FC0 0x1D8E8 0x1DAC0
+# (native/spu, 2026-12-10) image 218's graph-op handlers (job218_ops_native.c: plain C
+# for ops 8 0x11330 and 9 0x6CE0; the others are hooked for its statistics only and run the lifted handler)
+jobmod_ab654d30fd90_efe70 0xA420 0xA828 0xBE58 0x11330 0x4160 0xF328 0xF758 0x7220 0xB258 0x6810 0xB2D0 0x6CE0 0xEFD0
 #
 # image 216 (US: jobmod_d7096a8ffc1c_e60C0 / image 220): the BSP polygon clipper 0x68D8
 # (job216_bsp_native.c, from ThiagoFraga761/infamous2-pc job220_native.c, MIT)
@@ -51,11 +54,11 @@ jobmod_ab654d30fd90_efe70 0x18EC0
 #
 # From the Switch fork github.com/4evry1/infamous2-port-NX (switch-nx @ 49fc23333713, switch/natives-switch.txt):
 # job 211 water normal map + FFT passes, job 209 worker, job 208 worker, job 201 depth sort, the crt0 data-clear
-# loops of jobs 212 and 210 (nx_job*_native.c)
+# loops of jobs 212 and 210 (nx_job*_native.c); (native/spu2, 2026-12-10) job 201 4-D noise 0x9D98 (job201_noise_native.c)
 jobmod_87926738de5c_e4640 0x45F8 0x40E8 0x54E8 0x5118 0x6EB8 0x7860 0x67A8
 jobmod_867e48f161e0_e10e8 0x4030
 jobmod_7393701cbd39_e1390 0x4030
-jobmod_14e77a6441c8_e6ce0 0x6D28
+jobmod_14e77a6441c8_e6ce0 0x6D28 0x9D98
 jobmod_87c8e5f63136_e2f28 0x701C:0x6F74
 jobmod_867e5d2348b3_e2898 0x698C:0x68E4
 #

@@ -375,15 +375,15 @@ static void cull_publish(wws_njob* nj, cull_out* o, const cull_cursors* c)
     for (uint32_t k = 0; k < o->nbatch; k++) {
         cull_batch* b = &o->batch[k];
         const uint32_t hea = nj->atomic_add(nj, c->cur1, 512);
-        if (hea == 0 || hea + 512 > c->lim1) { o->drop_hdr++; wws_cull_room_note(0, 0); continue; }   /* dropped, as the job drops it */
-        wws_cull_room_note(0, c->lim1 - (hea + 512));
+        if (hea == 0 || hea + 512 > c->lim1) { o->drop_hdr++; wws_cull_room_note(0, 0); caps_room_note(0, 0); __atomic_add_fetch(&g_caps_cull_drop[0], 1u, __ATOMIC_RELAXED); continue; }   /* dropped, as the job drops it */
+        wws_cull_room_note(0, c->lim1 - (hea + 512)); caps_room_note(0, c->lim1 - (hea + 512));
         if (hea < o->h_lo) o->h_lo = hea;
         if (hea + 512 > o->h_hi) o->h_hi = hea + 512;
         uint32_t lea = nj->atomic_add(nj, c->cur2, b->add);
         if (lea + b->add > c->lim2) lea = 0;
-        if (!lea) { memset(b->hdr + 0x10, 0, 496); o->drop_list++; wws_cull_room_note(1, 0); }
+        if (!lea) { memset(b->hdr + 0x10, 0, 496); o->drop_list++; wws_cull_room_note(1, 0); caps_room_note(1, 0); __atomic_add_fetch(&g_caps_cull_drop[1], 1u, __ATOMIC_RELAXED); }
         else {
-            wws_cull_room_note(1, c->lim2 - (lea + b->add));
+            wws_cull_room_note(1, c->lim2 - (lea + b->add)); caps_room_note(1, c->lim2 - (lea + b->add));
             if (lea < o->l_lo) o->l_lo = lea;
             if (lea + b->add > o->l_hi) o->l_hi = lea + b->add;
         }

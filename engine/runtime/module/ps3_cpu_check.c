@@ -86,6 +86,7 @@ static void detect(ps3_cpu_info* c)
     if (!BIT(ecx1, 29)) add(c->missing_v3, sizeof c->missing_v3, "F16C");
     if (BIT(ecx1, 28) && !osymm)
         add(c->missing_v3, sizeof c->missing_v3, "AVX-enabled-by-the-OS");
+    c->avx = BIT(ecx1, 28) && osymm;
 #undef BIT
     c->real_level = c->missing_v2[0] ? 1 : c->missing_v3[0] ? 2 : 3;
 #else

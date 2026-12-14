@@ -4058,6 +4058,7 @@ extern "C" __attribute__((weak)) void ppu_gcm_pump(void);
 extern "C" uint32_t g_sc_inflight[PS3_SC_INFLIGHT_MAX] = { 0 };
 
 extern "C" uint32_t sys_mem_user_mb(void);   /* sys_memory.c: PS3_USER_MEMORY_MB */
+extern "C" { extern void (*volatile g_ps3_io_note)(int read_done); }   /* runtime/syscalls/sys_timer.c */
 extern "C" void lv2_syscall(ppu_context* ctx)
 {
     /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
@@ -4108,6 +4109,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
     } _sg{ ctx, num, PS3_FT_ON() ? ps3_ft_now() : 0, (uint32_t)ctx->lr, ps3_sf_main() ? ps3_sf_tsc() : 0 };
     { unsigned t = (unsigned)ctx->thread_id;
       if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = (uint32_t)num; }
+    { void (*const n)(int) = g_ps3_io_note; if (n) n(0); }   /* (native/main) PS3_IO_WAIT: the file thread moved on */
     /* PS3_SC_BT_LR=<hex>[,<hex>...]: dump the guest stack (and the thread's
      * recent indirect calls) the first 4 times a syscall is made from one of
      * these call sites (guest lr at entry). For call sites reached only

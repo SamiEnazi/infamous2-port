@@ -59,8 +59,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 
+#if defined(_WIN32)
+#include <immintrin.h>   /* __rdtsc (as job216_bsp_native.c) */
+#endif
 #include "spu_context.h"
 #include "spu_helpers.h"
 
@@ -183,6 +188,18 @@ static void qsort_rec(Rec* a, int32_t n, int32_t C)
 /* ---------------------------------------------------------------------------------- the model */
 typedef struct { Rec* buf; size_t cap; uint8_t* ls_copy; } Tls;
 static _Thread_local Tls* t_tls;
+#if defined(_WIN32)
+/* (spu-cost, 2026-12-09) Windows: no pthread keys. The threads that run SPU jobs (the job pool, the main thread when it
+ * helps) live as long as the process, so this thread's buffers are simply kept: a few KB a thread, never freed. */
+static Tls* tls_get(void)
+{
+    if (t_tls) return t_tls;
+    Tls* t = (Tls*)calloc(1, sizeof(Tls));
+    if (!t) return 0;
+    if ((t->buf = (Rec*)malloc(2048 * sizeof(Rec)))) t->cap = 2048;   /* sized once: no growth in the middle of play */
+    return t_tls = t;
+}
+#else
 static pthread_key_t s_key;
 static pthread_once_t s_once = PTHREAD_ONCE_INIT;
 static int s_key_ok;
@@ -198,6 +215,7 @@ static Tls* tls_get(void)                                   /* this thread's buf
     if (pthread_setspecific(s_key, t)) { free(t); return 0; }
     return t_tls = t;
 }
+#endif
 
 static const uint8_t k_pat[32] = { 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
                                    8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 };
@@ -221,6 +239,10 @@ static int j201_core(u128* gpr, uint8_t* ls, int* why)
         if (memcmp(ls + J201_PAT1, k_pat, 32)) { *why = DECL_CONST; return 0; }
 #if SPU_A64_FPCR
         if ((spu__fpcr_get() & SPU_FPCR_RZFZ) != SPU_FPCR_RZFZ) { *why = DECL_FPCR; return 0; }
+#elif SPU_X64_MXCSR
+        /* (spu-cost) x86: key_fast's plain floats are the SPU's only under round-toward-zero + FTZ + DAZ (SPU_FLOAT_RZ,
+         * on by default); SPU_FLOAT_RZ=0 runs the SPU threads at the default MXCSR, then the lifted code sorts */
+        if ((_mm_getcsr() & SPU_MXCSR_RZFZ) != SPU_MXCSR_RZFZ) { *why = DECL_FPCR; return 0; }
 #endif
         Tls* t = tls_get();
         if (!t) { *why = DECL_ARGS; return 0; }
@@ -272,8 +294,12 @@ static void stats(unsigned long long n)
 static void stats_tick(unsigned long long n)
 {
     static uint64_t next;
+#if defined(_WIN32)
+    const uint64_t now = __rdtsc() >> 32;   /* (spu-cost) the module's shim headers have no clock: ~1 s units on 3-5 GHz */
+#else
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     const uint64_t now = (uint64_t)t.tv_sec;
+#endif
     uint64_t w = __atomic_load_n(&next, __ATOMIC_RELAXED);
     if (now < w || !__atomic_compare_exchange_n(&next, &w, now + 10, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
     if (w) stats(n);

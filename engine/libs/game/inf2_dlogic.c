@@ -10,6 +10,8 @@
  *                         virtual getParent per entity) and the tick loop (vt+8 per entity, retried until
  *                         every entity says 2 = done, children after their parents). Native loops; a
  *                         getParent that is a plain field load (lwz r3,D(r3); blr) is read directly.
+ *   D_ORDER  (in D_TICK)  (native/frame) the order kept across frames: phase 1 is skipped while the lists, their
+ *                         +4 indices and every parent are what the last identity DFS saw (PS3_D_ORDER_CACHE)
  *   D_POLL   (in D_TICK)  the tick loop's re-polls of an entity waiting for its anim job: the game's chain
  *                         0x323D8C -> 0x32F24 -> 0x38ABF8 is a pure "not done yet" (returns 1, writes
  *                         nothing) while the job's token test says 0; the native loop asks 0x38ABF8 itself
@@ -205,6 +207,7 @@ typedef struct {
     volatile uint64_t chk_lists, chk_bad, chk_anom;
     volatile uint64_t q_calls, q_native, q_pass, q_elems, q_t_native, q_t_orig, q_chk, q_bad;
     volatile uint64_t m_calls, poll_raced, poll_bad;
+    volatile uint64_t oc_lists, oc_hit, oc_rec, oc_miss_list, oc_miss_par, oc_chk_bad, t_ord, oc_nr[4];   /* (native/frame) D_ORDER */
 } dstats;
 static dstats S;
 static int s_bad_logged;
@@ -328,6 +331,11 @@ static int s_timing;   /* PS3_D_TIMING=1: the us/frame counters (rdtsc around ev
  *   0x323D8C: e+472 == 0 (else its vt+0xB4 path), then e+400;
  *   0x462F38: e+708 > 0 (the other way in, a byte at e+782, is left to the game), then e+400. */
 void (*volatile inf2_dlogic_help)(uint32_t mgr, uint32_t token);   /* the runner's seam (null = none) */
+/* (native/jobs) the runner's PS3_NATIVE_JOBS_EVWAIT seam: a pass in which nothing finished and every entity left was
+ * skipped as waiting for its anim job ends with this call (one of those jobs' manager and token): the runner sleeps until
+ * that manager moves instead of the loop polling again at once (null = poll as before) */
+void (*volatile inf2_dlogic_idle_wait)(uint32_t mgr, uint32_t token);
+static uint32_t s_idle_mgr, s_idle_tok;   /* the first entity skipped by poll_not_done in this pass */
 volatile uint64_t inf2_dlogic_help_jobs, inf2_dlogic_help_ns, inf2_dlogic_help_left;   /* its counters (the runner's) */
 static int poll_not_done(ppu_context* c, uint32_t item, uint32_t vt)
 {
@@ -352,6 +360,7 @@ static int poll_not_done(ppu_context* c, uint32_t item, uint32_t vt)
      * run that job (or another queued one of its manager) on this thread instead (Track B1 integration; none
      * registered = the poll as before). It must not run guest PPU code. */
     if (inf2_dlogic_help) inf2_dlogic_help(mgr, tok);
+    if (!s_idle_mgr) { s_idle_mgr = mgr; s_idle_tok = tok; }
     return 1;
 }
 
@@ -535,11 +544,122 @@ static void hook_F3DE8(ppu_context* c, ppu_hook_body body)
 
 /* phase 1 + 2 of one list (the code from 0x32E1D0 to 0x32E82C), exactly as the game does it in its
  * frame at sp (the same scratch arrays, the same header words, the same calls) */
+/* ---- (native/frame, 2026-12-10) D_ORDER: the parent-before-child order kept across frames ----
+ * The game redoes the DFS every frame (4 frame-allocator temporaries, ~one getParent per entity, the reorder copy
+ * 0x6AB340, the +4 index loop). Once a list is in parent-before-child order the DFS gives it back unchanged: each
+ * entity's parent is already placed, so entity k lands at slot k with parent slot = its parent's index. So when the
+ * last DFS of this list was that identity, and now the list holds the same entities, each one's +4 still is its
+ * index and each one's getParent still returns the same parent with the same +4 (which the DFS reads as a slot of
+ * this list, also for a parent in the other list; a lower slot, checked when recorded), the DFS's inputs are the
+ * same, so this frame's DFS would be the identity again with the same parent slots: the native tick skips
+ * phase 1 (allocations, DFS, copy, frees) and gives phase 2 the recorded parent slots. Any difference -> the full
+ * DFS as before (and it records again). The check reads every entity, its +4, its parent and the parent's +4 each
+ * frame (the getParent calls and reads the identity DFS makes too, in the same order).
+ *   PS3_D_ORDER_CACHE=1 (default) on, 0 = the DFS every frame, check = the DFS every frame and a hit compared
+ *   with it ("[dlogic] ORDER MISMATCH", counted on the [dlogic] line). */
+#define OC_CAP 4096
+typedef struct { int valid; uint32_t L; int32_t n; uint32_t items[OC_CAP], par[OC_CAP]; int32_t opos[OC_CAP]; } ocache_t;
+static ocache_t s_oc[2];
+static int s_ocache = 1;                       /* 0 off, 1 on, 2 check */
+static uint32_t s_rec_cur[OC_CAP], s_rec_par[OC_CAP];
+static int32_t s_rec_n;
+static int s_rec_on;
+static inline ocache_t* oc_for(uint32_t L) { return &s_oc[(L / 20u) & 1u]; }   /* the two lists are 20 bytes apart */
+/* 1 = the cached order is this frame's order (getParent is called for each entity, in index order) */
+static int oc_try(ppu_context* c, ocache_t* oc, uint32_t L, int32_t n)
+{
+    if (!oc->valid || oc->L != L || oc->n != n) return 0;
+    const uint32_t items = R32(L + 4);
+    for (int32_t k = 0; k < n; k++) {
+        const uint32_t it = R32(items + 4 * (uint32_t)k);
+        if (it != oc->items[k] || R32(it + 4) != (uint32_t)k) { S.oc_miss_list++; oc->valid = 0; return 0; }
+    }
+    for (int32_t k = 0; k < n; k++) {
+        const uint32_t p = oc->par[k];
+        if (get_parent(c, oc->items[k], 0x0032E464u) != p || (p && (int32_t)R32(p + 4) != oc->opos[k])) {
+            S.oc_miss_par++; oc->valid = 0; return 0;
+        }
+    }
+    return 1;
+}
+/* after a full DFS (the list now copied and re-indexed): keep it if that DFS was the identity */
+static void oc_record(ocache_t* oc, uint32_t L, int32_t n, int ident, uint32_t O)
+{
+    oc->valid = 0; oc->L = L;
+    if (!ident) { S.oc_nr[0]++; return; }
+    if (n <= 0 || n > OC_CAP || s_rec_n != n || (int32_t)R32(L + 8) != n) { S.oc_nr[1]++; return; }
+    const uint32_t items = R32(L + 4);
+    for (int32_t k = 0; k < n; k++) {
+        const uint32_t it = R32(items + 4 * (uint32_t)k), p = s_rec_par[k];
+        if (!it || s_rec_cur[k] != it) { S.oc_nr[1]++; return; }
+        int32_t j = -1;
+        if (p) {   /* the DFS reads the parent's +4 as a slot of THIS list (also for a parent in the other list):
+                    * already placed (< k) = the identity step; the check compares that +4 each frame */
+            j = (int32_t)R32(p + 4);
+            if (j < 0 || j >= k) { S.oc_nr[2]++; return; }
+        }
+        if ((int32_t)R32(O + 4 * (uint32_t)k) != j) { S.oc_nr[3]++; return; }
+        oc->items[k] = it; oc->par[k] = p; oc->opos[k] = j;
+    }
+    oc->n = n; oc->valid = 1; S.oc_rec++;
+}
+
+/* PS3_D_CHANGE=1 (measurement, off): how much of the world tick goes to objects that did not change. After an item's tick
+ * its object (item - 160: the ticks are this-160 thunks, 0x6AA824 -> 0x323D8C, 0x6E3250 -> 0x4A9EB0) is hashed and compared
+ * with the hash after its last tick: the transform part (+0x40..+0x100) and the first 0x200 bytes. Reads only; "unchanged"
+ * says nothing about what a tick writes elsewhere (its node, children, jobs), so it is an upper bound for skipping. */
+static int s_chg = -1;
+static struct { uint32_t item; uint64_t hx, hall; } s_chg_t[8192];
+static uint64_t s_chg_n[2][3], s_chg_c[2][3], s_chg_lists;   /* [kind: 0 animated, 1 other][0 all, 1 transform same, 2 all same] */
+static inline uint64_t chg_hash(uint32_t ea, uint32_t n)
+{
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (uint32_t o = 0; o < n; o += 8) h = (h ^ ((uint64_t)R32(ea + o) << 32 | R32(ea + o + 4u))) * 0x100000001B3ull + (h >> 29);
+    return h;
+}
+static void chg_note(uint32_t item, int other, uint64_t cyc)
+{
+    if (item < 0x10000u + 160u || item >= 0xC0000000u) return;
+    const uint32_t e = item - 160u, k = (item >> 4) * 2654435761u >> 19;
+    const uint64_t hx = chg_hash(e + 0x40u, 0xC0u), ha = chg_hash(e, 0x200u);
+    s_chg_n[other][0]++; s_chg_c[other][0] += cyc;
+    if (s_chg_t[k].item == item) {
+        if (s_chg_t[k].hx == hx) { s_chg_n[other][1]++; s_chg_c[other][1] += cyc; }
+        if (s_chg_t[k].hall == ha) { s_chg_n[other][2]++; s_chg_c[other][2] += cyc; }
+    }
+    s_chg_t[k].item = item; s_chg_t[k].hx = hx; s_chg_t[k].hall = ha;
+}
+static void chg_print(void)
+{
+    if (++s_chg_lists % 2400u) return;                   /* two lists a frame */
+    for (int o = 0; o < 2; o++)
+        fprintf(stderr, "[dlogic] CHANGE %s: %.1f ticks a frame, %.1f%% of them with the same transform, %.1f%% with the same object;"
+                " kcycles a frame %.0f, of it %.0f / %.0f in those\n", o ? "other" : "animated (0x323D8C)", (double)s_chg_n[o][0] / 1200.0,
+                s_chg_n[o][0] ? 100.0 * (double)s_chg_n[o][1] / (double)s_chg_n[o][0] : 0.0,
+                s_chg_n[o][0] ? 100.0 * (double)s_chg_n[o][2] / (double)s_chg_n[o][0] : 0.0,
+                (double)s_chg_c[o][0] / 1.2e6, (double)s_chg_c[o][1] / 1.2e6, (double)s_chg_c[o][2] / 1.2e6);
+    memset(s_chg_n, 0, sizeof s_chg_n); memset(s_chg_c, 0, sizeof s_chg_c);
+}
+
 static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
 {
+    if (__builtin_expect(s_chg < 0, 0)) { const char* e = getenv("PS3_D_CHANGE"); s_chg = e && e[0] == '1'; }
+    if (__builtin_expect(s_chg, 0)) chg_print();
     const uint32_t alloc0 = R32(0x009AB1F4u);
     c->gpr[3] = alloc0; gcall(c, F_4CF5A4(), 0x0032E1E8u);           /* push */
     const uint32_t al = R32(0x009AB1F4u);
+    const uint64_t t_o = tsc();
+    ocache_t* const ocp = oc_for(L);
+    const int32_t* Oh = NULL;   /* (D_ORDER) a hit: phase 2's parent slots from the cache, phase 1 skipped */
+    int oc_hit = 0;
+    if (s_ocache && n > 0) {
+        S.oc_lists++;
+        oc_hit = oc_try(c, ocp, L, n);
+        if (oc_hit) { S.oc_hit++; if (s_ocache == 1) { Oh = ocp->opos; W64(sp + 0x28, TOC); } }
+    }
+    if (!Oh) {
+    s_rec_on = s_ocache != 0; s_rec_n = 0;
+    int ident = 1;
     const uint32_t n4 = (uint32_t)n << 2;
     /* v61: the parent's new position per output slot ("order") */
     W32(sp + 0x10C, 0); W32(sp + 0x7C, 0); W32(sp + 0x80, 0); W32(sp + 0x108, 1); W32(sp + 0x84, 5);
@@ -589,6 +709,7 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
             uint32_t cur = item;
             for (;;) {
                 const uint32_t parent = get_parent(c, cur, 0x0032E464u);
+                if (s_rec_on) { if (s_rec_n < OC_CAP) { s_rec_cur[s_rec_n] = cur; s_rec_par[s_rec_n] = parent; } s_rec_n++; }
                 if (parent == 0) break;
                 const uint32_t pidx = R32(parent + 4);
                 v21 = (int32_t)R32(P + 4 * pidx);
@@ -602,6 +723,7 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
                     i_ = top;
                     v21 = (int32_t)R32(P + 4 * R32(Sk + 4 * sc - 4));
                     S.chk_anom++;
+                    ident = 0;
                     first_warn("TICK: a parent cycle in an entity list", L, i_);
                     break;
                 }
@@ -614,6 +736,7 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
             if (sc != 0) {
                 const uint32_t its = R32(L + 4);
                 do {
+                    if (i_ != oc) ident = 0;
                     W32(P + 4 * i_, oc);
                     W32(O + 4 * oc, (uint32_t)v21);
                     v21 = (int32_t)oc;
@@ -629,6 +752,7 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
             {
                 const uint32_t its = R32(L + 4);
                 r23++;
+                if (i_ != oc) ident = 0;
                 W32(P + 4 * i_, oc);
                 W32(O + 4 * oc, (uint32_t)v21);
                 oc++;
@@ -648,10 +772,27 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
         }
     }
     S.t_p1 += tsc() - t1;
+    s_rec_on = 0;
+    if (s_ocache) {
+        if (oc_hit) {   /* check mode: the hit against the DFS just run */
+            const uint32_t O = R32(sp + 0x7C);
+            int bad = !ident || (int32_t)R32(L + 8) != n;
+            for (int32_t k = 0; !bad && k < n; k++) bad = (int32_t)R32(O + 4 * (uint32_t)k) != ocp->opos[k];
+            if (bad) {
+                S.oc_chk_bad++;
+                if (s_bad_logged++ < 20)
+                    fprintf(stderr, "[dlogic] ORDER MISMATCH list 0x%08X (%d entities): the cache said unchanged, the DFS %s\n",
+                            L, n, ident ? "gave other parent slots" : "reordered it");
+            }
+        }
+        oc_record(ocp, L, n, ident, R32(sp + 0x7C));
+    }
     c->gpr[3] = sp + 0x8C; gcall(c, F_64C7F0(), 0x0032E604u);
     c->gpr[3] = sp + 0x9C; gcall(c, F_6AB3E4(), 0x0032E610u);
     c->gpr[3] = sp + 0xAC; gcall(c, F_64C7F0(), 0x0032E61Cu);
     c->gpr[3] = alloc0; gcall(c, F_4CF884(), 0x0032E628u);           /* pop */
+    }   /* (D_ORDER) end of phase 1 */
+    S.t_ord += tsc() - t_o;
 
     /* phase 2: the ticks */
     const int32_t n2 = (int32_t)R32(L + 8);
@@ -676,13 +817,14 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
     if (n2 > 0) {
         const uint32_t F = R32(sp + 0xBC), O = R32(sp + 0x7C);
         int32_t lo = 0x7FFFFFFF, hi = -1, k = 0, end = n2;
-        uint32_t done_pass = 0, npass = 0;
+        uint32_t done_pass = 0, npass = 0, skip_pass = 0, real_pass = 0;   /* (native/jobs) poll skips / other not-dones */
         uint64_t tpass = t2;
+        s_idle_mgr = 0;
         S.passes++;
         for (;;) {
             if (R8(F + (uint32_t)k) != 0) { k++; goto chk; }
             {
-                const int32_t p = (int32_t)R32(O + 4 * (uint32_t)k);
+                const int32_t p = Oh ? Oh[k] : (int32_t)R32(O + 4 * (uint32_t)k);
                 const uint32_t item = R32(R32(L + 4) + 4 * (uint32_t)k);
                 if (p >= 0 && R8(F + (uint32_t)p) == 0) {
                     if (cp) { g_cp_anim.postpones++; if (k < 8192 && !cp_pp[k]) cp_pp[k] = 1; }   /* (critprobe) P4 */
@@ -722,8 +864,10 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
                         const int kh = vt8_slot(vt);
                         t_half_item = item; t_half_e = s_vt8[kh].kind ? item + (uint32_t)s_vt8[kh].adj : 0;
                     }
+                    const uint64_t tch = __builtin_expect(s_chg, 0) ? tsc() : 0;
                     c->gpr[3] = item;
                     gvcall(c, R32(vt + 8), 0x0032E764u);
+                    if (__builtin_expect(s_chg, 0) && (uint32_t)c->gpr[3] == 2u) chg_note(item, !s_vt8[vt8_slot(vt)].kind, tsc() - tch);
                     t_half_e = 0;
                     if (s_timing) tcalls += tsc() - tc;
                     res = (int32_t)(uint32_t)c->gpr[3];
@@ -732,6 +876,7 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
                 }
                 if (s_stats_s > 0) th_note(vt8_slot(vt), res != 2, skipped);
                 if (res == 2) { W8(F + (uint32_t)k, 1); k++; done_pass++; goto chk; }
+                if (skipped) skip_pass++; else real_pass++;
                 S.ticks_not2++;
                 if (lo > k) lo = k;
             }
@@ -756,6 +901,10 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
                     else if (done_pass == 0) S.t_idle += tn - tpass;
                     tpass = tn;
                 }
+                /* (native/jobs) nothing finished and every entity left waits for its anim job: sleep until a job moves */
+                if (done_pass == 0 && skip_pass && !real_pass && s_idle_mgr && inf2_dlogic_idle_wait && lo < hi)
+                    inf2_dlogic_idle_wait(s_idle_mgr, s_idle_tok);
+                skip_pass = real_pass = 0; s_idle_mgr = 0;
                 done_pass = 0; npass++;
             }
             if (!(lo < hi)) break;
@@ -773,7 +922,7 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
     S.t_p2_calls += tcalls;
     S.items += (uint32_t)(n2 > 0 ? n2 : 0);
     c->gpr[3] = sp + 0xBC; gcall(c, F_64E2B4(), 0x0032E814u);
-    c->gpr[3] = sp + 0x7C; gcall(c, F_64C7F0(), 0x0032E820u);
+    if (!Oh) { c->gpr[3] = sp + 0x7C; gcall(c, F_64C7F0(), 0x0032E820u); }   /* (D_ORDER: not allocated on a hit) */
     c->gpr[3] = alloc0; gcall(c, F_4CF884(), 0x0032E82Cu);           /* pop */
 }
 
@@ -1173,6 +1322,13 @@ static void stats_loop(void)
                 f / s_stats_s, s_tick_chk ? "check" : s_tick ? "native" : "game", PF(items), PF(passes), PF(ticks), PF(ticks_not2),
                 PF(poll_skip), PF(gp_native), PF(gp_guest), US(t_total), US(t_p1), US(t_p2), US(t_p2_calls), US(t_poll),
                 US(t_first), PF(idle_passes), US(t_idle));
+        if (s_tick && !s_tick_chk)   /* (native/frame) D_ORDER */
+            fprintf(stderr, " | ORDER %s: %.2f lists/frame, %.2f kept (%.0f%%), %.3f recorded, misses %.3f list / %.3f parent,"
+                            " phase 1 %.1f us/frame; not kept: reordered %.2f, count %.2f, parent slot ahead %.2f, slot differs %.2f%s",
+                    s_ocache == 2 ? "check" : s_ocache ? "cached" : "every frame", PF(oc_lists), PF(oc_hit),
+                    now.oc_lists > last.oc_lists ? 100.0 * (double)(now.oc_hit - last.oc_hit) / (double)(now.oc_lists - last.oc_lists) : 0.0,
+                    PF(oc_rec), PF(oc_miss_list), PF(oc_miss_par), US(t_ord), PF(oc_nr[0]), PF(oc_nr[1]), PF(oc_nr[2]), PF(oc_nr[3]), now.oc_chk_bad ? " -- CHECK MISMATCHES" : "");
+        if (s_ocache == 2) fprintf(stderr, " (%llu bad)", (unsigned long long)now.oc_chk_bad);
         if (s_tick_chk) fprintf(stderr, " | check %.1f lists/frame, %llu bad, %llu anomalies", PF(chk_lists),
                                 (unsigned long long)now.chk_bad, (unsigned long long)now.chk_anom);
         if (s_poll_chk) fprintf(stderr, " | poll check: %llu raced (finished meanwhile), %llu bad",
@@ -1247,6 +1403,7 @@ void inf2_dlogic_install(void)
     done = 1;
     inf2_physics_install();
     inf2_rthread_install();
+    { void inf2_gfx_install(void); inf2_gfx_install(); }   /* (native/gfx) the PPU submission as native ops (inf2_gfx.c) */
     inf2_evbus_install();
     inf2_music_install();
     const int all = env_flag("PS3_D", 1);
@@ -1254,6 +1411,10 @@ void inf2_dlogic_install(void)
     s_tick = all && env_flag("PS3_D_TICK", 1);
     s_poll = s_tick && env_flag("PS3_D_POLL", 1);
     s_gp_native = env_flag("PS3_D_GP", 1);
+    {   /* (native/frame) D_ORDER: 1 on (default), 0 off, check */
+        const char* e = getenv("PS3_D_ORDER_CACHE");
+        s_ocache = !e || !*e ? 1 : strcmp(e, "check") == 0 ? 2 : (e[0] == '0' && e[1] == 0) ? 0 : 1;
+    }
     s_poll_chk = s_poll && env_flag("PS3_D_POLL_CHECK", 0);   /* (needs the native tick: PS3_D_CHECK runs the game's) */
     s_qsort = all && env_flag("PS3_D_QSORT", 1);
     s_memcpy = all && env_flag("PS3_D_MEMCPY", 0);   /* default off: see the header */
@@ -1281,12 +1442,17 @@ void inf2_dlogic_install(void)
     if (s_qsort || s_qsort_chk) ppu_hook_set(0x00629138u, hook_qsort);
     if (s_memcpy) { ppu_hook_set(0x00626900u, hook_memcpy); ppu_hook_set(0x00630538u, hook_memset); }
     inf2_frame_install();       /* (spoons2) the frame clock + the loader slice (inf2_frame.c); the other spoons2 parts chain after it */
+    { void inf2_iowait_install(void); inf2_iowait_install(); }   /* (native/main) PS3_IO_WAIT: stream-queue polls wait on the file thread (inf2_iowait.c) */
     { void inf2_lights_install(void); inf2_lights_install(); }   /* (spoons2) item 7: each lit object its 48 nearest lights + counter (inf2_lights.c) */
     { void inf2_pop_install(void); inf2_pop_install(); }   /* (spoons2) item 10: population follows Detail distance (inf2_pop.c) */
+    { void inf2_caps_install(void); inf2_caps_install(); }   /* (native/caps) the game's PS3-sized caps: counters + RAM-sized walker lists (inf2_caps.c) */
     inf2_farwork_install();     /* (spoons2 item 9) far work at a lower rate on small CPUs (inf2_farwork.c) */
     inf2_critprobe_install();   /* (critprobe) after the others: its hooks win the shared slots */
-    fprintf(stderr, "[dlogic] track D: TICK %s, POLL %s, HELP %s, QSORT %s, MEMCPY %s%s%s (PS3_D=0: all off)\n",
-            s_tick_chk ? "check" : s_tick ? "on" : "off", s_tick && !s_tick_chk && s_poll ? (s_poll_chk ? "check" : "on") : "off",
+    { void inf2_shadowcache_install(void); inf2_shadowcache_install(); }   /* (native/shadow) the far sun-shadow cascade kept in VRAM (inf2_shadowcache.c); after critprobe: it checks the 0xCDE2C slot is free */
+    fprintf(stderr, "[dlogic] track D: TICK %s, ORDER %s (PS3_D_ORDER_CACHE), POLL %s, HELP %s, QSORT %s, MEMCPY %s%s%s (PS3_D=0: all off)\n",
+            s_tick_chk ? "check" : s_tick ? "on" : "off",
+            !(s_tick && !s_tick_chk) ? "-" : s_ocache == 2 ? "check" : s_ocache ? "kept across frames" : "every frame",
+            s_tick && !s_tick_chk && s_poll ? (s_poll_chk ? "check" : "on") : "off",
             s_tick && !s_tick_chk && s_poll && inf2_dlogic_help ? "on (job runner)" : "off",
             s_qsort_chk ? "check" : s_qsort ? "on" : "off", s_memcpy ? "on" : "off",
             s_digest ? ", state digest on" : "", s_stats_s > 0 ? "" : ", no counters");

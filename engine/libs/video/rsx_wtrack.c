@@ -84,13 +84,58 @@ static inline void wt_own_note(uint32_t P)
 /* (2026-11-29 ice) PS3_VRAMWATCH=<local offset>,<bytes> (Windows): a tracked write into that range of RSX local
  * memory logs the writer -- thread, its description, and the faulting code's stack (module+offset, symbolize with the
  * PDB) -- the first write after each protection ([vramwatch]). Who tramples the 0x01DC.... texture pool? */
+/* (native/gfx textures, 2026-12-09) PS3_VRAMWATCH=all: the texture-source probe -- every tracked write into RSX
+ * local memory, or into a page rsx_wt_probe_page flagged (the texture unit descriptors inf2_gfx.c sees bound), logs
+ * its writer once per distinct writer (stack signature): host stack (module+offset, symbolize with the PDBs: lifted
+ * functions are func_<guest address>) and, on a PPU thread, the guest lr and back-chain return addresses. Kernel
+ * writes (file reads) into those ranges are logged too ([vramwatch] kernel write). */
 #ifdef _WIN32
+#include "../../runtime/ppu/ppu_context.h"
+extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;   /* runtime/host/host_stubs.c: the PPU context of this thread */
 uint32_t cellGcmResolveLocated(int location, uint32_t offset);
 static int s_vw_on = -1; static uint64_t s_vw_lo, s_vw_hi; static volatile LONG s_vw_n;
+static volatile uint8_t* s_probe;          /* PS3_VRAMWATCH=all: pages flagged by rsx_wt_probe_page */
+static volatile uint64_t s_vw_sig[1024];   /* writer signatures seen (all mode) */
+static volatile LONG s_vw_sign[1024];
+static int vw_sig_new(uint64_t sig)        /* 1 = log this hit (first two of a signature) */
+{
+    if (!sig) sig = 1;
+    for (uint32_t i = (uint32_t)(sig * 0x9E3779B97F4A7C15ull >> 54), k = 0; k < 1024u; k++, i = (i + 1u) & 1023u) {
+        uint64_t cur = __atomic_load_n(&s_vw_sig[i], __ATOMIC_ACQUIRE);
+        if (!cur) {
+            uint64_t z = 0;
+            if (!__atomic_compare_exchange_n(&s_vw_sig[i], &z, sig, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) cur = z;
+            else cur = sig;
+        }
+        if (cur == sig) return InterlockedIncrement(&s_vw_sign[i]) <= 2;
+    }
+    return 0;
+}
+static int vw_guest_chain(char* out, size_t n)   /* the PPU thread's guest return addresses */
+{
+    ppu_context* g = g_active_ctx;
+    if (!g || !vm_base) return 0;
+    int o = snprintf(out, n, " guest lr 0x%08X", (uint32_t)g->lr);
+    uint64_t r = (uint32_t)g->gpr[1];
+    for (int i = 0; i < 6 && r >= 0x10000u && r < 0xF0000000u && o < (int)n - 24; i++) {
+        const uint64_t bc = __builtin_bswap64(*(const uint64_t*)(vm_base + (uint32_t)r)) & 0xFFFFFFFFu;
+        if (bc <= r || bc >= 0xF0000000u) break;
+        const uint32_t lr = (uint32_t)__builtin_bswap64(*(const uint64_t*)(vm_base + (uint32_t)bc + 16u));
+        o += snprintf(out + o, n - o, " <- 0x%08X", lr);
+        r = bc;
+    }
+    return o;
+}
 static void vw_init(void)
 {
     s_vw_on = 0;
     const char* e = getenv("PS3_VRAMWATCH"); if (!e || !*e) return;
+    if (!strcmp(e, "all")) {
+        s_probe = (volatile uint8_t*)VirtualAlloc(NULL, WT_PAGES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        s_vw_lo = 0xC0000000u; s_vw_hi = 0xD0000000u; s_vw_on = s_probe ? 2 : 0;
+        fprintf(stderr, "[vramwatch] texture-source probe: writers of RSX local memory and of probed descriptor pages\n");
+        return;
+    }
     unsigned long off = strtoul(e, NULL, 0), sz = 0x10000; const char* c = strchr(e, ',');
     if (c) sz = strtoul(c + 1, NULL, 0);
     const uint32_t ea = cellGcmResolveLocated(1, (uint32_t)off);
@@ -109,19 +154,58 @@ static void vw_mod(uint64_t a, char* out, size_t n)
 }
 static void vw_log(EXCEPTION_POINTERS* ep, uint64_t gaddr)
 {
+    if (s_vw_on == 2) {   /* all mode: once per writer signature (the first four frames) */
+        CONTEXT c = *ep->ContextRecord; uint64_t sig = 0;
+        for (int i = 0; i < 4 && c.Rip; i++) {
+            sig = (sig ^ c.Rip) * 0x100000001B3ull;
+            DWORD64 img = 0; PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &img, NULL);
+            if (!f) { c.Rip = *(DWORD64*)c.Rsp; c.Rsp += 8; }
+            else { PVOID hd; DWORD64 ef; RtlVirtualUnwind(UNW_FLAG_NHANDLER, img, c.Rip, f, &c, &hd, &ef, NULL); }
+        }
+        if (!vw_sig_new(sig)) return;
+    }
     if (InterlockedIncrement(&s_vw_n) > 3000) return;
     CONTEXT c = *ep->ContextRecord;
-    char line[1600]; int o = snprintf(line, sizeof line, "[vramwatch] frame %ld write guest 0x%08llX (local +0x%llX) tid %lu:",
-                                      (long)s_frame, (unsigned long long)gaddr, (unsigned long long)(gaddr - s_vw_lo), (unsigned long)GetCurrentThreadId());
-    for (int i = 0; i < 10 && c.Rip && o < (int)sizeof line - 80; i++) {
+    char line[1800]; int o = snprintf(line, sizeof line, "[vramwatch] frame %ld write guest 0x%08llX (%s) tid %lu:",
+                                      (long)s_frame, (unsigned long long)gaddr,
+                                      gaddr >= 0xC0000000u && gaddr < 0xD0000000u ? "local" : "probed page", (unsigned long)GetCurrentThreadId());
+    for (int i = 0; i < 10 && c.Rip && o < (int)sizeof line - 200; i++) {
         char m[160]; vw_mod(c.Rip, m, sizeof m);
         o += snprintf(line + o, sizeof line - o, " %s", m);
         DWORD64 img = 0; PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &img, NULL);
         if (!f) { c.Rip = *(DWORD64*)c.Rsp; c.Rsp += 8; }
         else { PVOID hd; DWORD64 ef; RtlVirtualUnwind(UNW_FLAG_NHANDLER, img, c.Rip, f, &c, &hd, &ef, NULL); }
     }
+    o += vw_guest_chain(line + o, sizeof line - (size_t)o);
     fprintf(stderr, "%s" "\n", line);
 }
+/* all mode: a kernel write (file read) into local memory or a probed page */
+static void vw_kernel(uint32_t ea, uint32_t len)
+{
+    if (s_vw_on < 0) vw_init();
+    if (s_vw_on != 2 || !len) return;
+    int hit = (uint64_t)ea + len > s_vw_lo && ea < s_vw_hi;
+    for (uint32_t P = ea >> WT_SHIFT, Q = (uint32_t)(((uint64_t)ea + len - 1u) >> WT_SHIFT); !hit && P <= Q && P < WT_PAGES; P++) hit = s_probe[P] != 0;
+    if (!hit) return;
+    char g[400]; g[0] = 0; vw_guest_chain(g, sizeof g);
+    ppu_context* c = g_active_ctx;
+    if (!vw_sig_new(0x4B45524E00000000ull ^ (c ? (uint32_t)c->lr : 0u))) return;
+    if (InterlockedIncrement(&s_vw_n) > 3000) return;
+    fprintf(stderr, "[vramwatch] frame %ld kernel write (file read) guest 0x%08X +0x%X tid %lu:%s\n",
+            (long)s_frame, ea, len, (unsigned long)GetCurrentThreadId(), g);
+}
+/* (native/gfx textures) flag a page for the probe and protect it (its writers then log); off unless all mode */
+void rsx_wt_probe_page(const void* p)
+{
+    if (s_vw_on < 0) vw_init();
+    if (s_vw_on != 2 || !vm_base || s_mode <= 0) return;
+    const uintptr_t a = (uintptr_t)p, base = (uintptr_t)vm_base;
+    if (a < base || a - base >= ((uint64_t)WT_PAGES << WT_SHIFT)) return;
+    s_probe[(a - base) >> WT_SHIFT] = 1;
+    uint64_t st = 0; rsx_wt_arm((const void*)(a & ~(uintptr_t)(WT_PAGE - 1u)), WT_PAGE, &st);
+}
+#else
+void rsx_wt_probe_page(const void* p) { (void)p; }
 #endif
 static LONG CALLBACK wt_veh(EXCEPTION_POINTERS* ep)
 {
@@ -136,7 +220,8 @@ static LONG CALLBACK wt_veh(EXCEPTION_POINTERS* ep)
     const uint64_t sf0 = ps3_sf_main() ? ps3_sf_tsc() : 0;   /* (freeze-events) a fault taken on main */
 #ifdef _WIN32
     if (s_vw_on < 0) vw_init();
-    if (s_vw_on && (uint64_t)(a - base) >= s_vw_lo && (uint64_t)(a - base) < s_vw_hi) vw_log(ep, (uint64_t)(a - base));
+    if (s_vw_on && (((uint64_t)(a - base) >= s_vw_lo && (uint64_t)(a - base) < s_vw_hi) || (s_vw_on == 2 && s_probe[P])))
+        vw_log(ep, (uint64_t)(a - base));
 #endif
     DWORD old = 0;
     if (!VirtualProtect(vm_base + ((size_t)P << WT_SHIFT), WT_PAGE, PAGE_READWRITE, &old))
@@ -167,6 +252,9 @@ static void* wt_zalloc(size_t bytes)
 
 static void wt_hook(uint32_t ea, uint32_t len, int end)
 {
+#ifdef _WIN32
+    if (!end && s_vw_on) vw_kernel(ea, len);
+#endif
     if (end) rsx_wt_host_io_end(ea, len);
     else     rsx_wt_host_io_begin(ea, len);
 }
@@ -331,5 +419,6 @@ void rsx_wt_note_verified(void) {}
 void rsx_wt_host_io_begin(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
 void rsx_wt_host_io_end(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
 void rsx_wt_totals(uint64_t* faults, uint64_t* arms) { *faults = 0; *arms = 0; }
+void rsx_wt_probe_page(const void* p) { (void)p; }
 
 #endif

@@ -25,6 +25,8 @@ typedef struct ps3_cpu_info {
     char brand[49];          /* "Intel(R) Core(TM) i7-...", trimmed */
     char missing_v3[128];    /* "AVX2 FMA3 BMI2" ... ("" = none) */
     char missing_v2[128];    /* "SSE4.2 POPCNT" ... ("" = none) */
+    int  avx;                /* (native/spu3) AVX usable (cpuid + the OS saves YMM), whatever the level: a level-2 CPU
+                                with AVX (Sandy / Ivy Bridge) takes the engine's AVX twins of some native jobs */
 } ps3_cpu_info;
 
 const ps3_cpu_info* ps3_cpu_get(void);   /* filled on first call (thread-safe enough: idempotent) */

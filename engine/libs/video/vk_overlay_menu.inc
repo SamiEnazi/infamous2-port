@@ -486,7 +486,7 @@ static const struct { int page; const char* id; float v[QP_LEVELS]; } kPreset[] 
     { 1, "res",       {   0,    1,    1,    2 } },   /* 720p, 1080p, 1080p, 1440p */
     { 1, "uptech",    {   0,    0,    0,    0 } },   /* Auto */
     { 1, "upmode",    {   0,    0,    0,    0 } },   /* Off: drawn at the internal resolution (upscalers add no fps when the CPU is the limit) */
-    { 1, "aa",        {   1,    2,    2,    3 } },   /* FXAA, SMAA, SMAA, SMAA + MSAA 2x */
+    { 1, "aa",        {   1,    2,    2,    4 } },   /* FXAA, SMAA, SMAA, SMAA + MSAA 2x */
     { 1, "aniso",     {   2,    3,    4,    4 } },   /* 4x, 8x, 16x, 16x */
     { 1, "detail",    {  70,  100,  100,  150 } },   /* Detail distance, percent */
     { 1, "shlod",     {   1,    0,    0,    0 } },   /* Far shadow detail: Reduced, Full, Full, Full */
@@ -667,7 +667,8 @@ static void page_graphics(Rows& R)
     /* [aa] feat/aa: one choice for post AA + MSAA, and the thin-lines switch (vk_overlay_aa.inc) */
     { const int a = aa_choice_get();
       MRow& r = mrow_choice(R, "aa", "Anti-aliasing", vs(kAaChoiceName, AA_CHOICES), a, [](int i) { aa_choice_set(i); });
-      r.d(kAaChoiceHint).c(a >= 3 ? 2 : 1).cm(a < 3 ? CMP_SPLIT : CMP_NONE).var(V_MSAA);
+      r.d(kAaChoiceHint).c(a > AA_TEMPORAL ? 2 : 1).cm(a < AA_TEMPORAL ? CMP_SPLIT : CMP_NONE).var(V_MSAA);
+      if (a == AA_TEMPORAL && !s_census && !vk_smaat_running()) r.st("Not in use now (upscaling, MSAA or this PC): plain SMAA instead.");
       if (aa_msaa_changed()) r.var(V_AA).wh(WH_PENDING); else r.live(V_AA); }
     mrow_toggle(R, "thin", "Thin lines", thin_lines_get(), [](bool on) { thin_lines_set(on); }).d(kThinLinesHint).c(1).live(V_ALPHA_AA);
     mrow_slider(R, "sharpen", "Sharpening", s_ui.sharpen * 100.0f, 0.0f, 100.0f, 5.0f,

@@ -100,6 +100,9 @@
 #include <xmmintrin.h>
 #endif
 
+#if defined(_WIN32)
+#include <immintrin.h>   /* __rdtsc (as job216_bsp_native.c) */
+#endif
 #include "spu_context.h"
 #include "spu_helpers.h"
 
@@ -108,6 +111,19 @@ int spu_native_register(int image_id, uint32_t addr, int (*fn)(spu_context*));
 void (*spu_lookup(uint32_t addr, int image_id))(spu_context*);
 extern void jobmod_87926738de5c_e4640_spu_func_000040E8(spu_context* ctx);
 extern void jobmod_87926738de5c_e4640_spu_func_000080B8(spu_context* ctx);
+
+/* (spu-cost, 2026-12-09: the Windows modules) A processor without FMA3 (the x86-64-v2 module, Infamous2Game_v2.dll):
+ * every fused multiply-add of the fast forms is a*b in double (exact: 24 x 24 bits), + c rounded once to double, then
+ * narrowed to float. These run under MXCSR round-toward-zero + FTZ + DAZ (the SPU threads' mode; fp_rzfz() guards the
+ * raw forms), where trunc24(trunc53(v)) = trunc24(v): the one truncation vfmadd makes (nat_v2.h's nat_fma128, the same
+ * argument). Without it clang calls the C library's fmaf for each lane, whose rounding mode is not the SPU's. */
+#if (defined(__x86_64__) || defined(__i386__)) && !defined(__FMA__)
+#define J211_SOFT_FMA 1
+static inline float J211_FMAF(float a, float b, float c) { return (float)((double)a * (double)b + (double)c); }
+#else
+#define J211_SOFT_FMA 0
+#define J211_FMAF __builtin_fmaf
+#endif
 
 #ifndef J211_COV
 #define J211_COV(n) ((void)0)
@@ -183,18 +199,18 @@ static inline uint32_t interp(uint32_t a, uint32_t est)
 static inline uint32_t texel_fast(uint32_t h1b, uint32_t h2b)
 {
     const float h1 = FF(h1b), h2 = FF(h2b);
-    const float s = __builtin_fmaf(h2, h2, __builtin_fmaf(h1, h1, 1.0f));      /* >= 1: the minimum test of the job is always true */
+    const float s = J211_FMAF(h2, h2, J211_FMAF(h1, h1, 1.0f));      /* >= 1: the minimum test of the job is always true */
     const float r = FF(interp(FU(s), rsqrt_est(FU(s))));
     const float r2 = r * r, rh = r * 0.5f;
-    const float e = __builtin_fmaf(-s, r2, 1.0f);
-    const float y = __builtin_fmaf(e, rh, r);
+    const float e = J211_FMAF(-s, r2, 1.0f);
+    const float y = J211_FMAF(e, rh, r);
     const float sq = y * s;
     const uint32_t sb = FU(sq);
     const float rr = FF(interp(sb, recip_est(sb)));
-    const float e2 = __builtin_fmaf(-rr, sq, 1.0f);
-    const float inv = __builtin_fmaf(e2, rr, rr);
+    const float e2 = J211_FMAF(-rr, sq, 1.0f);
+    const float inv = J211_FMAF(e2, rr, rr);
     const float nx = inv * FF(h2b ^ 0x80000000u), nz = inv * FF(h1b ^ 0x80000000u);
-    const float ox = __builtin_fmaf(nx, 32767.0f, 32768.0f), oz = __builtin_fmaf(nz, 32767.0f, 32768.0f);
+    const float ox = J211_FMAF(nx, 32767.0f, 32768.0f), oz = J211_FMAF(nz, 32767.0f, 32768.0f);
     const uint32_t u1 = ox > 0.0f ? (uint32_t)ox : 0u, u2 = oz > 0.0f ? (uint32_t)oz : 0u;
     return (u1 & 0xFFFFu) << 16 | (u2 & 0xFFFFu);
 }
@@ -384,11 +400,11 @@ ALW float fs_(const int m, float a, float b) { return m == M_RAW ? a - b : FF(sp
 ALW float fm_(const int m, float a, float b) { return m == M_RAW ? a * b : FF(spu_fm_lean(SPLAT(FU(a)), SPLAT(FU(b)))._u32[0]); }
 ALW float fma_(const int m, float a, float b, float c)         /* a * b + c */
 {
-    return m == M_RAW ? __builtin_fmaf(a, b, c) : FF(spu_fma_lean(SPLAT(FU(a)), SPLAT(FU(b)), SPLAT(FU(c)))._u32[0]);
+    return m == M_RAW ? J211_FMAF(a, b, c) : FF(spu_fma_lean(SPLAT(FU(a)), SPLAT(FU(b)), SPLAT(FU(c)))._u32[0]);
 }
 ALW float fms_(const int m, float a, float b, float c)         /* a * b - c */
 {
-    return m == M_RAW ? __builtin_fmaf(a, b, -c) : FF(spu_fms_lean(SPLAT(FU(a)), SPLAT(FU(b)), SPLAT(FU(c)))._u32[0]);
+    return m == M_RAW ? J211_FMAF(a, b, -c) : FF(spu_fms_lean(SPLAT(FU(a)), SPLAT(FU(b)), SPLAT(FU(c)))._u32[0]);
 }
 ALW float LDF(const uint8_t* p) { return FF(R32(p)); }
 /* a result as the SPU leaves it: a zero is +0 */
@@ -522,7 +538,16 @@ ALW void c_st4(uint8_t* p0, uint8_t* p1, uint8_t* p2, uint8_t* p3, C4 c)
     __builtin_memcpy(p0, &t0, 8); __builtin_memcpy(p1, &t1, 8); __builtin_memcpy(p2, &t2, 8); __builtin_memcpy(p3, &t3, 8);
 }
 ALW TwV twv(const Tw* t) { return (TwV){ vdup(t->k1r), vdup(t->k1i), vdup(t->k2r), vdup(t->k2i), vdup(t->k3r), vdup(t->k3i) }; }
+#if J211_SOFT_FMA
+typedef double DV4 __attribute__((vector_size(32)));
+ALW FV vfma(FV a, FV b, FV c)                                                            /* a * b + c (see J211_FMAF) */
+{
+    return __builtin_convertvector(__builtin_convertvector(a, DV4) * __builtin_convertvector(b, DV4) +
+                                   __builtin_convertvector(c, DV4), FV);
+}
+#else
 ALW FV vfma(FV a, FV b, FV c) { return __builtin_elementwise_fma(a, b, c); }            /* a * b + c */
+#endif
 ALW void v0(C4 a0, C4 a1, C4 a2, C4 a3, C4* o0, C4* o1, C4* o2, C4* o3)
 {
     const FV x0r = a0.r + a1.r, x1r = a0.r - a1.r, x2r = a2.r + a3.r, x3r = a2.r - a3.r;
@@ -1110,8 +1135,12 @@ static void stats(void)
 static void stats_tick(void)
 {
     static uint64_t next;
+#if defined(_WIN32)
+    const uint64_t now = __rdtsc() >> 32;   /* (spu-cost) the module's shim headers have no clock: ~1 s units on 3-5 GHz */
+#else
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     const uint64_t now = (uint64_t)t.tv_sec;
+#endif
     uint64_t w = __atomic_load_n(&next, __ATOMIC_RELAXED);
     if (now < w || !__atomic_compare_exchange_n(&next, &w, now + 10, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
     if (w) stats();

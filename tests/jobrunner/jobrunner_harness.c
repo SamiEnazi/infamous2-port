@@ -29,6 +29,7 @@
 #include "../../engine/runtime/ppu/ppu_context.h"
 #include "../../engine/runtime/platform/win32_compat.h"
 #include "../../engine/include/ps3emu/ppu_hooks.h"
+#include "../../engine/include/ps3emu/ps3_hitchcatch.h"   /* ps3_hc_spu_view (stub below) */
 
 #ifdef _MSC_VER
 #define HARNESS_TLS __declspec(thread)
@@ -52,13 +53,24 @@ void wws_native_verify_stats(uint64_t* v, uint64_t* bad) { *v = 0; *bad = 0; }
 void wws_native_stats(uint64_t* jobs, uint64_t* reuse, uint64_t* loads) { if (jobs) *jobs = 0; if (reuse) *reuse = 0; if (loads) *loads = 0; }
 void spurs_kernel_notify(uint32_t ea) { (void)ea; }
 int  ps3_host_cores(void) { return 6; }
+int  ps3_host_cpus(void) { return 6; }   /* (spu-cost) stubs the runner gained since the harness was last built */
+int (*volatile g_ps3_usleep_hook)(ppu_context* ctx, uint64_t usec);
+void (*volatile g_ps3_label_wake_hook)(void);
+void ps3_hc_thread_begin(int kind, unsigned id, const char* name, const ps3_hc_spu_view* spu) { (void)kind; (void)id; (void)name; (void)spu; }
+int  wws_njob_204_empty(const wws_job* j, wws_result* out) { (void)j; (void)out; return 0; }
 void ps3_host_place_self(int role) { (void)role; }
 void (*volatile inf2_dlogic_help)(uint32_t mgr, uint32_t token);
 volatile uint64_t inf2_dlogic_help_jobs, inf2_dlogic_help_ns, inf2_dlogic_help_left;
+/* (native/jobs) the stubs the runner gained: the core map, the native modules' mode, the world tick's idle-pass seam */
+int  ps3_host_fast_cores(void) { return 6; }
+int  ps3_host_slow_cores(void) { return 0; }
+int  wws_nmod_mode(void) { return 1; }
+void (*volatile inf2_dlogic_idle_wait)(uint32_t mgr, uint32_t token);
 
 struct wws_worker { int x; };
 wws_worker* wws_worker_create(uint32_t spu_num) { (void)spu_num; return (wws_worker*)calloc(1, sizeof(wws_worker)); }
 void wws_worker_set_spu_num(wws_worker* w, uint32_t n) { (void)w; (void)n; }
+void wws_worker_park(wws_worker* w) { (void)w; }   /* (spu-cost) the local-store cache sets workers aside */
 int  wws_njob_try(wws_worker* w, const wws_job* j, int module, wws_result* out) { (void)w; (void)j; (void)module; (void)out; return 0; }
 void wws_native_run(wws_worker* w, const wws_job* job, wws_result* out)
 {

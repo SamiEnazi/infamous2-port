@@ -37,6 +37,8 @@ extern "C" {
 
 /* 0 off, 1 on, 2 shadow. Installs the fault handler on first use. */
 int  rsx_wt_mode(void);
+/* (native/gfx textures) PS3_VRAMWATCH=all: flag + protect the page under p; its writers are logged ([vramwatch]) */
+void rsx_wt_probe_page(const void* p);
 /* (drawfast) the mode without a call once it is known (the per-draw cache checks ask several times a draw) */
 extern int g_rsx_wt_mode;
 static inline int rsx_wt_mode_fast(void)

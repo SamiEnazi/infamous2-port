@@ -198,6 +198,13 @@ static void vk_up_motion(vk_eng_obj* s)
     pc[16] = s_cam.cur[16]; pc[17] = s_cam.cur[17]; pc[18] = s_cam.cur[18]; pc[19] = s_cam.cur[19];
     pc[20] = s_cam.cur[20]; pc[21] = s_cam.cur[21]; pc[22] = s_cam.prev[20]; pc[23] = s_cam.prev[21];
     pc[24] = s_cam.cur[24]; pc[25] = s_cam.cur[25]; pc[26] = pc[27] = 0.0f;
+    /* The epilogue's clip space is +y up (D3D's) and the vertex stage turns it over (setInvertY), the pass counts
+     * down the picture: its y scale, offsets and jitter are the other way round. Without this every vector was the
+     * mirrored picture's: right for turns and for moving ahead, wrong for looking up and down, climbing, falling.
+     * PS3RECOMP_UP_MV_YFIX=0: as before (A/B). */
+    { static int yf = -1;
+      if (yf < 0) { const char* e = getenv("PS3RECOMP_UP_MV_YFIX"); yf = !(e && *e == '0'); }
+      if (yf) { pc[17] = -pc[17]; pc[21] = -pc[21]; pc[23] = -pc[23]; pc[25] = -pc[25]; } }
     if (!s_cam.dbg) { const char* e = getenv("PS3RECOMP_UP_MV_DEBUG"); s_cam.dbg = e && (*e == '1' || *e == '2' || *e == '3') ? *e - '0' : -1;
                       s_cam.fsr2 = vk_postfx_upscaler() == 1 ? 1 : -1; }
     vk_barrier_all();
@@ -206,8 +213,79 @@ static void vk_up_motion(vk_eng_obj* s)
     vk_barrier_all();
 }
 
+/* [smaat] PS3RECOMP_AA=smaat without an upscaler: SMAA, the jitter and the resolve at the same place (the
+ * title's composite, before the HUD), in the display buffer itself -- the scene's size whatever that is, so no
+ * twin, no second depth and no difference at a wide aspect. What vk_smaat.inc needs that the game knows: one
+ * matrix from a pixel and its depth to where it was last frame. */
+static struct { int on, dead; u32 done; u32 n_fail; } s_aat;
+int vk_smaat_running(void);
+int vk_smaat_running(void) { return s_aat.on; }   /* the F2 menu's line */
+static void vk_aat_finish(void)
+{
+    const u32 src = s_up.pending;
+    s_up.pending = 0;
+    vk_eng_obj* s = vk_eng_get(src, VK_ENG_COLOR);
+    if (!s || !s_cam.n_cur) return;
+    vk_eng_obj* z = s_up.cdepth ? vk_eng_get(s_up.cdepth, VK_ENG_DEPTH) : NULL;
+    if (!z || !z->zv.view || !z->sv.view || z->w != s->w || z->h != s->h) {
+        if (++s_aat.n_fail == 120u) {                 /* not a frame or two: this session cannot */
+            s_aat.dead = 1;
+            VK_LOG("[smaat] no sampleable scene depth at the composite (%s): SMAA from now on\n",
+                   !z ? "none bound" : !z->zv.view ? "no depth view" : !z->sv.view ? "no stencil view" : "another size");
+        }
+        return;
+    }
+    if (vk_begin()) return;
+    const float* c = s_cam.cur;
+    const float* pv = s_cam.n_prev ? s_cam.prev : s_cam.cur;
+    double m[16], ic[16], R[4][4], G[4][4] = { { 0 } };
+    for (int i = 0; i < 16; i++) m[i] = c[i];
+    if (vk_up_inv4(m, ic)) return;
+    for (int r = 0; r < 4; r++) for (int k = 0; k < 4; k++) {
+        double a = 0.0; for (int j = 0; j < 4; j++) a += ic[r * 4 + j] * (double)pv[j * 4 + k];
+        R[r][k] = a;
+    }
+    /* (px, py, depth, 1) -> the game's GL clip space: host NDC = GL NDC x S + O + jitter */
+    /* (y: the epilogue's clip space is D3D's, +y up, and the vertex stage's setInvertY turns it over for Vulkan
+     * (rsx_shader_spirv.cpp) -- so down the picture is -(y S + O + jitter)) */
+    const double w = s->w, h = s->h, Sx = c[16], Sy = -c[17], Sz = c[18], Oz = c[19], Jx = c[24], Jy = -c[25];
+    G[0][0] = 2.0 / (w * Sx); G[0][3] = (-1.0 - Jx - c[20]) / Sx;
+    G[1][1] = 2.0 / (h * Sy); G[1][3] = (-1.0 - Jy + c[21]) / Sy;
+    G[2][2] = 1.0 / Sz;       G[2][3] = -Oz / Sz;
+    G[3][3] = 1.0;
+    double Q[4][4];                                   /* last frame's clip space, one row a component */
+    for (int k = 0; k < 4; k++) for (int j = 0; j < 4; j++) {
+        double a = 0.0; for (int r = 0; r < 4; r++) a += R[r][k] * G[r][j];
+        Q[k][j] = a;
+    }
+    vk_smaat_in in;
+    memset(&in, 0, sizeof in);
+    for (int j = 0; j < 4; j++) {
+        in.a[0][j] = (float)(0.5 * w * (Q[0][j] * Sx + Q[3][j] * (pv[20] + 1.0)));
+        in.a[1][j] = (float)(0.5 * h * (Q[1][j] * Sy + Q[3][j] * (1.0 - pv[21])));
+        in.a[2][j] = (float)Q[3][j];
+    }
+    const double n = c[27], f = c[28];
+    in.zc[0] = (float)(2.0 * f * n * Sz / (f - n)); in.zc[1] = (float)((f + n) * Sz / (f - n) + Oz);
+    in.jitter[0] = (float)(Jx * w * 0.5); in.jitter[1] = (float)(Jy * h * 0.5);
+    in.reset = c[26] > 0.5f || s_up_reset || !s_cam.n_prev;
+    in.color = s->im.img; in.color_view = s->im.view; in.w = s->w; in.h = s->h;
+    in.depth = z->zv.view; in.stencil = z->sv.view;
+    const vk_eng_obj* pt = s_up.ptex && s_up.ptex < VK_ENG_MAX_OBJ ? &s_eobj[s_up.ptex] : NULL;
+    in.particles = pt && pt->im.view ? pt->im.view : VK_NULL_HANDLE;
+    vk_gprof_stamp(GP_BGAP, s->w, s->h);
+    vk_barrier_all();
+    if (vk_postfx_smaat(s_vk.cmd, &in)) { s_aat.done = src; s_up_reset = 0; s_up.n_fin++; s_aat.n_fail = 0; }
+    else if (++s_aat.n_fail == 120u) { s_aat.dead = 1; VK_LOG("[smaat] cannot run here: SMAA from now on\n"); }
+    vk_bb_forget();                                   /* commands the barrier tracker did not see */
+    vk_barrier_all();
+    vk_gprof_stamp(GP_BPASS, 4u * 4444u, s->h);       /* PS3RECOMP_VK_GPU_PROF: "bpass 17776x..." */
+    if (!s_batch.recording) vk_submit_and_wait();
+}
+
 static void vk_up_finish(void)
 {
+    if (!s_up.on) { vk_aat_finish(); return; }
     const u32 src = s_up.pending;
     s_up.pending = 0;
     s_up.dh_ok = 0;
@@ -506,28 +584,97 @@ static u32 vk_up_find_particles(void)
     }
     return 0;
 }
+/* Without the split (PS3RECOMP_UPSCALE_MODE off): AA and sharpening at the title's composite, in place, so the HUD
+ * and menus drawn after it keep the colours the game gave them, as on the console. PS3RECOMP_POST_HUD=1 = as before
+ * (both passes over the finished frame, the HUD with it). Any aspect; a frame without a composite (menus, movies,
+ * loading) gets neither pass, as with the split. */
+static struct { u32 pending, n; vk_image lo; } s_ip;
+static int vk_ip_wanted(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("PS3RECOMP_POST_HUD"); const char* c = getenv("PS3_ASPECT_HUD_AFTER");
+                 v = !(e && *e == '1') && c && *c; }
+    return v;
+}
+static void vk_ip_gate(void) { s_ip.pending = 0; vk_postfx_hud_after(vk_ip_wanted() && !s_up.on); }
+static void vk_ms_dirty(vk_eng_obj* o, u32 w, u32 h);   /* vk_msaa.inc */
+int vk_postfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out);
+static void vk_ip_finish(void)
+{
+    vk_eng_obj* s = vk_eng_get(s_ip.pending, VK_ENG_COLOR);
+    const int resolved = s_aat.on && s_aat.done && s_aat.done == s_ip.pending;
+    s_ip.pending = 0;
+    vk_postfx_set_resolved(resolved);
+    if (resolved && !(vk_postfx_sharpen() > 0.0f)) return;
+    if (!s || (!vk_postfx_aa() && !(vk_postfx_sharpen() > 0.0f)) || vk_begin()) return;
+    const VkImageSubresourceLayers cl = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    if (s_ip.lo.img && (s_ip.lo.w != s->w || s_ip.lo.h != s->h)) vk_destroy_image(&s_ip.lo);
+    if (!s_ip.lo.img) {
+        if (vk_create_image(&s_ip.lo, VK_FORMAT_R8G8B8A8_UNORM, s->w, s->h,
+                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                            VK_IMAGE_ASPECT_COLOR_BIT)) { vk_destroy_image(&s_ip.lo); return; }
+        vk_barrier_image(s_ip.lo.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
+    }
+    VkImageCopy c;
+    memset(&c, 0, sizeof c);
+    c.srcSubresource = cl; c.dstSubresource = cl;
+    c.extent.width = s->w; c.extent.height = s->h; c.extent.depth = 1;
+    vk_barrier_all();
+    pvkCmdCopyImage(s_vk.cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, s_ip.lo.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vk_barrier_all();
+    VkImage out = VK_NULL_HANDLE;
+    const int ran = vk_postfx_frame(s_vk.cmd, s_ip.lo.img, s_ip.lo.view, s->w, s->h, &out) && out;
+    vk_bb_forget();
+    if (ran) {
+        vk_barrier_all();
+        pvkCmdCopyImage(s_vk.cmd, out, VK_IMAGE_LAYOUT_GENERAL, s->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        if (s->ms.img) { s->ms_ok = 0; vk_ms_dirty(s, s->w, s->h); }   /* [aa] its multisampled twin is copied anew */
+    }
+    vk_barrier_all();
+    if (!s_batch.recording) vk_submit_and_wait();
+    VK_FD_BUMP(1);
+    if (s_ip.n++ == 0u) VK_LOG("[postfx] AA and sharpening at the game's composite (%ux%u), the HUD after them as the game draws it "
+                               "(PS3RECOMP_POST_HUD=1: over the HUD too)\n", s->w, s->h);
+}
+static void vk_ip_finish_any(void) { if (s_ip.pending) vk_up_direct(vk_ip_finish); }
+
+/* the split's and [smaat]'s: the composite is being drawn into this target */
+static void vk_up_composite_at(void)
+{
+    const u32 rt = s_eng_bound.rt[0];
+    const vk_eng_obj* s = s_eng_bound.nrt == 1u ? vk_eng_get(rt, VK_ENG_COLOR) : NULL;
+    /* a display-sized target at the internal size (the composite into a twin again: nothing) */
+    if (!s || (s->scaled != 1 && !(s_aat.on && !s_res.on)) || s->gw != s_res.gw || s->gh != s_res.gh) return;
+    s_up.pending = rt;
+    s_up.cdepth = s_eng_bound.depth;
+    s_up.ptex = vk_up_find_particles();   /* (its textures are bound before the flag is sent) */
+    s_up.n_comp++;
+}
+
 /* rsx_draw_backend.set_composite (the draw engine, before a draw whose
  * composite flag changed): 1 = the title's composite, 0 = any other draw. */
 static void vk_eng_set_composite(void* user, int on)
 {
     (void)user;
-    if (!s_up.on) return;
+    if (!s_up.on) {
+        if (!on) { vk_up_finish_any(); vk_ip_finish_any(); return; }   /* [smaat] the resolve, then the sharpening */
+        if (s_aat.on && !s_up.pending) vk_up_composite_at();
+        if (!vk_ip_wanted()) return;
+        const u32 t = s_eng_bound.rt[0];
+        const vk_eng_obj* o = s_eng_bound.nrt == 1u ? vk_eng_get(t, VK_ENG_COLOR) : NULL;
+        if (!s_ip.pending && o && o->gw == s_vk.width && o->gh == s_vk.height) s_ip.pending = t;
+        return;
+    }
     if (!on) { vk_up_finish_any(); return; }
-    if (s_up.pending) return;                         /* a second composite draw in a row */
-    const u32 rt = s_eng_bound.rt[0];
-    const vk_eng_obj* s = s_eng_bound.nrt == 1u ? vk_eng_get(rt, VK_ENG_COLOR) : NULL;
-    /* a display-sized target at the internal size (the composite into a twin again: nothing) */
-    if (!s || s->scaled != 1 || s->gw != s_res.gw || s->gh != s_res.gh) return;
-    s_up.pending = rt;
-    s_up.cdepth = s_eng_bound.depth;
-    s_up.ptex = vk_up_find_particles();   /* (its textures are bound before the flag is sent) */
-    s_up.n_comp++;
+    if (!s_up.pending) vk_up_composite_at();          /* (a second composite draw in a row: nothing) */
 }
 /* a released target the split names */
 static void vk_up_forget(u32 handle)
 {
     if (!handle) return;
     if (s_up.pending == handle) s_up.pending = 0;
+    if (s_ip.pending == handle) s_ip.pending = 0;
+    if (s_aat.done == handle) s_aat.done = 0;
     if (s_up.src == handle || s_up.hi == handle) s_up.src = s_up.hi = 0;
     for (u32 k = 0; k < 4u; k++) {
         if (s_up.tw[k].src == handle && s_up.tw[k].hi) {   /* the buffer went (the engine's table): its twin too */
@@ -560,13 +707,26 @@ static u32 s_jit_phases, s_jit_rw, s_jit_rh;
 static int vk_up_jitter_env(void)
 {
     if (s_jit_env < 0) { const char* e = getenv("PS3RECOMP_UP_JITTER");
-                         s_jit_env = (e && *e == '1') || !s_wide.on; }   /* FSR 2 / DLSS need it ([live] any time at 16:9) */
+                         s_jit_env = (e && *e == '1') || !s_wide.on || vk_live_wanted() || vk_postfx_aa() == VK_POSTFX_AA_SMAAT; }   /* FSR 2 / DLSS need it ([live] any time at 16:9), [smaat] at any shape */
     return s_jit_env;
 }
 static void vk_eng_get_jitter(void* user, u32 frame, float out[2])
 {
     (void)user;
     out[0] = out[1] = 0.0f;
+    if (s_aat.on) {
+        /* [smaat] the four sample places of 4x MSAA (a rotated grid: each in its own quarter row and column),
+         * in an order that puts consecutive frames far apart */
+        static const float at4[4][2] = { { -0.125f, -0.375f }, { 0.125f, 0.375f }, { 0.375f, -0.125f }, { -0.375f, 0.125f } };
+        static int ph = -1;                            /* PS3RECOMP_SMAAT_JITTER=0 | 8 (tests): none, Halton(2,3) x 8 */
+        if (ph < 0) { const char* e = getenv("PS3RECOMP_SMAAT_JITTER"); ph = e && *e ? atoi(e) : 4; }
+        const float w = (float)vk_res_px_x(s_res.gw ? s_res.gw : 1280u), h = (float)vk_res_px(s_res.gh ? s_res.gh : 720u);
+        float x = 0.0f, y = 0.0f;
+        if (ph == 4) { x = at4[frame & 3u][0]; y = at4[frame & 3u][1]; }
+        else if (ph > 0) { x = vk_up_halton(frame % (u32)ph + 1u, 2u) - 0.5f; y = vk_up_halton(frame % (u32)ph + 1u, 3u) - 0.5f; }
+        out[0] = 2.0f * x / w; out[1] = 2.0f * y / h;
+        return;
+    }
     if (!vk_live_jitter_on()) return;                  /* [live] FSR 2 / DLSS not running now */
     if (!s_jit_phases) {                               /* once: s_res / s_up are set at init */
         s_jit_rw = vk_res_px(s_res.gw ? s_res.gw : 1280u);

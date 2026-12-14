@@ -111,7 +111,7 @@ int vk_dlss_ready(void);   /* vk_dlss.cpp: NGX ready (the Auto upscaler picks DL
     X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) \
     X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults) \
     X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) \
-    X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) \
+    X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) \
     X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdClearColorImage) X(vkCmdUpdateBuffer) \
     X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline) \
     X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) \
@@ -140,6 +140,7 @@ static int pfx_parse_aa(const char* v)
 {
     if (!v) return -1;
     if (!strcmp(v, "smaa") || !strcmp(v, "SMAA") || !strcmp(v, "2")) return VK_POSTFX_AA_SMAA;
+    if (!strcmp(v, "smaat") || !strcmp(v, "SMAAT") || !strcmp(v, "3")) return VK_POSTFX_AA_SMAAT;
     if (!strcmp(v, "fxaa") || !strcmp(v, "FXAA") || !strcmp(v, "1")) return VK_POSTFX_AA_FXAA;
     if (!strcmp(v, "off") || !strcmp(v, "OFF") || !strcmp(v, "0") || !*v) return VK_POSTFX_AA_OFF;
     return -1;
@@ -248,7 +249,7 @@ static void pfx_env(void)
 void vk_postfx_set_aa(int mode)
 {
     pfx_env();
-    PFX_STORE(s_set_aa, (mode == VK_POSTFX_AA_FXAA || mode == VK_POSTFX_AA_SMAA) ? mode : VK_POSTFX_AA_OFF);
+    PFX_STORE(s_set_aa, (mode >= VK_POSTFX_AA_FXAA && mode <= VK_POSTFX_AA_SMAAT) ? mode : VK_POSTFX_AA_OFF);
 }
 int vk_postfx_aa(void) { pfx_env(); return PFX_LOAD(s_set_aa); }
 void vk_postfx_set_sharpen(float a)
@@ -494,6 +495,7 @@ enum { PS_SMAA_EDGE, PS_SMAA_WEIGHT, PS_SMAA_BLEND, PS_FXAA, PS_CAS, PS_CAS_SCAL
 enum { VS_PLAIN, VS_SMAA_EDGE, VS_SMAA_WEIGHT, VS_SMAA_BLEND, VS_COUNT };
 enum { DS_EDGE, DS_WEIGHT, DS_BLEND, DS_FXAA, DS_CAS_SRC, DS_CAS_AA, DS_EASU_SRC, DS_EASU_AA, DS_RCAS,
        DS_DOWN_SRC, DS_DOWN_AA, DS_CAS_DOWN,   /* [res] */
+       DS_EASU_PR, DS_DOWN_PR,                 /* the present's scaling alone (vk_postfx_hud_after) */
        DS_COUNT };
 #define PFX_QPAIRS 4u                      /* timestamp pairs: a ring, read 3 frames later */
 
@@ -523,6 +525,8 @@ static struct {
     pfx_image        up;                   /* FSR: EASU's output (window-sized), RCAS's input */
     pfx_image        down;                 /* [res] the area downsample's output (window-sized), CAS's input */
     VkImageView      src_view;             /* what the DS_* sets that read the frame name */
+    VkImageView      pr_view;              /* the same for the present's scaling alone (DS_EASU_PR, DS_DOWN_PR) */
+    pfx_image        fr;                   /* vk_postfx_frame's sharpened output, the frame's size */
     int              aa_disabled[3];       /* a mode whose pipelines failed: off, logged once */
     /* PS3RECOMP_POSTFX_PROF */
     int              prof;
@@ -1049,7 +1053,7 @@ int vk_postfx_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
     P.last_ms = -1.0f;
     P.ok = 1;
     {
-        static const char* const aa_name[] = { "off", "FXAA 3.11", "SMAA 1x" };
+        static const char* const aa_name[] = { "off", "FXAA 3.11", "SMAA 1x", "SMAA + temporal (smaat)" };
         PFX_LOG("AA %s, CAS sharpen %.2f, anisotropic %dx (device max %d), render scale setting %.2fx\n",
                 aa_name[vk_postfx_aa()], (double)vk_postfx_sharpen(), vk_postfx_aniso(), s_dev_aniso,
                 (double)PFX_LOAD(s_set_scale) / 12.0);
@@ -1067,15 +1071,18 @@ static void pfx_free_targets(void)
 
 static void mv_shutdown(void);   /* [up] vk_motion.inc */
 static void fsr2_shutdown(void); /* [up] vk_fsr2.inc */
+static void taa_shutdown(void);  /* [smaat] vk_smaat.inc */
 void vk_postfx_shutdown(void)
 {
     if (!P.dev) return;
     mv_shutdown();
     fsr2_shutdown();
+    taa_shutdown();
     pfx_free_targets();
     pfx_image_destroy(&P.out);
     pfx_image_destroy(&P.up);
     pfx_image_destroy(&P.down);                 /* [res] */
+    pfx_image_destroy(&P.fr);
     pfx_image_destroy(&P.area);
     pfx_image_destroy(&P.search);
     if (P.staging)     qvkDestroyBuffer(P.dev, P.staging, NULL);
@@ -1250,6 +1257,109 @@ static void pfx_prof_collect(void)
     }
 }
 
+static int s_resolved;   /* [smaat] the frame about to be presented went through vk_postfx_smaat */
+void vk_postfx_set_resolved(int on) { PFX_STORE(s_resolved, on ? 1 : 0); }
+/* The HUD as the game drew it: AA and sharpening are this port's, and over the finished frame they also went over the
+ * HUD (edges smoothed, then pushed brighter and darker than the game's own colours). With vk_postfx_hud_after(1) the
+ * backend runs them at the title's composite, before the HUD (vk_postfx_frame, vk_upscale.inc), and the present only
+ * scales a frame that is not the window's size (vk_postfx_scale): no AA, no sharpening there. */
+static int s_hud_after;
+void vk_postfx_hud_after(int on) { PFX_STORE(s_hud_after, on ? 1 : 0); }
+/* AA + CAS on a frame at its own size, into an image of that size. `src_view` must stay the same view from call to
+ * call (pfx_targets). 1 with *out = the result, 0 = nothing on. */
+int vk_postfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out)
+{
+    if (!P.ok || !src || !src_view || !w || !h) return 0;
+    int aa = vk_postfx_aa();
+    /* [smaat] this frame went through the resolve just before (vk_upscale.inc), or it cannot run: SMAA */
+    if (aa == VK_POSTFX_AA_SMAAT) aa = PFX_LOAD(s_resolved) ? VK_POSTFX_AA_OFF : VK_POSTFX_AA_SMAA;
+    if (aa && P.aa_disabled[aa]) aa = VK_POSTFX_AA_OFF;
+    const float sharp = vk_postfx_sharpen();
+    const int cas = sharp > 0.0f && pfx_pipeline(PS_CAS);
+    if (aa == VK_POSTFX_AA_SMAA &&
+        (!pfx_pipeline(PS_SMAA_EDGE) || !pfx_pipeline(PS_SMAA_WEIGHT) || !pfx_pipeline(PS_SMAA_BLEND) || pfx_luts(cmd))) {
+        PFX_LOG("SMAA unavailable: AA off\n");
+        P.aa_disabled[aa] = 1; aa = VK_POSTFX_AA_OFF;
+    }
+    if (aa == VK_POSTFX_AA_FXAA && !pfx_pipeline(PS_FXAA)) {
+        PFX_LOG("FXAA unavailable: AA off\n");
+        P.aa_disabled[aa] = 1; aa = VK_POSTFX_AA_OFF;
+    }
+    if (!aa && !cas) return 0;
+    if (pfx_targets(cmd, src_view, w, h)) { P.ok = 0; PFX_LOG("targets failed: post passes off\n"); return 0; }
+    if (cas && (!P.fr.img || P.fr.w != w || P.fr.h != h)) {
+        if (P.fr.img) { qvkDeviceWaitIdle(P.dev); pfx_image_destroy(&P.fr); }
+        if (pfx_image_make(&P.fr, VK_FORMAT_R8G8B8A8_UNORM, w, h,
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, P.rp_rgba8)) return 0;
+        pfx_to_general(cmd, P.fr.img);
+    }
+    if (P.prof) {
+        pfx_prof_collect();
+        P.qframe = (P.qframe + 1u) % PFX_QPAIRS;
+        qvkCmdResetQueryPool(cmd, P.qp, 2u * P.qframe, 2);
+        qvkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, P.qp, 2u * P.qframe);
+    }
+    const float cmp = vk_postfx_compare_frac();
+    const pfx_pc pc = { { 1.0f / (float)w, 1.0f / (float)h, (float)w, (float)h }, { 0.0f, 0.0f, 0.0f, cmp } };
+    VkImage cur = src;
+    if (aa == VK_POSTFX_AA_SMAA) {
+        if (!P.weight_ds_luts) {
+            pfx_write_set(P.ds[DS_WEIGHT], P.edges.view, P.linear, P.area.view, P.linear, P.search.view, P.point);
+            P.weight_ds_luts = 1;
+        }
+        pfx_pass(cmd, PS_SMAA_EDGE, P.rp_rg8, &P.edges, P.ds[DS_EDGE], &pc);
+        pfx_pass(cmd, PS_SMAA_WEIGHT, P.rp_rgba8_clear, &P.weights, P.ds[DS_WEIGHT], &pc);
+        pfx_pass(cmd, PS_SMAA_BLEND, P.rp_rgba8, &P.aa_out, P.ds[DS_BLEND], &pc);
+        cur = P.aa_out.img;
+    } else if (aa == VK_POSTFX_AA_FXAA) {
+        pfx_pass(cmd, PS_FXAA, P.rp_rgba8, &P.aa_out, P.ds[DS_FXAA], &pc);
+        cur = P.aa_out.img;
+    }
+    if (cas) {
+        const pfx_pc cp = { { 1.0f / (float)w, 1.0f / (float)h, (float)w, (float)h }, { sharp, (float)w, (float)h, cmp } };
+        pfx_pass(cmd, PS_CAS, P.rp_rgba8, &P.fr, P.ds[aa ? DS_CAS_AA : DS_CAS_SRC], &cp);
+        cur = P.fr.img;
+    }
+    pfx_barrier(cmd);
+    if (P.prof) {
+        qvkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, P.qp, 2u * P.qframe + 1u);
+        P.qused[P.qframe] = 1;
+    }
+    *out = cur;
+    return 1;
+}
+/* The present of a frame whose AA and sharpening already ran (or that has none: menus): only the scale, as
+ * vk_postfx_apply does it -- FSR 1's EASU up, the area mean down; 0 = the same size, or the blit's bilinear. */
+static int vk_postfx_scale(VkCommandBuffer cmd, VkImageView src_view, uint32_t w, uint32_t h,
+                           uint32_t dst_w, uint32_t dst_h, VkImage* out, uint32_t* out_w, uint32_t* out_h)
+{
+    const int up = (dst_w != w || dst_h != h) && dst_w >= w && dst_h >= h && vk_postfx_upscale() == VK_POSTFX_UP_FSR &&
+                   pfx_pipeline(PS_EASU);
+    const int down = dst_w < w && dst_h < h && pfx_pipeline(PS_DOWN);
+    if (!up && !down) return 0;
+    if (pfx_out_target(cmd, dst_w, dst_h, 0)) return 0;
+    if (P.pr_view != src_view) {
+        if (P.pr_view) qvkDeviceWaitIdle(P.dev);
+        pfx_write_set(P.ds[DS_EASU_PR], src_view, P.linear, NULL, P.linear, NULL, P.linear);
+        pfx_write_set(P.ds[DS_DOWN_PR], src_view, P.linear, NULL, P.linear, NULL, P.linear);
+        P.pr_view = src_view;
+    }
+    const float r0 = 1.0f / (float)dst_w, r1 = 1.0f / (float)dst_h;
+    if (up) {
+        const pfx_pc wc = { { r0, r1, (float)dst_w, (float)dst_h }, { 0.0f, (float)w, (float)h, vk_postfx_compare_frac() } };
+        pfx_pass(cmd, PS_EASU, P.rp_rgba8, &P.out, P.ds[DS_EASU_PR], &wc);
+    } else {
+        uint32_t nx = (w + dst_w - 1u) / dst_w, ny = (h + dst_h - 1u) / dst_h;
+        if (nx > 8u) nx = 8u;
+        if (ny > 8u) ny = 8u;
+        const pfx_pc dc = { { r0, r1, (float)dst_w, (float)dst_h }, { (float)w, (float)h, (float)nx, (float)ny } };
+        pfx_pass(cmd, PS_DOWN, P.rp_rgba8, &P.out, P.ds[DS_DOWN_PR], &dc);
+    }
+    pfx_barrier(cmd);
+    *out = P.out.img; *out_w = dst_w; *out_h = dst_h;
+    return 1;
+}
+
 static int s_in_split;   /* [up] inside vk_postfx_apply_split (one thread at a time: the backend's recorder) */
 int vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h,
                     uint32_t dst_w, uint32_t dst_h, VkImage* out, uint32_t* out_w, uint32_t* out_h)
@@ -1258,7 +1368,11 @@ int vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint
     /* [up] the chain already ran at the composite (vk_upscale.inc): the frame
      * the present gets is the window's size, HUD included -- left as it is */
     if (PFX_LOAD(s_split) && !s_in_split) return 0;
+    if (PFX_LOAD(s_hud_after) && !s_in_split)
+        return vk_postfx_scale(cmd, src_view, w, h, dst_w, dst_h, out, out_w, out_h);
     int aa = vk_postfx_aa();
+    /* [smaat] done at the composite; a frame without one (menus, movies), or a session where it cannot run: SMAA */
+    if (aa == VK_POSTFX_AA_SMAAT) aa = PFX_LOAD(s_resolved) && !s_in_split ? VK_POSTFX_AA_OFF : VK_POSTFX_AA_SMAA;
     if (aa && P.aa_disabled[aa]) aa = VK_POSTFX_AA_OFF;
     const float sharp = vk_postfx_sharpen();
     /* The window larger than the frame on both axes (fullscreen 1080p: 1.5x):
@@ -1409,3 +1523,4 @@ int vk_postfx_apply_split(VkCommandBuffer cmd, VkImage src, VkImageView src_view
 
 #include "vk_motion.inc"   /* [up] camera motion vectors */
 #include "vk_fsr2.inc"     /* [up] FSR 2.2.1 */
+#include "vk_smaat.inc"    /* [smaat] PS3RECOMP_AA=smaat */

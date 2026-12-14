@@ -49,7 +49,19 @@ static void vk_live_gate(void)
     static int mvf = -1;
     if (mvf < 0) { const char* mv = getenv("PS3RECOMP_UP_MV"); const char* md = getenv("PS3RECOMP_UP_MV_DEBUG");
                    mvf = (mv && *mv == '1') || (md && *md && *md != '0'); }
-    rsx_draw_engine_set_up(s_up.on, vk_live_jitter_on() || mvf);
+    /* [smaat] PS3RECOMP_AA=smaat: where no split runs (an upscaler has its own anti-aliasing) and without MSAA */
+    { const char* ce = getenv("PS3_UP_CAMERA");
+      const int aat = vk_postfx_aa() == VK_POSTFX_AA_SMAAT && !s_up.on && s_ms.n <= 1u && !s_aat.dead && ce && *ce;
+      if (aat != s_aat.on) {
+          s_aat.on = aat; s_aat.done = 0; s_aat.n_fail = 0; s_up.pending = 0;
+          s_up_reset = 1; s_ub_init = 0; VK_FD_BUMP(1);   /* a new history; the textures' mip bias again */
+          VK_LOG("[smaat] %s\n", aat ? "on: SMAA + four sub-pixel camera positions + the temporal resolve" : "off");
+      } else if (!aat && vk_postfx_aa() == VK_POSTFX_AA_SMAAT) {
+          static int said;
+          if (!said) { said = 1; VK_LOG("[smaat] not with %s: SMAA 1x\n", s_up.on ? "an upscaler (it anti-aliases itself)" : s_ms.n > 1u ? "MSAA" : "this title or GPU"); }
+      } }
+    vk_ip_gate();                                   /* the post passes before the HUD (vk_upscale.inc) */
+    rsx_draw_engine_set_up(s_up.on || s_aat.on || vk_ip_wanted(), vk_live_jitter_on() || mvf || s_aat.on);
 }
 
 static int vk_live_apply(const char* name, const char* v)
@@ -336,6 +348,13 @@ static void vk_live_test(void)
 
 static void vk_live_tick(void)
 {
+    { static int aa = -1;                            /* [smaat] PS3RECOMP_AA is live: the jitter, the camera, the mip bias with it */
+      static int dead;
+      const int now = vk_postfx_aa();
+      if (__builtin_expect(aa != now || dead != s_aat.dead, 0)) {
+          if (aa >= 0 && s_vk.eng_active) { if (s_tq.running && !t_tq_worker) vk_tq_sync(); vk_live_gate(); }
+          aa = now; dead = s_aat.dead;
+      } }
     if (__builtin_expect(!__atomic_load_n(&s_live_req, __ATOMIC_ACQUIRE), 1)) return;
     __atomic_store_n(&s_live_req, 0, __ATOMIC_RELEASE);
     if (!s_vk.eng_active || !s_vk.device) return;

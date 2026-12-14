@@ -192,7 +192,7 @@ namespace Inf2Setup
             { "PS3RECOMP_RENDER_SCALE", new Dictionary<string, string> { { "720p", "1" }, { "native", "1" }, { "1080p", "1.5" }, { "1440p", "2" }, { "4k", "3" }, { "2160p", "3" } } },
             { "PS3RECOMP_UPSCALE_MODE", new Dictionary<string, string> { { "native", "100" }, { "dlaa", "100" }, { "0", "off" } } },
             { "PS3RECOMP_UPSCALER", new Dictionary<string, string> { { "fsr", "fsr1" }, { "fsr2", "fsr3" }, { "0", "auto" }, { "1", "fsr1" }, { "2", "fsr3" }, { "3", "dlss" } } },
-            { "PS3RECOMP_AA", new Dictionary<string, string> { { "2", "smaa" }, { "1", "fxaa" }, { "0", "off" }, { "", "off" } } },
+            { "PS3RECOMP_AA", new Dictionary<string, string> { { "3", "smaat" }, { "2", "smaa" }, { "1", "fxaa" }, { "0", "off" }, { "", "off" } } },
             { "PS3RECOMP_MSAA", new Dictionary<string, string> { { "0", "off" }, { "", "off" }, { "2x", "2" }, { "4x", "4" } } },
             { "PS3RECOMP_DOF", new Dictionary<string, string> { { "gameplay", "play" }, { "2", "play" } } },
             { "PS3_OVERLAY_THEME", new Dictionary<string, string> { { "1", "infamous" }, { "red", "infamous" }, { "0", "hero" } } },

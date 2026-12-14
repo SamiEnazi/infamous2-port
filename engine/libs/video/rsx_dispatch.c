@@ -291,6 +291,33 @@ void rsx_dispatch_init(rsx_dispatch* rsx, const rsx_dispatch_sink* sink)
     mark_class(rsx, M_NV4097_NOP,           1, RSX_DSP_CLASS_EXEC);
 }
 
+/* (native/gfx stage B) A prepared transform program (ps3_pcr.h pcr_vprog, PCR_OP_VPROG): its 4 * ninst host-order
+ * words at instruction slot load, as the upload window would have put them word by word (vp_gen moves once if the
+ * program memory changed), the window's own registers as its 32-word bursts would leave them, and the load pointer
+ * past the program (the window's auto-increment). same: the caller knows these words are there already (no compare).
+ * 1 = the program memory changed. */
+int rsx_dispatch_vp_words(rsx_dispatch* rsx, u32 load, const u32* w, u32 ninst, int same)
+{
+    const u32 p0 = load * 4u, nw = 4u * ninst;
+    int changed = 0;
+    if (!same && p0 < RSX_DSP_VP_WORDS && nw) {
+        const u32 n = nw < RSX_DSP_VP_WORDS - p0 ? nw : RSX_DSP_VP_WORDS - p0;
+        if (memcmp(&rsx->vp[p0], w, 4u * (size_t)n) != 0) {
+            memcpy(&rsx->vp[p0], w, 4u * (size_t)n);
+            rsx->vp_gen++;
+            changed = 1;
+            if (rsx->dirty) dsp_dirty_range(rsx, RSX_DSP_BLK_VP0 + p0 / 16u, RSX_DSP_BLK_VP0 + (p0 + n - 1u) / 16u);
+        }
+    }
+    u32* win = &rsx->regs[M_VP_UPLOAD_INST >> 2];
+    const u32 tail = nw & 31u;
+    if (nw >= 32u) for (u32 j = tail; j < 32u; j++) win[j] = w[nw - tail - 32u + j];
+    for (u32 j = 0; j < tail; j++) win[j] = w[nw - tail + j];
+    rsx->regs[M_VP_UPLOAD_FROM_ID >> 2] = load + ninst;
+    if (rsx->dirty) { dsp_dirty_range(rsx, M_VP_UPLOAD_INST >> 6, (M_VP_UPLOAD_INST + 0x7Cu) >> 6); dsp_dirty(rsx, M_VP_UPLOAD_FROM_ID >> 6); }
+    return changed;
+}
+
 void rsx_dispatch_seed_registers(rsx_dispatch* rsx, const u32* regs, u32 count)
 {
     if (count > RSX_DSP_NUM_REGS)

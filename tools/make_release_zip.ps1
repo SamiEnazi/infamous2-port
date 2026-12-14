@@ -10,6 +10,9 @@
 #       [-Repo <a clone of SamiEnazi/infamous2-port>] [-Commit HEAD] [-Out <folder>]
 # -Full makes the other Windows zip instead, inFAMOUS2-port-v<version>-Windows-full.zip, for players who install by hand:
 #   tools\make_release_zip.ps1 -Full -Version 0.6.4 -ToolsFrom <folder>[,<folder>] -Repo <clone> [-WithPs3Tool]
+# -Launcher <folder with inFAMOUS 2.exe and SDL3.dll, from tools\installer\build.cmd of the same commit> puts the port's
+# own installer and launcher in, as the first thing to click. -LauncherSha256 <the scanned exe's> goes with it: another
+# exe is refused (the build is reproducible: the same source gives the same file). Without -Launcher the zip has only the script way.
 # no Setup.exe ("Install inFAMOUS 2.cmd" opens tools\setup.ps1, a script), and the four tool files of
 # tools\slim_assets.json are inside, in setup-files\, as published (size and SHA-256 checked here and again on the
 # player's PC). tools\ps3tool.py is left out like in every release zip: Setup gets that one file from the port's GitHub
@@ -26,6 +29,8 @@ param(
     [switch]$Full,
     [string[]]$ToolsFrom = @(),
     [switch]$WithPs3Tool,
+    [string]$Launcher = "",
+    [string]$LauncherSha256 = "",
     [string]$Repo = (Split-Path -Parent $PSScriptRoot),
     [string]$Commit = "HEAD",
     [string]$Out = ""
@@ -37,6 +42,12 @@ $Repo = (Resolve-Path $Repo).Path
 if (-not $Out) { $Out = Join-Path $Repo "work\release" }
 $name = "inFAMOUS2-port-v$Version-Windows-$(if ($Full) { 'full' } else { 'x64' })"
 if (-not $Full -and -not $SetupExe) { throw "-SetupExe <Setup.exe built from the same commit> is needed (or -Full: the zip without it)" }
+if ($Launcher) {
+    if (-not $Full) { throw "-Launcher goes with -Full" }
+    if ($LauncherSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw "-Launcher needs -LauncherSha256 <the SHA-256 of the inFAMOUS 2.exe that was scanned>" }
+    $h = (Get-FileHash -LiteralPath (Join-Path $Launcher "inFAMOUS 2.exe") -Algorithm SHA256).Hash
+    if ($h -ne $LauncherSha256) { throw "inFAMOUS 2.exe in $Launcher is not the scanned one: it has SHA-256 $($h.ToLower()), not $($LauncherSha256.ToLower())" }
+}
 if ($Full -and $SetupExe) { throw "-Full makes a zip without Setup.exe: no -SetupExe" }
 
 function GitOut([string]$Dir, [string[]]$GitArgs) {
@@ -105,7 +116,7 @@ foreach ($own in @(Get-ChildItem -LiteralPath (Join-Path $stage "tools") -File -
     Remove-Item -LiteralPath $own.FullName -Force
 }
 if (-not $Full) { Copy-Item -LiteralPath (Resolve-Path $SetupExe).Path (Join-Path $stage "Setup.exe") }
-else { . (Join-Path $PSScriptRoot "full_zip\fill_stage.ps1"); Add-FullZipFiles $stage $ToolsFrom ([bool]$WithPs3Tool) }
+else { . (Join-Path $PSScriptRoot "full_zip\fill_stage.ps1"); $script:LauncherFiles = @{}; Add-FullZipFiles $stage $ToolsFrom ([bool]$WithPs3Tool) $Launcher }
 # the same lines Setup.exe writes after its own download (its update compares them with GitHub)
 [System.IO.File]::WriteAllText((Join-Path $stage "port-version.txt"),
     # ("Full zip", not "Release": update_check.ps1 then compares the commit, so a refresh of the same version shows up)
@@ -128,6 +139,8 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 if ($Full) {
     Remove-Item -LiteralPath (Join-Path $stage "recomplauncher.json")   # (it starts Setup.exe: RecompLauncher uses the other zip)
     $exes = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | Where-Object { $_.Extension -in ".exe", ".dll", ".scr", ".com", ".msi" })
+    # the launcher's two files, at the top and as just copied; no other program
+    $exes = @($exes | Where-Object { $n = $_.FullName.Substring($stage.Length + 1); -not ($LauncherFiles[$n] -and (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $LauncherFiles[$n]) })
     if ($exes) { $exes | ForEach-Object { "  PROGRAM: $($_.FullName.Substring($stage.Length + 1))" }; throw "programs outside setup-files' archives: nothing made" }
 }
 $zip = Join-Path $Out "$name.zip"

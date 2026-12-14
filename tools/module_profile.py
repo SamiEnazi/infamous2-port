@@ -3,7 +3,7 @@
     python -I tools/module_profile.py export  --profdata work/pgo/<name>-mod.profdata --out <dir>/Infamous2Game.proftext
     python -I tools/module_profile.py prepare --text <...>/Infamous2Game.proftext[.gz] --out work/pgo-setup/release-<sha>.profdata
                                               [--abi itanium]
-    python -I tools/module_profile.py check   --profdata <file.profdata> [--port work/port] [--jobs 8] [--host linux]
+    python -I tools/module_profile.py check   --profdata <file.profdata> [--port work/port] [--jobs 8] [--host linux] [--isa v2]
     python -I tools/module_profile.py asset   (Linux setup: "<url> <sha256> <name>" of the release's profile, or nothing)
 
 Players' Setup never runs the game: the release's module profile comes inside the prebuilt-engine zip
@@ -187,7 +187,7 @@ def asset():
         print(f"{base}/{rel}/{e['name']}", e["sha256"].lower(), e["name"])
 
 
-def check(profdata, port, jobs, host):
+def check(profdata, port, jobs, host, isa="v3"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import build_module as bm
     from concurrent.futures import ThreadPoolExecutor
@@ -211,7 +211,11 @@ def check(profdata, port, jobs, host):
             cross = ["--target=x86_64-linux-gnu", "--sysroot=" + sysroot.replace("\\", "/")]
     else:
         cc = os.path.join(llvm, "bin", "clang-cl.exe")
-    tus = [t for t in bm.sources(port, tk, host) if t[0] in ("ppu", "spu")]
+    if isa == "v2":   # the older-CPU module (build_module.py --isa v2): the same swap of the instruction set, its own list of natives
+        for k in ("lift_opt", "spu_arch"):
+            v = getattr(A, k).replace("/arch:AVX2", "/clang:-march=x86-64-v2").replace("x86-64-v3", "x86-64-v2")
+            setattr(A, k, v)
+    tus = [t for t in bm.sources(port, tk, host, isa) if t[0] in ("ppu", "spu")]
     tmp = tempfile.mkdtemp(prefix="mprof-")
     miss, mism = [], []
 
@@ -246,7 +250,7 @@ def check(profdata, port, jobs, host):
         with open(os.path.join(tmp, "unmatched.txt"), "w", encoding="utf-8") as f:
             f.write("\n".join(miss + mism) + "\n")
         print(f"  the unmatched functions: {os.path.join(tmp, 'unmatched.txt')}")
-    print(f"  {len(tus)} units ({host}); profile records {total.group(1) if total else '?'}; compiled functions with no record: "
+    print(f"  {len(tus)} units ({host}, {isa}); profile records {total.group(1) if total else '?'}; compiled functions with no record: "
           f"{len(miss)}; with a changed control flow (record dropped): {len(mism)}")
     for ln in mism[:10]:
         print("   ", ln.strip()[:200])
@@ -263,6 +267,7 @@ def main():
     ap.add_argument("--llvm-profdata")
     ap.add_argument("--abi", choices=("msvc", "itanium"), default="msvc")
     ap.add_argument("--host", choices=("windows", "linux"), default="windows" if os.name == "nt" else "linux")
+    ap.add_argument("--isa", choices=("v3", "v2"), default="v3")
     a = ap.parse_args()
     if a.cmd == "asset":
         return asset()
@@ -278,7 +283,7 @@ def main():
     else:
         if not a.profdata:
             ap.error("check needs --profdata")
-        check(os.path.abspath(a.profdata), os.path.abspath(a.port), a.jobs, a.host)
+        check(os.path.abspath(a.profdata), os.path.abspath(a.port), a.jobs, a.host, a.isa)
 
 
 if __name__ == "__main__":

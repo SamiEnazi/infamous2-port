@@ -1340,25 +1340,31 @@ static const char* port_fonts_dir(void)
 
 /* [fonts] one menu face at 17 px: the port's file (<dir>/NotoSans/<file>) first, else the first of the PC's that is
  * there (Windows: names in its Fonts folder; elsewhere: full paths). NULL when none is. */
-static ImFont* add_menu_font(ImGuiIO& io, const char* dir, const char* file, const char* const* sys)
+static ImFont* add_menu_font(ImGuiIO& io, const char* dir, const char* file, const char* const* sys, bool digits = false)
 {
     ImFont* f = NULL;
+    /* [fonts] digits: the numbers from ImGui's built-in fixed-width face (a changing number keeps its place), the rest
+     * from the file */
+    static const ImWchar kDigits[] = { '0', '9', 0 };
+    ImFontConfig fc, nc;
+    if (digits) fc.GlyphExcludeRanges = kDigits;
+    static const auto numbers = [](ImGuiIO& o, ImFontConfig& n) { n.MergeMode = true; n.SizePixels = 17.0f; o.Fonts->AddFontDefaultVector(&n); };
     char p[1200];
     if (dir && *dir) {
         snprintf(p, sizeof p, "%s/NotoSans/%s", dir, file);
-        if (font_file_ok(p) && (f = io.Fonts->AddFontFromFileTTF(p, 17.0f)) != NULL) return f;
+        if (font_file_ok(p) && (f = io.Fonts->AddFontFromFileTTF(p, 17.0f, &fc)) != NULL) { if (digits) numbers(io, nc); return f; }
     }
 #ifdef _WIN32
-    char win[MAX_PATH] = "C:\Windows";
+    char win[MAX_PATH] = "C:\\Windows";
     GetWindowsDirectoryA(win, sizeof win);
 #endif
     for (int i = 0; sys[i]; i++) {
 #ifdef _WIN32
-        snprintf(p, sizeof p, "%s\Fonts\%s", win, sys[i]);
+        snprintf(p, sizeof p, "%s\\Fonts\\%s", win, sys[i]);
 #else
         snprintf(p, sizeof p, "%s", sys[i]);
 #endif
-        if (font_file_ok(p) && (f = io.Fonts->AddFontFromFileTTF(p, 17.0f)) != NULL) return f;
+        if (font_file_ok(p) && (f = io.Fonts->AddFontFromFileTTF(p, 17.0f, &fc)) != NULL) { if (digits) numbers(io, nc); return f; }
     }
     return NULL;
 }
@@ -1388,7 +1394,7 @@ static bool imgui_setup(void)
         "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", NULL };
 #endif
-    ImFont* font = add_menu_font(io, fdir, "NotoSans-Regular.ttf", sysRegular);
+    ImFont* font = add_menu_font(io, fdir, "NotoSans-Regular.ttf", sysRegular, true);
     if (!font) io.Fonts->AddFontDefaultVector();
     /* the bold face for headings, titles and tabs (vk_overlay_theme): the port's or the PC's, never a game asset */
     { static const char* const sysBold[] = {
@@ -1410,7 +1416,7 @@ static bool imgui_setup(void)
         "/usr/share/fonts/noto/NotoSans-SemiBold.ttf", "/usr/share/fonts/google-noto/NotoSans-SemiBold.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf", NULL };
 #endif
-      s_font_semi_load = add_menu_font(io, fdir, "NotoSans-SemiBold.ttf", sysSemi); }
+      s_font_semi_load = add_menu_font(io, fdir, "NotoSans-SemiBold.ttf", sysSemi, true); }
 
     ImGuiStyle& st = ImGui::GetStyle();
     vk_ov_theme_style(st);
@@ -1520,7 +1526,7 @@ static void ui_load(void)
       s_ui.capture = env_on(kVar[V_CAPTURE]); }
     /* image quality: the values in effect (vk_postfx.c owns the defaults) */
     { const int a = vk_postfx_aa();
-      s_ui.aa = a == VK_POSTFX_AA_SMAA ? 2 : a == VK_POSTFX_AA_FXAA ? 1 : 0; }
+      s_ui.aa = a >= VK_POSTFX_AA_SMAA ? 2 : a == VK_POSTFX_AA_FXAA ? 1 : 0; }
     s_ui.sharpen = vk_postfx_sharpen();
     s_ui.upscale = vk_postfx_upscale();
     { const int p = vk_postfx_upscale_mode();   /* [up] */
@@ -1625,6 +1631,7 @@ static void live_mark(int v)
 
 static float combo_w(void) { return S(330.0f); }
 
+extern "C" int vk_smaat_running(void);   /* vk_upscale.inc */
 #include "vk_overlay_aa.inc"         /* [aa] aa_choice_*, thin_lines_* */
 /* ---- Language (on the Audio page) -------------------------------------------
  * PS3_LANG is the console language the game is told (libs/system/cellSysutil.c;

@@ -17,17 +17,39 @@
  * frame (shader and pipeline caches make later runs quick). No twin yet / a program this rewrite does not know:
  * the draw as before. Not for skinning, signed-blend, framebuffer-fetch or depth-bounds pipelines.
  * [dmerge] line every 600 frames: twin draws, binds left out, twins built / failed.
+ *
+ * (drawpath, 2026-12-09) Default now 3 (twins + indirect-count runs), with what kept it off fixed:
+ *  - Twins are prepared ahead, never built on the draw thread: the first fast-record draw that wants one asks a
+ *    pipeline worker (vk_pipe_async.inc, pa_want4: the twin's vertex program through glslang, then its pipeline) and
+ *    is drawn the plain way until the twin is there. The old way (on the draw thread, PS3_PC_DMERGE_BUILDS a frame:
+ *    10-50 ms each for a pipeline the driver has never seen = a stutter) only with bit 8.
+ *  - Set 1 (the uniform arena as a storage buffer) is never rewritten while a recorded command may still read it:
+ *    the uniform arena may be replaced mid-frame (render spoons 2, vk_arena_chain), and the old code rewrote the slot's
+ *    one set in place -- the draws recorded before it in the same command buffer would then read the new block.
+ *    Now a ring of VK_DMG_SETS sets: one naming the current block is reused, else a set no frame of the last
+ *    VK_FIF_MAX + 1 used is rewritten; none free = no twin for that draw (the plain way).
+ *  - bit 4: twins only for pipelines that write no colour (depth / shadow passes), the place where draws are many and
+ *    small; the main pass then keeps its uniform-buffer reads (measured 2026-12-04: twins cost +0.09 ms of GPU there).
+ * The native executor appends its draws to the open run directly (PS3_PC_DRAWRUN, vk_drawrun.inc).
+ * PS3_PC_DMERGE=0: everything as before 2026-12-04 (plain draws, one set bind each).
  */
 #include <ctype.h>
+#define VK_DMG_SETS 32u
 static struct {
     int on;                               /* -1 unread; bits as above */
     int ready;                            /* 0 untried, 1 ok, -1 failed (layout / device) */
     VkDescriptorSetLayout sl;
     VkPipelineLayout pl;
     VkDescriptorPool pool;
-    VkDescriptorSet set[VK_FIF_MAX];
-    VkBuffer set_buf[VK_FIF_MAX];
-    VkDeviceSize set_size[VK_FIF_MAX], max_range;
+    /* (drawpath) set 1's ring: the arena block each set names (buffer, size, s_arena_ser when written), the frame it
+     * was last handed out (g_vk_frame_serial), the one handed out last */
+    VkDescriptorSet set[VK_DMG_SETS];
+    VkBuffer set_buf[VK_DMG_SETS];
+    VkDeviceSize set_size[VK_DMG_SETS], max_range;
+    u32 set_ser[VK_DMG_SETS], set_used[VK_DMG_SETS], set_cur;
+    u64 n_setw, n_noset;                  /* sets written, draws with no free set */
+    volatile u64 n_asked, n_bg_built, n_bg_fail, n_bg_ns;   /* twins asked of the workers; built / failed there (workers) */
+    u64 n_noworker;
     u32 builds, budget, build_frame;
     /* what the fast record bound last into this command buffer */
     VkCommandBuffer b_cmd; VkDescriptorSet b_set; u32 b_d1, b_dsb, b_dgen; int b_valid;
@@ -36,7 +58,14 @@ static struct {
     /* bit 2: the open indirect-count run (its commands and count live in the uniform arena) */
     VkCommandBuffer r_cmd; VkPipeline r_pipe; VkBuffer r_buf; u64 r_ep; u32 r_n, r_max; u8* r_ptr; int r_open;
     u64 n_runs, n_app, n_noroom;
+    /* (drawpath) PS3_PC_DRAWRUN: the native executor's draws appended to the open run (vk_drawrun.inc), and why not */
+    u64 n_xa, n_xr[8];
 } s_dmg = { .on = -1 };
+/* (drawpath) a pipeline that writes no colour: a depth / shadow pass's (PS3_PC_DMERGE bit 4) */
+static inline int vk_dmg_depth_only(const vk_eng_pipe* P)
+{
+    return P->rt_count == 0u || (P->rs.color_mask == 0u && P->rs.color_mask_mrt == 0u);
+}
 
 /* Everything recorded since: draws, copies, barriers, pass begins (t_vk_cmd_seq), set binds and command-buffer
  * begins (s_vk_dsb_seq), pipeline / buffer binds, push constants and dynamic state (s_vcs). Unchanged = the
@@ -92,10 +121,12 @@ static int vk_dmg_on(void)
 {
     if (__builtin_expect(s_dmg.on < 0, 0)) {
         const char* e = getenv("PS3_PC_DMERGE");
-        s_dmg.on = e && *e ? atoi(e) : 0;
+        s_dmg.on = e && *e ? atoi(e) : 3;   /* (drawpath) default 3: twins + indirect-count runs */
         const char* b = getenv("PS3_PC_DMERGE_BUILDS");
         s_dmg.budget = b && *b ? (u32)atoi(b) : 2u;
-        fprintf(stderr, "[dmerge] PS3_PC_DMERGE=%d (bit 1: vertex constants by instance, no bind between draws)\n", s_dmg.on);
+        fprintf(stderr, "[dmerge] PS3_PC_DMERGE=%d (1: vertex constants by instance, no bind between draws; 2: runs as one"
+                        " indirect-count draw; 4: depth / shadow pipelines only; 8: twins built on the draw thread, not ahead)\n",
+                s_dmg.on);
     }
     return s_dmg.on;
 }
@@ -116,11 +147,12 @@ static int vk_dmg_init(void)
     VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                                         .setLayoutCount = 2, .pSetLayouts = sets };
     if (pvkCreatePipelineLayout(s_vk.device, &plci, NULL, &s_dmg.pl) != VK_SUCCESS) return 0;
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_FIF_MAX };
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DMG_SETS };
     VkDescriptorPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-                                       .maxSets = VK_FIF_MAX, .poolSizeCount = 1, .pPoolSizes = &ps };
+                                       .maxSets = VK_DMG_SETS, .poolSizeCount = 1, .pPoolSizes = &ps };
     if (pvkCreateDescriptorPool(s_vk.device, &pci, NULL, &s_dmg.pool) != VK_SUCCESS) return 0;
-    for (u32 i = 0; i < VK_FIF_MAX; i++) {
+    s_dmg.set_cur = ~0u;
+    for (u32 i = 0; i < VK_DMG_SETS; i++) {
         VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
                                             .descriptorPool = s_dmg.pool, .descriptorSetCount = 1, .pSetLayouts = &s_dmg.sl };
         if (pvkAllocateDescriptorSets(s_vk.device, &dai, &s_dmg.set[i]) != VK_SUCCESS) return 0;
@@ -131,21 +163,41 @@ static int vk_dmg_init(void)
     return 1;
 }
 
-/* The frame slot's set 1, naming the slot's current uniform arena. The arena changes only after an idle
- * (vk_batch_reserve flushes and waits before it grows), and each slot has its own set, so the rewrite never
- * touches a set the GPU may still read. NULL: the arena is larger than a storage buffer may be. */
+/* Set 1, naming the current uniform arena block. (drawpath) The block changes at each frame slot swap and, mid-frame,
+ * whenever a full arena is chained (vk_arena_chain: no idle), so a set is never rewritten in place while it may be
+ * bound: a set already naming this block (same buffer, size and arena serial -- a destroyed block's handle may come
+ * back for a new one, and every arena creation moves s_arena_ser) is taken again; else one handed out last more than
+ * VK_FIF_MAX + 1 frames ago (its frames are done: vk_fif_advance waited for them) is rewritten. NULL: none free, or
+ * the arena is larger than a storage buffer may be -- the draw goes the plain way. */
 static VkDescriptorSet vk_dmg_set1(void)
 {
-    const u32 f = s_fif_cur;
-    if (s_dmg.set_buf[f] == s_batch.uarena.buf && s_dmg.set_size[f] == s_batch.uarena.size) return s_dmg.set[f];
-    if (s_batch.uarena.size > s_dmg.max_range) { s_dmg.n_range++; return VK_NULL_HANDLE; }
-    VkDescriptorBufferInfo bi = { s_batch.uarena.buf, 0, s_batch.uarena.size };
-    VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s_dmg.set[f], .dstBinding = 0,
-                               .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi };
-    pvkUpdateDescriptorSets(s_vk.device, 1, &w, 0, NULL);
-    s_dmg.set_buf[f] = s_batch.uarena.buf; s_dmg.set_size[f] = s_batch.uarena.size;
+    const VkBuffer buf = s_batch.uarena.buf;
+    const VkDeviceSize size = s_batch.uarena.size;
+    const u32 now = g_vk_frame_serial;
+    u32 c = s_dmg.set_cur;
+    if (c < VK_DMG_SETS && s_dmg.set_buf[c] == buf && s_dmg.set_size[c] == size && s_dmg.set_ser[c] == s_arena_ser) {
+        s_dmg.set_used[c] = now;
+        return s_dmg.set[c];
+    }
+    if (!buf || size > s_dmg.max_range) { s_dmg.n_range++; return VK_NULL_HANDLE; }
+    u32 pick = ~0u;
+    for (u32 i = 0; i < VK_DMG_SETS; i++) {
+        if (s_dmg.set_buf[i] == buf && s_dmg.set_size[i] == size && s_dmg.set_ser[i] == s_arena_ser) { pick = i; break; }
+        if (pick == ~0u && (!s_dmg.set_buf[i] || s_dmg.set_used[i] + VK_FIF_MAX + 1u < now)) pick = i | 0x80000000u;
+    }
+    if (pick == ~0u) { s_dmg.n_noset++; return VK_NULL_HANDLE; }
+    c = pick & 0x7FFFFFFFu;
+    if (pick & 0x80000000u) {   /* a free set: written for this block */
+        VkDescriptorBufferInfo bi = { buf, 0, size };
+        VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s_dmg.set[c], .dstBinding = 0,
+                                   .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi };
+        pvkUpdateDescriptorSets(s_vk.device, 1, &w, 0, NULL);
+        s_dmg.set_buf[c] = buf; s_dmg.set_size[c] = size; s_dmg.set_ser[c] = s_arena_ser;
+        s_dmg.n_setw++;
+    }
+    s_dmg.set_cur = c; s_dmg.set_used[c] = now;
     s_dmg.b_set1 = VK_NULL_HANDLE;
-    return s_dmg.set[f];
+    return s_dmg.set[c];
 }
 
 /* The twin's program text: every vp_c[x] -> dm_c[dm_b + (x)], vp_posscale / vp_posoffset -> rows 512 / 513,
@@ -204,16 +256,65 @@ fail:
     return NULL;
 }
 
-/* The twin pipeline of (P, topology, variant), built here within the frame's budget; NULL: none (yet). */
+/* (drawpath) On a pipeline worker (vk_pa_run, pa_want4): the twin's vertex module once (glslang), then the twin
+ * pipeline of (P, t, k). The draw thread meanwhile draws P's draws the plain way. P stays alive while its job runs
+ * (vk_eng_pipeline_release waits for it, vk_pa_forget); dm_text is written before P is used and freed only after. */
+static int vk_pa_dm_async(vk_eng_pipe* P, u32 t, u32 k);   /* vk_pipe_async.inc */
+static void vk_dmg_build_bg(vk_eng_pipe* P, u32 t, u32 k, u32* spv, char* log, u32 log_size)
+{
+    VkPipeline* slotp = &P->variant_dm[t][k];
+    if (__atomic_load_n(slotp, __ATOMIC_ACQUIRE) || __atomic_load_n(&P->dm_state, __ATOMIC_ACQUIRE) < 0 || !P->dm_text) return;
+    const u64 t0 = ps3_ft_now();
+    VkShaderModule vs = __atomic_load_n(&P->dm_vs, __ATOMIC_ACQUIRE);
+    if (!vs) {
+        char* tw = vk_dmg_twin_hlsl(P->dm_text);
+        char* un = tw ? vk_hlsl_unarray(tw) : NULL;   /* as vk_eng_translate hands a program to glslang */
+        u32 n = 0;
+        int ok = tw && rsx_hlsl_to_spirv(un ? un : tw, RSX_SHADER_STAGE_VERTEX, spv, VK_SPV_WORDS, &n, log, log_size) == 0 && n;
+        if (ok) {
+            VkShaderModuleCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                            .codeSize = (size_t)n * 4u, .pCode = spv };
+            ok = pvkCreateShaderModule(s_vk.device, &ci, NULL, &vs) == VK_SUCCESS;
+        }
+        free(un); free(tw);
+        if (!ok) {   /* a program this rewrite does not know (or glslang refused it): no twin for this pipeline */
+            __atomic_store_n(&P->dm_state, (s8)-1, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&s_dmg.n_bg_fail, 1ull, __ATOMIC_RELAXED);
+            return;
+        }
+        __atomic_store_n(&P->dm_vs, vs, __ATOMIC_RELEASE);
+    }
+    vk_ev_in in;
+    vk_ev_from(P, t, k, 0, &in);
+    VkPipeline p = VK_NULL_HANDLE;
+    if (in.fs) {
+        in.vs = vs;
+        in.dm = 1;
+        if (vk_eng_variant_build(&in, &p, 1) != VK_SUCCESS) p = VK_NULL_HANDLE;
+    }
+    if (p) { __atomic_store_n(slotp, p, __ATOMIC_RELEASE); __atomic_add_fetch(&s_dmg.n_bg_built, 1ull, __ATOMIC_RELAXED); }
+    else { __atomic_fetch_or(&P->dm_fail[t], (u8)(1u << k), __ATOMIC_ACQ_REL); __atomic_add_fetch(&s_dmg.n_bg_fail, 1ull, __ATOMIC_RELAXED); }
+    __atomic_add_fetch(&s_dmg.n_bg_ns, ps3_ft_now() - t0, __ATOMIC_RELAXED);
+}
+
+/* The twin pipeline of (P, topology, variant); NULL: none (yet) -- the draw goes the plain way. (drawpath) Asked of a
+ * pipeline worker the first time (prepared ahead); bit 8: built here within the frame's budget, as before. */
 static VkPipeline vk_dmg_twin(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
 {
-    if (topo_idx >= VK_ENG_TOPOLOGIES || vk_idx > 7u || P->dm_state < 0) return VK_NULL_HANDLE;
+    if (topo_idx >= VK_ENG_TOPOLOGIES || vk_idx > 7u || __atomic_load_n(&P->dm_state, __ATOMIC_ACQUIRE) < 0) return VK_NULL_HANDLE;
     VkPipeline* slotp = &P->variant_dm[topo_idx][vk_idx];
-    if (*slotp) return *slotp;
-    if (P->dm_fail[topo_idx] & (1u << vk_idx)) return VK_NULL_HANDLE;
-    if (P->skin || P->sblend || P->fbf_in || P->fbf_mask || (P->rs.depth_bounds && s_vk_dbounds_ok) || !P->dm_text)
-        { P->dm_state = -1; return VK_NULL_HANDLE; }
+    const VkPipeline have = __atomic_load_n(slotp, __ATOMIC_ACQUIRE);
+    if (have) return have;
+    if (__atomic_load_n(&P->dm_fail[topo_idx], __ATOMIC_ACQUIRE) & (1u << vk_idx)) return VK_NULL_HANDLE;
+    if (P->skin || P->sblend || P->fbf_in || P->fbf_mask || (P->rs.depth_bounds && s_vk_dbounds_ok) || !P->dm_text ||
+        ((s_dmg.on & 4) && !vk_dmg_depth_only(P)))
+        { __atomic_store_n(&P->dm_state, (s8)-1, __ATOMIC_RELEASE); return VK_NULL_HANDLE; }
     if (!vk_dmg_init()) return VK_NULL_HANDLE;
+    if (!(s_dmg.on & 8)) {   /* (drawpath) prepared ahead: a worker makes it; never here */
+        const int a = vk_pa_dm_async(P, topo_idx, vk_idx);   /* 2 asked now, 1 asked before, 0 no workers */
+        if (!a) s_dmg.n_noworker++; else if (a == 2) s_dmg.n_asked++;
+        return VK_NULL_HANDLE;
+    }
     if (s_dmg.build_frame != g_vk_frame_serial) { s_dmg.build_frame = g_vk_frame_serial; s_dmg.builds = 0; }
     if (s_dmg.builds >= s_dmg.budget) return VK_NULL_HANDLE;
     s_dmg.builds++;
@@ -272,5 +373,20 @@ static void vk_dmg_frame(void)
            " failed %llu, arena over a storage buffer's range %llu\n",
            (double)s_dmg.n_draw / 600.0, (double)s_dmg.n_skip / 600.0, (double)s_dmg.n_bind / 600.0,
            (unsigned long long)s_dmg.n_built, (unsigned long long)s_dmg.n_fail, (unsigned long long)s_dmg.n_range);
+    {   /* (drawpath) twins prepared ahead, set 1's ring, the executor's appends */
+        const unsigned long long bn = __atomic_load_n(&s_dmg.n_bg_built, __ATOMIC_RELAXED),
+                                 bf = __atomic_load_n(&s_dmg.n_bg_fail, __ATOMIC_RELAXED),
+                                 bt = __atomic_load_n(&s_dmg.n_bg_ns, __ATOMIC_RELAXED);
+        VK_LOG("[dmerge] twins asked of the pipeline workers %llu: built %llu, failed %llu (%.1f ms on the workers),"
+               " no workers %llu | set 1 written %llu, no free set %llu | native executor (PS3_PC_DRAWRUN): appended"
+               " %.0f/frame; not: no open run %.0f, state moved %.0f, other buffer %.0f, run full %.0f, constants %.0f,"
+               " no room %.0f, no buffer %.0f\n",
+               (unsigned long long)s_dmg.n_asked, bn, bf, (double)bt / 1e6, (unsigned long long)s_dmg.n_noworker,
+               (unsigned long long)s_dmg.n_setw, (unsigned long long)s_dmg.n_noset, (double)s_dmg.n_xa / 600.0,
+               (double)s_dmg.n_xr[0] / 600.0, (double)s_dmg.n_xr[1] / 600.0, (double)s_dmg.n_xr[2] / 600.0,
+               (double)s_dmg.n_xr[3] / 600.0, (double)s_dmg.n_xr[4] / 600.0, (double)s_dmg.n_xr[5] / 600.0,
+               (double)s_dmg.n_xr[6] / 600.0);
+        s_dmg.n_xa = 0; memset(s_dmg.n_xr, 0, sizeof s_dmg.n_xr);
+    }
     s_dmg.n_draw = s_dmg.n_skip = s_dmg.n_bind = 0;
 }

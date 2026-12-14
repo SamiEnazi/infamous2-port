@@ -219,13 +219,80 @@ static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir 
 
 /* PS3_FSCACHE: read-ahead and a RAM cache under cellFsRead (see the header). */
 #include "ppu_fs_cache.h"
+/* PS3_PRELOAD: the game's psarc archives mapped and brought into RAM from the start (see the header). */
+#include "ppu_fs_preload.h"
+
+/* (preload, shader harvest stage 2) The game's own shader file for the renderer: /all_shaders.xpps of the install1
+ * archive (cache/psarc/install1/infamous1.psarc_s; 1.2 MB, every vertex and fragment program the game draws with),
+ * read from the player's own game files with the mod manager's PSARC reader (TOC + zlib blocks, ppu_fs_mods.h) and
+ * handed over inflated. The archive folder is learnt from the game's own opens (the first read-only open of a file
+ * under .../cache/psarc/), so nothing here knows where the game is installed.
+ * ps3_fs_game_shaders: 1 = *out (malloc'd, the caller frees it) and *size; 0 = the game has not opened an archive
+ * yet (ask again); -1 = no archive there has the file. Any thread. */
+static std::mutex  g_shd_mu;
+static std::string g_shd_root[4];
+static int         g_shd_nroot = 0;
+static void shd_note_open(const char* hpath)
+{
+    std::string hp(hpath);
+    for (char& c : hp) if (c == '\\') c = '/';
+    std::string low = hp;
+    for (char& c : low) c = (char)tolower((unsigned char)c);
+    const size_t at = low.find("/cache/psarc/");
+    if (at == std::string::npos) return;
+    const std::string root = hp.substr(0, at + 12);
+    std::lock_guard<std::mutex> lk(g_shd_mu);
+    for (int i = 0; i < g_shd_nroot; i++) if (g_shd_root[i] == root) return;
+    if (g_shd_nroot < 4) g_shd_root[g_shd_nroot++] = root;
+}
+extern "C" int ps3_fs_game_shaders(uint8_t** out, uint32_t* size)
+{
+    std::string roots[4];
+    int n = 0;
+    { std::lock_guard<std::mutex> lk(g_shd_mu); n = g_shd_nroot; for (int i = 0; i < n; i++) roots[i] = g_shd_root[i]; }
+    if (!out || !size) return -1;
+    *out = nullptr; *size = 0;
+    if (!n) return 0;
+    std::vector<std::filesystem::path> files;   /* install1's archives first, then every other one */
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < n; i++) {
+            std::error_code ec;
+            for (auto it = std::filesystem::directory_iterator(roots[i], ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+                std::string nm = fpl::narrow(it->path().filename());
+                for (char& c : nm) c = (char)tolower((unsigned char)c);
+                if (it->is_directory(ec)) {
+                    if ((nm == "install1") != (pass == 0)) continue;
+                    std::error_code ec2;
+                    for (auto jt = std::filesystem::directory_iterator(it->path(), ec2); !ec2 && jt != std::filesystem::directory_iterator(); jt.increment(ec2))
+                        if (jt->is_regular_file(ec2)) files.push_back(jt->path());
+                } else if (pass == 1 && it->is_regular_file(ec) && nm.find("_text.psarc") == std::string::npos) files.push_back(it->path());
+            }
+        }
+    for (const auto& p : files) {
+        std::string nm = fpl::narrow(p.filename());
+        for (char& c : nm) c = (char)tolower((unsigned char)c);
+        if (nm.find(".psarc") == std::string::npos) continue;
+        gmods::Psarc a;
+        const std::string np = fpl::narrow(p);
+        if (np.empty() || !a.open(np)) continue;
+        const int e = a.find("all_shaders.xpps");
+        gmods::Bytes b;
+        if (e < 0 || !a.entry((uint32_t)e, b) || b.size() < 48 || b.size() > (64u << 20)) continue;
+        uint8_t* m = (uint8_t*)malloc(b.size());
+        if (!m) return -1;
+        memcpy(m, b.data(), b.size());
+        *out = m; *size = (uint32_t)b.size();
+        return 1;
+    }
+    return -1;
+}
 
 /* PS3RECOMP_LIMITS: open descriptors (the highest one in use) and a full table. */
 static ps3_lim s_lim_fds = PS3_LIM_INIT("fs_fds", FS_MAX - 3);
 static int fd_alloc_file(FILE* f)
 {
     for (int i = 3; i < FS_MAX; i++) if (!g_files[i] && !g_dirs[i]) {
-        g_files[i] = f; fsc::on_close(i);   /* unbound until cellFsOpen binds it */
+        g_files[i] = f; fsc::on_close(i); fpl::on_close(i);   /* unbound until cellFsOpen binds it */
         if (i - 2 > s_lim_fds.peak) ps3_lim_set(&s_lim_fds, i - 2); return i; }
     ps3_lim_full(&s_lim_fds, "cellFsOpen: no descriptor -> EIO");
     return -1;
@@ -298,7 +365,11 @@ static void cellFsOpen(ppu_context* ctx)
     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
     if (acc == CELL_FS_O_RDONLY && !(flags & (CELL_FS_O_CREAT | CELL_FS_O_TRUNC | CELL_FS_O_APPEND)))
+    {
         fsc::on_open(fd, hpath);   /* a read-only file of 1 MB+: read through the cache */
+        fpl::on_open(fd, hpath);   /* (preload) an archive held in RAM: its reads are a copy */
+        shd_note_open(hpath);      /* (preload) where the archives are: the shader harvest reads all_shaders.xpps */
+    }
     g_fd_usm[fd] = (strstr(gpath, ".usm") != nullptr) ? 1 : 0;
     lang_on_open(fd, hpath);   /* a language's archive TOC / movie tracks to patch on read */
     inf2_movie_note_open(fd, gpath, hpath);   /* a cutscene movie: skippable while open (libs/game/inf2_movie_skip.c) */
@@ -424,6 +495,7 @@ static void cellFsClose(ppu_context* ctx)
         if (g_fd_usm[fd] && getenv("PS3_FSLOG_READS")) fprintf(stderr, "[USMRD] CLOSE usm fd=%d\n", fd);
         fclose(g_files[fd]); g_files[fd] = nullptr; g_fd_usm[fd] = 0;
         fsc::on_close(fd);
+        fpl::on_close(fd);
         lang_on_close(fd);
         inf2_movie_note_close(fd);
     }
@@ -454,6 +526,7 @@ static inline void fs_prefault(uint32_t buf, uint64_t len)
     p[len - 1] = p[len - 1];
 }
 
+extern "C" { extern void (*volatile g_ps3_io_note)(int read_done); }   /* runtime/syscalls/sys_timer.c */
 static void cellFsRead(ppu_context* ctx)
 {
     int fd          = (int)(uint32_t)ctx->gpr[3];
@@ -467,9 +540,12 @@ static void cellFsRead(ppu_context* ctx)
     void (*const io_hook)(uint32_t, uint32_t, int) = g_vm_host_io_hook;
     if (io_hook) io_hook(buf, (uint32_t)nbytes, 0);
     fs_prefault(buf, nbytes);
+    { void (*const n)(int) = g_ps3_io_note; if (n) n(2); }   /* (native/all) PS3_IO_WAIT: a read begins */
     const unsigned long long gfs_t0 = ps3_gfs_now();
     /* PS3_FSCACHE: a bound file's bytes come from the RAM cache (same bytes; the FILE* is moved past them) */
-    const int64_t fsc_n = fsc::serve(fd, fpos_before, vm_base + buf, nbytes);
+    /* PS3_PRELOAD first: an archive's bytes already in RAM are a copy, never a wait on the disk */
+    int64_t fsc_n = fpl::serve(fd, fpos_before, vm_base + buf, nbytes);
+    if (fsc_n < 0) fsc_n = fsc::serve(fd, fpos_before, vm_base + buf, nbytes);
     size_t n;
     if (fsc_n >= 0) { n = (size_t)fsc_n; FS_FSEEK64(g_files[fd], fpos_before + fsc_n, SEEK_SET); }
     else n = fread(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);   /* raw bytes, no swap */
@@ -548,6 +624,7 @@ static void cellFsRead(ppu_context* ctx)
         }
     }
     if (nread_ptr) vm_write64(nread_ptr, n);
+    { void (*const n)(int) = g_ps3_io_note; if (n) n(1); }   /* (native/main) PS3_IO_WAIT: a read done */
     ctx->gpr[3] = CELL_OK;
 }
 
@@ -957,7 +1034,9 @@ static void cellFsAioRead(ppu_context* ctx)
         /* AIO reads are absolute -- they do not disturb the fd's own file
          * position, and the guest interleaves them freely across threads. */
         const unsigned long long gfs_t0 = ps3_gfs_now();
-        if (HOST_FSEEK64(g_files[fd], offset) == 0)
+        const int64_t pl = fpl::serve(fd, (int64_t)offset, vm_base + buf, size);   /* (preload) in RAM: a copy */
+        if (pl >= 0) n = (size_t)pl;
+        else if (HOST_FSEEK64(g_files[fd], offset) == 0)
             n = fread(vm_base + buf, 1, (size_t)size, g_files[fd]);
         ps3_gfs_note(n, gfs_t0);
         if (io_hook) io_hook(buf, (uint32_t)size, 1);

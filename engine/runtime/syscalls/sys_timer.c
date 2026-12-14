@@ -24,10 +24,19 @@ static ps3_lim s_lim_timer = PS3_LIM_INIT("timer", SYS_TIMER_MAX);
 static LARGE_INTEGER s_qpc_freq;
 static int           s_qpc_init = 0;
 
+/* (native/main) PS3_FAST_TB=0 = the guest clock divides as before. The #15 player's freezes (i7-3770) had 16-32% of
+ * the main thread's samples in ntdll!RtlQueryPerformanceCounter: main was polling (0xB1388's usleep(3) + mftb loop and
+ * the like), and every mftb read paid QPC plus two 64-bit divisions (DIV r64: ~40-90 cycles each on Ivy Bridge).
+ * Default: one 64x64->128 multiply by PS3_TIMEBASE_FREQ / QPC frequency in 32.32 fixed point (the error is under
+ * 1 tick per 2^32 QPC ticks: ~0.1 us after an hour; monotonic as before). */
+static uint64_t s_tb_mul;            /* 0 = the old divisions */
 static void ensure_qpc_init(void)
 {
     if (!s_qpc_init) {
         QueryPerformanceFrequency(&s_qpc_freq);
+        const char* e = getenv("PS3_FAST_TB");
+        if (!(e && e[0] == '0') && s_qpc_freq.QuadPart > 0)
+            s_tb_mul = (PS3_TIMEBASE_FREQ << 32) / (uint64_t)s_qpc_freq.QuadPart;   /* 79.8e6 << 32 < 2^64: no 128-bit divide */
         s_qpc_init = 1;
     }
 }
@@ -217,6 +226,7 @@ static uint64_t ppu_timebase_raw(void)
     QueryPerformanceCounter(&now);
     if (!t0) t0 = now.QuadPart;   /* benign race: same anchor either way */
     uint64_t d = (uint64_t)(now.QuadPart - t0);
+    if (__builtin_expect(s_tb_mul != 0, 1)) return (uint64_t)(((unsigned __int128)d * s_tb_mul) >> 32);
     uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
     return (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
 #else
@@ -271,6 +281,11 @@ static void fs_note_sleep(const ppu_context* ctx, uint64_t usec)
 }
 
 int (*volatile g_ps3_usleep_hook)(ppu_context* ctx, uint64_t usec);
+/* (native/main) PS3_IO_WAIT (libs/game/inf2_iowait.c): the game's stream-queue polls wait on the file thread's progress
+ * instead of spinning usleep(3); called before g_ps3_usleep_hook, 1 = it waited for the guest. g_ps3_io_note(1) after a
+ * file read, (0) at every syscall / HLE entry: the title code wakes the waiting main thread from the file thread. */
+int (*volatile g_ps3_iowait_hook)(ppu_context* ctx, uint64_t usec);
+void (*volatile g_ps3_io_note)(int read_done);
 /* With PS3_LABEL_WAKE on: called when the RSX writes one of its labels (libs/spurs/wws_runner.c sets it while
  * perf064's kick-wake owns the light kicker's sleeps, so the kicker re-polls on the label write as well as on
  * the main thread's wait). NULL otherwise. */
@@ -528,6 +543,8 @@ int64_t sys_timer_usleep(ppu_context* ctx)
     if (__builtin_expect(s_lw_on < 0, 0)) lw_init();
     /* A title's own pacing of a guest thread's sleeps (perf064: inFAMOUS 2's light-task kicker,
      * libs/spurs/wws_runner.c "kick-wake", which also wakes on C6's labels): 1 = it slept for the guest. */
+    { int (*const h)(ppu_context*, uint64_t) = g_ps3_iowait_hook;   /* (native/main) PS3_IO_WAIT */
+      if (h && h(ctx, usec)) return CELL_OK; }
     { int (*const h)(ppu_context*, uint64_t) = g_ps3_usleep_hook;
       if (h && h(ctx, usec)) return CELL_OK; }
     /* (C6) without kick-wake (PS3_KICK_WAKE=0): the light kicker's polls end when the RSX writes their label */

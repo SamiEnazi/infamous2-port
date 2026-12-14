@@ -494,6 +494,22 @@ typedef struct spu_context {
      * and read by the waker after its event raise, both sequentially
      * consistent, so one of the two always sees the other. */
     volatile long coh_parked;
+    /* (cp1) SPU_LIFT_GROUP_ENTRY (spu_lifter.py): a chunk inside a merged group enters the group function at its
+     * own address: it stores the address here and tail-calls the group, whose first statement switches on a nonzero
+     * value to the chunk's label and clears it. 0 on every other entry (spu_context_init's memset). */
+    uint32_t grp_entry;
+    /* (jw3) Bumped (with ib_gen) wherever resident_code[] changes -- never on an overlay switch, which bumps ib_gen
+     * alone. Keys the job-manager API memo below. */
+    uint32_t slot_gen;
+    /* (jw3) PS3_SPU_API_DIRECT (spu_channels.c spu_bisl_ib): the functions
+     * spu_indirect_branch resolves the job-manager API's addresses to (api_pc / api_fn, indexed by (pc >> 4) & 15)
+     * while nothing the resolution reads has changed: the epoch (0 = off; renewed on every registry change and toggle),
+     * slot_gen, image_id and resident_ovl as they were when the memo was filled. Zero after
+     * spu_context_init (api_fn NULL = empty). */
+    uint32_t api_epoch, api_slot;
+    int32_t  api_img, api_ovl;
+    uint32_t api_pc[16];
+    void (*api_fn[16])(struct spu_context*);
 } spu_context;
 
 /* The SPURS kernel's own service entry points, which it plants as
@@ -1032,6 +1048,11 @@ static inline int spu_channel_has_data(const spu_channel* ch)
 /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
  * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
 void spu_indirect_branch(spu_context* ctx);
+/* (jw3) PS3_SPU_API_DIRECT: what a lifted job module's `bisl` calls (spu_lifter.py SPU_LIFT_API_DIRECT) in place of
+ * spu_indirect_branch: the function the resolver would run, straight from the per-context API memo when it answers the
+ * target (the job-manager API's addresses), else the resolver (spu_channels.c). An engine function, so the lifted code's
+ * control flow is the old lift's (its PGO profile holds). */
+void spu_bisl_ib(spu_context* ctx);
 
 /* Pending cross-function transfer target; NULL when none. Lives in the
  * context (see spu_context.tramp_fn); every use site has `ctx` in scope. */
@@ -1165,7 +1186,16 @@ static inline void spu_pchist_tick(const spu_context* ctx)
  * PS3_SPU_DIRECT=0 (environment or PS3_TOGGLE_FILE) = always the trampoline;
  * diagnostics that watch each drain step turn it off (spu_drain.c). */
 extern volatile int g_spu_direct;       /* -1 not read yet, 0 off, 1 on */
-extern uint8_t g_spu_stack_reset_hint[1024];
+/* (jw2, 2026-12-01) The hint table has 4096 slots, one per (pc >> 2) & 4095 (was 1024: & 1023). With 1024 a PC 0x1000
+ * apart from a registered entry shared its slot: job 213's interrupt window 0x6848 shares 0x212 with the SPURS
+ * kernel's stack-reset entry 0x848, so its const-bi guard failed every time (14 indirect branches a 213 job). A hit
+ * only sends the PC to the full check (spu_check_stack_reset, the registry): any size is exact, a larger one sends
+ * fewer PCs there (the PCs a 4096-slot table sends are a subset of the 1024-slot table's). PS3_SPU_HINT_WIDE=0 (read
+ * once at the first registration): each entry also sets its slot's three aliases mod 1024, the 1024-slot table's
+ * hits exactly (spu_channels.c). */
+#define SPU_HINT_SLOTS 4096u
+#define SPU_HINT_IDX(pc) ((((uint32_t)(pc)) >> 2) & (SPU_HINT_SLOTS - 1u))
+extern uint8_t g_spu_stack_reset_hint[SPU_HINT_SLOTS];
 #if defined(__clang__)
 #  define SPU_DIRECT_TAIL(ctx, fn) __attribute__((musttail)) return fn(ctx)
 #else
@@ -1175,7 +1205,7 @@ extern uint8_t g_spu_stack_reset_hint[1024];
         const uint32_t _dpc = (uint32_t)(PC);                                \
         (ctx)->pc = _dpc;                                                    \
         if (__builtin_expect(g_spu_direct > 0, 1) && (_dpc & SPU_LS_MASK) &&  \
-            !g_spu_stack_reset_hint[(_dpc >> 2) & 1023u] &&                  \
+            !g_spu_stack_reset_hint[SPU_HINT_IDX(_dpc)] &&                   \
             !((ctx)->int_enable && !(ctx)->irq_saved &&                      \
               (spu_ev_get((ctx)) & (ctx)->event_mask)))                       \
             SPU_DIRECT_TAIL(ctx, FN);                                        \
@@ -1190,11 +1220,33 @@ extern uint8_t g_spu_stack_reset_hint[1024];
  * request, an interrupt register save armed). Otherwise it takes the indirect
  * branch as before. PS3_SPU_CONST_BI=0 = always the indirect branch (spu_drain.c). */
 extern volatile int g_spu_const_bi;
+/* (cp1) PS3_SPU_GROUP_ENTRY (default 1; 0 = the single-chunk functions run their own bodies as before): the mid-group
+ * entries of SPU_LIFT_GROUP_ENTRY lifts (spu_drain.c) */
+extern volatile int g_spu_group_entry;
 #define SPU_CONST_BI_OK(ctx, PC)                                                  \
     (g_spu_const_bi > 0 && g_spu_direct > 0 &&                                    \
      !__atomic_load_n(&(ctx)->stop_request, __ATOMIC_RELAXED) &&                 \
-     !(ctx)->irq_saved && !g_spu_stack_reset_hint[((PC) >> 2) & 1023u] &&        \
+     !(ctx)->irq_saved && !g_spu_stack_reset_hint[SPU_HINT_IDX(PC)] &&           \
      !((ctx)->int_enable && (spu_ev_get((ctx)) & (ctx)->event_mask)))
+
+/* (jw3) PS3_SPU_API_DIRECT: the function spu_indirect_branch would run for pc, a job-manager API address (spu_bisl_ib in
+ * spu_channels.c), or NULL = ask it. The memo (spu_context.api_*) holds the resolver's resolution of each API address
+ * under the keys it was filled with; this re-checks the keys and the resolver's run-time tests that can send such an
+ * address elsewhere: a stop request, an interrupt register save armed (taken as "slow", which is never wrong), the
+ * stack-reset hint. Everything else the resolver tests before resolving is constant for these addresses or folded into
+ * the epoch (its diagnostics, PS3_SPU_FASTJOB, the registry): spu_channels.c spu_api_memo_fill has the list. */
+typedef void (*spu_api_fn)(struct spu_context*);
+static inline __attribute__((always_inline)) spu_api_fn spu_api_memo_fn(spu_context* ctx, uint32_t pc, uint32_t epoch)
+{
+    const unsigned i = (pc >> 4) & 15u;
+    const spu_api_fn f = ctx->api_fn[i];
+    if (f && ctx->api_pc[i] == pc && ctx->api_epoch == epoch && epoch &&
+        ctx->api_slot == ctx->slot_gen && ctx->api_img == ctx->image_id && ctx->api_ovl == ctx->resident_ovl &&
+        !__atomic_load_n(&ctx->stop_request, __ATOMIC_RELAXED) && !ctx->irq_saved &&
+        !g_spu_stack_reset_hint[SPU_HINT_IDX(pc)])
+        return f;
+    return 0;
+}
 
 #define SPU_RET(ctx) do {                                      \
         (ctx)->pc = (ctx)->gpr[0]._u32[0];                     \

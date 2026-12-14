@@ -305,6 +305,56 @@ static const char* pick_module_file(void)
     return 0;
 }
 
+#ifdef _WIN32
+/* (code-prefetch, 2026-12-14) PS3 design: the whole EBOOT is in RAM before the first frame. Windows maps the module (111 MB)
+ * and the exe and reads a code page from the disk when it is first run: on a hard disk 10-60 ms each, and a new place or
+ * power runs many functions for the first time. Caught by the hitch catcher on 2026-12-14: single frames of 60-400 ms, main
+ * standing in another module function at every step, the process's hard faults counting up. So a thread reads both images
+ * through while the game boots (the loading screens hide it). PS3_CODE_PREFETCH=0: off. */
+#include <psapi.h>
+typedef struct { void* base; SIZE_T size; } cp_range;   /* = WIN32_MEMORY_RANGE_ENTRY */
+typedef BOOL (WINAPI* cp_prefetch_fn)(HANDLE, ULONG_PTR, cp_range*, ULONG);
+static DWORD WINAPI code_prefetch_main(void* mod)
+{
+    HMODULE im[2] = { (HMODULE)mod, GetModuleHandleW(NULL) };
+    const cp_prefetch_fn pf = (cp_prefetch_fn)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");   /* Windows 8+ */
+    const ULONGLONG t0 = GetTickCount64();
+    PROCESS_MEMORY_COUNTERS a, b; a.PageFaultCount = b.PageFaultCount = 0;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &a, sizeof a);
+    SIZE_T pages = 0; volatile unsigned char sink = 0;
+    for (int i = 0; i < 2; i++) {
+        const unsigned char* p = (const unsigned char*)im[i];
+        if (!p) continue;
+        const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(p + ((const IMAGE_DOS_HEADER*)p)->e_lfanew);
+        const IMAGE_SECTION_HEADER* sc = IMAGE_FIRST_SECTION(nt);
+        for (unsigned k = 0; k < nt->FileHeader.NumberOfSections; k++) {   /* what is in the file, not the zero-filled rest (~190 MB) */
+            const SIZE_T len = sc[k].Misc.VirtualSize < sc[k].SizeOfRawData ? sc[k].Misc.VirtualSize : sc[k].SizeOfRawData;
+            MEMORY_BASIC_INFORMATION mi;
+            if (!len || (sc[k].Characteristics & IMAGE_SCN_MEM_DISCARDABLE) || !(sc[k].Characteristics & IMAGE_SCN_MEM_READ) ||
+                !VirtualQuery(p + sc[k].VirtualAddress, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
+            const unsigned char* q = p + sc[k].VirtualAddress;
+            for (SIZE_T o = 0; o < len; o += 4u << 20) {   /* 4 MB at a time: long reads for the disk, then map each page (a read never copies it) */
+                const SIZE_T n = len - o < (4u << 20) ? len - o : (4u << 20);
+                cp_range r = { (void*)(q + o), n };
+                if (pf) pf(GetCurrentProcess(), 1, &r, 0);
+                for (SIZE_T x = 0; x < n; x += 4096) { sink = (unsigned char)(sink + q[o + x]); pages++; }
+            }
+        }
+    }
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &b, sizeof b);
+    fprintf(stderr, "[code-prefetch] %llu MB of program code in memory after %llu ms (%lu page faults in the process meanwhile)\n",
+            (unsigned long long)(pages >> 8), (unsigned long long)(GetTickCount64() - t0), (unsigned long)(b.PageFaultCount - a.PageFaultCount));
+    return 0;
+}
+static void code_prefetch_start(HMODULE mod)
+{
+    const char* e = getenv("PS3_CODE_PREFETCH");
+    if (e && e[0] == '0') { fprintf(stderr, "[code-prefetch] off\n"); return; }
+    HANDLE t = CreateThread(NULL, 1u << 16, code_prefetch_main, (void*)mod, 0, NULL);
+    if (t) CloseHandle(t);
+}
+#endif
+
 int ps3_module_attach(void)
 {
     if (s_mod) return 0;
@@ -367,6 +417,9 @@ int ps3_module_attach(void)
         fail_message(upath);
         return -1;
     }
+#ifdef _WIN32
+    code_prefetch_start(h);
+#endif
     return 0;
 }
 

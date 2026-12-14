@@ -24,6 +24,9 @@
  *       the slice and the cap's beat waits; the max of the last 8 frames); floor 3.33 ms, ceiling half the target.
  *   PS3_LOAD_SLICE_SCREEN=1 (default 0 = the game's): on a loading screen (no world frame for 250 ms: the light
  *       list 0x1BA6C4 runs once a world frame) the slice is the whole target frame.
+ * (native/frame, 2026-12-10) DEFAULT ON, both: a PC frame gives the loader what it can spare instead of a PS3 frame's
+ * tenth. In play it only grows when the frame has room (under a cap, or a fast PC on a 60 Hz screen), so it never
+ * makes a frame late; on loading screens it costs nothing (the 2026-12-06 finding below). 0 = the game's 3.33 ms.
  * Verdict of the 2026-12-06 batch (feat/spoons-2, 9 routes on and off): DEFAULT OFF. Loading screens are not slice-bound:
  * 96-98% of the loading-screen calls leave with the queues empty well before the 3.33 ms deadline, and the time in
  * loading-screen slices is the same 14.7-14.9 s in every run, off or on (the wait is outside the slice: the file reads
@@ -32,6 +35,14 @@
  * slow display. Kept behind the switches for that case.
  * Counters (one "[spoons2] loader" line every 30 s and at exit): frames in play whose slice ended with loads still
  * queued, the longest slice, the time in slices on loading screens.
+ *
+ * (native/frame, 2026-12-10) The contact budget (CENSUS T6): 0x28254C (the character contact list flush, once a frame
+ * from 0x2827D4 in the phase lists) asks 0x217104 for 0.05 x (timebase / 30) = 1.67 ms, stores it at
+ * [[0x009A84E4] + 624] and leaves its contact loop when that budget is <= 0 (the rest waits for the next frame). That
+ * is 5% of a PS3 frame. PS3_CONTACT_BUDGET=1 (default): the larger of the game's 1.67 ms and 5% of the measured
+ * frame (the frame's length, smoothed): never less than the PS3 gave, more on a small CPU whose frames run longer than
+ * 33 ms, so it never runs out where the PS3 value did not. 0 = the game's. The "[frame] contact budget" part of
+ * the loader line counts the calls and how many left with the budget used up.
  */
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
@@ -51,6 +62,7 @@
 
 extern uint8_t* vm_base;
 void ppu_lean_st32(uint32_t ea, uint32_t v);
+void ppu_lean_st64(uint32_t ea, uint64_t v);
 extern volatile unsigned long long g_ps3_pace_wait_us;   /* cellPad.c / rsx_vulkan_backend.c: the cap's beat waits */
 
 typedef uint32_t __attribute__((aligned(1))) fr_u32u;
@@ -93,6 +105,8 @@ static unsigned long long s_last_wait_us;
 static double s_work[8]; static int s_work_i, s_work_n;
 static volatile double s_work_max;                 /* max of the last 8 */
 static volatile double s_over_ema;                 /* smoothed (frame - waits) / target */
+static volatile double s_period_ema;               /* (native/frame) the frame's whole length (ms), smoothed */
+double inf2_frame_period_ms(void) { return s_period_ema; }
 double inf2_frame_work_ms(void) { return s_work_n ? s_work_max : 0.0; }
 /* (#171) the last frame alone: the game's own work (ms) and, into *slice_ms, its loader slice (the play log's DIP lines) */
 static volatile double s_last_work;
@@ -141,6 +155,7 @@ static void hook_slice(ppu_context* c, ppu_hook_body b)
             double m = 0.0; for (int i = 0; i < s_work_n; i++) if (s_work[i] > m) m = s_work[i];
             s_work_max = m;
             s_over_ema = s_over_ema * 0.9 + 0.1 * ((T - wait) / target);
+            s_period_ema = s_period_ema > 0.0 ? s_period_ema * 0.9 + 0.1 * T : T;
         }
     }
     s_last_wait_us = wus;
@@ -183,6 +198,35 @@ static void hook_world(ppu_context* c, ppu_hook_body b)
     if (s_prev_world) s_prev_world(c, b); else ppu_hook_call(c, b);
 }
 
+/* ---- (native/frame) the contact budget: see the header -------------------------------------------------------------- */
+static int s_cb_on;
+static volatile long long s_cb_calls, s_cb_set, s_cb_out;
+static volatile double s_cb_ms_sum;
+static inline uint64_t R64(uint32_t ea) { return ((uint64_t)R32(ea) << 32) | R32(ea + 4u); }
+static void hook_contact_budget(ppu_context* c, ppu_hook_body b)   /* 0x217104(r3 -> the 64-bit budget out) */
+{
+    const uint32_t out = (uint32_t)c->gpr[3];
+    const uint32_t tbp = R32(0x009A7034u);
+    const double period = s_period_ema;
+    const uint64_t tb = tbp >= 0x10000u && tbp < 0xC0000000u ? R64(tbp) : 0;
+    if (!s_cb_on || period <= 0.0 || tb < 1000000ull || tb > 10000000000ull || out < 0x10000u || out >= 0xF0000000u) {
+        ppu_hook_call(c, b);
+        return;
+    }
+    double ms = 0.05 * period;   /* (period < 250 ms: at most 12.5 ms) */
+    const double game_ms = 0.05 * 1000.0 / 30.0;
+    if (ms < game_ms) ms = game_ms;   /* never below the PS3's 1.67 ms: it only grows where frames are long */
+    ppu_lean_st64(out, (uint64_t)(int64_t)((double)tb * ms / 1000.0));
+    s_cb_set++; s_cb_ms_sum += ms;
+}
+static void hook_contact_flush(ppu_context* c, ppu_hook_body b)    /* 0x28254C: did the budget run out? */
+{
+    ppu_hook_call(c, b);
+    const uint32_t g = R32(0x009A84E4u);
+    s_cb_calls++;
+    if (g >= 0x10000u && g < 0xC0000000u && (int64_t)R64(g + 624u) <= 0) s_cb_out++;
+}
+
 static void print_line(const char* when)
 {
     fprintf(stderr, "[spoons2] loader %s: play frames %lld, left with loads queued %lld, %.0f ms in slices, longest %.1f ms; "
@@ -190,6 +234,9 @@ static void print_line(const char* when)
             "longest %.1f ms (the game's 30 ms mode); target %.2f ms, work %.2f ms\n",
             when, s_c_play, s_c_play_left, s_c_play_ms, s_c_max_ms, s_c_screen, s_c_screen_left, s_c_screen_ms,
             s_c_stop, s_c_stop_ms, s_c_stop_max, s_target_ms, inf2_frame_work_ms());
+    fprintf(stderr, "[frame] contact budget %s: %lld flushes, %lld budgets set (mean %.2f ms), %lld left with the budget used up\n",
+            s_cb_on ? "max(1.67 ms, 5% of the frame)" : "the game's 1.67 ms", s_cb_calls, s_cb_set,
+            s_cb_set ? s_cb_ms_sum / (double)s_cb_set : 0.0, s_cb_out);
 }
 #ifdef _WIN32
 static DWORD WINAPI stats_main(LPVOID a) { (void)a; for (;;) { Sleep(30000); print_line("30s"); } return 0; }
@@ -210,8 +257,11 @@ void inf2_frame_install(void)
     static int done;
     if (done) return;
     done = 1;
-    s_play_on = env_on("PS3_LOAD_SLICE_PLAY", 0);
-    s_screen_on = env_on("PS3_LOAD_SLICE_SCREEN", 0);
+    s_play_on = env_on("PS3_LOAD_SLICE_PLAY", 1);     /* (native/frame) default on */
+    s_screen_on = env_on("PS3_LOAD_SLICE_SCREEN", 1);
+    s_cb_on = env_on("PS3_CONTACT_BUDGET", 1);
+    ppu_hook_set(0x00217104u, hook_contact_budget);
+    ppu_hook_set(0x0028254Cu, hook_contact_flush);
     s_f_orig = 0x3DCCCCCDu;   /* 0.1f: the EBOOT's value at 0x009A14A8 (checked against memory at the first call) */
     s_target_ms = read_target(); s_target_read_at = now_ms();
     /* the frame clock is needed by the other spoons2 parts (item 10's governor) even with both slices off */
@@ -229,4 +279,7 @@ void inf2_frame_install(void)
             s_play_on ? "the frame's spare time (3.33 ms .. half a frame)" : "the game's 3.33 ms",
             s_screen_on ? "the whole frame" : "the game's 3.33 ms", s_target_ms,
             ppu_hook_exists(0x000B1388u) ? "" : " -- NOT applied: this lift has no hook slot 0x000B1388");
+    fprintf(stderr, "[frame] contact budget: %s (PS3_CONTACT_BUDGET)%s\n",
+            s_cb_on ? "the larger of 1.67 ms and 5% of the measured frame" : "the game's 1.67 ms",
+            ppu_hook_exists(0x00217104u) ? "" : " -- NOT applied: this lift has no hook slot 0x00217104");
 }

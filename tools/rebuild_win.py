@@ -301,6 +301,23 @@ def run(step, cmd, cwd=PORT, env_defaults=None):
             # goto (toolkit spu_lifter.py --const-bi; exact by the replay; PS3_SPU_CONST_BI=0 at
             # run time = the indirect branch again). SPU_LIFT_CONST_BI=0 = the old lift.
             env.setdefault("SPU_LIFT_CONST_BI", "1")
+            # dm1 (2026-11-25): with it, the get-PC interrupt windows (`brsl rN,.+4; ai rN,rN,8; bid rN`) and the
+            # conditional forms (biz / bihz ...) as guarded gotos too (spu_lifter.py SPU_LIFT_GETPC_BI; run time
+            # PS3_SPU_GETPC_BI=0 = those sites take the indirect branch again). SPU_LIFT_GETPC_BI=0 = the old lift.
+            env.setdefault("SPU_LIFT_GETPC_BI", "1")
+            # cp1 (2026-11-29): a chunk inside a merged group enters the group function at its own address instead of
+            # running the rest of the group as single-chunk functions (spu_lifter.py SPU_LIFT_GROUP_ENTRY; run time
+            # PS3_SPU_GROUP_ENTRY=0 = the single-chunk bodies again). SPU_LIFT_GROUP_ENTRY=0 = the old lift.
+            env.setdefault("SPU_LIFT_GROUP_ENTRY", "1")
+            # jw1 (2026-12-01): job 216 (jobmod_9cb47b0cc0eb_e60c0) without the entries: it gains nothing from them (its
+            # indirect branches land on a function start) and their code cost it ~18 us a job (cp1). Its lift is then
+            # SPU_LIFT_GROUP_ENTRY=0's byte for byte. SPU_LIFT_GROUP_ENTRY_SKIP= (empty) = every image with entries.
+            env.setdefault("SPU_LIFT_GROUP_ENTRY_SKIP", "jobmod_9cb47b0cc0eb_e60c0")
+            # jw3 (2026-12-01): a job module's indirect calls (`bisl`: the job-manager API's GetBufferInfo / AllocTag /
+            # FreeTag / LoadNextJob, 9-14 a job) go straight to the API function the per-context memo holds when its keys
+            # and the resolver's run-time checks hold (spu_lifter.py SPU_LIFT_API_DIRECT, spu_helpers.h spu_bisl_ib; run
+            # time PS3_SPU_API_DIRECT=0 = spu_indirect_branch for every one). SPU_LIFT_API_DIRECT=0 = the old lift.
+            env.setdefault("SPU_LIFT_API_DIRECT", "1")
             # Native rewrites of lifted SPU functions (game-derived C in work/rewrites/spu, gitignored):
             # the lift hooks the functions natives.txt names; step_compile builds the rewrites.
             # PORT_SPU_NATIVES=0 = no hooks (and no rewrites compiled).
@@ -733,9 +750,14 @@ LINUX_REWRITE_PRELUDE = '#include "msvc_compat.h"   /* off Windows: the MSVC CRT
 # no DMA or engine imports; job 218 is ~7.5 ms/frame of pool time at m08 and the lifted 0x18EC0 decoder tree was
 # its top cost on Windows (work/maps/physics-rewrite.md). job220_native.c (the ray / segment queries' BSP traversal)
 # too (off by default: exact on Windows but no faster, see the file).
+# (spu-cost, 2026-12-09) nx_job201 (the depth sort), nx_job211 (water: normal map + FFT passes, ~870 us a job lifted,
+# 6-7% of the job pool on a 4-core CPU at m08 L2) and nx_job212 (the 30 KB start-up clear of jobs 212 / 210) build on
+# Windows too: plain C, no engine imports; 201 has no pthread keys there, 211 makes its own one-truncation fma in the
+# x86-64-v2 module (no FMA3). Each keeps its switch (PS3_NATIVE_J201 / J211 / J212: 0 off, 2 the check run).
+# job210_native.c, nx_job208 and nx_job209 stay out: engine/libs/spurs/native_jobs runs those whole jobs natively.
 LINUX_ONLY_REWRITES = {
     "job210_native.c",
-    "nx_job201_native.c", "nx_job208_native.c", "nx_job209_native.c", "nx_job211_native.c", "nx_job212_native.c",
+    "nx_job208_native.c", "nx_job209_native.c",
     "job204_native.c",       # PR #119's job 204 (engine DMA / atomic calls a Windows module cannot import yet)
 }
 # Windows' own copies while the Linux versions above are out: job204_native_win.c = job 204 as in v0.6.3.
@@ -937,7 +959,13 @@ def step_module():
     if p.returncode != 0:
         raise StepError(f"build_module.py exited {p.returncode} (see {logf})")
     if pgo.startswith("use:"):
-        pgo_mismatch_summary(os.path.join(build, "module-obj", "compile.log"), 0)
+        # (2026-12-14) build_module.py puts the v2 module's objects in module-obj-v2: this read module-obj alone, which a
+        # PC without AVX2 never has, so the good compile "failed" here and Setup built the game again without the profile
+        # (#15's i7-3770). The summary is only information: it never fails a build.
+        logs = [os.path.join(build, d, "compile.log") for d in ("module-obj", "module-obj-v2")]
+        logs = [f for f in logs if os.path.exists(f)]
+        if logs:
+            pgo_mismatch_summary(max(logs, key=os.path.getmtime), 0)
 
 
 def step_engine():

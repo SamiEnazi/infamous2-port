@@ -89,6 +89,44 @@ int  wws_njob_try(wws_worker* w, const wws_job* j, int module, wws_result* out);
  * record written as the job writes it, out filled like wws_njob_try's), 0 = run the job (nothing written). */
 int  wws_njob_204_empty(const wws_job* j, wws_result* out);
 
+/* (native/lists, 2026-12-14) PS3_J204_PROF=1: where job 204's time goes, a [j4p] line per 5 s: the runner's part, the empty
+ * test, the native's decode + range selection / draw loop / list conversion / publish, the SPU-form runs by job type. */
+typedef struct j4p_t {
+    uint64_t all_n, all_cyc;                       /* run_one whole, 204 entries */
+    uint64_t empty_n, empty_cyc, miss_cyc;         /* the empty test: finished there / not empty */
+    uint64_t nat_n, nat_cyc, nat_draws, nat_zero;  /* native jobs: n, cycles in run204, draws, jobs with 0 draws */
+    uint64_t ph[6];                                /* decode, range, loop, convert, submit, publish */
+    uint64_t dec_cyc;                              /* run204 attempts that declined */
+    uint64_t ty_n[8], ty_draws[8], ty_cyc[8];      /* native by job type */
+    uint64_t sp_n[8], sp_cyc[8], sp_none[8], sp_draws[8];   /* SPU-form runs by type: n, cycles, no block made, draws */
+    uint64_t items, words, blocks, redo;
+    uint64_t bat_n, bat_ent, bat_prep, bat_help, bat_cyc;   /* (native/lists) batches: n, entries, cycles in the prepare step, helper tickets, whole */
+} j4p_t;
+extern j4p_t g_j4p;
+extern int g_j4p_on;
+#define J4P_ADD(f, v) __atomic_add_fetch(&g_j4p.f, (uint64_t)(v), __ATOMIC_RELAXED)
+static inline uint64_t j4p_tsc(void) { return g_j4p_on > 0 ? __builtin_ia32_rdtsc() : 0; }
+void wws_j4p_lifted(const wws_job* j, uint64_t cyc);   /* a SPU-form 204 finished: its type and record */
+void wws_j4p_report(void);
+/* (native/lists) a 204 entry whose inputs the caller read (wws_runner.c's batch); as a module's run() */
+int wws_204_run_at(wws_njob* nj, uint32_t in, uint32_t in1, uint32_t in2, uint32_t rec_ea);
+int wws_204_check(wws_njob* nj, uint32_t rec_ea);          /* after the lifted job, when the native one asked for it */
+
+/* ---- (native/lists, 2026-12-14) PS3_PC_J204 bit 1: a render pass's list builders as one batch ------------------------
+ * The game kicks ~100-130 job-204 entries a pass (one or more per material, at least one even when the material drew
+ * nothing) because an SPU holds one material's lists in its local store. The runner (wws_runner.c, "the batch") queues a
+ * pass's run of entries as ONE item. wws_204_scan reads every entry's inputs from its descriptor and decides from the
+ * pass's batch headers, read once, which have anything to draw; the empty ones need nothing but their zero record. */
+typedef struct wws_204_ent { uint32_t hi, lo, in, in1, in2, rec, weight; uint32_t st; } wws_204_ent;
+enum { W204_EMPTY = 0, W204_LIVE = 1, W204_OTHER = 2 };   /* st; OTHER: not the descriptor 0x34B948 writes (the runner's old way) */
+uint32_t wws_204_scan(wws_204_ent* e, uint32_t n);         /* fills in .. st; returns the live ones; the empty ones are finished */
+/* the check: the scan's verdicts against wws_njob_204_empty's */
+void wws_204_scan_check(const wws_204_ent* e, uint32_t n, uint32_t mgr, uint32_t slot, uint32_t first);
+int wws_204_exec(const wws_204_ent* e, const wws_job* j);  /* a live entry natively: 1 done, 0 declined (nothing written) */
+void wws_204_checked(const wws_204_ent* e);                /* the lifted job of a declined entry is done (the check) */
+#define W204_DEFAULT 7                                     /* PS3_PC_J204 unset: the bits the in-game check proved (2026-12-14) */
+int wws_204_batch_on(void);                                /* PS3_PC_J204 bit 1, the native on, no verify / recorder */
+
 /* The stats line (wws_runner.c calls it from its pool; it prints itself every 10 s). */
 void wws_njob_stats_tick(void);
 
@@ -101,6 +139,16 @@ static inline void wws_cull_room_note(int which, uint32_t room)
 {
     uint32_t cur = __atomic_load_n(&g_wws_cull_room[which], __ATOMIC_RELAXED);
     while (room < cur && !__atomic_compare_exchange_n(&g_wws_cull_room[which], &cur, room, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
+}
+/* (native/caps) The same room for the caps counter (libs/game/inf2_caps.c), which reads and resets it on its own
+ * clock (the LOD governor resets g_wws_cull_room every frame): [0] headers, [1] lists, the least room seen;
+ * g_caps_cull_drop: batches / lists refused. g_caps_q210: job 210's walk queue, [0] the deepest it got, [1] pushes
+ * refused (the PS3's 384 entries when PS3_J210_QGROW=0, or no memory). */
+extern volatile uint32_t g_caps_cull_room[2], g_caps_cull_drop[2], g_caps_q210[2];
+static inline void caps_room_note(int which, uint32_t room)
+{
+    uint32_t cur = __atomic_load_n(&g_caps_cull_room[which], __ATOMIC_RELAXED);
+    while (room < cur && !__atomic_compare_exchange_n(&g_caps_cull_room[which], &cur, room, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
 }
 /* (GitHub #165) A title's Detail distance above 1.0 also widens its sun shadow's LOD radii: the shadow views draw
  * several times the casters. The title stores here (float bits) the part of its LOD multiplier the sun-shadow views

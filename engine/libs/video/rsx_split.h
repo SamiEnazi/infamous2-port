@@ -35,6 +35,9 @@ void rsx_split_method(u32 method, u32 arg);
 void rsx_split_act(u32 kind, u32 a, u32 b, u32 c);
 /* (pcr) PS3_PC_RENDER bit 4: a native draw list's token met by the walk: queued (split) or run (rsx_pcr_lists.c) */
 void rsx_split_native(u32 id);
+/* (native/gfx) an inline native block's ops (host-order, ps3_pcr.h) on the walker's own instance: its state, no draws */
+void rsx_split_apply_ops(const u32* ops, u32 nwords);
+int  rsx_split_in_begin(void);
 /* Before the walker reads a label (semaphore acquire): every queued action
  * that may write one has run. */
 void rsx_split_wait_labels(void);

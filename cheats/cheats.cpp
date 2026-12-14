@@ -119,6 +119,7 @@ static ppu_hook_body cheats_game_fn(uint32_t addr)
 #define func_001307C4 CHEATS_GAME_FN(0x001307C4u)
 #define func_00154CB4 CHEATS_GAME_FN(0x00154CB4u)
 #define func_00154DB4 CHEATS_GAME_FN(0x00154DB4u)
+#define func_00157424 CHEATS_GAME_FN(0x00157424u)
 #define func_002F96AC CHEATS_GAME_FN(0x002F96ACu)
 #define func_0030EFF0 CHEATS_GAME_FN(0x0030EFF0u)
 #define func_00363E54 CHEATS_GAME_FN(0x00363E54u)
@@ -126,7 +127,7 @@ static ppu_hook_body cheats_game_fn(uint32_t addr)
 
 /* The in-game menu (libs/video/vk_overlay.cpp): 1 while F2's menu is open. The karma rank pick waits for 0. */
 extern "C" int vk_overlay_menu_open(void);
-extern "C" void ps3_hud_world_ticked(void);   /* engine/libs/video/rsx_draw_engine.c: the HUD opacity's "world runs" */
+extern "C" void ps3_hud_world_ticked(void);   /* engine/libs/video/rsx_draw_engine.c: "the game world runs" (the HUD scale) */
 extern "C" unsigned long long ps3_ms_now(void);   /* [fov] libs/video/cellGcmSys.c: the renderer's clock */
 extern "C" volatile uint32_t g_inf2_ped_mgr;      /* [crowd] (critcuts) libs/game/inf2_dlogic.c: the pedestrian manager */
 extern "C" int inf2_dlogic_half_on(void);         /* [crowd] (critcuts) PS3_CRIT_HALFANIM reads the walker list */
@@ -348,6 +349,34 @@ void ionic_tick(struct ppu_context* ctx, uint32_t c)
     if ((int32_t)vm_read32(kIonicCount) != kIonicForced) vm_write32(kIonicCount, (uint32_t)kIonicForced);   /* belt and braces */
 }
 
+/* The melee meter while flying (2026-12-14, found by a tester: the blue meter never left the screen in flight).
+ * A melee attack draws the Amp (hero-powers skill +0x7B0 = 0) and shows the meter (Cole+0x1F40 = 0); back on his feet
+ * the game puts the Amp away and the meter goes 10 s later (0x001570B8: MELEE_COMBO_EXPIRE_TIME, +0x1F4C). The game's
+ * own glide always ends on the ground; with Static Thrusters flight or a longer glide Cole stays up for minutes, so the
+ * Amp and the meter stayed too. Here: after 2 s of gliding on with the Amp out, the game's own "put it away"
+ * 0x00157424(r3 Cole, r4 0 = away). The 2 s count from the draw (an attack out of a long glide draws the Amp while
+ * the fall state is still Float) and start again after an attack (it leaves Float). */
+constexpr uint32_t kMeleeMeterState = 0x1F40;   /* 0 = the Amp is out, 1 = waiting for the expire time, -1 = hidden */
+constexpr double kAmpAwayS = 2.0;
+double s_float_last, s_float_since;             /* guest thread only */
+void float_seen()                               /* a frame of Cole's glide with one of the two cheats on */
+{
+    const double t = now_s();
+    if (t - s_float_last > 0.25) s_float_since = t;
+    s_float_last = t;
+}
+void amp_away_tick(struct ppu_context* ctx, uint32_t c)
+{
+    static bool s_out;
+    if (vm_read32(c + kMeleeMeterState) != 0) { s_out = false; return; }
+    const double t = now_s();
+    if (!s_out) { s_out = true; s_float_since = t; return; }     /* drawn just now */
+    if (t - s_float_last > 0.25 || t - s_float_since < kAmpAwayS) return;
+    call_game(ctx, func_00157424, [&](struct ppu_context* x) { x->gpr[3] = c; x->gpr[4] = 0; });
+    s_float_since = t;                          /* should the game say no: again in 2 s, not every frame */
+    if (s_probe) fprintf(stderr, "[cheats] flying on after a melee: the Amp put away\n");
+}
+
 /* Cole's per-frame update: after the game's own, refill / add what the cheats ask for. */
 void hook_cole_update(struct ppu_context* ctx, ppu_hook_body body)
 {
@@ -361,13 +390,14 @@ void hook_cole_update(struct ppu_context* ctx, ppu_hook_body body)
         return;
     }
     s_ticks.fetch_add(1, std::memory_order_relaxed);
-    ps3_hud_world_ticked();   /* the engine's HUD opacity: only while the game world runs (not in menus) */
+    ps3_hud_world_ticked();   /* the engine's HUD scale: only while the game world runs (not in menus) */
     if (!s_env_done) { s_env_done = true; ps3_cheats_env(); hooks_update(); }
     if (g_energy.load(std::memory_order_relaxed)) {
         const float mx = rdf(c + kEnergyMax);
         if (mx > 0.0f && rdf(c + kEnergy) < mx) wrf(c + kEnergy, mx);
     }
     if (g_ionic.load(std::memory_order_relaxed)) ionic_tick(ctx, c);
+    amp_away_tick(ctx, c);
     if (g_refill.exchange(0)) {
         const float mx = rdf(c + kHpMax);
         if (mx > 0.0f) wrf(c + kHp, mx);
@@ -453,6 +483,7 @@ void hook_update_gravity(struct ppu_context* ctx, ppu_hook_body body)
     const int k = g_glide.load(std::memory_order_relaxed);
     if (k <= 0 || k >= (int)(sizeof kGlideScale / sizeof kGlideScale[0])) return;
     if (vm_read32(a + kAFallState) != kFallFloat) return;
+    float_seen();
     const float g = rdf(a + kAGravityZ);
     if (g < 0.0f) {
         wrf(a + kAGravityZ, g * kGlideScale[k]);
@@ -1488,6 +1519,7 @@ void hook_thrust_floor(struct ppu_context* ctx, ppu_hook_body body)
     ppu_hook_call(ctx, body);
     const int k = g_tfly.load(std::memory_order_relaxed);
     if (k <= 0 || k >= (int)(sizeof kFly / sizeof kFly[0]) || !cole_float(a) || !vm_read8(a + kAUp3)) return;
+    float_seen();
     const uint32_t pad = vm_read32(kPadPtr);
     const uint32_t held = gptr(pad) ? vm_read32(pad + kPadHeld) : 0;
     if (held & kBtnCross) { const float u = kFly[k].up; put_vr(&ctx->vr[2], u, u, u, u); }
@@ -1582,6 +1614,42 @@ void hook_ring_max(struct ppu_context* ctx, ppu_hook_body body)
     hook_ring_max_body(ctx, body);
     mouse_tally(lr, 0x100, (float)ctx->fpr[1]);   /* who asks for the right stick's recent magnitude */
 }
+/* (native/frame, 2026-12-10; CENSUS T3) the ring holds 30 samples, one a frame (the right stick's magnitude, pushed
+ * by 0x001965A8 from the pad poll 0x001991D8 whenever it is not 0): 1 s at the PS3's 30 fps, 150 ms at 200 fps, so
+ * at PC frame rates the game's "largest value within the last <window> seconds" saw only the last 30 frames. The
+ * push hook keeps every sample, with its time (the pad tick clock, 1440 a second), in a host ring of 1024 per pad
+ * as well; the max reads the host ring when its newest sample is the game's newest (same time, same value bits),
+ * walking back exactly as the game's body does (stop at the first sample older than the cut; fsel max from 0.0),
+ * so the window is the one asked for at any frame rate. PS3_PAD_RING_HOST=0 = the game's 30 samples (with the
+ * lap fix above). Log: "[fix] pad ring" lines (the first ones held more than 30 samples). */
+constexpr uint32_t kFnRingPush = 0x001965A8;
+bool s_ring_host = true;
+struct HostRing { uint32_t obj, n, head; struct { int32_t t; uint32_t v; } s[1024]; };
+HostRing s_hring[4];
+std::atomic<int> s_ring_wide{0};
+HostRing* host_ring(uint32_t obj, bool make)
+{
+    for (HostRing& r : s_hring) if (r.obj == obj) return &r;
+    if (!make) return nullptr;
+    for (HostRing& r : s_hring) if (!r.obj) { r.obj = obj; r.n = 0; r.head = 0; return &r; }
+    return nullptr;
+}
+void hook_ring_push(struct ppu_context* ctx, ppu_hook_body body)
+{
+    const uint32_t obj = (uint32_t)ctx->gpr[3];
+    ppu_hook_call(ctx, body);
+    const uint32_t head = vm_read32(obj + 0x240);
+    if (head > 0x1D) return;
+    const int32_t t = (int32_t)vm_read32(obj + 0x244 + head * 8u);
+    const uint32_t v = vm_read32(obj + 0x248 + head * 8u);
+    HostRing* r = host_ring(obj, true);
+    if (!r) return;
+    if (r->n && r->s[r->head].t == t && r->s[r->head].v == v) return;   /* nothing pushed (the value was 0) */
+    r->head = (r->head + 1u) & 1023u;
+    r->s[r->head].t = t; r->s[r->head].v = v;
+    if (r->n < 1024u) r->n++;
+}
+
 void hook_ring_max_body(struct ppu_context* ctx, ppu_hook_body body)
 {
     const uint32_t obj = (uint32_t)ctx->gpr[3];
@@ -1593,6 +1661,24 @@ void hook_ring_max_body(struct ppu_context* ctx, ppu_hook_body body)
     const uint32_t newest = vm_read32(obj + 0x244 + head * 8u);
     int32_t cut = (int32_t)(newest - win);
     if (cut < 0) cut = 0;
+    if (s_ring_host && !s_fix_ring_force) {   /* (native/frame) the host ring, when it is in step with the game's */
+        const HostRing* r = host_ring(obj, false);
+        if (r && r->n && r->s[r->head].t == (int32_t)newest && r->s[r->head].v == vm_read32(obj + 0x248 + head * 8u)) {
+            float m = rdf(kc - 0x7FF8);
+            uint32_t k = 0;
+            for (uint32_t i = r->head; k < r->n; k++, i = (i - 1u) & 1023u) {
+                if (r->s[i].t < cut) break;
+                float v; memcpy(&v, &r->s[i].v, 4);
+                const float d = (float)((double)m - (double)v);
+                m = (d >= 0.0f) ? m : v;
+            }
+            ctx->fpr[1] = (double)m;
+            if (k > 30u && s_ring_wide.fetch_add(1) < 3)
+                fprintf(stderr, "[fix] pad ring %08X: a %d-tick window held %u samples (the game's ring keeps 30)%s\n", obj,
+                        (int32_t)win, k, k == r->n ? ", all the host ring has" : "");
+            return;
+        }
+    }
     for (uint32_t i = 0; i <= 0x1D && !s_fix_ring_force; i++)
         if ((int32_t)vm_read32(obj + 0x244 + i * 8u) < cut) { ppu_hook_call(ctx, body); return; }
     float m = rdf(kc - 0x7FF8);
@@ -3625,8 +3711,8 @@ void hooks_update()
                       !s_env_done || g_karma_add.load() != 0 || g_recompute || s_snap_left > 0 ||
                       g_tp_pending.load() != 0 || s_settle_on.load() || g_krank_pending.load() != 0 ||
                       g_pw.load() != 0 || s_pw_slots.load() != 0;
-    /* Always set since 2026-11-25: its ps3_hud_world_ticked tells the engine the game world runs (the HUD's
-     * opacity applies then only, not to the pause menu's screens); `tick` = the cheats' own work in it */
+    /* Always set since 2026-11-25: its ps3_hud_world_ticked tells the engine the game world runs (the HUD
+     * scale applies then only, not to the pause menu's screens); `tick` = the cheats' own work in it */
     (void)tick;
     ppu_hook_set(kFnColeUpdate, hook_cole_update);
     /* #102: always (cheap: SetPowerState runs at story steps and loads); it only acts on the cheat's marked words */
@@ -3647,6 +3733,7 @@ void hooks_update()
     ppu_hook_set(kFnBatteryBonus, g_maxbat ? hook_battery_bonus : nullptr);
     ppu_hook_set(kFnUpdateGravity, (g_glide > 0 || s_probe) ? hook_update_gravity : nullptr);
     ppu_hook_set(kFnRingMax, s_fix_ring ? hook_ring_max : nullptr);   /* the fix, always */
+    ppu_hook_set(kFnRingPush, (s_fix_ring && s_ring_host) ? hook_ring_push : nullptr);   /* (native/frame) the host ring */
     /* [mouse] the mouse camera's direct mode: always (they write nothing while the mouse is still) */
     ppu_hook_set(kFnFreeCam, s_mouse_hook ? hook_free_cam : nullptr);
     if (ilp_on()) ppu_hook_set(0x0032E030u, hook_ilp_tick);   /* (input064) PS3_INPUT_PROBE: the world tick's bounds */
@@ -4241,6 +4328,7 @@ struct Init {
          * update hook stays only while something needs it. Plain play: no env, and after
          * that first update every slot is empty again. */
         if (const char* e = getenv("PS3_FIX_RING_LAP")) { s_fix_ring = e[0] != '0'; s_fix_ring_force = !strcmp(e, "force"); }
+        if (const char* e = getenv("PS3_PAD_RING_HOST")) s_ring_host = e[0] != '0';   /* (native/frame) */
         if (const char* e = getenv("PS3_MOUSE_CAM_HOOK")) s_mouse_hook = e[0] != '0';   /* [mouse] */
 #ifdef PS3_MOUSE_CAMERA_HAVE_TEE
         if (const char* e = getenv("PS3_MOUSE_TEE")) s_mouse_tee = e[0] != '0';         /* [mouse] GitHub #27 */

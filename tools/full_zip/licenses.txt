@@ -2,6 +2,10 @@ LICENSES OF WHAT THIS ZIP BRINGS ALONG
 
 The port itself: LICENSE (this folder's top). Its engine: engine\LICENSE. The port base: base\LICENSE.
 
+inFAMOUS 2.exe (when this zip has it)
+                          the installer and launcher, built from tools\installer in this zip. Built into it: Dear ImGui
+                          (engine\third_party\imgui) and the fonts Comic Neue and Anton (SIL Open Font License,
+                          assets\fonts). SDL3.dll beside it: SDL 3, unchanged: SDL3.txt
 setup-files\Infamous2-engine-win-x64.zip
   Infamous2Recomp.exe     the port's engine, built from engine\ and base\ in this zip. Built into it:
                           SDL_GameControllerDB, Dear ImGui, SMAA, FXAA, FidelityFX CAS / FSR 1 / FSR 2, Recomp

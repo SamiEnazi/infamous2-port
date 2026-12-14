@@ -498,6 +498,7 @@ static void ps3_fswatch(const char* who, const char* path, long pos, uint32_t ea
     fprintf(stderr, "[fswatch] %s '%s' file off %ld size 0x%llX got 0x%llX -> guest 0x%08X..0x%08llX lr 0x%08X\n",
             who, path ? path : "?", pos, (unsigned long long)size, (unsigned long long)got, ea, (unsigned long long)ea + size, lr);
 }
+extern void (*volatile g_ps3_io_note)(int read_done);   /* (native/main) runtime/syscalls/sys_timer.c */
 int64_t sys_fs_read(ppu_context* ctx)
 {
     int32_t  fd         = LV2_ARG_S32(ctx, 0);
@@ -519,6 +520,7 @@ int64_t sys_fs_read(ppu_context* ctx)
 #else
     long long pos_before = (long long)ftello(f->fp);
 #endif
+    { void (*const n)(int) = g_ps3_io_note; if (n) n(2); }   /* (native/all) PS3_IO_WAIT: a read begins */
     /* The VM commits pages on first user-mode touch; a read the CRT hands to
      * the kernel (anything past its 4 KB buffer) into a still-reserved page
      * fails instead, and fread comes back short. GH3's Bink reader saw that
@@ -554,7 +556,9 @@ int64_t sys_fs_read(ppu_context* ctx)
     /* FLOW_FSDBG: the lv2 path is what PhyreEngine titles actually use (they do
      * not go through the cellFs HLE), so PS3_FSLOG in ppu_fs.cpp never fires. */
     { extern char* getenv(const char*);
-      if (getenv("FLOW_FSDBG")) {
+      static int s_fsdbg = -1;   /* (native/main) read once: was a getenv on every read */
+      if (s_fsdbg < 0) s_fsdbg = getenv("FLOW_FSDBG") ? 1 : 0;
+      if (s_fsdbg) {
         const unsigned char* b = (const unsigned char*)buf;
         fprintf(stderr, "[FSDBG] read fd=%d '%s' pos=%lld want=%llu got=%zu"
                         " head=%02X%02X%02X%02X lr=0x%08X\n",
@@ -564,6 +568,7 @@ int64_t sys_fs_read(ppu_context* ctx)
                 (uint32_t)ctx->lr);
       } }
 
+    { void (*const n)(int) = g_ps3_io_note; if (n) n(1); }   /* (native/main) PS3_IO_WAIT: a read done */
     return CELL_OK;
 }
 

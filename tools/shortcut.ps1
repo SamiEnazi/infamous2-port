@@ -7,11 +7,18 @@
 # start does not try again each time.
 # The shortcut opens the game launcher (Setup.exe --launcher: comic art, the main settings, PLAY) when Setup.exe is in
 # the port's folder, else it starts tools\play.ps1 as before. Both kinds count as this install's.
+# With "inFAMOUS 2.exe" in the folder (the full zip's own installer and launcher, tools\installer) it opens that one.
 # PORT_DESKTOP=<folder>: the desktop folder (tests).
 
 function Get-PortDesktop {
     if ($env:PORT_DESKTOP) { return $env:PORT_DESKTOP }
     [Environment]::GetFolderPath("Desktop")
+}
+
+# The full zip's launcher: "inFAMOUS 2.exe" with its SDL3.dll beside it, or nothing.
+function Get-PortLauncher([string]$Root) {
+    $exe = Join-Path $Root "inFAMOUS 2.exe"
+    if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $Root "SDL3.dll"))) { $exe }
 }
 
 function New-PortShortcut([string]$Root) {
@@ -22,7 +29,12 @@ function New-PortShortcut([string]$Root) {
     $ws = New-Object -ComObject WScript.Shell
     $lnk = $ws.CreateShortcut($lnkPath)
     $setup = Join-Path $Root "Setup.exe"
-    if (Test-Path -LiteralPath $setup) {
+    $own = Get-PortLauncher $Root
+    if ($own) {
+        $lnk.TargetPath = $own
+        $lnk.Arguments = ""      # (an older shortcut of the same name is changed, and keeps what is not set)
+        $lnk.WindowStyle = 1
+    } elseif (Test-Path -LiteralPath $setup) {
         # the launcher: its PLAY starts play.ps1 the way this shortcut did
         $lnk.TargetPath = $setup
         $lnk.Arguments = "--launcher"
@@ -64,6 +76,8 @@ function Update-PortShortcut([string]$Root) {
             $t = $lnk.TargetPath                                          # the launcher's shortcut
             if ($t -ieq (Join-Path $Root "Setup.exe") -and (Test-Path -LiteralPath $t)) { return }   # ours (Setup.exe gone: made again, to play.ps1)
             if (Test-Path -LiteralPath $t) { return }                     # another install's, which is there: left alone
+        } elseif ($lnk.TargetPath -match '\\inFAMOUS 2\.exe$') {
+            if (Test-Path -LiteralPath $lnk.TargetPath) { return }        # ours, or another install's: it works
         } else { return }                                               # not a port shortcut: left alone
         $p = New-PortShortcut $Root
         "The desktop shortcut starts the game from here now ($p)."

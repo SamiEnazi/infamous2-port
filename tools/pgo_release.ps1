@@ -35,6 +35,11 @@
 # compile); its build-pgo-eng engine at m07 161.0 -> 167.9 fps
 # (+4.3%, 1% lows 151.6 -> 159.7, 3 alternating rounds). m08's weight 16 was set for a 66 s training run; in this
 # run m08 played its full ~100 s like the others, so 4 would even it out (not measured yet).
+# (2026-12-14) BOTH module versions are trained: the normal one (v3, AVX2) and the older-CPU one (v2, SSE4.2). About 3,000
+# functions have other control flow in the v2 compile, so counts trained on v3 alone did not fit them and they compiled
+# without any. Each scene runs once a version (PS3_MODULE_ISA), the two profiles are merged: one function name holds one
+# record per control-flow hash, and each compile takes the one that fits. The engine's counts come from the v3 runs.
+# -Isa v3 = as before. -Use both builds both modules. Check: tools\module_profile.py check [--isa v2].
 param(
     [string[]]$Scenes = @("opening", "m06-evolution", "m07-bertrand", "m08-bomb-scare", "ice-tower"),
     [string[]]$Weights = @("auto"),
@@ -42,6 +47,7 @@ param(
     [string]$Out = "",
     [string]$ShaderCache = "",
     [ValidateSet("engine", "both")][string]$Use = "engine",
+    [string[]]$Isa = @("v3", "v2"),
     [switch]$SkipGen, [switch]$SkipTrain, [switch]$SkipUse
 )
 $ErrorActionPreference = "Stop"
@@ -49,6 +55,8 @@ $root = Split-Path -Parent $PSScriptRoot
 if ($Scenes.Count -eq 1 -and $Scenes[0] -match ',') { $Scenes = $Scenes[0] -split ',' }
 # (2026-12-01) through powershell -File a list arrives as one "2,4,4" string, like -Scenes
 if ($Weights.Count -eq 1 -and $Weights[0] -match ',') { $Weights = $Weights[0] -split ',' }
+if ($Isa.Count -eq 1 -and $Isa[0] -match ',') { $Isa = $Isa[0] -split ',' }
+if (@($Isa | Where-Object { $_ -notin "v3", "v2" }).Count -or $Isa[0] -ne "v3") { throw "-Isa is v3 or v3,v2" }
 $autoW = $Weights.Count -eq 1 -and $Weights[0] -eq "auto"
 if (-not $autoW) {
     $Weights = @($Weights | ForEach-Object { [int]$_ })
@@ -67,14 +75,18 @@ $main = Split-Path -Parent ([string](& git -C $root rev-parse --path-format=abso
 $lock = Join-Path $main "tools\with_game_lock.ps1"
 $psx = "powershell"
 
-function Invoke-Build([string]$Dir, [string]$Pgo, [string]$EnginePgo) {
-    $cmd = "Set-Location '$root'; " +
-           "foreach (`$k in 'PORT_PGO','PORT_ENGINE_PGO','PORT_PGO_NAMES') { Remove-Item env:`$k -ErrorAction SilentlyContinue }; " +
-           "`$env:PORT_BUILD = '$root\work\port\$Dir'; `$env:PORT_ENGINE_BUILD = '$root\work\port\$Dir'; " +
-           "`$env:PORT_PGO = '$Pgo'; `$env:PORT_ENGINE_PGO = '$EnginePgo'; " +
-           "& python -I tools\rebuild_win.py --only compile; if (`$LASTEXITCODE) { throw 'build failed' }"
-    & $psx -NoProfile -ExecutionPolicy Bypass -File $lock -Who "pgo_release build $Dir" -Cmd $cmd
-    if ($LASTEXITCODE) { throw "build $Dir failed" }
+function Invoke-Build([string]$Dir, [string]$Pgo, [string]$EnginePgo, [bool]$V2 = $false) {
+    # each module version is a lock job of its own, so a short job of someone else can go in between
+    foreach ($part in $(if ($V2) { "compile v3", "module v2" } else { "compile v3" })) {
+        $only, $ver = $part -split ' '
+        $cmd = "Set-Location '$root'; " +
+               "foreach (`$k in 'PORT_PGO','PORT_ENGINE_PGO','PORT_PGO_NAMES') { Remove-Item env:`$k -ErrorAction SilentlyContinue }; " +
+               "`$env:PORT_BUILD = '$root\work\port\$Dir'; `$env:PORT_ENGINE_BUILD = '$root\work\port\$Dir'; " +
+               "`$env:PORT_PGO = '$Pgo'; `$env:PORT_ENGINE_PGO = '$EnginePgo'; `$env:PORT_MODULE_ISA = '$ver'; " +
+               "& python -I tools\rebuild_win.py --only $only; if (`$LASTEXITCODE) { throw 'build failed' }"
+        & $psx -NoProfile -ExecutionPolicy Bypass -File $lock -Who "pgo_release build $Dir $ver" -Cmd $cmd
+        if ($LASTEXITCODE) { throw "build $Dir ($ver) failed" }
+    }
 }
 
 if (-not $trainPgo) {
@@ -83,14 +95,12 @@ if (-not $trainPgo) {
     "  done: $root\work\port\build-rel-eng\Infamous2Recomp.exe -> python -I tools\make_slim_assets.py --engine-dir work\port\build-rel-eng --module work\port\build-rel-eng\Infamous2Game.dll ..."
     exit 0
 }
-if (-not $SkipGen) { Invoke-Build "build-gen" "gen" "gen" }
+if (-not $SkipGen) { Invoke-Build "build-gen" "gen" "gen" ($Isa -contains "v2") }
 $exe = Join-Path $root "work\port\build-gen\Infamous2Recomp.exe"
 
 if (-not $SkipTrain) {
     $cdir = Join-Path $main "work\checkpoints"; New-Item -ItemType Directory -Force $cdir | Out-Null
     foreach ($s in $Scenes) {
-        $mod = Join-Path $pd "$s-mod.profraw"; $eng = Join-Path $pd "$s-eng.profraw"
-        Remove-Item $mod, $eng -ErrorAction SilentlyContinue
         $sceneEnv = ""
         if ($s -eq "opening") { $steps = Join-Path $main "tools\fast_combat.steps" }
         elseif ($s -eq "flight") {
@@ -108,9 +118,13 @@ if (-not $SkipTrain) {
             @("#! seconds $secs", "#! savefrom work\saves\$s\gamedata", "#! worldmark 30", "#! windows 2:$($Hold - 1)",
               "anchorfile $($secs - $Hold - 10)", "at $Hold", "close") | Set-Content -Encoding ascii $steps
         }
-        $tag = "pgo-$s-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        foreach ($i in $Isa) {
+        $sfx = $(if ($i -eq "v3") { "" } else { "-$i" })
+        $mod = Join-Path $pd "$s$sfx-mod.profraw"; $eng = Join-Path $pd "$s$sfx-eng.profraw"
+        Remove-Item $mod, $eng -ErrorAction SilentlyContinue
+        $tag = "pgo-$s$sfx-$(Get-Date -Format yyyyMMdd-HHmmss)"
         $dump = (@(for ($t = 30; $t -lt 900; $t += 15) { $t }) -join ',')
-        $cmd = $sceneEnv + "`$env:PS3RECOMP_VK_SHADER_CACHE = '$ShaderCache'; `$env:LLVM_PROFILE_FILE = '$mod'; " +
+        $cmd = $sceneEnv + "`$env:PS3_MODULE_ISA = '$i'; `$env:PS3RECOMP_VK_SHADER_CACHE = '$ShaderCache'; `$env:LLVM_PROFILE_FILE = '$mod'; " +
                "`$env:PS3_PGO_ENGINE_FILE = '$eng'; `$env:PS3_PGO_DUMP_AT = '$dump'; " +
                "& '$main\tools\fast.ps1' -Tag $tag -Steps '$steps' -NoPictureCheck -Exe '$exe'"
         "  train ${s}: $tag"
@@ -119,11 +133,17 @@ if (-not $SkipTrain) {
             & $llp show $f *> $null
             if ($LASTEXITCODE) { throw "$f is missing or unreadable (a write cut off by the close: run the scene again)" }
         }
+        # the run must have used the version it trains (a missing v2 dll would train v3 twice, silently)
+        $log = Join-Path $main "native\recordings\$tag\stderr.log"
+        $ranV2 = [bool](Select-String -Path $log -Pattern "\[cpu\] game module for x86-64-v2" -Quiet)
+        if ($ranV2 -ne ($i -eq "v2")) { throw "$tag did not run the $i module (stderr.log's [cpu] lines)" }
+        }
     }
 }
 
 foreach ($b in "mod", "eng") {
-    $files = @(for ($i = 0; $i -lt $Scenes.Count; $i++) { Join-Path $pd "$($Scenes[$i])-$b.profraw" })
+    $names = @($Scenes); if ($b -eq "mod" -and $Isa -contains "v2") { $names += @($Scenes | ForEach-Object { "$_-v2" }) }
+    $files = @($names | ForEach-Object { Join-Path $pd "$_-$b.profraw" })
     if ($autoW) {
         # (specs) equal totals per scene from the counts themselves (what ran), never from how long a scene ran
         $tot = @(foreach ($f in $files) {
@@ -133,9 +153,9 @@ foreach ($b in "mod", "eng") {
         })
         $mx = ($tot | Measure-Object -Maximum).Maximum
         $w = @(foreach ($t in $tot) { [int][math]::Max(1, [math]::Min(1000, [math]::Round(8 * $mx / [math]::Max($t, 1)))) })
-        "  $b weights (auto, equal totals): " + ((0..($Scenes.Count - 1) | ForEach-Object { "$($Scenes[$_]) $($w[$_])" }) -join ", ")
-    } else { $w = $Weights }
-    $in = @(for ($i = 0; $i -lt $Scenes.Count; $i++) { "--weighted-input=$($w[$i]),$($files[$i])" })
+        "  $b weights (auto, equal totals): " + ((0..($names.Count - 1) | ForEach-Object { "$($names[$_]) $($w[$_])" }) -join ", ")
+    } else { $w = @($Weights); if ($names.Count -gt $Scenes.Count) { $w += @($Weights) } }
+    $in = @(for ($i = 0; $i -lt $names.Count; $i++) { "--weighted-input=$($w[$i]),$($files[$i])" })
     & $llp merge -o "$Out-$b.profdata" @in
     if ($LASTEXITCODE) { throw "merge $b failed" }
     "  $Out-$b.profdata: " + ((& $llp show "$Out-$b.profdata" | Select-String 'Total functions|Total count') -join '; ')
@@ -145,7 +165,7 @@ foreach ($b in "mod", "eng") {
 & python -I (Join-Path $PSScriptRoot "module_profile.py") export --profdata "$Out-mod.profdata" --out "$Out-mod.proftext" --llvm-profdata $llp
 if ($LASTEXITCODE) { throw "module profile export failed" }
 if ($Use -eq "both") { $useDir = "build-pgo"; $modPgo = "use:$Out-mod.profdata" } else { $useDir = "build-pgo-eng"; $modPgo = "" }
-if (-not $SkipUse) { Invoke-Build $useDir $modPgo "use:$Out-eng.profdata" }
+if (-not $SkipUse) { Invoke-Build $useDir $modPgo "use:$Out-eng.profdata" ($Use -eq "both" -and $Isa -contains "v2") }
 "  done: $root\work\port\$useDir\Infamous2Recomp.exe (profiles $Out-mod.profdata / -eng.profdata)"
 "  release assets: python -I tools\make_slim_assets.py --engine-dir work\port\$useDir --module work\port\$useDir\Infamous2Game.dll --module-profile $Out-mod.proftext ..."
 

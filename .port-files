@@ -337,17 +337,21 @@ engine/libs/font/cellFreeType.h
 engine/libs/font/cellL10n.c
 engine/libs/font/cellL10n.h
 engine/libs/font/stb_truetype.h
+engine/libs/game/inf2_caps.c
 engine/libs/game/inf2_critprobe.c
 engine/libs/game/inf2_dlogic.c
 engine/libs/game/inf2_evbus.c
 engine/libs/game/inf2_farwork.c
 engine/libs/game/inf2_frame.c
+engine/libs/game/inf2_gfx.c
+engine/libs/game/inf2_iowait.c
 engine/libs/game/inf2_lights.c
 engine/libs/game/inf2_movie_skip.c
 engine/libs/game/inf2_music.c
 engine/libs/game/inf2_physics.c
 engine/libs/game/inf2_pop.c
 engine/libs/game/inf2_rthread.c
+engine/libs/game/inf2_shadowcache.c
 engine/libs/guest_struct.h
 engine/libs/hardware/cellCamera.c
 engine/libs/hardware/cellCamera.h
@@ -487,6 +491,9 @@ engine/libs/spurs/cellSpurs.h
 engine/libs/spurs/cellSpursJq.c
 engine/libs/spurs/cellSpursJq.h
 engine/libs/spurs/native_jobs/cull_core.h
+engine/libs/spurs/native_jobs/job204.c
+engine/libs/spurs/native_jobs/job204_avx.c
+engine/libs/spurs/native_jobs/job204_v3.c
 engine/libs/spurs/native_jobs/job208.c
 engine/libs/spurs/native_jobs/job208_v2.c
 engine/libs/spurs/native_jobs/job209.c
@@ -494,6 +501,12 @@ engine/libs/spurs/native_jobs/job209_v2.c
 engine/libs/spurs/native_jobs/job210.c
 engine/libs/spurs/native_jobs/job210_v2.c
 engine/libs/spurs/native_jobs/job212.c
+engine/libs/spurs/native_jobs/job213.c
+engine/libs/spurs/native_jobs/job218.c
+engine/libs/spurs/native_jobs/job218_avx.c
+engine/libs/spurs/native_jobs/job218_kernels.h
+engine/libs/spurs/native_jobs/job218_v2.c
+engine/libs/spurs/native_jobs/job220.c
 engine/libs/spurs/spurs_instance.h
 engine/libs/spurs/spurs_kernel.c
 engine/libs/spurs/spurs_pm.c
@@ -566,6 +579,7 @@ engine/libs/video/rsx_draw_engine.h
 engine/libs/video/rsx_draw_fast.inc
 engine/libs/video/rsx_draw_merge.inc
 engine/libs/video/rsx_draw_sortstat.inc
+engine/libs/video/rsx_eng_harvest.inc
 engine/libs/video/rsx_fp_decompiler.c
 engine/libs/video/rsx_fp_decompiler.h
 engine/libs/video/rsx_georeg.c
@@ -600,6 +614,7 @@ engine/libs/video/rsx_test_programs.h
 engine/libs/video/rsx_texture_formats.h
 engine/libs/video/rsx_texture_layout.c
 engine/libs/video/rsx_texture_layout.h
+engine/libs/video/rsx_tp_sync.c
 engine/libs/video/rsx_vertex_compact.c
 engine/libs/video/rsx_vertex_compact.h
 engine/libs/video/rsx_vertex_fetch.c
@@ -655,6 +670,7 @@ engine/libs/video/tests/validate_vp_shaders.c
 engine/libs/video/vk_dlss.cpp
 engine/libs/video/vk_dlss.h
 engine/libs/video/vk_dmerge.inc
+engine/libs/video/vk_drawrun.inc
 engine/libs/video/vk_ffxup.cpp
 engine/libs/video/vk_ffxup.h
 engine/libs/video/vk_fsr2.inc
@@ -681,6 +697,7 @@ engine/libs/video/vk_overlay_update_status.h
 engine/libs/video/vk_pipe_async.inc
 engine/libs/video/vk_postfx.c
 engine/libs/video/vk_postfx.h
+engine/libs/video/vk_smaat.inc
 engine/libs/video/vk_threaded_be.h
 engine/libs/video/vk_threaded_rec.h
 engine/libs/video/vk_upscale.inc
@@ -761,6 +778,7 @@ engine/runtime/ppu/ppu_fs_cache.h
 engine/runtime/ppu/ppu_fs_lang.h
 engine/runtime/ppu/ppu_fs_mods.h
 engine/runtime/ppu/ppu_fs_mods_zip.h
+engine/runtime/ppu/ppu_fs_preload.h
 engine/runtime/ppu/ppu_fs_xcombine.h
 engine/runtime/ppu/ppu_fs_xmerge.h
 engine/runtime/ppu/ppu_hle.cpp
@@ -789,6 +807,7 @@ engine/runtime/spu/spu_coherency.c
 engine/runtime/spu/spu_coherency.h
 engine/runtime/spu/spu_context.h
 engine/runtime/spu/spu_dispatch_mt.c
+engine/runtime/spu/spu_dm1_diag.h
 engine/runtime/spu/spu_dma.h
 engine/runtime/spu/spu_drain.c
 engine/runtime/spu/spu_fastjmp.h
@@ -1334,8 +1353,10 @@ natives/spu/bench/vfix_test.h
 natives/spu/bench/vtest_fix_frest.c
 natives/spu/edge223_lists_native.c
 natives/spu/edge223_native.c
+natives/spu/gen/gen_j218_ops.py
 natives/spu/gen/inline_lift.py
 natives/spu/gen/promote.py
+natives/spu/job201_noise_native.c
 natives/spu/job204_native.c
 natives/spu/job204_native_win.c
 natives/spu/job210_native.c
@@ -1348,6 +1369,8 @@ natives/spu/job217_lift_native.c
 natives/spu/job217_vec.inc
 natives/spu/job218_clip_native.c
 natives/spu/job218_native.c
+natives/spu/job218_ops_c.h
+natives/spu/job218_ops_native.c
 natives/spu/job220_native.c
 natives/spu/nat_v2.h
 natives/spu/native_218.c
@@ -1429,6 +1452,7 @@ natives/spu/simde-0.8.2/simde/x86/sse4.1.h
 natives/spu/simde-0.8.2/simde/x86/sse4.2.h
 natives/spu/simde-0.8.2/simde/x86/ssse3.h
 natives/spu/spu_avx2.h
+natives/spu/spu_trace_c.h
 patches/port/0001-windows-clang-cl-flags-and-portable-sha1.patch
 patches/port/0002-windows-vm_base-c-linkage.patch
 patches/port/0003-vulkan-backend-selection.patch

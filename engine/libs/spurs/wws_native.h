@@ -57,6 +57,9 @@ typedef struct wws_worker wws_worker;
 wws_worker* wws_worker_create(uint32_t spu_num);   /* spu_num: the SPU number the job reads at API+0 (0..5) */
 void        wws_worker_set_spu_num(wws_worker* w, uint32_t spu_num);
 struct spu_context* wws_worker_ctx(wws_worker* w);
+/* (spu-cost) w is set aside (its thread runs its jobs on another worker for a while): its context leaves the SPU
+ * reserving set if a job's GETLLAR put it there, so a thread's idle workers never fill the set (32 contexts) */
+void        wws_worker_park(wws_worker* w);
 
 /* Stage the job (command list, buffers, code), run its module, retire its buffers. Synchronous. */
 void wws_native_run(wws_worker* w, const wws_job* job, wws_result* out);

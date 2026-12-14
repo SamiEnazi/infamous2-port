@@ -1,0 +1,239 @@
+// steps.cpp -- see steps.h.
+#include "steps.h"
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+static std::wstring Wide(const std::string& s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+// PowerShell with one of the port's scripts, in its own console window, minimized to the taskbar. -ExecutionPolicy
+// Bypass is for this one start only (as in "Install inFAMOUS 2.cmd"): Windows runs no script file otherwise.
+static HANDLE RunScript(const std::string& root, const std::string& script, const std::string& args, std::string* why)
+{
+    wchar_t sys[MAX_PATH];
+    UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring exe = std::wstring(sys, n) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring line = L"\"" + exe + L"\" -NoProfile -ExecutionPolicy Bypass -File \"" + Wide(root + "\\tools\\" + script) + L"\"" + Wide(args);
+    std::wstring dir = Wide(root);
+    STARTUPINFOW si = {};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWMINNOACTIVE;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, dir.c_str(), &si, &pi))
+    {
+        *why = "Windows PowerShell could not be started (error " + std::to_string(GetLastError()) + ").";
+        return nullptr;
+    }
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+
+static bool Over(HANDLE p, int* code)
+{
+    DWORD c = 1;
+    if (WaitForSingleObject(p, 0) != WAIT_OBJECT_0) return false;
+    GetExitCodeProcess(p, &c);
+    *code = (int)c;
+    return true;
+}
+#endif
+
+// an argument quoted the way Windows splits them again
+static std::string Arg(const std::string& s)
+{
+    std::string o = " \"";
+    size_t slashes = 0;
+    for (char c : s)
+    {
+        if (c == '\\') { slashes++; continue; }
+        o.append(c == '"' ? slashes * 2 + 1 : slashes, '\\');
+        o += c;
+        slashes = 0;
+    }
+    o.append(slashes * 2, '\\');
+    return o + "\"";
+}
+
+bool Steps::Install(const std::string& r, const std::string& game, const std::string& key)
+{
+    root = r; update = false;
+    std::string a = " -Do install";
+    if (!game.empty()) a += " -Game" + Arg(game);
+    if (!key.empty()) a += " -Key" + Arg(key);
+    return Start(a);
+}
+
+bool Steps::Update(const std::string& r) { root = r; update = true; return Start(" -Do update"); }
+
+bool Steps::Start(const std::string& args)
+{
+    Stop();
+    ok = false; step = 0; part = 0;
+    name = what = why = needs = needId = log = "";
+    tail.clear();
+    std::error_code e;
+    std::filesystem::remove(std::filesystem::u8path(root + "/work/setup.log"), e);   // not the last run's
+#ifdef _WIN32
+    HANDLE p = RunScript(root, "run_steps.ps1", args, &why);
+    if (!p) return false;
+    process = p;
+    // the script and all it starts in one group, so that Cancel (or the end of this program) stops all of it
+    if (HANDLE j = CreateJobObjectW(nullptr, nullptr))
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = {};
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(j, JobObjectExtendedLimitInformation, &info, sizeof info);
+        if (AssignProcessToJobObject(j, p)) job = j; else CloseHandle(j);
+    }
+    running = true;
+    return true;
+#else
+    (void)args;
+    why = "On Linux use \"Install inFAMOUS 2\" (setup.sh).";
+    return false;
+#endif
+}
+
+void Steps::Stop()
+{
+#ifdef _WIN32
+    if (running && job) TerminateJobObject((HANDLE)job, 1);
+    else if (running && process) TerminateProcess((HANDLE)process, 1);
+    if (job) CloseHandle((HANDLE)job);
+    if (process) CloseHandle((HANDLE)process);
+#endif
+    process = job = nullptr;
+    running = false;
+}
+
+// how much of the whole each of the build's steps is, in percent (as tools/setup.ps1)
+static const int Weight[] = { 0, 1, 7, 22, 3, 0, 0, 1, 60, 1, 5 };
+
+static bool Begins(const std::string& s, const char* what) { return s.rfind(what, 0) == 0; }
+
+void Steps::Read()
+{
+    // (an ifstream shares the file with the script that is writing it)
+    std::ifstream f(std::filesystem::u8path(root + "/work/setup.log"), std::ios::binary);
+    if (!f) return;
+    f.seekg((std::streamoff)log.size());
+    std::stringstream more;
+    more << f.rdbuf();
+    std::string add = more.str();
+    if (add.empty()) return;
+    log += add;
+
+    int pct = 0, n = 0;
+    std::string nm, wh;
+    tail.clear();
+    needs.clear();
+    std::istringstream in(log);
+    for (std::string l; std::getline(in, l);)
+    {
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        if (l.empty()) continue;
+        size_t at = l.find_first_not_of(' ');
+        std::string t = l.substr(at);
+        if (Begins(t, "== exit ")) continue;
+        tail.push_back(l);
+        if (tail.size() > 40) tail.erase(tail.begin());
+        if (Begins(l, "== FAILED: ")) why = l.substr(11);
+        else if (Begins(l, "== ["))
+        {
+            size_t slash = l.find('/');
+            int a = std::atoi(l.c_str() + 4), b = slash == std::string::npos ? 0 : std::atoi(l.c_str() + slash + 1);
+            if (a > 0 && b > 0)
+            {
+                n = a; count = b; pct = 0; wh = "";
+                size_t p = l.find(']');
+                nm = p + 2 < l.size() ? l.substr(p + 2) : "";
+                if (size_t m = nm.rfind("   ("); m != std::string::npos) nm.resize(m);   // "(3 min so far)"
+            }
+        }
+        else if (Begins(l, "== ") && !Begins(l, "== done")) { nm = l.substr(3); pct = 0; wh = ""; }
+        else if (Begins(t, "progress: "))
+        {
+            pct = std::atoi(t.c_str() + 10);
+            size_t p = t.find("% ");
+            wh = p != std::string::npos ? t.substr(p + 2) : "";
+        }
+        else if (Begins(t, "needs: disc-key")) needs = "disc-key";
+        else if (Begins(t, "needs: rap")) { needs = "rap"; needId = t.size() > 11 ? t.substr(11) : ""; }
+    }
+    step = n; name = nm; what = wh;
+    const double first = update ? 15 : 0;
+    double x = first * pct / 100;
+    if (n)
+    {
+        double done = 0;
+        for (int i = 1; i < n && i < 11; i++) done += Weight[i];
+        x = first + (100 - first) * (done + (n < 11 ? Weight[n] * pct / 100.0 : 0)) / 100;
+    }
+    part = std::max(part, std::min(1.0, x / 100));
+}
+
+bool Steps::Poll()
+{
+    if (!running) return false;
+    size_t before = log.size();
+    int code = 1;
+    bool over = false;
+#ifdef _WIN32
+    over = Over((HANDLE)process, &code);   // first: what it wrote at its end is then in the log
+#endif
+    Read();
+    if (over)
+    {
+        ok = code == 0;
+        running = false;
+        Stop();
+        if (!ok && why.empty()) why = log.empty() ? "The install script did not start." : "It was stopped before it was done.";
+    }
+    return over || log.size() != before;
+}
+
+bool Play::Start(const std::string& root, std::string* why)
+{
+#ifdef _WIN32
+    if (process) CloseHandle((HANDLE)process);
+    process = RunScript(root, "play.ps1", "", why);
+    running = process != nullptr;
+#else
+    (void)root;
+    *why = "On Linux start the game with \"Play inFAMOUS 2\".";
+#endif
+    return running;
+}
+
+bool Play::GameIsUp() const
+{
+#ifdef _WIN32
+    return FindWindowW(L"SDL_app", L"inFAMOUS 2") != nullptr;
+#else
+    return false;
+#endif
+}
+
+bool Play::Ended(int* code)
+{
+#ifdef _WIN32
+    if (process && Over((HANDLE)process, code)) { CloseHandle((HANDLE)process); process = nullptr; running = false; return true; }
+#else
+    (void)code;
+#endif
+    return false;
+}

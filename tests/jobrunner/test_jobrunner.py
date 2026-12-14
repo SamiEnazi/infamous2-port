@@ -38,6 +38,13 @@ CASES = [
      "checks off and repair off = the old hang (the switches work)"),
     # (deck, s1) PS3_NATIVE_JOBS_PRIO: two managers kicked by two threads (main = guest thread 1, and another one)
     ("prio", {}, PASS, None, "two managers, two threads, one FIFO"),
+    # (native/jobs) the mailbox flush and the event waits with a pool that sleeps at once (POOL_SPIN_US=0: the
+    # sleep / post race on every flush), with no waiter spin (every wait sleeps on the progress word), and the old paths
+    ("stream", {"PS3_NATIVE_JOBS_POOL_SPIN_US": "0", "PS3_NATIVE_JOBS_WAIT_SPIN_US": "0"}, PASS, None, "mailbox + event waits, no spins"),
+    ("prio", {"PS3_NATIVE_JOBS_POOL_SPIN_US": "0", "PS3_NATIVE_JOBS_WAIT_SPIN_US": "0"}, PASS, None, "the same, two threads kicking"),
+    ("reinit_poll", {"PS3_NATIVE_JOBS_WAIT_SPIN_US": "0"}, PASS, None, "polled tests with event waits"),
+    ("stream", {"PS3_NATIVE_JOBS_MAILFLUSH": "0", "PS3_NATIVE_JOBS_EVWAIT": "0", "PS3_NATIVE_JOBS_SPINTIME": "0",
+                "PS3_NATIVE_JOBS_LAZYW": "0"}, PASS, None, "the old paths (all four switches 0)"),
     ("prio", {"PS3_NATIVE_JOBS_PRIO": "1"}, PASS, None, "PRIO 1 (the second thread's jobs are short: one class)"),
     ("prio", {"PS3_NATIVE_JOBS_PRIO": "1", "PS3_NATIVE_JOBS_PRIO_LONG_US": "0"}, PASS, None, "two classes: the main thread's first"),
     ("prio", {"PS3_NATIVE_JOBS_PRIO": "1", "PS3_NATIVE_JOBS_PRIO_LONG_US": "0", "PS3_NATIVE_JOBS_PRIO_AGE_US": "0"}, PASS, None,

@@ -255,6 +255,8 @@ static void fd_draw_ex(u32 prim, rsx_topology topology, const rsx_vertex_layout_
         g.zdepths[zslot].cleared = 1;
         g.zdepths[zslot].had_write = 0;
     }
+    if (__builtin_expect(s_shc.ovr >= 0, 0) && zslot != ENG_INVALID && s_dl.rs.depth_test && s_dl.rs.depth_write)
+        eng_shc_slot_written(zslot, 1);   /* [shcache] before the draw */
     if (tex) {   /* (S1) as the tail sends them (before the constants: the backend only keeps them) */
         if (s_fdx.pipe_send) g.be->bind_pipeline(g.be->user, s_fdx.pipeline);
         g.be->bind_textures(g.be->user, s_fdx.tex, s_fdx.samp, s_fdx.mask);

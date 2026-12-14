@@ -1,0 +1,43 @@
+// installer.rc -- the installer's icon, manifest, fonts and version information
+#include <winver.h>
+#pragma code_page(65001)
+
+1 ICON "..\\setup.ico"
+1 24 "installer.manifest"
+
+// the fonts, as they are (SIL Open Font License, assets\fonts\README.md); fonts.cpp reads them
+100 RCDATA "..\\..\\assets\\fonts\\ComicNeue\\ComicNeue-Regular.ttf"
+101 RCDATA "..\\..\\assets\\fonts\\ComicNeue\\ComicNeue-Bold.ttf"
+102 RCDATA "..\\..\\assets\\fonts\\Anton\\Anton-Regular.ttf"
+// the F2 menu's settings (tools\check_settings_parity.py makes it); settings.cpp reads it
+103 RCDATA "..\\setup_exe\\settings_table.json"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Sami Enazi"
+            VALUE "FileDescription", "inFAMOUS 2 PC port: installer and launcher"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "inFAMOUS 2"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Sami Enazi. MIT license."
+            VALUE "LegalTrademarks", "inFAMOUS is a trademark of Sony Interactive Entertainment LLC. Not affiliated with Sony or Sucker Punch."
+            VALUE "OriginalFilename", "inFAMOUS 2.exe"
+            VALUE "ProductName", "inFAMOUS 2 Native PC Port (unofficial fan project)"
+            VALUE "ProductVersion", "1.0"
+            VALUE "Comments", "Open source: github.com/SamiEnazi/infamous2-port, tools/installer. Starts the port's own scripts in tools."
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

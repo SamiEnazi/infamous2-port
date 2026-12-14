@@ -282,6 +282,14 @@ static void pp_push(u32 (*loc)[3], u32 k)
 }
 /* rsx_pcr_lists.c, on the submitting worker: the list's plain draws (a skinned or owned-mesh draw's indices are not
  * the guest's array) to the thread. A full ring drops the rest (the draw thread then makes them, as before). */
+void rsx_pcr_prep_draws(const u32 (*loc)[3], u32 n)   /* (native/lists) a list whose producer kept its draws */
+{
+    if (!pp_on() || s_guest_reader || !n) return;
+    if (__builtin_expect(!__atomic_load_n(&s_pp_started, __ATOMIC_ACQUIRE), 0)) pp_start();
+    if (!__atomic_load_n(&s_pp_tab, __ATOMIC_ACQUIRE)) return;
+    pp_push((u32 (*)[3])loc, n);
+    __atomic_fetch_add(&s_pp_st[8], 1, __ATOMIC_RELAXED);
+}
 void rsx_pcr_prep_note(const u32* ops, u32 nwords)
 {
     if (!pp_on() || s_guest_reader) return;

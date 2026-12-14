@@ -58,6 +58,7 @@
 00630538   # [dlogic] memset(r3 dst, r4 byte, r5 n) -> ppu_native_memset
 00350C2C   # [perf] the SPU Light Task Kicker thread's entry (r3 = job 1's object): wws_runner.c kick-wake marks the thread
 00350CE0   # [perf] wait until job 1's state u32[r3+792] == 4 (usleep(10) polls), then reset its manager: kick-wake + WAITSTAT
+00350864   # [perf] job 1's state machine (the kicker calls it between its sleeps): main-waits wakes main when it reaches state 4
 0013ACE8   # [perf] end_frame's wait for the RSX reference (the GPU at most one frame behind): WAITSTAT timing only
 001E485C   # [perf] end_frame's streaming handshake (<= 250 ms on a condition): WAITSTAT timing only
 003524EC   # [perf] the Edge Geom Task Kicker thread's entry (job 2's run loop, r3 = its object): wws_runner.c edge-timer marks the thread
@@ -121,3 +122,69 @@
 005BC554   # [music] Wwise loads the full bus definition
 005BD2DC   # [music] Wwise destroys the bus under the index mutex
 00579D94   # [music] Wwise EventManager tick
+# [gfx] native/gfx stage A (engine/libs/game/inf2_gfx.c, PS3_PC_PPU_NATIVE; work/maps/native-port-plan.md): the PPU draw
+# submission's GCM setters record native ops (inline native blocks) instead of PS3 command words; every one takes
+# (r3 = the GCM context {begin, end, current, callback}, ...) and the hook runs the setter itself when it cannot record
+0054BB60   # [gfx] one register: r4 method, r5 value
+005492D0   # [gfx] 0x032C / 0x034C = r4
+00549360   # [gfx] 0x0330.. / 0x0350.. = r4 r5 r6 (stencil func, both faces)
+00549410   # [gfx] 0x033C.. / 0x035C.. = r4 r5 r6 (stencil ops, both faces)
+00549CF0   # [gfx] vertex array offset 0x1680 + 4 * r4 = r5 | r6
+00549D90   # [gfx] vertex array format 0x1740 + 4 * r4 = r5 | r6 << 4 | r7 << 8 | r8 << 16
+00549EA0   # [gfx] vertex array 0x1740 + 4 * r4 off (2)
+00548D90   # [gfx] 0x0220 surface format word
+00549120   # [gfx] colour masks 0x0324 / 0x0370 (four flags)
+005491D0   # [gfx] colour masks 0x0324 / 0x0370 (one word)
+00549260   # [gfx] 0x0A70 = r4
+00548F10   # [gfx] 0x0314 / 0x0318
+0054AA20   # [gfx] transform constants: slot r4, one row at r5
+0054AB60   # [gfx] transform constants: slot r4, three rows at r5
+0054AC30   # [gfx] transform constants: slot r4, four rows at r5
+0054B080   # [gfx] texture unit r4 from the 11-word descriptor at r5 (0x1A00.., 0x1840, 0x0B00, 0x1D00)
+0054AF30   # [gfx] fragment program (r4 descriptor): 0x08E4, 0x1D60, 0x0B40 x10
+00549630   # [gfx] viewport + depth range (r4 x, r5 y, r6 w, r7 h, f1 zmin, f2 zmax)
+0034BD2C   # [gfx] the entity mesh draw (r3 instance, r4 mesh record, r5 context): vertex arrays + an index draw
+0054A770   # [gfx] stage B: vertex program upload (r4 load, r5 ninst, r6 microcode) -> prepared record (PCR_OP_VPROG)
+0054A650   # [gfx] stage B: vertex program bind words (r4 program): 0x1EA0, 0x1FF0/4, 0x1EF8, its constants
+0054A980   # [gfx] stage B: one constant row from f1..f4 (r4 slot)
+0054B010   # [gfx] stage B: fragment program address 0x08E4 = r4
+0054B1B0   # [gfx] stage B: texture unit r4 off (0x1A0C + 32 * unit = 0)
+002FA220   # [gfx] stage B: render_draw_mesh's vertex formats (r3 the draw) as one op run
+0054A220   # [gfx] stage B: cellGcmSetDrawArrays (r4 prim, r5 first, r6 count) -> PCR_OP_DRAWX
+0054A340   # [gfx] stage B: cellGcmSetDrawIndexArray (r4 prim, r5 first, r6 count, r7 type, r8 offset, r9 location)
+0054B9E0   # [gfx] stage B: the surface block (r4 description)
+0054A470   # [gfx] stage C: BEGIN (r4 prim): an immediate-mode draw's capture starts (known call sites)
+0054A500   # [gfx] stage C: END: the captured draw -> ring record + PCR_OP_IMM
+00549FA0   # [gfx] stage C: immediate attribute r4 = (f1, f2) (0x1880)
+0054A020   # [gfx] stage C: immediate attribute r4 = (f1, f2, f3) (0x1500)
+00549F10   # [gfx] stage C: immediate attribute r4 = f1 (0x1E40)
+0054A0B0   # [gfx] stage C: immediate attribute r4 = 3 words at r5 (0x1500)
+0054A170   # [gfx] stage C: immediate attribute r4 = 4 bytes r5..r8 (0x1940)
+002F902C   # [gfx] textures: a texture descriptor into a material slot (r5 the texture) -> converted ahead (PS3_PC_TEXPREP)
+002FDAC4   # [gfx] whole binds: the material bind (r3 bind object, r4 pass or -1) as one op run (PS3_PC_PPU_NATIVE bit 1024)
+002FE058   # [gfx] PS3_PC_GFX_TIME: timed (gcm_flush_deferred_commands)
+00301094   # [gfx] PS3_PC_GFX_TIME: timed (render_draw_mesh)
+00300ED8   # [gfx] PS3_PC_GFX_TIME: timed (gcm_set_bone_matrix_constant)
+00184170   # [gfx] PS3_PC_GFX_TIME: timed (render_entity_instances)
+0021EBA4   # [gfx] PS3_PC_GFX_TIME: timed (set_scissor_and_viewport)
+002F31AC   # [gfx] PS3_PC_GFX_TIME: timed (update_character_bone_transforms)
+# [caps] (native/caps, engine/libs/game/inf2_caps.c; work/maps/small-spoons/CENSUS.md section A) the game's PS3-sized caps
+0013BFA8   # [caps] end-of-frame ring check (r3 render state R): ring use [R+0x34]-[R+0x634], restart, pressure level [R+0x6D0]
+002D4394   # [caps] ribbon points into the frame's 128-entry ribbon list ([0x009A9B0C]: +0x10 + 528 x index, count +4)
+0028CC30   # [caps] ribbon strip builder: control points u16 [[r3+0x14]+0xB6] over 256 = strip not built
+0011F4BC   # [caps] geometry instance slot (r3 owner: [+0x34] of 16)
+0011EBBC   # [caps] text/glyph batch (r3 owner: [+0xB270] of 1024)
+0002F0C4   # [caps] visible light ids (stack array of 16; returns the count)
+00035F34   # [caps] quad slot pool (r3 pool: byte [+0] of 16; at 16 the oldest is evicted)
+0042E028   # [caps] per-frame render command list (16 entries)
+0042E094   # [caps] per-frame light command list (8 entries)
+002CCF2C   # [caps] particle spawn arena: cursor [[0x009A9820]], end [[0x009A981C]+0x10]
+002EC72C   # [caps] scene walker pools (r3 manager): item lists +0x180 cursor / +0x184 start / +0x188 end, grown from RAM
+002ECE54   # [caps] scene walker manager shutdown (gives the game back its own list block to free)
+# [frame] native/frame (2026-12-10): PS3-frame time assumptions sized from the PC frame (CENSUS T3, T6)
+001965A8   # [frame] the pad's 30-sample history push (r3 pad, f1 the right stick's magnitude; only if != 0): cheats.cpp host ring
+00217104   # [frame] the contact budget (r3 -> u64 out = 0.05 x timebase / 30): inf2_frame.c, 5% of the measured frame
+0028254C   # [frame] the character contact list flush (r3; budget at [[0x009A84E4] + 624]): inf2_frame.c counts budget run-outs
+# [shadow] native/shadow (2026-12-10): the far sun-shadow cascade kept in VRAM and reused (engine/libs/game/inf2_shadowcache.c)
+002F4A8C   # [shadow] a light's shadow camera for this frame (r3 view; from 0x2F4E20 the sun cascades, view +0x284 = cascade index)
+002ED354   # [shadow] a view's cull kicks (r3 world light manager: [r3] = the cell list head, r4 view, r5 pass type)

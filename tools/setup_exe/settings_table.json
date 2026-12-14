@@ -638,7 +638,7 @@
    "advanced": false,
    "label": "Anti-aliasing",
    "kind": "choice",
-   "hint": "MSAA smooths thin lines and edges; costs GPU time, needs a restart.",
+   "hint": "Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA costs much more GPU time and needs a restart.",
    "ini": [
     "PS3RECOMP_AA",
     "PS3RECOMP_MSAA"
@@ -664,6 +664,13 @@
      "label": "SMAA (sharper)",
      "writes": {
       "PS3RECOMP_AA": "smaa",
+      "PS3RECOMP_MSAA": "off"
+     }
+    },
+    {
+     "label": "Temporal SMAA (like MSAA)",
+     "writes": {
+      "PS3RECOMP_AA": "smaat",
       "PS3RECOMP_MSAA": "off"
      }
     },

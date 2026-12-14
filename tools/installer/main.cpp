@@ -1,0 +1,992 @@
+// main.cpp -- "inFAMOUS 2.exe": the port's installer and launcher in one native window (SDL3 + Dear ImGui's draw
+// lists), in the "Living comic" look. It sits in the port's folder, next to tools\.
+//
+// The game is not built yet: choose it, INSTALL!, then PLAY!. It is built: PLAY!, the F2 menu's settings, update.
+// The work is done by the port's own scripts (steps.cpp starts them, in a window of their own in the taskbar):
+// tools\run_steps.ps1 (setup_build.ps1 or update_port.ps1) and tools\play.ps1. This program itself downloads
+// nothing, writes only settings.ini, and changes nothing in Windows.
+//
+// Mouse, keyboard (Tab, arrows, Enter, Esc) and gamepad (d-pad or left stick, A, B, shoulders for the tabs).
+//   --folder <port>   another folder than the program's own      --game <folder|.iso|.pkg>   picks the game
+//   --update          updates at once (F2 > Update in the game: tools\update_check.ps1)
+// Only in a test build (build.cmd pictures): --page install|picked|working|failed|key|home|update, --scale 1.5,
+// --shot <file.bmp> (one frame, then it ends).
+
+#include "comic.h"
+#include "fonts.h"
+#include "imgui.h"
+#include "render_sdl.h"
+#include "settings.h"
+#include "steps.h"
+#define SDL_MAIN_HANDLED
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using namespace Comic;
+namespace fs = std::filesystem;
+
+static const char* const Title = "inFAMOUS 2 PC port";
+static const int BaseW = 1100, BaseH = 640, SideW = 600;
+static const float PageX = SideW + 30, PageW = BaseW - SideW - 66;
+static const char* const Intro = "Builds the game from your own copy. It takes 10 to 40 minutes, once. Nothing is installed in Windows.";
+static const char* const Welcome = "Meanwhile, on your PC... New Marais, built from your own game, is ready.";
+
+// the build's ten steps in the player's words; each ends with the script's step of that number
+struct Phase { const char* text; int last; };
+static const Phase Phases[] = { { "Check your game and this PC", 1 }, { "Unpack the port's tools", 2 }, { "Copy your game, get Sony's update", 3 },
+                                { "Unlock the game's files", 7 }, { "Build the game (the long part)", 8 }, { "Finish up", 10 } };
+
+enum class Page { Broken, Install, Working, Failed, Home, Update };
+
+static SDL_Window* window;
+static SDL_Renderer* renderer;
+static SDL_Texture* backdrop;
+static std::vector<unsigned char> art;   // the game's own picture (PIC1.PNG), from the player's copy
+static int artW, artH;
+static float scale = 1, forcedScale;
+static Uint32 pickEvent;
+
+static std::string root;                 // the port's folder
+static Page page = Page::Install;
+static Steps steps;
+static Play play;
+static Uint64 playSince;
+static Settings settings;
+static size_t tab;
+static std::string pick, pickWhat, keyFile, caption = Intro, help;
+static bool pickGood, running = true, discord = true, updates = true;
+static bool readOnly;                    // the port's folder can't be written
+static bool pickingKey;                  // the file window is for the key or license, not for the game
+static Uint64 resetArmed;
+static float phase;                      // the bar's stripes
+
+// ---------------------------------------------------------------- the folder and the game (read only)
+
+static bool IsFile(const std::string& p, bool notEmpty = false)
+{
+    SDL_PathInfo i;
+    return SDL_GetPathInfo(p.c_str(), &i) && i.type == SDL_PATHTYPE_FILE && (!notEmpty || i.size > 0);
+}
+static bool IsDir(const std::string& p) { SDL_PathInfo i; return SDL_GetPathInfo(p.c_str(), &i) && i.type == SDL_PATHTYPE_DIRECTORY; }
+
+static bool HasPort() { return IsFile(root + "/tools/setup_build.ps1") && IsFile(root + "/tools/run_steps.ps1"); }
+
+static bool Built()
+{
+    std::string b = root + "/work/port/build/";
+    return IsFile(b + "Infamous2Recomp.exe", true) && (IsFile(b + "Infamous2Game.dll", true) || IsFile(b + "Infamous2Game_v2.dll", true));
+}
+
+// the install, the settings and the saves are all written in here
+static bool CanWrite()
+{
+    fs::path t = fs::u8path(root + "/write-test.tmp");
+    bool ok;
+    { std::ofstream f(t, std::ios::binary); f << "x"; f.flush(); ok = f.good(); }
+    std::error_code e;
+    fs::remove(t, e);
+    return ok;
+}
+
+static std::string Version()   // "v0.6.4" of port-version.txt's first line
+{
+    std::ifstream f(fs::u8path(root + "/port-version.txt"));
+    std::string l;
+    std::getline(f, l);
+    size_t v = l.find(" v");
+    return v == std::string::npos ? "" : l.substr(v + 1, l.find(' ', v + 1) - v - 1);
+}
+
+// one text value of a PARAM.SFO ("TITLE", "TITLE_ID")
+static std::string SfoText(const std::string& file, const char* key)
+{
+    size_t n = 0;
+    Uint8* d = (Uint8*)SDL_LoadFile(file.c_str(), &n);
+    std::string out;
+    auto u16 = [&](size_t o) { return o + 2 <= n ? (size_t)d[o] | (size_t)d[o + 1] << 8 : 0; };
+    auto u32 = [&](size_t o) { return u16(o) | u16(o + 2) << 16; };
+    if (d && n > 20 && !SDL_memcmp(d, "\0PSF", 4))
+    {
+        size_t keys = u32(8), data = u32(12), count = u32(16);
+        for (size_t i = 0; i < count && 20 + (i + 1) * 16 <= n; i++)
+        {
+            size_t e = 20 + i * 16, k = keys + u16(e), v = data + u32(e + 12), len = u32(e + 4);
+            if (k >= n || v >= n || len > n - v || SDL_strncmp((const char*)d + k, key, n - k)) continue;
+            out.assign((const char*)d + v, SDL_strnlen((const char*)d + v, len));
+        }
+    }
+    SDL_free(d);
+    return out;
+}
+
+static void SetPick(std::string p)
+{
+#ifdef _WIN32
+    std::replace(p.begin(), p.end(), '/', '\\');
+#endif
+    while (p.size() > 3 && (p.back() == '/' || p.back() == '\\')) p.pop_back();
+    SDL_PathInfo info;
+    pick = p; pickGood = false; keyFile.clear();
+    if (!SDL_GetPathInfo(p.c_str(), &info)) pickWhat = "This can't be opened.";
+    else if (info.type == SDL_PATHTYPE_DIRECTORY)
+    {
+        std::string sfo = p + "/PS3_GAME/PARAM.SFO";
+        if (!IsFile(sfo)) sfo = p + "/PARAM.SFO";
+        std::string title = IsFile(sfo) ? SfoText(sfo, "TITLE") : "", id = title.empty() ? "" : SfoText(sfo, "TITLE_ID");
+        pickGood = SDL_strcasestr(title.c_str(), "infamous") && title.find('2') != std::string::npos;
+        pickWhat = pickGood ? "inFAMOUS 2, " + id : title.empty() ? "No PS3 game here. Choose the folder that holds PS3_GAME." : "This is " + title + ", not inFAMOUS 2.";
+    }
+    else
+    {
+        const char* dot = SDL_strrchr(p.c_str(), '.');
+        bool iso = dot && !SDL_strcasecmp(dot, ".iso"), pkg = dot && !SDL_strcasecmp(dot, ".pkg");
+        pickGood = iso || pkg;
+        pickWhat = iso ? "A disc image. It is checked when you press Install." : pkg ? "A PSN package. It is checked when you press Install." : "Choose the game's folder, its .iso or its .pkg file.";
+    }
+    if (page == Page::Install) caption = Intro;
+}
+
+// the picture the game shows on a PS3's menu, from the copy in this folder
+static void LoadArt()
+{
+    if (!art.empty()) return;
+    for (const char* p : { "/game/disc/PS3_GAME/PIC1.PNG", "/game/psn/PIC1.PNG", "/game/psn/PS3_GAME/PIC1.PNG" })
+    {
+        SDL_Surface* s = IsFile(root + p) ? SDL_LoadPNG((root + p).c_str()) : nullptr;
+        SDL_Surface* c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32) : nullptr;
+        if (c && c->w > 1 && c->h > 1)
+        {
+            artW = c->w; artH = c->h;
+            art.resize((size_t)artW * (size_t)artH * 4);
+            for (int y = 0; y < artH; y++) SDL_memcpy(&art[(size_t)y * (size_t)artW * 4], (const Uint8*)c->pixels + (size_t)y * (size_t)c->pitch, (size_t)artW * 4);
+            if (backdrop) { SDL_DestroyTexture(backdrop); backdrop = nullptr; }
+        }
+        SDL_DestroySurface(c);
+        SDL_DestroySurface(s);
+        if (!art.empty()) return;
+    }
+}
+
+static void GoHome(const char* say)
+{
+    page = Page::Home;
+    caption = say;
+    settings.Load(root);
+    LoadArt();
+}
+
+// a file or folder of the port in the program Windows opens it with
+static void Open(const std::string& path)
+{
+    std::string url = "file:///";
+    for (char ch : path)
+    {
+        unsigned char c = (unsigned char)ch;
+        if (c == '\\') url += '/';
+        else if (SDL_isalnum(c) || SDL_strchr("/:._-", c)) url += ch;
+        else { char b[4]; SDL_snprintf(b, sizeof b, "%%%02X", c); url += b; }
+    }
+    SDL_OpenURL(url.c_str());
+}
+
+// SDL may call this on another thread: the path goes back to the window as an event
+static void SDLCALL OnPicked(void*, const char* const* files, int)
+{
+    if (!files || !files[0]) return;
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = pickEvent;
+    e.user.data1 = SDL_strdup(files[0]);
+    SDL_PushEvent(&e);
+}
+
+static bool Ask(const char* what, const char* yes, const char* no)
+{
+    SDL_MessageBoxButtonData b[2] = { { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, no }, { 0, 1, yes } };
+    SDL_MessageBoxData d = { SDL_MESSAGEBOX_INFORMATION, window, Title, what, 2, b, nullptr };
+    int id = 0;
+    return SDL_ShowMessageBox(&d, &id) && id == 1;
+}
+
+// ---------------------------------------------------------------- the work
+
+static void StartInstall()
+{
+    if (!pickGood) { caption = pick.empty() ? "First choose your game, on the right." : "This one can't be used. Choose your inFAMOUS 2."; return; }
+    settings.Reread();
+    if (discord != settings.On("PS3_DISCORD", true)) settings.Set("PS3_DISCORD", discord ? "1" : "0");
+    if (updates != settings.On("PS3_UPDATE_CHECK", true)) settings.Set("PS3_UPDATE_CHECK", updates ? "1" : "0");
+    page = steps.Install(root, pick, keyFile) ? Page::Working : Page::Failed;
+}
+
+static void StartUpdate() { page = steps.Update(root) ? Page::Working : Page::Failed; }
+
+static bool StopWork()
+{
+    if (!steps.running) return true;
+    if (!Ask("It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.", "Stop it", "Keep going")) return false;
+    steps.Stop();
+    page = steps.update ? Page::Update : Page::Install;
+    caption = steps.update ? "Stopped. Press Update to go on." : "Stopped. Press Install to go on.";
+    return true;
+}
+
+static void StartPlay()
+{
+    if (play.running) return;
+    if (play.GameIsUp()) { caption = "The game is already open."; return; }
+    std::string why;
+    if (play.Start(root, &why)) { caption = "Here we go! Starting the game..."; playSince = SDL_GetTicks(); }
+    else caption = why;
+}
+
+// true when something on the screen changed
+static bool FollowWork()
+{
+    if (play.running)
+    {
+        int code = 0;
+        if (play.GameIsUp() || SDL_GetTicks() - playSince > 120000) { running = false; return false; }   // the game's window is there: done here
+        if (play.Ended(&code))
+        {
+            if (code == 0) running = false;
+            caption = "The game did not start. Press Play to try again. Its log is in work\\logs.";
+            return true;
+        }
+    }
+    if (!steps.running) return false;
+    bool changed = steps.Poll();
+    if (steps.running) return changed;
+    if (steps.ok && Built()) GoHome(steps.update ? "Up to date. Press Play!" : "Done! Your game is ready. Press Play!");
+    else
+    {
+        page = Page::Failed;
+        if (steps.ok) steps.why = "The game was built, but its files are gone from work\\port\\build again. Most likely your antivirus removed them: "
+                                  "a program built on your own PC is new to it. Look in its history for what it took and why. If you decide to allow it, press Try again.";
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- the controls
+
+struct Control { int id; Rect r; bool burst, row; };
+static std::vector<Control> controls;   // this frame's, in Tab order
+static int focus, hot, held, clicked;   // ids, 0: none
+static int clickDir = 1;                // a setting: -1 goes back (right click, left arrow)
+static bool showFocus;                  // the ring: only after a key or a pad button
+static ImVec2 mouse(-1, -1);
+
+enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdTab = 100, IdRow = 200 };
+
+// registers a control; true when it was pressed since the last frame
+static bool Add(int id, Rect r, bool burst = false, bool row = false)
+{
+    controls.push_back({ id, r, burst, row });
+    if (clicked != id) return false;
+    clicked = 0;
+    return true;
+}
+
+static int HitTest()
+{
+    for (size_t i = controls.size(); i-- > 0;)
+        if (controls[i].burst ? BurstHit(controls[i].r, mouse) : controls[i].r.Has(mouse)) return controls[i].id;
+    return 0;
+}
+
+static const Control* Find(int id)
+{
+    for (const Control& c : controls) if (c.id == id) return &c;
+    return nullptr;
+}
+
+static void Press(int id, int dir) { clicked = id; clickDir = dir; }
+
+static void MoveFocus(int dx, int dy, bool byTab)
+{
+    if (controls.empty()) return;
+    const Control* from = Find(focus);
+    if (from && from->row && dx && !byTab && showFocus) { Press(focus, dx); return; }   // a setting: the next or the previous value
+    showFocus = true;
+    if (!from) { focus = controls[0].id; return; }
+    if (byTab)
+    {
+        int n = (int)controls.size(), i = (int)(from - controls.data());
+        focus = controls[(size_t)((i + dx + n) % n)].id;
+        return;
+    }
+    // the nearest one that way; what is off to the side counts double
+    float best = 1e9f, x = from->r.x + from->r.w / 2, y = from->r.y + from->r.h / 2;
+    for (const Control& c : controls)
+    {
+        float cx = c.r.x + c.r.w / 2 - x, cy = c.r.y + c.r.h / 2 - y;
+        float ahead = cx * (float)dx + cy * (float)dy, aside = std::fabs(dx ? cy : cx);
+        if (&c == from || ahead < 4) continue;
+        if (ahead + aside * 2 < best) { best = ahead + aside * 2; focus = c.id; }
+    }
+}
+
+static bool Focused(int id) { return focus == id && showFocus; }
+
+static bool Button(int id, Rect r, const char* text)
+{
+    bool press = Add(id, r), down = held == id && hot == id;
+    if (Focused(id)) FocusRing(r);
+    float o = down ? 2.0f : 0.0f;
+    if (!down) Fill({ r.x + 3, r.y + 3, r.w, r.h }, IM_COL32(17, 17, 17, 110));
+    Fill({ r.x + o, r.y + o, r.w, r.h }, Ink);
+    TextMiddle(FontHead, 16, { r.x + o, r.y + o, r.w, r.h }, hot == id ? Yellow : Paper, text);
+    return press;
+}
+
+static void CheckBox(int id, float x, float y, const char* text, bool* on)
+{
+    if (Add(id, { x, y, 34 + TextSize(FontBody, 15, text).x, 22 })) *on = !*on;
+    Rect box = { x, y + 1, 20, 20 };
+    if (Focused(id)) FocusRing(box);
+    Fill(box, Ink);
+    Fill({ box.x + 3, box.y + 3, 14, 14 }, *on ? Yellow : hot == id ? IM_COL32(250, 240, 200, 255) : White);
+    if (*on) Tick(box.x + 4, box.y + 4, 12, Ink, 3);
+    Text(FontBody, 15, x + 32, y + 2, Ink, text);
+}
+
+static bool Link(int id, float x, float y, const char* text, ImU32 color = BlueInk)
+{
+    ImVec2 z = TextSize(FontBody, 13.5f, text);
+    bool press = Add(id, { x - 2, y - 3, z.x + 4, z.y + 6 });
+    ImU32 c = hot == id ? (color == White ? Yellow : RedInk) : color;
+    Text(FontBody, 13.5f, x, y, c, text);
+    if (hot == id) Fill({ x, y + z.y - 1, z.x, 1 }, c);
+    if (Focused(id)) FocusRing({ x, y, z.x, z.y });
+    return press;
+}
+
+// the text with its start (front) or its end cut away to fit
+static std::string Shorten(const std::string& s, FontId f, float em, float width, bool front)
+{
+    if (TextSize(f, em, s).x <= width) return s;
+    for (size_t n = 1; n < s.size(); n++)
+    {
+        size_t at = front ? n : s.size() - n;
+        if (((unsigned char)s[at] & 0xC0) == 0x80) continue;
+        std::string t = front ? "..." + s.substr(at) : s.substr(0, at) + "...";
+        if (TextSize(f, em, t).x <= width) return t;
+    }
+    return "";
+}
+
+// ---------------------------------------------------------------- the left side
+
+static void LeftSide()
+{
+    TextOutlined(FontHead, 64, 33, 16, IM_COL32(245, 245, 245, 255), Ink, 3, "inFAMOUS 2");
+    std::string tag = "PC PORT";
+    if (std::string v = Version(); !v.empty()) tag += " " + Upper(v);
+    TiltedTag(40, 112, tag.c_str(), -2);
+
+    const float w = 334, bottom = BaseH - 16;
+    if (page == Page::Working)
+    {
+        std::string s = steps.name.empty() ? "Getting ready" : steps.step ? "Step " + std::to_string(steps.step) + " of " + std::to_string(steps.count) : steps.name;
+        s += "  (" + std::to_string((int)(steps.part * 100)) + "%)";
+        if (!steps.what.empty()) s += ": " + Shorten(steps.what, FontBody, 15, 420, false);
+        float h = CaptionHeight(s, w, true);
+        Caption({ 30, bottom - h, w, h }, 0, White, Ink, s, steps.part, phase);
+        std::string t = steps.update ? "Your saves, settings and mods stay." : "You can use your PC meanwhile. Your own copy of the game is not changed.";
+        float th = CaptionHeight(t, w, false);
+        Caption({ 30, bottom - h - th - 14, w, th }, -1.5f, Yellow, Ink, t, -1, 0);
+        return;
+    }
+    bool bad = page == Page::Failed || page == Page::Broken;
+    std::string s = page == Page::Broken ? readOnly ? "The port can't write in this folder." : "This program needs the rest of the zip." : bad ? "It stopped. The reason is on the right. What is done so far is kept." : caption;
+    if (page == Page::Home)
+    {
+        const std::string& t = help.empty() ? "Point at a setting to see what it does." : help;
+        float th = CaptionHeight(t, w, false);
+        Caption({ 30, bottom - th, w, th }, 0, White, Ink, t, -1, 0);
+        float h = CaptionHeight(s, w, false);
+        Caption({ 30, bottom - th - h - 14, w, h }, -1.5f, Yellow, Ink, s, -1, 0);
+        if (Link(IdUpdate, 432, 22, "Update", White)) { page = Page::Update; caption = "Your saves, settings, controls and mods stay. A copy of your saves is made first."; }
+        if (Link(IdAgain, 500, 22, "Install again", White))
+        {
+            page = Page::Install;
+            for (const char* d : { "/game/disc", "/game/psn" }) if (IsDir(root + d)) { SetPick(root + d); break; }
+            caption = "Builds the game again from the copy in this folder. Your saves and settings stay.";
+        }
+    }
+    else
+    {
+        float h = CaptionHeight(s, w, false);
+        Caption({ 30, bottom - h - 4, w, h }, -1.5f, bad ? RedInk : Yellow, bad ? White : Ink, s, -1, 0);
+    }
+
+    Rect r = { 374, 428, 204, 182 };
+    bool press = Add(IdBurst, r, true);
+    const char* word = page == Page::Home ? "PLAY!" : page == Page::Update ? "UPDATE!" : page == Page::Broken ? "CLOSE" : bad ? "TRY\nAGAIN!" : "INSTALL!";
+    Burst(r, word, hot == IdBurst, (held == IdBurst && hot == IdBurst) || play.running, Focused(IdBurst));
+    if (!press) return;
+    if (page == Page::Home) StartPlay();
+    else if (page == Page::Broken) running = false;
+    else if (page == Page::Update || (bad && steps.update)) StartUpdate();
+    else StartInstall();
+}
+
+// ---------------------------------------------------------------- the right side
+
+static void ChooseFile(bool key)
+{
+    static const SDL_DialogFileFilter games[] = { { "Disc image or PSN package", "iso;pkg" }, { "All files", "*" } };
+    static const SDL_DialogFileFilter keys[] = { { "Disc key or license", "dkey;ird;rap" }, { "All files", "*" } };
+    pickingKey = key;
+    SDL_ShowOpenFileDialog(OnPicked, nullptr, window, key ? keys : games, 2, nullptr, false);
+}
+
+static void GamePanel(float y, bool buttons)
+{
+    Frame({ PageX, y + 13, PageW, buttons ? 146.0f : 84.0f });
+    Tag(PageX + 4, y, "YOUR GAME");
+    if (pick.empty())
+        Text(FontBody, 15, PageX + 18, y + 38, Ink, "Drop its folder, its .iso or its .pkg file on this window, or choose it:", PageW - 36);
+    else
+    {
+        Text(FontBold, 15, PageX + 18, y + 36, pickGood ? GreenInk : RedInk, pickWhat, PageW - 36);
+        Text(FontBody, 15, PageX + 18, y + 60, Muted, Shorten(pick, FontBody, 15, PageW - 36, true));
+    }
+    if (!buttons) return;
+    if (Button(IdFolder, { PageX + 18, y + 104, 176, 38 }, "CHOOSE A FOLDER")) { pickingKey = false; SDL_ShowOpenFolderDialog(OnPicked, nullptr, window, nullptr, false); }
+    if (Button(IdFile, { PageX + 206, y + 104, 210, 38 }, "CHOOSE AN .ISO OR .PKG")) ChooseFile(false);
+}
+
+static void Heading(const char* text) { Text(FontHead, 30, PageX, 34, Ink, text); }
+
+static void InstallPage()
+{
+    Heading("Built from your own game");
+    GamePanel(106, true);
+    Frame({ PageX, 305, PageW, 106 });
+    Tag(PageX + 4, 292, "OPTIONS");
+    CheckBox(IdDiscord, PageX + 18, 336, "Show what I'm playing on Discord", &discord);
+    CheckBox(IdUpdates, PageX + 18, 370, "Check GitHub for updates when I play", &updates);
+    std::string t = "It needs about 16 GB of free space while it works. The port's tools are in this folder already. It still downloads one small script from the "
+                    "port's GitHub page, and the game's update and the PS3 firmware from Sony (about 430 MB).";
+    float h = Text(FontBody, 13.5f, PageX, 436, Muted, t, PageW);
+    Text(FontBody, 13.5f, PageX, 436 + h + 8, Muted, "To remove everything later: delete this folder and the shortcut on your desktop.", PageW);
+    if (Built() && Link(IdOther, PageX, BaseH - 34, "Back")) GoHome(Welcome);
+}
+
+static void WorkingPage()
+{
+    Heading(steps.update ? "Updating" : "Building your game");
+    float y = 92;
+    if (!steps.update) { GamePanel(y, false); y += 118; }
+    const int extra = steps.update ? 1 : 0, n = (int)SDL_arraysize(Phases) + extra;
+    float tall = 25.0f * (float)n + 32;
+    Frame({ PageX, y + 13, PageW, tall });
+    Tag(PageX + 4, y, "THE STEPS");
+    for (int i = 0; i < n; i++)
+    {
+        const char* text = i < extra ? "Get the new version, keep a copy of your saves" : Phases[i - extra].text;
+        int first = i < extra ? 0 : i == extra ? 1 : Phases[i - extra - 1].last + 1, last = i < extra ? 0 : Phases[i - extra].last;
+        if (!extra && i == 0) first = 0;
+        bool done = steps.step > last, now = !done && steps.step >= first;
+        float ry = y + 36 + 25.0f * (float)i;
+        Fill({ PageX + 18, ry, 18, 18 }, Ink);
+        Fill({ PageX + 20.5f, ry + 2.5f, 13, 13 }, done ? Yellow : now ? BlueLight : White);
+        if (done) Tick(PageX + 21.5f, ry + 2.5f, 11, Ink, 2.8f);
+        Text(now ? FontBold : FontBody, 15, PageX + 48, ry, done || now ? Ink : Muted, text);
+    }
+    y += tall + 30;
+    const float em = 12, line = 15, top = y + 34;
+    int fit = (int)((BaseH - 46 - top) / line);
+    Frame({ PageX, y + 13, PageW, (float)fit * line + 30 });
+    Tag(PageX + 4, y, "WHAT THE SCRIPT SAYS");
+    size_t have = steps.tail.size(), from = have > (size_t)fit ? have - (size_t)fit : 0;
+    for (size_t i = from; i < have; i++)
+        Text(FontBody, em, PageX + 16, top + line * (float)(i - from), Muted, Shorten(steps.tail[i], FontBody, em, PageW - 34, false));
+    if (Link(IdCancel, PageX, BaseH - 25, "Stop")) StopWork();
+}
+
+static void FailedPage()
+{
+    Heading(steps.update ? "The update stopped" : "The install stopped");
+    std::string why = steps.why;
+    bool key = steps.needs == "disc-key", rap = steps.needs == "rap";
+    if (key) why = "This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied.";
+    else if (rap) why = "The digital (PSN) version is unlocked with your own license for it. Choose your " + (steps.needId.empty() ? std::string(".rap") : steps.needId + ".rap") + " file, the one your PS3 or RPCS3 uses for this game.";
+    else if (why.rfind("antivirus: ", 0) == 0) why = why.substr(11);
+    if (!why.empty() && why[0] >= 'a' && why[0] <= 'z') why[0] = (char)(why[0] - 32);
+    if (!why.empty() && SDL_isalnum((unsigned char)why.back())) why += '.';
+    float h = std::min(TextSize(FontBody, 15, why, PageW - 36).y, 330.0f);
+    Frame({ PageX, 119, PageW, h + 46 });
+    Tag(PageX + 4, 106, "WHAT HAPPENED");
+    Text(FontBody, 15, PageX + 18, 144, Ink, why, PageW - 36);
+    float y = 119 + h + 46 + 26;
+    if ((key || rap) && Button(IdKey, { PageX, y, 190, 38 }, "CHOOSE THE FILE")) ChooseFile(true);
+    if (Button(IdLog, { PageX + (key || rap ? 204.0f : 0.0f), y, 150, 38 }, "OPEN THE LOG")) Open(root + "/work/setup.log");
+    if (!steps.update && Link(IdOther, PageX, y + 62, "Choose another game")) { page = Page::Install; caption = Intro; }
+    if (steps.update && Built() && Link(IdOther, PageX, y + 62, "Back. The game you had still works.")) GoHome(Welcome);
+    Text(FontBody, 13.5f, PageX, y + 92, Muted, "Stuck? Ask on the port's GitHub page and add the file work\\setup.log.", PageW);
+}
+
+static void UpdatePage()
+{
+    Heading("Update");
+    Frame({ PageX, 119, PageW, 124 });
+    Tag(PageX + 4, 106, "WHAT IT DOES");
+    Text(FontBody, 15, PageX + 18, 146, Ink, "Gets the newest version of the port from its GitHub page (about 150 MB), checks it, and builds the game again from the copy in this "
+         "folder. This takes a few minutes. If it doesn't work out, the game you have now stays.", PageW - 36);
+    if (Link(IdOther, PageX, 270, "Back")) GoHome(Welcome);
+}
+
+static void BrokenPage()
+{
+    if (readOnly)
+    {
+        Heading("Move it to another folder");
+        std::string t = "Windows doesn't let the port write in this folder:\n" + root + "\n\nClose this window and move the whole folder to one of your own, for "
+                        "example C:\\Games\\inFAMOUS2. Don't use Program Files. Then start this program again from there.";
+        float h = TextSize(FontBody, 15, t, PageW - 36).y;
+        Frame({ PageX, 119, PageW, h + 46 });
+        Tag(PageX + 4, 106, "WHAT TO DO");
+        Text(FontBody, 15, PageX + 18, 146, Ink, t, PageW - 36);
+        return;
+    }
+    Heading("Unpack the whole zip first");
+    Frame({ PageX, 119, PageW, 146 });
+    Tag(PageX + 4, 106, "WHAT TO DO");
+    Text(FontBody, 15, PageX + 18, 146, Ink, "The folder \"tools\" is not next to this program. Right-click the zip you downloaded, choose \"Extract All\", and start this "
+         "program from the new folder.\n\nUse a folder of its own, for example C:\\Games\\inFAMOUS2.", PageW - 36);
+}
+
+static void HomePage()
+{
+    // the tabs, in two rows
+    size_t n = settings.pages.size(), per = (n + 1) / 2;
+    if (tab >= n) tab = 0;
+    for (int line = 0; line < 2; line++)
+    {
+        size_t a = line ? per : 0, b = line ? n : per;
+        float want = 0, x = PageX;
+        for (size_t i = a; i < b; i++) want += TextSize(FontHead, 14.5f, Upper(settings.pages[i].name)).x;
+        float pad = b > a ? (PageW - want - 6 * (float)(b - a - 1)) / (float)(b - a) : 0;
+        for (size_t i = a; i < b; i++)
+        {
+            std::string name = Upper(settings.pages[i].name);
+            Rect r = { x, 24 + 30.0f * (float)line, TextSize(FontHead, 14.5f, name).x + pad, 24 };
+            x += r.w + 6;
+            int id = IdTab + (int)i;
+            if (Add(id, r)) { tab = i; resetArmed = 0; }
+            if (i == tab) { Fill({ r.x + 3, r.y + 3, r.w, r.h }, Ink); Fill(r, Yellow); Border(r, Ink, 2.5f); }
+            else { Fill(r, hot == id ? IM_COL32(250, 240, 200, 255) : PaperDeep); Border(r, IM_COL32(17, 17, 17, 150), 1.5f); }
+            TextMiddle(FontHead, 14.5f, r, i == tab || hot == id ? Ink : IM_COL32(70, 62, 50, 255), name);
+            if (Focused(id)) FocusRing(r);
+        }
+    }
+    if (!n) return;
+    const SettingPage& p = settings.pages[tab];
+    float y = 96;
+    help.clear();
+    for (size_t i = 0; i < p.rows.size(); i++)
+    {
+        const SettingRow* r = settings.Row(p.rows[i]);
+        if (!r)   // a heading
+        {
+            std::string t = Upper(p.rows[i].substr(1));
+            Text(FontHead, 14, PageX, y + 2, RedInk, t);
+            float tw = TextSize(FontHead, 14, t).x;
+            Fill({ PageX + tw + 10, y + 13, PageW - tw - 10, 2 }, RedInk);
+            y += 25;
+            continue;
+        }
+        int id = IdRow + (int)i;
+        Rect box = { PageX - 4, y, PageW + 8, 25 };
+        bool live = r->kind != SettingRow::InGame, dim = !live || settings.Dim(*r);
+        if (Add(id, box, false, true) && live)
+        {
+            if (r->kind == SettingRow::OpenMods)
+            {
+                std::error_code e;
+                fs::create_directories(fs::u8path(root + "/mods"), e);
+                Open(root + "/mods");
+            }
+            else if (r->kind == SettingRow::OpenUpdate) page = Page::Update;
+            else
+            {
+                settings.Step(*r, clickDir);
+                caption = settings.saved ? "Saved. The game uses it when it starts." : "settings.ini can't be written. Is this folder read-only?";
+            }
+        }
+        if (hot == id) Fill(box, PaperDeep);
+        if (hot == id || Focused(id)) help = settings.Help(*r);
+        Text(FontBody, 14, PageX, y + 4, dim ? IM_COL32(150, 140, 120, 255) : Ink, Upper(r->label));
+        std::string v = Upper(Shorten(settings.Value(*r), FontHead, 14.5f, 220, false));
+        float vw = TextSize(FontHead, 14.5f, v).x + 18;
+        Rect pill = { PageX + PageW - vw, y + 2, vw, 21 };
+        Fill(pill, dim ? IM_COL32(150, 140, 120, 255) : Ink);
+        TextMiddle(FontHead, 14.5f, pill, dim ? Paper : Yellow, v);
+        for (float x = PageX; x < PageX + PageW - vw - 8; x += 8) Fill({ x, y + 24, 4, 1 }, IM_COL32(17, 17, 17, 70));
+        if (Focused(id)) FocusRing({ box.x + 4, box.y + 3, box.w - 8, box.h - 6 });
+        y += 25;
+    }
+    Text(FontBody, 13, PageX, BaseH - 30, Muted, "Click: next value.  Right click: back.");
+    bool armed = resetArmed && SDL_GetTicks() - resetArmed < 4000;
+    if (Button(IdReset, { PageX + PageW - 176, BaseH - 40, 176, 26 }, armed ? "SURE? PRESS AGAIN" : "RESET THIS PAGE"))
+    {
+        if (armed) { settings.ResetPage(p); resetArmed = 0; caption = "This page is back to its defaults."; }
+        else resetArmed = SDL_GetTicks();
+    }
+}
+
+static void RightSide()
+{
+    Fill({ SideW, 0, BaseW - SideW, BaseH }, Paper);
+    Fill({ SideW, 0, 6, BaseH }, Ink);
+    switch (page)
+    {
+    case Page::Broken: BrokenPage(); break;
+    case Page::Install: InstallPage(); break;
+    case Page::Working: WorkingPage(); break;
+    case Page::Failed: FailedPage(); break;
+    case Page::Home: HomePage(); break;
+    case Page::Update: UpdatePage(); break;
+    }
+}
+
+// ---------------------------------------------------------------- the window
+
+static void FitWindow()
+{
+    SDL_DisplayID d = SDL_GetDisplayForWindow(window);
+    SDL_Rect area;
+    float s = forcedScale > 0 ? forcedScale : SDL_GetDisplayContentScale(d);
+    if (s <= 0) s = 1;
+    float density = SDL_GetWindowPixelDensity(window);
+    if (density <= 0) density = 1;
+    // small screens (a handheld at 150%): the whole window still fits
+    if (forcedScale <= 0 && SDL_GetDisplayUsableBounds(d, &area))
+        s = std::min(s, std::min((float)area.w * density / BaseW, (float)(area.h - 40) * density / BaseH));
+    SDL_SetWindowSize(window, (int)std::lround(BaseW * s / density), (int)std::lround(BaseH * s / density));
+}
+
+static void MakeBackdrop()
+{
+    int w = (int)std::lround(SideW * scale), h = (int)std::lround(BaseH * scale);
+    std::vector<unsigned char> px((size_t)w * (size_t)h * 4);
+    Comic::Backdrop(px.data(), w, h, scale, art.empty() ? nullptr : art.data(), artW, artH);
+    if (backdrop) SDL_DestroyTexture(backdrop);
+    backdrop = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (backdrop) SDL_UpdateTexture(backdrop, nullptr, px.data(), w * 4);
+}
+
+static void Draw(float dt)
+{
+    int w = 0, h = 0;
+    SDL_GetCurrentRenderOutputSize(renderer, &w, &h);
+    if (w < 1 || h < 1) return;
+    float s = std::min((float)w / BaseW, (float)h / BaseH);
+    if (s != scale || !backdrop) { scale = s; MakeBackdrop(); }
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2((float)w, (float)h);
+    io.DeltaTime = std::max(dt, 0.0001f);
+    ImGui::NewFrame();
+    Comic::Begin(ImGui::GetBackgroundDrawList(), scale);
+    controls.clear();
+    // (the page first: a setting under the mouse says its help in the left side's caption)
+    Page was = page;
+    RightSide();
+    if (page == was) LeftSide();
+    clicked = 0;
+    hot = HitTest();
+    if (!Find(focus)) focus = IdBurst;
+    ImGui::Render();
+
+    SDL_SetRenderDrawColor(renderer, 12, 11, 10, 255);
+    SDL_RenderClear(renderer);
+    SDL_FRect left = { 0, 0, std::round(SideW * scale), std::round(BaseH * scale) };
+    if (backdrop) SDL_RenderTexture(renderer, backdrop, nullptr, &left);
+    RenderSdl_Draw(ImGui::GetDrawData(), renderer);
+}
+
+static void Frame1(float dt)
+{
+    // again when a click led to another page or the mouse is over something new, so nothing shows a frame late
+    for (int i = 0; i < 3; i++)
+    {
+        Page was = page;
+        int washot = hot;
+        bool click = clicked != 0;
+        Draw(dt);
+        if (page == was && hot == washot && !click) break;
+        dt = 0.001f;
+    }
+    SDL_RenderPresent(renderer);
+}
+
+static void Back()
+{
+    if (page == Page::Working) StopWork();
+    else if ((page == Page::Update || page == Page::Install || page == Page::Failed) && Built()) GoHome(Welcome);
+    else if (page == Page::Failed) { page = Page::Install; caption = Intro; }
+    else running = false;
+}
+
+static void NextTab(int d)
+{
+    if (page != Page::Home || settings.pages.empty()) return;
+    tab = (tab + settings.pages.size() + (size_t)(d + (int)settings.pages.size())) % settings.pages.size();
+    resetArmed = 0;
+}
+
+static void OnEvent(const SDL_Event& e)
+{
+    static bool stickAway;
+    if (e.type == pickEvent)
+    {
+        std::string p = (const char*)e.user.data1;
+        SDL_free(e.user.data1);
+        if (pickingKey && page == Page::Failed) { keyFile = p; StartInstall(); }
+        else if (!pickingKey && page == Page::Install) SetPick(p);
+        return;
+    }
+    switch (e.type)
+    {
+    case SDL_EVENT_QUIT: if (StopWork()) running = false; break;
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED: FitWindow(); break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: if (page == Page::Home) settings.Reread(); break;
+    case SDL_EVENT_RENDER_DEVICE_RESET: RenderSdl_Reset(); MakeBackdrop(); break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE: mouse = ImVec2(-1, -1); break;
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+    {
+        float density = SDL_GetWindowPixelDensity(window);
+        bool motion = e.type == SDL_EVENT_MOUSE_MOTION;
+        mouse = ImVec2((motion ? e.motion.x : e.button.x) * density / scale, (motion ? e.motion.y : e.button.y) * density / scale);
+        int over = HitTest();
+        if (motion) break;
+        bool left = e.button.button == SDL_BUTTON_LEFT, right = e.button.button == SDL_BUTTON_RIGHT;
+        const Control* c = Find(over);
+        if (!left && !(right && c && c->row)) break;
+        showFocus = false;
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) held = over;
+        else { if (held && held == over) { Press(over, right ? -1 : 1); focus = over; } held = 0; }
+        break;
+    }
+    case SDL_EVENT_DROP_FILE: if (page == Page::Install) SetPick(e.drop.data); break;
+    case SDL_EVENT_KEY_DOWN:
+        switch (e.key.key)
+        {
+        case SDLK_TAB: MoveFocus(e.key.mod & SDL_KMOD_SHIFT ? -1 : 1, 0, true); break;
+        case SDLK_LEFT: MoveFocus(-1, 0, false); break;
+        case SDLK_RIGHT: MoveFocus(1, 0, false); break;
+        case SDLK_UP: MoveFocus(0, -1, false); break;
+        case SDLK_DOWN: MoveFocus(0, 1, false); break;
+        case SDLK_PAGEUP: NextTab(-1); break;
+        case SDLK_PAGEDOWN: NextTab(1); break;
+        case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: if (!e.key.repeat) Press(focus, 1); break;
+        case SDLK_ESCAPE: if (!e.key.repeat) Back(); break;
+        default: break;
+        }
+        break;
+    case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e.gdevice.which); break;
+    case SDL_EVENT_GAMEPAD_REMOVED: if (SDL_Gamepad* g = SDL_GetGamepadFromID(e.gdevice.which)) SDL_CloseGamepad(g); break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        switch (e.gbutton.button)
+        {
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: MoveFocus(-1, 0, false); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: MoveFocus(1, 0, false); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: MoveFocus(0, -1, false); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: MoveFocus(0, 1, false); break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: NextTab(-1); break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: NextTab(1); break;
+        case SDL_GAMEPAD_BUTTON_SOUTH: Press(focus, 1); break;
+        case SDL_GAMEPAD_BUTTON_EAST: if (page != Page::Home && page != Page::Working) Back(); break;
+        default: break;
+        }
+        break;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
+        {
+            SDL_Gamepad* g = SDL_GetGamepadFromID(e.gaxis.which);
+            int x = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
+            int far = std::max(std::abs(x), std::abs(y));
+            if (far < 12000) stickAway = false;
+            else if (far > 20000 && !stickAway)
+            {
+                stickAway = true;
+                if (std::abs(x) > std::abs(y)) MoveFocus(x > 0 ? 1 : -1, 0, false); else MoveFocus(0, y > 0 ? 1 : -1, false);
+            }
+        }
+        break;
+    default: break;
+    }
+}
+
+#ifdef INF2_PICTURES
+// made-up states for pictures (--page with --shot): nothing runs
+static void PicturePage(const std::string& name)
+{
+    if (name != "install") { pick = "D:\\Games\\PS3\\inFAMOUS 2"; pickWhat = "inFAMOUS 2, BCUS98125"; pickGood = true; }
+    if (name == "install" || name == "picked") { page = Page::Install; caption = Intro; }
+    if (name == "home") GoHome(Welcome);
+    if (name.rfind("row-", 0) == 0)   // the settings page with this row, the keyboard's frame on it
+    {
+        GoHome(Welcome);
+        for (size_t t = 0; t < settings.pages.size(); t++)
+            for (size_t i = 0; i < settings.pages[t].rows.size(); i++)
+                if (settings.pages[t].rows[i] == name.substr(4)) { tab = t; focus = IdRow + (int)i; showFocus = true; }
+    }
+    if (name == "update") page = Page::Update;
+    if (name == "key") { page = Page::Failed; steps.needs = "disc-key"; }
+    if (name == "failed") { page = Page::Failed; steps.why = "Sony's server did not answer. Check the internet connection, then press Try again."; }
+    if (name == "working")
+    {
+        page = Page::Working;
+        steps.step = 8; steps.part = 0.62; steps.name = "translating the game and compiling it"; steps.what = "1,204 of 2,980 files";
+        steps.tail = { "== [7/10] the shortcut's icon (from your copy's ICON0.PNG)", "== [8/10] translating the game and compiling it (the long part: about 10 minutes)", "  progress: 42% 1,204 of 2,980 files" };
+    }
+}
+#endif
+
+static int Trouble(const char* what)
+{
+    std::string s = std::string(what) + "\n\n" + SDL_GetError();
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, Title, s.c_str(), window);
+    return 1;
+}
+
+static int Main(int argc, char** argv)
+{
+    std::string game;
+#ifdef INF2_PICTURES
+    std::string shot, picture;
+#endif
+    bool update = false;
+    if (const char* b = SDL_GetBasePath()) root = b;
+    for (int i = 1; i < argc; i++)
+    {
+        std::string a = argv[i], v = i + 1 < argc ? argv[i + 1] : "";
+        if (a == "--update") { update = true; continue; }
+        if (a == "--folder") root = v;
+        else if (a == "--game") game = v;
+#ifdef INF2_PICTURES
+        else if (a == "--page") picture = v;
+        else if (a == "--scale") forcedScale = (float)SDL_atof(v.c_str());
+        else if (a == "--shot") shot = v;
+#endif
+        i++;
+    }
+    while (root.size() > 3 && (root.back() == '/' || root.back() == '\\')) root.pop_back();
+
+    SDL_SetAppMetadata(Title, "1.0", "io.github.samienazi.infamous2port");
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+    SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
+    // the click that brings the window to the front counts. (Without this SDL drops it, and it can take the double-click
+    // that started this program for it: the first click here would do nothing.)
+    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+    if (!SDL_Init(SDL_INIT_VIDEO)) return Trouble("The window can't be opened.");
+    SDL_InitSubSystem(SDL_INIT_GAMEPAD);   // no gamepad support is no trouble
+    pickEvent = SDL_RegisterEvents(1);
+    window = SDL_CreateWindow(Title, BaseW, BaseH, SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!window) return Trouble("The window can't be opened.");
+    FitWindow();
+    SDL_SyncWindow(window);
+    SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    renderer = SDL_CreateRenderer(window, nullptr);
+    if (!renderer) renderer = SDL_CreateRenderer(window, SDL_SOFTWARE_RENDERER);
+    if (!renderer) return Trouble("The window can't be drawn.");
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;   // no files
+    ImGui::GetIO().LogFilename = nullptr;
+    RenderSdl_Init();
+    if (!Fonts_Load()) return Trouble("A font is missing from this program.");
+
+    settings.Load(root);
+    discord = settings.On("PS3_DISCORD", true);
+    updates = settings.On("PS3_UPDATE_CHECK", true);
+    LoadArt();
+    if (!game.empty()) SetPick(game);
+    else if (IsDir(root + "/game/disc/PS3_GAME")) SetPick(root + "/game/disc");   // an install that was stopped goes on
+#ifdef INF2_PICTURES
+    if (!picture.empty()) PicturePage(picture);
+    else
+#endif
+    if (!HasPort()) page = Page::Broken;
+    else if (!CanWrite()) { page = Page::Broken; readOnly = true; }
+    else if (update) StartUpdate();
+    else if (Built()) GoHome(Welcome);
+
+    int result = 0;
+#ifdef INF2_PICTURES
+    if (!shot.empty())
+    {
+        Draw(0.016f);   // (the first frame bakes the glyphs)
+        Draw(0.016f);
+        SDL_Surface* s = SDL_RenderReadPixels(renderer, nullptr);
+        result = s && SDL_SaveBMP(s, shot.c_str()) ? 0 : 1;
+        SDL_DestroySurface(s);
+        running = false;
+    }
+    else
+#endif
+    { Frame1(0.016f); SDL_ShowWindow(window); }
+
+    Uint64 last = SDL_GetTicks();
+    while (running)
+    {
+        // still pages wait for an event; only the progress bar moves by itself
+        SDL_Event e;
+        if (SDL_WaitEventTimeout(&e, page == Page::Working ? 33 : play.running ? 250 : 1000))
+            do OnEvent(e); while (SDL_PollEvent(&e));
+        Uint64 now = SDL_GetTicks();
+        float dt = std::min(0.1f, (float)(now - last) / 1000.0f);
+        last = now;
+        FollowWork();
+        if (page == Page::Working) phase += dt * 24;
+        if (running) Frame1(dt);
+    }
+    steps.Stop();
+    RenderSdl_Shutdown();
+    ImGui::DestroyContext();
+    if (backdrop) SDL_DestroyTexture(backdrop);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return result;
+}
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#undef CreateWindow
+// Started from inside the zip, only this one file is there: say so in plain words (SDL3.dll is loaded at its first use)
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+    wchar_t p[32768];
+    DWORD n = GetModuleFileNameW(nullptr, p, 32768);
+    std::wstring dll(p, n);
+    dll = dll.substr(0, dll.find_last_of(L"\\/") + 1) + L"SDL3.dll";
+    if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        MessageBoxW(nullptr, L"Unpack the whole zip first: right-click it and choose \"Extract All\". Then start \"inFAMOUS 2\" from the new folder.\n\n"
+                             L"(SDL3.dll is not next to this program.)", L"inFAMOUS 2 PC port", MB_OK | MB_ICONINFORMATION);
+        return 1;
+    }
+    SDL_SetMainReady();
+    return SDL_RunApp(0, nullptr, Main, nullptr);
+}
+#else
+int main(int argc, char** argv) { return Main(argc, argv); }
+#endif

@@ -19,7 +19,7 @@
  * Settings: environment variables at start, and the setters below at any time
  * from any thread (they take effect at the next present; a new anisotropy
  * level makes new samplers as textures are next bound):
- *   PS3RECOMP_AA=off|fxaa|smaa        default smaa
+ *   PS3RECOMP_AA=off|fxaa|smaa|smaat  default smaa
  *   PS3RECOMP_SHARPEN=0..1            CAS / RCAS sharpness, 0 = off; default 0.3
  *   PS3RECOMP_UPSCALE=fsr|cas|bilinear  a window larger than the frame: FSR 1
  *                                     (default), CAS's scaling form, or the
@@ -48,7 +48,8 @@ extern "C" {
 #endif
 
 /* ---- settings (the overlay menu; any thread) ---------------------------- */
-enum { VK_POSTFX_AA_OFF = 0, VK_POSTFX_AA_FXAA = 1, VK_POSTFX_AA_SMAA = 2 };
+enum { VK_POSTFX_AA_OFF = 0, VK_POSTFX_AA_FXAA = 1, VK_POSTFX_AA_SMAA = 2,
+       VK_POSTFX_AA_SMAAT = 3 };                /* [smaat] SMAA + sub-pixel jitter + a temporal resolve (vk_smaat.inc) */
 void  vk_postfx_set_aa(int mode);            /* VK_POSTFX_AA_* */
 int   vk_postfx_aa(void);
 void  vk_postfx_set_sharpen(float amount);   /* 0 (off) .. 1, clamped */
@@ -75,6 +76,9 @@ void  vk_postfx_set_upscale_mode(int pct);
  * present's own pass of a frame of the window's size is then nothing. */
 void  vk_postfx_split_active(int on);
 int   vk_postfx_split(void);
+/* The HUD as the game drew it: AA and sharpening run at the title's composite (vk_postfx_frame), before the HUD,
+ * and the present only scales. Set by the backend (vk_upscale.inc, PS3RECOMP_POST_HUD). */
+void  vk_postfx_hud_after(int on);
 /* [wide] PS3RECOMP_ASPECT=16:9|auto|21:9|32:9|16:10|4:3|<w>:<h>|<w>x<h>|<ratio>, read
  * once at start (docs/WIDESCREEN.md). 16:9 or unset = the game's picture, the
  * old path exactly. auto = the shape of the screen (PS3RECOMP_VK_FULLSCREEN=1)
@@ -158,6 +162,21 @@ int   vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView p
 int   vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, VkImageView mv, VkImageView react,
                      uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, const float cam[6], int reset,
                      VkImage* out, uint32_t* ow, uint32_t* oh);
+/* [smaat] PS3RECOMP_AA=smaat (vk_smaat.inc) at the title's composite: `color` (RGBA8, w x h, GENERAL) is
+ * anti-aliased in place. 1 = done, 0 = it cannot run (the picture is as it was). */
+typedef struct {
+    VkImage     color;
+    VkImageView color_view;
+    VkImageView depth, stencil;        /* the scene's, read in GENERAL */
+    VkImageView particles;             /* the particle layer, or 0 */
+    uint32_t    w, h;
+    float       a[3][4];               /* (px, py, depth, 1) now -> last frame's pixel (x w, y w, w), both unjittered */
+    float       zc[2];                 /* distance = zc[0] / (zc[1] - depth) */
+    float       jitter[2];             /* this frame's, in pixels (+x right, +y down) */
+    int         reset;
+} vk_smaat_in;
+int   vk_postfx_smaat(VkCommandBuffer cmd, const vk_smaat_in* in);
+void  vk_postfx_set_resolved(int on);  /* the frame about to be presented went through it: no second SMAA */
 int   vk_postfx_sharpen_after(VkCommandBuffer cmd, VkImage src, uint32_t w, uint32_t h, VkImage* out);
 int   vk_postfx_apply_split(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h,
                             uint32_t dst_w, uint32_t dst_h, VkImage* out, uint32_t* out_w, uint32_t* out_h);

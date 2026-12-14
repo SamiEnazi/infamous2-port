@@ -503,8 +503,10 @@ static void ps3_hle_call_body(uint32_t nid, ppu_context* ctx)
  * pending (g_trampoline_fn); draining it here, on the way out, is the same call at the same point,
  * so a PPU_DRAIN_NONE lift leaves the drain out after every call. A lift that keeps its drains
  * finds nothing left to run. */
+extern "C" { extern void (*volatile g_ps3_io_note)(int read_done); }   /* runtime/syscalls/sys_timer.c */
 extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
 {
+    { void (*const n)(int) = g_ps3_io_note; if (n) n(0); }   /* (native/main) PS3_IO_WAIT: the file thread moved on */
     ps3_hle_call_body(nid, ctx);
     while (g_trampoline_fn) {
         void (*tf)(void*) = g_trampoline_fn;

@@ -53,7 +53,7 @@ static float j210_shadow_lod(void)
     return k;
 }
 
-#define QMAX 384
+#define QMAX 384      /* the PS3's queue: kept in verify mode (the lifted job's refusals) and with PS3_J210_QGROW=0 */
 #ifdef J210_PROFILE
 #include <intrin.h>
 extern unsigned long long g_j210_t[8];
@@ -100,7 +100,7 @@ typedef struct J {
     X4 C;                         /* current transform */
     uint32_t ctx0, ctx1;          /* item base EA, instance EA */
     float bdiv;                   /* (GitHub #165) > 1: this view's LOD radii divided by it (a sun-shadow view) */
-    QE q[QMAX]; uint32_t qn;
+    QE* q; uint32_t qn, qcap, qpeak;     /* (native/caps) the walk queue: starts at QMAX, doubles when full (PS3_J210_QGROW) */
     Slot slot[2];
     cull_out out;
 } J;
@@ -238,10 +238,29 @@ NJ_TARGET_PUSH
 #endif
 
 /* ---- the queue (0x4278 push, 0x5EE8 pop and GET) ------------------------------------------------- */
+/* (native/caps) The PS3's queue held 384 entries (0x4278 refuses a push at count > 383: that subtree is not walked,
+ * its objects are not drawn). Here it doubles when full, up to 64k entries (5 MB); the deepest seen in play was 134.
+ * PS3_J210_QGROW=0, or verify mode (the lifted job's own refusals are compared), keeps the 384. */
+static int qgrow_on(void)
+{
+    static int s = -1;
+    if (s < 0) { const char* e = getenv("PS3_J210_QGROW"); s = !(e && *e == '0'); }
+    return s;
+}
+static int qgrow(J* j)
+{
+    if (!qgrow_on() || j->nj->capture || j->qcap >= 65536u) return 0;
+    QE* q = (QE*)realloc(j->q, sizeof(QE) * (size_t)j->qcap * 2u);
+    if (!q) return 0;
+    j->q = q; j->qcap *= 2u;
+    return 1;
+}
 static inline void push(J* j, uint32_t size, uint32_t ea, uint32_t c0, uint32_t c1, const X4* X, uint32_t lod)
 {
-    if (!size || j->qn > QMAX - 1) return;
+    if (!size) return;
+    if (j->qn >= j->qcap && !qgrow(j)) { __atomic_add_fetch(&g_caps_q210[1], 1u, __ATOMIC_RELAXED); return; }
     QE* e = &j->q[j->qn++];
+    if (j->qn > j->qpeak) j->qpeak = j->qn;
     e->ctx0 = c0; e->ctx1 = c1; e->ea = ea; e->size = (uint16_t)size; e->lod = (uint8_t)lod; e->xf = *X;
 }
 /* pop into slot k: the GET of the child stream (where the job's GET puts it: the stream starts at EA & 15) */
@@ -494,9 +513,17 @@ static void lodlog_job(const J* j, const uint8_t* hdr, const cull_cursors* cc, i
 
 static int run210(wws_njob* nj)
 {
-    if (!t_j) { t_j = (J*)calloc(1, sizeof(J)); if (!t_j) { nj->fallback = CF_MEM; return 0; } }
+    if (!t_j) {
+        t_j = (J*)calloc(1, sizeof(J));
+        if (t_j) { t_j->q = (QE*)malloc(sizeof(QE) * QMAX); t_j->qcap = QMAX; }
+        if (!t_j || !t_j->q) { free(t_j); t_j = NULL; nj->fallback = CF_MEM; return 0; }
+    }
     J* j = t_j;
-    j->nj = nj; j->fallback = 0; j->qn = 0;
+    {   /* (native/caps) the last job's deepest queue on this thread, for the caps counter */
+        uint32_t cur = __atomic_load_n(&g_caps_q210[0], __ATOMIC_RELAXED);
+        while (j->qpeak > cur && !__atomic_compare_exchange_n(&g_caps_q210[0], &cur, j->qpeak, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
+    }
+    j->nj = nj; j->fallback = 0; j->qn = 0; j->qpeak = 0;
     memset(&j->ws, 0, sizeof j->ws);
     cull_out_reset(&j->out);
     /* the layout the worker assumes */

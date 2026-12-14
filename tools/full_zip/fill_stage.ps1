@@ -1,5 +1,6 @@
 # What the full zip has beyond the repository's files (tools\make_release_zip.ps1 -Full dot-sources this).
-function Add-FullZipFiles([string]$Stage, [string[]]$From, [bool]$NeedPs3Tool) {
+# $Launcher: the folder with "inFAMOUS 2.exe" and SDL3.dll as tools\installer\build.cmd made them ("": a zip without it).
+function Add-FullZipFiles([string]$Stage, [string[]]$From, [bool]$NeedPs3Tool, [string]$Launcher = "") {
     if ($NeedPs3Tool -and -not (Test-Path -LiteralPath (Join-Path $Stage "tools\ps3tool.py"))) { throw "tools\ps3tool.py is not in that commit: make the zip from the public repository's clone (-Repo), or without -WithPs3Tool" }
     $here = Join-Path $Stage "tools\full_zip"
     Copy-Item -LiteralPath (Join-Path $here "Install inFAMOUS 2.cmd"), (Join-Path $here "How to install.txt") -Destination $Stage
@@ -26,6 +27,18 @@ function Add-FullZipFiles([string]$Stage, [string[]]$From, [bool]$NeedPs3Tool) {
         "  setup-files\$($a.name): $($a.size) bytes, SHA-256 as published"
     }
 
+    if ($Launcher) {
+        foreach ($f in "inFAMOUS 2.exe", "SDL3.dll") {
+            Copy-Item -LiteralPath (Join-Path $Launcher $f) -Destination $Stage
+            $h = (Get-FileHash -LiteralPath (Join-Path $Stage $f) -Algorithm SHA256).Hash
+            $script:LauncherFiles += @{ $f = $h }
+            "  ${f}: $((Get-Item -LiteralPath (Join-Path $Stage $f)).Length) bytes, sha256 $($h.ToLower())"
+        }
+    } else {   # the guide's first way is the launcher
+        $p = Join-Path $Stage "How to install.txt"
+        [IO.File]::WriteAllText($p, [IO.File]::ReadAllText($p).Replace('Double-click "inFAMOUS 2.exe"', 'Double-click "Install inFAMOUS 2.cmd"'))
+    }
+
     # the license texts, from the archives themselves; SDL3's, glslang's and the Vulkan headers' from tools\full_zip\licenses
     $lic = Join-Path $Stage "licenses"
     New-Item -ItemType Directory -Force $lic | Out-Null
@@ -38,6 +51,12 @@ function Add-FullZipFiles([string]$Stage, [string[]]$From, [bool]$NeedPs3Tool) {
             if ($e.Count -ne 1) { throw "$Like in $(Split-Path -Leaf $Zip): $($e.Count) found, not 1" }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($e[0], (Join-Path $lic $To), $true)
         } finally { $z.Dispose() }
+    }
+    if ($Launcher) {   # the launcher's SDL3.dll is the one the published engine archive has
+        Copy-Entry $at.engine "SDL3.dll" "SDL3.check"
+        $c = Join-Path $lic "SDL3.check"
+        if ((Get-FileHash -LiteralPath $c -Algorithm SHA256).Hash -ne $LauncherFiles["SDL3.dll"]) { throw "the launcher's SDL3.dll is not the one in $(Split-Path -Leaf $at.engine)" }
+        Remove-Item -LiteralPath $c -Force
     }
     Copy-Entry $at.python "LICENSE.txt" "Python.txt"
     Copy-Entry $at.pycrypto "*.dist-info/licenses/LICENSE.rst" "pycryptodome.txt"

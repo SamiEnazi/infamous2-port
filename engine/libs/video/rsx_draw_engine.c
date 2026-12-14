@@ -210,25 +210,18 @@ static int eng_fx_dof_apply(const char* v)
     return 1;
 }
 static int eng_fx_edge_apply(const char* v) { __atomic_store_n(&s_fx_edge, eng_fx_on(v), __ATOMIC_RELAXED); return 1; }
-/* (2026-11-24, request: no setting, always on) The HUD as solid as the PS3 shows it (his reference shots: minimap and meters opaque).
- * inFAMOUS 2 draws every HUD piece -- the karma ring, the energy meter, the minimap's ring, layers and markers --
- * with one program (texture x vertex colour, premultiplied: ENG_HUD_FP), and puts the minimap's picture on the
- * screen with a second (circle mask x vertex colour x the map: ENG_HUD_MAP_FP); the see-through look is the
- * vertex colours' alpha, the game's HUD alpha: measured on the karma ring against the wall behind it at 0.42-0.58
- * (the PS3 captures show it much more solid). That alpha counts 2.7 times here, NOT clamped (the maintainer, later the same day:
- * "it still looks like 50% ... increase it like 50% more"; at 1.8 clamped a piece already reached ~0.9 and what
- * still showed through was the textures' own soft alpha, multiplied in after): the product with the texture's alpha
- * is what goes up 1.5 times, the blend clamps it at solid; one the game hides (alpha 0) stays hidden.
- * Found with PS3RECOMP_ENG_HUDLOG(_AFTER) and PS3RECOMP_ENG_FP_PATCH (2026-11-24). The code that writes the game's
- * value is not traced yet (the HUDALPHA data type, the USE_HUD_ALPHA widget flag in the EBOOT's strings). */
+/* The HUD's opacity is the game's own, nothing is added here (2026-12-14; from 2026-11-24 to then its vertex alpha
+ * counted 2.7 times, a number taken from screenshots). Traced in the EBOOT: 0x465404 gives each HUD widget's alpha =
+ * the widget's own opacity (+0x2D8) x, for a widget with USE_HUD_ALPHA (+0x310), the float at
+ * 0x74CB88[Options > HEADS-UP DISPLAY] = { 1.0, 0.6, 0.25, 0.0 } x the widget's animated alpha tracks. The option's
+ * index is the profile's word at 0xA64E20+0x69C (set by 0x4E8D8, saved in STATE, 0 = 1.0 in a new game), so a
+ * see-through HUD is that option (index 2 = "FAINT"). The HUD's two fragment programs (2921adcb9c915692 and, for the
+ * minimap's picture, c27f8c01b940df8a) multiply texture x vertex colour and premultiply; they run unchanged.
+ *
+ * The game world runs while Cole's per-frame update (0x1578F8, the game module's cheats.cpp hook) runs: it stops in
+ * the pause menu, the map and pausing dialogs. Read by the HUD scale (GitHub #174), which leaves those alone. */
 #define ENG_HUD_FP     0x2921adcb9c915692ull
 #define ENG_HUD_MAP_FP 0xc27f8c01b940df8aull
-/* (2026-11-25, the maintainer's dark powers menu) The boost is for the HUD over the running game only. The pause menu's
- * screens draw with the same two programs, and the game dims a list that does not have the focus (the Powers
- * list while the R1..C column has it) with a vertex alpha near 0.5 too: 2.7 times that made the rows solid black
- * over their own names, and the power's preview box black. The game world stops while the pause menu, the map or
- * a pausing dialog is up, and with it Cole's per-frame update (0x1578F8, the game module's cheats.cpp hook), which
- * calls ps3_hud_world_ticked: the boost applies only while that ran in the last 100 ms (no hook = no boost). */
 static volatile u64 s_hud_world_ns;
 static u64 eng_ds_now(void);
 void ps3_hud_world_ticked(void) { __atomic_store_n(&s_hud_world_ns, eng_ds_now(), __ATOMIC_RELAXED); }
@@ -434,6 +427,8 @@ typedef struct {
     u8 hd;                      /* (hdtex) the upload was the pack's HD version: its scale (2, 4; memory x scale^2) */
     u32 ws_frame;               /* (rsx5) PS3RECOMP_LIMITS: the last frame that bound it */
     u32 acct;                   /* (lowend) the bytes it adds to s_tex_bytes (span with a texture, else 0) */
+    u8 res_marked;              /* (preload) marked for a re-upload (packs / HD switched): not kept in VRAM by content */
+    u32 res_made;               /* (preload) the frame this content's texture was made (taken back counts) */
 } eng_texture;
 /* (rsx5) PS3RECOMP_LIMITS: textures bound this frame (the working set the
  * cache must hold), and PS3RECOMP_ENG_TEX_RETRY (default 1; 0 = never, as
@@ -796,16 +791,16 @@ static char s_ps_hlsl[256 * 1024];
 u64 g_eng_aa_progs[5];
 /* The mip level the thin-cut-out test reads (rsx_fp_alpha_aa_lod), defined on
  * the final text; when it cannot be, the test reads level 0 (the plain one). */
-static void eng_aa_lod(void)
+static void eng_aa_lod(char* ps, u32 ps_cap, int hv)   /* hv: the harvest (eng_make_text): no counters, no log */
 {
-    if (!strstr(s_ps_hlsl, "_rsx_alod")) return;
-    const int r = rsx_fp_alpha_aa_lod(s_ps_hlsl, sizeof s_ps_hlsl);
-    if (r > 0) { g_eng_aa_progs[3]++; return; }
+    if (!strstr(ps, "_rsx_alod")) return;
+    const int r = rsx_fp_alpha_aa_lod(ps, ps_cap);
+    if (r > 0) { if (!hv) g_eng_aa_progs[3]++; return; }
     if (r < 0) {
-        g_eng_aa_progs[4]++;
-        eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "max(_rsx_alod, 0.0)", "0.0");
+        if (!hv) g_eng_aa_progs[4]++;
+        eng_hlsl_replace(ps, ps_cap, "max(_rsx_alod, 0.0)", "0.0");
         static u32 said;
-        if (said++ < 4) fprintf(stderr, "[aa] WARNING: no room for the mip-level helpers: plain alpha test\n");
+        if (!hv && said++ < 4) fprintf(stderr, "[aa] WARNING: no room for the mip-level helpers: plain alpha test\n");
     }
 }
 
@@ -1760,6 +1755,183 @@ static u32 eng_current_surface(void)
 
 /* ---- per-zeta depth ------------------------------------------------------ */
 
+/* (native/shadow, 2026-12-10) [shcache] the far sun-shadow cascade's map kept between frames (PS3_PC_SHADOW_CACHE,
+ * engine/libs/game/inf2_shadowcache.c). The game draws its cascades one after the other into one zeta and every
+ * reader gets a sampleable copy of it (eng_zdepth_snapshot*: a new texture each time). The game side leaves a marker
+ * word in the far cascade's pass (cellGcmSys.c hands it here in stream order):
+ *   SAVE (a drawn frame): "armed" -- every copy of that zeta made before its next depth clear is kept (pinned) and
+ *        no longer released by the engine; the copies of the last drawn frame are let go when the first new one is
+ *        kept.
+ *   RESTORE (a reused frame, nothing drawn into the pass): every read of that zeta until its next clear or depth
+ *        write gets the kept copy of the same kind and size.
+ * g_shc_*: what happened, read by the game side (a lost or unserved map stops reuse). */
+volatile u32 g_shc_saves, g_shc_pins, g_shc_save_miss, g_shc_restores, g_shc_restore_hits, g_shc_restore_miss, g_shc_broken,
+    g_shc_composites;
+enum { SHC_FULL, SHC_RGBA, SHC_CROPZ, SHC_CROPRGBA };
+#define SHC_PINS 8u
+static struct {
+    int arm, ovr;                 /* zdepth slot armed (SAVE) / served from the pins (RESTORE); -1 none */
+    int armed_pinned;             /* the armed pass kept at least one copy */
+    struct { u32 kind, w, h, tex; } pin[SHC_PINS];
+    u32 npin;
+    int log;                      /* PS3_PC_SHADOW_CACHE_LOG >= 2: the first frames' events */
+    u32 ev_left;
+} s_shc = { -1, -1, 0, { { 0, 0, 0, 0 } }, 0, -1, 0 };
+static u32 s_shc_nserve;   /* reads served since the last RESTORE marker */
+static int eng_shc_pinned(u32 tex)
+{
+    if (!tex || !s_shc.npin) return 0;
+    for (u32 i = 0; i < s_shc.npin; i++) if (s_shc.pin[i].tex == tex) return 1;
+    return 0;
+}
+static void eng_shc_ev(const char* what, int slot, u32 a, u32 b)
+{
+    if (s_shc.log < 0) { const char* e = getenv("PS3_PC_SHADOW_CACHE_LOG"); s_shc.log = e && *e ? atoi(e) : 1; s_shc.ev_left = 400; }
+    if (s_shc.log < 2 || !s_shc.ev_left) return;
+    s_shc.ev_left--;
+    fprintf(stderr, "[shcache-ev] f%u %s slot %d (zeta %08X) %u %u\n", g.frames, what, slot,
+            slot >= 0 && (u32)slot < g.n_zdepths ? g.zdepths[slot].offset : 0u, a, b);
+}
+/* the last drawn frame's copies go (a field of the zdepth table still naming one is cleared first: the engine
+ * would release it again later) */
+static void eng_shc_unpin_all(void)
+{
+    for (u32 i = 0; i < s_shc.npin; i++) {
+        const u32 t = s_shc.pin[i].tex;
+        for (u32 k = 0; k < g.n_zdepths; k++) {
+            eng_zdepth* z = &g.zdepths[k];
+            if (z->snapshot == t) { z->snapshot = 0; z->snapshot_valid = 0; }
+            if (z->snapshot_rgba == t) { z->snapshot_rgba = 0; z->snapshot_rgba_valid = 0; }
+            if (z->crop_rgba == t) { z->crop_rgba = 0; z->crop_valid = 0; }
+            if (z->crop_z == t) { z->crop_z = 0; z->crop_z_valid = 0; }
+        }
+        if (t && g.be->texture_release) g.be->texture_release(g.be->user, t);
+    }
+    s_shc.npin = 0;
+}
+/* a copy just made of slot: kept when the slot is armed */
+static void eng_shc_made(u32 slot, u32 kind, u32 w, u32 h, u32 tex)
+{
+    if ((int)slot != s_shc.arm || !tex) return;
+    if (!s_shc.armed_pinned) { eng_shc_unpin_all(); s_shc.armed_pinned = 1; }
+    for (u32 i = 0; i < s_shc.npin; i++)
+        if (s_shc.pin[i].kind == kind && s_shc.pin[i].w == w && s_shc.pin[i].h == h) {
+            /* a later copy of the same kind (more casters drawn since): it replaces the earlier one */
+            const u32 old = s_shc.pin[i].tex;
+            s_shc.pin[i].tex = tex;
+            if (old && old != tex) {
+                for (u32 k = 0; k < g.n_zdepths; k++) {
+                    eng_zdepth* z = &g.zdepths[k];
+                    if (z->snapshot == old) { z->snapshot = 0; z->snapshot_valid = 0; }
+                    if (z->snapshot_rgba == old) { z->snapshot_rgba = 0; z->snapshot_rgba_valid = 0; }
+                    if (z->crop_rgba == old) { z->crop_rgba = 0; z->crop_valid = 0; }
+                    if (z->crop_z == old) { z->crop_z = 0; z->crop_z_valid = 0; }
+                }
+                if (g.be->texture_release) g.be->texture_release(g.be->user, old);
+            }
+            eng_shc_ev("pin again", (int)slot, kind, tex);
+            return;
+        }
+    if (s_shc.npin < SHC_PINS) {
+        s_shc.pin[s_shc.npin].kind = kind; s_shc.pin[s_shc.npin].w = w; s_shc.pin[s_shc.npin].h = h;
+        s_shc.pin[s_shc.npin].tex = tex; s_shc.npin++;
+        __atomic_add_fetch(&g_shc_pins, 1u, __ATOMIC_RELAXED);
+        eng_shc_ev("pin", (int)slot, kind, w);
+    }
+}
+/* a read of slot while it is served: the kept copy, or 0 (then the normal path) */
+static u32 eng_shc_serve(u32 slot, u32 kind, u32 w, u32 h)
+{
+    if ((int)slot != s_shc.ovr) return 0;
+    for (u32 i = 0; i < s_shc.npin; i++)
+        if (s_shc.pin[i].kind == kind && s_shc.pin[i].w == w && s_shc.pin[i].h == h) {
+            __atomic_add_fetch(&g_shc_restore_hits, 1u, __ATOMIC_RELAXED);
+            s_shc_nserve++;
+            eng_shc_ev("serve", (int)slot, kind, w);
+            return s_shc.pin[i].tex;
+        }
+    __atomic_add_fetch(&g_shc_restore_miss, 1u, __ATOMIC_RELAXED);
+    eng_shc_ev("serve MISS", (int)slot, kind, w);
+    return 0;
+}
+/* slot cleared (depth) or written: the pass's content is no longer the cached one */
+static void eng_shc_slot_cleared(u32 slot)
+{
+    if (__builtin_expect(s_shc.arm < 0 && s_shc.ovr < 0, 1)) return;
+    if ((int)slot == s_shc.ovr) { s_shc.ovr = -1; eng_shc_ev("clear ends serve", (int)slot, 0, 0); }
+    if ((int)slot == s_shc.arm) {
+        if (!s_shc.armed_pinned) __atomic_add_fetch(&g_shc_save_miss, 1u, __ATOMIC_RELAXED);
+        eng_shc_ev(s_shc.armed_pinned ? "clear ends keep" : "clear ends keep, NOTHING KEPT", (int)slot, 0, 0);
+        s_shc.arm = -1;
+    }
+}
+static u64 eng_current_fp_structural(void);   /* defined with the program memo */
+static u32 s_shc_nbroke_log;
+static void eng_shc_broke(u32 slot, int path)
+{
+    s_shc.ovr = -1;
+    __atomic_add_fetch(&g_shc_broken, 1u, __ATOMIC_RELAXED);
+    if (s_shc_nbroke_log < 40u) {
+        s_shc_nbroke_log++;
+        rsx_dsp_surface sf; rsx_dsp_viewport vp;
+        rsx_dsp_get_surface(&g.rsx, &sf); rsx_dsp_get_viewport(&g.rsx, &vp);
+        fprintf(stderr, "[shcache] a depth draw into the served map (path %d): frame %u, %u reads served before it, surface %ux%u"
+                " colour %08X target %u, viewport %u,%u %ux%u, fp %016llX%c", path, g.frames, s_shc_nserve, sf.clip_w, sf.clip_h,
+                sf.color_offset[0], sf.color_target, vp.x, vp.y, vp.w, vp.h, (unsigned long long)eng_current_fp_structural(), 10);
+    }
+}
+/* a reused frame still draws casters into the far cascade's pass (seen: one or two engine-path draws of program
+ * 3CC5C43D3406DE8F every ~120 frames, before the pass is read): the kept map is copied back into the depth target
+ * first, so the draw lands on it and every later read copies the real target (kept map + these casters). Called
+ * before the draw is recorded. */
+static void eng_shc_composite(u32 slot, int path)
+{
+    u32 t = 0, kind = 99;
+    for (u32 i = 0; i < s_shc.npin; i++)   /* the whole-buffer copy first, else a top-left crop */
+        if (s_shc.pin[i].kind == SHC_FULL || (s_shc.pin[i].kind == SHC_CROPZ && kind != SHC_FULL)) { t = s_shc.pin[i].tex; kind = s_shc.pin[i].kind; }
+    eng_zdepth* z = &g.zdepths[slot];
+    if (!t || !g.be->depth_restore || g.be->depth_restore(g.be->user, z->handle, t) != 0) { eng_shc_broke(slot, path); return; }
+    s_shc.ovr = -1;
+    z->had_write = 1; z->cleared = 1;
+    z->snapshot_valid = 0; z->crop_z_valid = 0; z->snapshot_rgba_valid = 0; z->crop_valid = 0;
+    __atomic_add_fetch(&g_shc_composites, 1u, __ATOMIC_RELAXED);
+    eng_shc_ev("kept map put back under a draw", (int)slot, (u32)path, kind);
+}
+static inline void eng_shc_slot_written(u32 slot, int path)
+{
+    if (__builtin_expect((int)slot != s_shc.ovr, 1)) return;
+    eng_shc_composite(slot, path);
+}
+/* the marker (cellGcmSys.c, stream order): 1 = SAVE, 2 = RESTORE; the pass's zeta is the bound surface's */
+void rsx_draw_engine_shcache_marker(u32 kind)
+{
+    if (!g.ready) return;
+    if (s_shc.log < 0) eng_shc_ev("", -1, 0, 0);
+    rsx_dsp_surface sf;
+    rsx_dsp_get_surface(&g.rsx, &sf);
+    int slot = -1;
+    for (u32 i = 0; i < g.n_zdepths; i++)
+        if (g.zdepths[i].handle && g.zdepths[i].location == sf.zeta_location && g.zdepths[i].offset == sf.zeta_offset) { slot = (int)i; break; }
+    if (kind == 1u) {
+        __atomic_add_fetch(&g_shc_saves, 1u, __ATOMIC_RELAXED);
+        if (slot < 0) { __atomic_add_fetch(&g_shc_save_miss, 1u, __ATOMIC_RELAXED); eng_shc_ev("keep: NO ZETA", -1, sf.zeta_offset, 0); return; }
+        if (s_shc.arm >= 0 && !s_shc.armed_pinned) __atomic_add_fetch(&g_shc_save_miss, 1u, __ATOMIC_RELAXED);
+        s_shc.arm = slot; s_shc.armed_pinned = 0; s_shc.ovr = -1;
+        eng_shc_ev("keep", slot, sf.clip_w, sf.clip_h);
+    } else {
+        __atomic_add_fetch(&g_shc_restores, 1u, __ATOMIC_RELAXED);
+        if (slot < 0 || !s_shc.npin) {
+            __atomic_add_fetch(&g_shc_restore_miss, 1u, __ATOMIC_RELAXED);
+            eng_shc_ev("serve: NOTHING KEPT / NO ZETA", slot, sf.zeta_offset, s_shc.npin);
+            return;
+        }
+        if (s_shc.arm == slot && !s_shc.armed_pinned) __atomic_add_fetch(&g_shc_save_miss, 1u, __ATOMIC_RELAXED);
+        s_shc.arm = -1;
+        s_shc.ovr = slot; s_shc_nserve = 0;
+        eng_shc_ev("serve from here", slot, sf.clip_w, s_shc.npin);
+    }
+}
+
 /* One depth target per guest zeta address. Sharing a single resource across a
  * title's shadow, scene and post passes cross-contaminates later depth tests;
  * upstream's ef3271b records that as "the black player-character mass". */
@@ -1812,13 +1984,15 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
     }
 
     eng_zdepth* z = &g.zdepths[slot];
+    if ((int)slot == s_shc.arm) s_shc.arm = -1;   /* [shcache] the slot is another buffer now */
+    if ((int)slot == s_shc.ovr) s_shc.ovr = -1;
     if (z->handle) g.be->depth_target_release(g.be->user, z->handle);
-    if (z->snapshot && g.be->texture_release) g.be->texture_release(g.be->user, z->snapshot);
-    if (z->snapshot_rgba && g.be->texture_release) g.be->texture_release(g.be->user, z->snapshot_rgba);
+    if (z->snapshot && g.be->texture_release && !eng_shc_pinned(z->snapshot)) g.be->texture_release(g.be->user, z->snapshot);
+    if (z->snapshot_rgba && g.be->texture_release && !eng_shc_pinned(z->snapshot_rgba)) g.be->texture_release(g.be->user, z->snapshot_rgba);
     z->snapshot_rgba = 0;
-    if (z->crop_rgba && g.be->texture_release) g.be->texture_release(g.be->user, z->crop_rgba);
+    if (z->crop_rgba && g.be->texture_release && !eng_shc_pinned(z->crop_rgba)) g.be->texture_release(g.be->user, z->crop_rgba);
     z->crop_rgba = 0; z->crop_w = z->crop_h = 0;
-    if (z->crop_z && g.be->texture_release) g.be->texture_release(g.be->user, z->crop_z);
+    if (z->crop_z && g.be->texture_release && !eng_shc_pinned(z->crop_z)) g.be->texture_release(g.be->user, z->crop_z);
     z->crop_z = 0; z->crop_z_w = z->crop_z_h = 0; z->crop_z_valid = 0;
     z->location = location; z->offset = offset;
     z->w = want_w; z->h = want_h;
@@ -1878,6 +2052,7 @@ static u64 s_sst_zsnap;   /* (sortstat) depth slots read as textures since the l
 static u32 eng_zdepth_snapshot(u32 slot)
 {
     s_sst_zsnap |= 1ull << (slot & 63u);
+    if (__builtin_expect(s_shc.ovr >= 0, 0)) { const u32 t = eng_shc_serve(slot, SHC_FULL, 0, 0); if (t) return t; }   /* [shcache] */
     eng_zdepth* z = &g.zdepths[slot];
     if (!z->handle || !z->had_write) return 0;
     if (z->snapshot_valid && z->snapshot) return z->snapshot;
@@ -1890,16 +2065,18 @@ static u32 eng_zdepth_snapshot(u32 slot)
      * every frame leaked a few copies until the backend's object table filled
      * and new textures sampled black. The backend keeps a released object
      * alive until no recorded draw can still name it. */
-    if (z->snapshot && z->snapshot != tex && g.be->texture_release)
+    if (z->snapshot && z->snapshot != tex && g.be->texture_release && !eng_shc_pinned(z->snapshot))
         g.be->texture_release(g.be->user, z->snapshot);
     z->snapshot = tex;
     z->snapshot_valid = 1;
+    if (__builtin_expect(s_shc.arm >= 0, 0)) eng_shc_made(slot, SHC_FULL, 0, 0, tex);   /* [shcache] */
     return tex;
 }
 
 static u32 eng_zdepth_snapshot_rgba8(u32 slot)
 {
     s_sst_zsnap |= 1ull << (slot & 63u);
+    if (__builtin_expect(s_shc.ovr >= 0, 0)) { const u32 t = eng_shc_serve(slot, SHC_RGBA, 0, 0); if (t) return t; }   /* [shcache] */
     eng_zdepth* z = &g.zdepths[slot];
     if (!z->handle || !z->had_write) return 0;
     if (z->snapshot_rgba_valid && z->snapshot_rgba) return z->snapshot_rgba;
@@ -1907,10 +2084,11 @@ static u32 eng_zdepth_snapshot_rgba8(u32 slot)
     eng_resolve_note(z, 1);
     const u32 tex = g.be->depth_snapshot_rgba8(g.be->user, z->handle, z->w, z->h);
     if (!tex) return 0;
-    if (z->snapshot_rgba && z->snapshot_rgba != tex && g.be->texture_release)
+    if (z->snapshot_rgba && z->snapshot_rgba != tex && g.be->texture_release && !eng_shc_pinned(z->snapshot_rgba))
         g.be->texture_release(g.be->user, z->snapshot_rgba);   /* as above */
     z->snapshot_rgba = tex;
     z->snapshot_rgba_valid = 1;
+    if (__builtin_expect(s_shc.arm >= 0, 0)) eng_shc_made(slot, SHC_RGBA, 0, 0, tex);   /* [shcache] */
     return tex;
 }
 
@@ -1930,14 +2108,16 @@ static u32 eng_zdepth_snapshot_rgba8_sized(u32 slot, u32 w, u32 h)
     if (!on || !w || !h || (w >= z->w && h >= z->h)) return eng_zdepth_snapshot_rgba8(slot);
     if (w > z->w) w = z->w;
     if (h > z->h) h = z->h;
+    if (__builtin_expect(s_shc.ovr >= 0, 0)) { const u32 t = eng_shc_serve(slot, SHC_CROPRGBA, w, h); if (t) return t; }   /* [shcache] */
     if (!z->handle || !z->had_write || !g.be->depth_snapshot_rgba8) return 0;
     if (z->crop_valid && z->crop_rgba && z->crop_w == w && z->crop_h == h) return z->crop_rgba;
     eng_resolve_note(z, 1);
     const u32 tex = g.be->depth_snapshot_rgba8(g.be->user, z->handle, w, h);
     if (!tex) return 0;
-    if (z->crop_rgba && z->crop_rgba != tex && g.be->texture_release)
+    if (z->crop_rgba && z->crop_rgba != tex && g.be->texture_release && !eng_shc_pinned(z->crop_rgba))
         g.be->texture_release(g.be->user, z->crop_rgba);
     z->crop_rgba = tex; z->crop_w = w; z->crop_h = h; z->crop_valid = 1;
+    if (__builtin_expect(s_shc.arm >= 0, 0)) eng_shc_made(slot, SHC_CROPRGBA, w, h, tex);   /* [shcache] */
     return tex;
 }
 
@@ -1964,14 +2144,16 @@ static u32 eng_zdepth_snapshot_sized(u32 slot, u32 w, u32 h)
         return eng_zdepth_snapshot(slot);
     if (w > z->w) w = z->w;
     if (h > z->h) h = z->h;
+    if (__builtin_expect(s_shc.ovr >= 0, 0)) { const u32 t = eng_shc_serve(slot, SHC_CROPZ, w, h); if (t) return t; }   /* [shcache] */
     if (!z->handle || !z->had_write || !g.be->depth_snapshot) return 0;
     if (z->crop_z_valid && z->crop_z && z->crop_z_w == w && z->crop_z_h == h) return z->crop_z;
     eng_resolve_note(z, 0);
     const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, w, h);
     if (!tex) return 0;
-    if (z->crop_z && z->crop_z != tex && g.be->texture_release)
+    if (z->crop_z && z->crop_z != tex && g.be->texture_release && !eng_shc_pinned(z->crop_z))
         g.be->texture_release(g.be->user, z->crop_z);   /* as eng_zdepth_snapshot */
     z->crop_z = tex; z->crop_z_w = w; z->crop_z_h = h; z->crop_z_valid = 1;
+    if (__builtin_expect(s_shc.arm >= 0, 0)) eng_shc_made(slot, SHC_CROPZ, w, h, tex);   /* [shcache] */
     return tex;
 }
 
@@ -2475,8 +2657,11 @@ static void eng_texpack_register(void)
     ps3_setting_register("PS3_MODS", eng_texpack_apply);
     ps3_setting_register("PS3_MODS_DUMP", eng_texpack_apply);
 }
+static void eng_res_flush(const char* why);   /* (preload) the kept textures (PS3_TEX_RESIDENT, below) */
+static void eng_res_frame(void);
 static void eng_tex_mark_changed(eng_texture* e)
 {
+    e->res_marked = 1;
     e->content_hash ^= 0x5A5A5A5A5A5A5A5Aull;
     e->sparse_hash ^= 0xA5A5A5A5A5A5A5A5ull;
     e->wt_ok = 0;
@@ -2492,6 +2677,7 @@ static void eng_mods_reload(void)
     if (s_mods.idx) memset(s_mods.idx, 0, s_mods.idx_size * sizeof *s_mods.idx);
     s_mods.dump_dir[0] = 0;
     eng_mods_init();
+    eng_res_flush("texture packs changed");   /* (preload) kept ones may be a pack's or the original */
     u32 marked = 0;
     for (u32 i = 0; i < g.n_textures; i++) {
         eng_texture* e = &g.textures[i];
@@ -2599,6 +2785,7 @@ static void eng_hdtex_poll(void)
     if (prev < 0) prev = on;
     if (on != prev) {
         prev = on;
+        eng_res_flush("HD textures switched");   /* (preload) */
         u32 marked = 0;
         for (u32 i = 0; i < g.n_textures; i++) {
             eng_texture* e = &g.textures[i];
@@ -2625,6 +2812,7 @@ static void eng_mods_poll(void)
 {
     eng_fx_toggle_poll();
     eng_hdtex_poll();
+    eng_res_frame();   /* (preload) the kept textures under their budget */
     if (__builtin_expect(!__atomic_load_n(&s_mods_dirty, __ATOMIC_RELAXED), 1)) return;
     __atomic_store_n(&s_mods_dirty, 0, __ATOMIC_RELAXED);
     eng_mods_reload();
@@ -3016,6 +3204,214 @@ static u32 eng_button_image_upload(int img, u32 fmt, u32 nlv, u32 remap)
 
 /* Decode a guest texture out of guest memory and hand every face and level to
  * the backend. Returns the backend handle, or 0. */
+/* ---- (native/gfx textures, 2026-12-09) PS3_PC_TEXPREP: streamed textures converted ahead ---------------------------
+ * Where they come from (one research run, PS3_VRAMWATCH=all, native/gfx Log): an SPU job (the image at 0x7FA100)
+ * DMAs a texture's pixels into RSX local memory while its package streams in; when the package is in, the handle's
+ * init callbacks (0x2FAFB8, rebuild_slot_list) copy each texture's 11-word descriptor into the material's slots
+ * (0x2F902C) -- the very records 0x54B080 binds. inf2_gfx.c hooks 0x2F902C and hands each new descriptor here
+ * (rsx_draw_engine_texprep_note, a PPU thread). A background thread hashes the span and converts every level (the
+ * de-swizzle and the RSX formats to the PC ones, rsx_texture_decode), hashing again after (bytes that moved meanwhile:
+ * not kept). The draw thread, at its first texture bind of a frame, makes cache entries from the converted levels
+ * (a per-frame byte budget; never evicting for them) through the normal miss path -- which arms the span and hashes
+ * it, so the converted levels are used only if the bytes are still the ones converted. A bind that misses first takes
+ * them too (eng_tp_take). Either way the draw thread no longer de-swizzles or converts a streamed texture.
+ * PS3_PC_TEXPREP=0: off. PS3_PC_TEXPREP_MB (default 256): converted bytes held at most (the thread waits past it);
+ * PS3_PC_TEXPREP_FRAME_MB (default 8): converted bytes the draw thread makes into textures a frame ahead of binds.
+ * Paused while texture packs, the HD pack or texture dumps are on (their own paths read the guest bytes). */
+typedef struct eng_tprep {
+    u32 offset, fmt, w, h, levels, pitch, cube, remap;   /* the cache key (location local, depth 1) */
+    u32 span, bytes;
+    u64 hash;                                            /* eng_texture_content_hash of the span when converted */
+    u8* data;                                            /* faces x levels, each dst_row_bytes x rows */
+} eng_tprep;
+#define TP_REQ_N 8192u   /* a save load notes thousands at once (1024 dropped ~24k in the first flight run) */
+#define TP_RDY_N 1024u
+#define TP_SEEN_N 8192u
+void rsx_tp_lock(void); void rsx_tp_unlock(void); void rsx_tp_wait(void); void rsx_tp_wake(void);   /* rsx_tp_sync.c */
+int rsx_tp_thread(void* (*fn)(void*));
+static int s_tp_on = -1;                 /* PS3_PC_TEXPREP */
+static int s_tp_pause;                   /* the draw thread: packs / HD / dumps on */
+static u64 s_tp_cap = 256ull << 20, s_tp_frame_cap = 8ull << 20;
+static u32 s_tp_req[TP_REQ_N][8];        /* offset fmt w h levels pitch cube remap */
+static u32 s_tp_rh, s_tp_rt;
+static eng_tprep* s_tp_rdy[TP_RDY_N];
+static u32 s_tp_nrdy;
+static u64 s_tp_held;
+static u64 s_tp_seen[TP_SEEN_N];         /* descriptors already queued (direct-mapped, racy: a repeat costs one convert) */
+/* noted, queued, dropped (queue full), converted, converted MB, moved while converting, made ahead, taken at bind,
+ * stale at use (bytes changed), left (cache full / paused) */
+static u64 s_tp_st[10];
+static const eng_tprep* s_prep_cur;      /* the draw thread's drain: eng_texture_upload takes its levels */
+static int s_prep_hit;
+#define TP_ADD(i, n) __atomic_fetch_add(&s_tp_st[i], (u64)(n), __ATOMIC_RELAXED)
+
+static void eng_tp_free(eng_tprep* p) { if (p) { free(p->data); free(p); } }
+
+static eng_tprep* eng_tp_convert(const u32* r)
+{
+    const u32 offset = r[0], fmt = r[1], w = r[2], h = r[3], levels = r[4], pitch = r[5], cube = r[6];
+    rsx_tex_level lv[RSX_MAX_TEXTURE_LEVELS];
+    const u32 nlv = rsx_texture_mip_chain(fmt, w, h, levels, pitch, lv);
+    if (!nlv || !lv[0].tl.face_bytes) return NULL;
+    const u32 span = eng_texture_span(fmt, w, h, levels, pitch, (int)cube);
+    if (!span || span > (64u << 20)) return NULL;
+    const u32 faces = cube ? 6u : 1u;
+    const u32 face_stride = cube ? rsx_texture_cube_face_stride(fmt, w, h, levels, pitch) : 0u;
+    u64 bytes = 0;
+    for (u32 m = 0; m < nlv; m++) bytes += (u64)lv[m].tl.dst_row_bytes * lv[m].tl.rows;
+    bytes *= faces;
+    if (!bytes || bytes > (128ull << 20)) return NULL;
+    int rd = 0;
+    const u64 h0 = eng_texture_content_hash(RSX_LOCATION_LOCAL, offset, span, &rd);
+    const u8* src = rd ? eng_guest_ptr(NULL, RSX_LOCATION_LOCAL, offset, span) : NULL;
+    if (!src) return NULL;
+    eng_tprep* p = (eng_tprep*)malloc(sizeof *p);
+    u8* d = (u8*)malloc((size_t)bytes);
+    if (!p || !d) { free(p); free(d); return NULL; }
+    u8* o = d;
+    for (u32 f = 0; f < faces; f++)
+        for (u32 m = 0; m < nlv; m++) {
+            const rsx_tex_layout* tl = &lv[m].tl;
+            rsx_texture_decode(o, tl->dst_row_bytes, src + (size_t)f * face_stride + lv[m].offset, lv[m].w, lv[m].h,
+                               tl, rsx_texture_argb_is_rgba());
+            o += (size_t)tl->dst_row_bytes * tl->rows;
+        }
+    const u64 h1 = eng_texture_content_hash(RSX_LOCATION_LOCAL, offset, span, &rd);
+    if (!rd || h1 != h0) { free(p); free(d); TP_ADD(5, 1); return NULL; }   /* still being written */
+    p->offset = offset; p->fmt = fmt; p->w = w; p->h = h; p->levels = levels; p->pitch = pitch; p->cube = cube;
+    p->remap = r[7]; p->span = span; p->bytes = (u32)bytes; p->hash = h0; p->data = d;
+    TP_ADD(3, 1); TP_ADD(4, bytes);
+    return p;
+}
+
+static void* eng_tp_worker(void* arg)
+{
+    (void)arg;
+    for (;;) {
+        u32 r[8];
+        rsx_tp_lock();
+        while (s_tp_rh == s_tp_rt || s_tp_held >= s_tp_cap || s_tp_nrdy >= TP_RDY_N)
+            rsx_tp_wait();
+        memcpy(r, s_tp_req[s_tp_rh % TP_REQ_N], sizeof r);
+        s_tp_rh++;
+        rsx_tp_unlock();
+        eng_tprep* p = __atomic_load_n(&s_tp_pause, __ATOMIC_RELAXED) ? NULL : eng_tp_convert(r);
+        if (!p) continue;
+        rsx_tp_lock();
+        s_tp_rdy[s_tp_nrdy++] = p;       /* room: checked above, and only this thread adds */
+        s_tp_held += p->bytes;
+        rsx_tp_unlock();
+    }
+    return NULL;
+}
+
+static int eng_tp_on(void)
+{
+    int on = __atomic_load_n(&s_tp_on, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(on >= 0, 1)) return on;
+    rsx_tp_lock();
+    if (s_tp_on < 0) {
+        const char* e = getenv("PS3_PC_TEXPREP");
+        on = !(e && *e == '0');
+        { const char* m = getenv("PS3_PC_TEXPREP_MB"); if (m && *m) s_tp_cap = (u64)atol(m) << 20; }
+        { const char* m = getenv("PS3_PC_TEXPREP_FRAME_MB"); if (m && *m) s_tp_frame_cap = (u64)atol(m) << 20; }
+        if (!s_tp_cap) on = 0;
+        if (on) {
+            if (!rsx_tp_thread(eng_tp_worker)) on = 0;
+        }
+        fprintf(stderr, "[texprep] streamed textures converted ahead on a background thread (PS3_PC_TEXPREP): %s, hold %llu MB, %llu MB a frame made ahead" "\n",
+                on ? "on" : "off", (unsigned long long)(s_tp_cap >> 20), (unsigned long long)(s_tp_frame_cap >> 20));
+        __atomic_store_n(&s_tp_on, on, __ATOMIC_RELEASE);
+    }
+    on = s_tp_on;
+    rsx_tp_unlock();
+    return on;
+}
+
+/* (a PPU thread: inf2_gfx.c's 0x2F902C hook) one texture descriptor copied into a material slot: the 11 words as
+ * 0x54B080 sends them -- offset, format, address, control0, control1 (remap), filter, image rect, border, control3
+ * (pitch | depth << 20), control2, 0x1D00 */
+void rsx_draw_engine_texprep_note(const uint32_t* d)
+{
+    if (!eng_tp_on() || __atomic_load_n(&s_tp_pause, __ATOMIC_RELAXED)) return;
+    TP_ADD(0, 1);
+    const u32 fw = d[1];
+    if ((fw & 3u) == 2u) return;                                  /* main memory: not a streamed texture */
+    const u32 cube = (fw >> 2) & 1u, dim = (fw >> 4) & 0xFu;
+    if (dim == 3u && !cube) return;                               /* volumes: their own path */
+    const u32 w = d[6] >> 16, h = d[6] & 0xFFFFu;
+    if (!w || !h || w > ENG_MAX_TEX_DIM || h > ENG_MAX_TEX_DIM || (u64)w * h < 64u * 64u) return;   /* small: cheap anyway */
+    u64 sig = ((u64)d[0] << 32) ^ ((u64)fw * 0x9E3779B97F4A7C15ull) ^ ((u64)d[6] << 7) ^ ((u64)d[8] << 19) ^ (u64)(d[4] & 0x1FFFFu);
+    sig ^= sig >> 31; sig *= 0xBF58476D1CE4E5B9ull; sig ^= sig >> 29; if (!sig) sig = 1;
+    u64* slot = &s_tp_seen[sig & (TP_SEEN_N - 1u)];
+    if (__atomic_load_n(slot, __ATOMIC_RELAXED) == sig) return;
+    __atomic_store_n(slot, sig, __ATOMIC_RELAXED);
+    rsx_tp_lock();
+    if (s_tp_rt - s_tp_rh >= TP_REQ_N) { rsx_tp_unlock(); TP_ADD(2, 1); __atomic_store_n(slot, 0, __ATOMIC_RELAXED); return; }
+    u32* r = s_tp_req[s_tp_rt % TP_REQ_N];
+    r[0] = d[0]; r[1] = (fw >> 8) & 0xFFu; r[2] = w; r[3] = h; r[4] = fw >> 16; r[5] = d[8] & 0xFFFFFu; r[6] = cube;
+    r[7] = d[4] & 0x1FFFFu;
+    s_tp_rt++;
+    rsx_tp_wake();
+    rsx_tp_unlock();
+    TP_ADD(1, 1);
+}
+
+/* (the draw thread) the converted levels of exactly this texture, out of the ready list; the caller frees them */
+static eng_tprep* eng_tp_take(u32 offset, u32 fmt, u32 w, u32 h, u32 levels, u32 pitch, u32 cube, u32 remap)
+{
+    eng_tprep* p = NULL;
+    rsx_tp_lock();
+    for (u32 i = 0; i < s_tp_nrdy; i++) {
+        eng_tprep* q = s_tp_rdy[i];
+        if (q->offset == offset && q->fmt == fmt && q->w == w && q->h == h && q->levels == levels &&
+            q->pitch == pitch && q->cube == cube && q->remap == remap) {
+            p = q; s_tp_rdy[i] = s_tp_rdy[--s_tp_nrdy]; s_tp_held -= p->bytes;
+            rsx_tp_wake();
+            break;
+        }
+    }
+    rsx_tp_unlock();
+    return p;
+}
+
+/* (eng_texture_upload, the generic 2D / cube path) a new texture from converted levels instead of decoding: the
+ * drain's record (s_prep_cur) or one taken from the ready list for this miss, if its bytes are the ones the caller
+ * just hashed. 0 = decode as before. */
+static u32 eng_tp_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h, u32 levels, u32 pitch, int cube, u32 remap,
+                         u32 nlv, const rsx_tex_level* lv)
+{
+    if (s_tp_on <= 0 || location != RSX_LOCATION_LOCAL || !s_upload_hash_ok) return 0;
+    if (!cube && lv[0].tl.fmt == RSX_TEXFMT_R8G8B8A8 && w == 512u && h == 256u) return 0;   /* the prompt atlas */
+    eng_tprep* own = NULL;
+    const eng_tprep* p = s_prep_cur;
+    if (!p) {
+        if (!__atomic_load_n(&s_tp_nrdy, __ATOMIC_RELAXED)) return 0;
+        p = own = eng_tp_take(offset, fmt, w, h, levels, pitch, (u32)(cube != 0), remap);
+        if (!p) return 0;
+    }
+    u32 handle = 0;
+    if (p->offset == offset && p->fmt == fmt && p->w == w && p->h == h && p->levels == levels && p->pitch == pitch &&
+        p->cube == (u32)(cube != 0) && p->remap == remap && p->hash == s_upload_hash) {
+        const u32 faces = cube ? 6u : 1u;
+        u64 need = 0;
+        for (u32 m = 0; m < nlv; m++) need += (u64)lv[m].tl.dst_row_bytes * lv[m].tl.rows;
+        if (need * faces == p->bytes &&
+            (handle = g.be->texture_create(g.be->user, eng_texfmt(lv[0].tl.fmt), w, h, nlv, faces, remap, fmt)) != 0) {
+            const u8* s = p->data;
+            for (u32 f = 0; f < faces; f++)
+                for (u32 m = 0; m < nlv; m++) {
+                    const rsx_tex_layout* tl = &lv[m].tl;
+                    g.be->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h, s, tl->dst_row_bytes, tl->rows);
+                    s += (size_t)tl->dst_row_bytes * tl->rows;
+                }
+            if (own) TP_ADD(7, 1); else s_prep_hit = 1;
+        }
+    }
+    if (own) { if (!handle) TP_ADD(8, 1); eng_tp_free(own); }
+    return handle;
+}
+
 static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                               u32 levels, u32 pitch, int cube, u32 remap, u32 depth)
 {
@@ -3163,6 +3559,10 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
         }
     }
     const int hd_ask = hd_want && mod_key && !s_upload_atlas && rsx_hdtex_needs(mod_key);
+    if (!s_upload_into && !hd_ask && !mod_key && depth <= 1 && !eng_texdump_on()) {   /* (PS3_PC_TEXPREP) converted ahead */
+        const u32 ph = eng_tp_upload(location, offset, fmt, w, h, levels, pitch, cube, remap, nlv, lv);
+        if (ph) return ph;
+    }
     const u32 handle = s_upload_into ? s_upload_into
                      : g.be->texture_create(g.be->user, eng_texfmt(lv[0].tl.fmt),
                                             w, h, nlv, faces, remap, fmt);
@@ -3464,8 +3864,251 @@ void rsx_draw_engine_tex_dropped(unsigned long long* n, unsigned long long* byte
     if (bytes) *bytes = s_tex_dropped_bytes;
 }
 
+
+/* ---- (preload) textures stay in VRAM by their content ----------------------
+ * (native/preload, 2026-12-09; the maintainer's order: whatever the game needs stays in RAM or VRAM, never a
+ * stutter; memory prepare-ahead-not-on-demand.) The cache above is keyed by the guest address: when the game
+ * streams a district out and back in, or moves a texture to another place in its pools, the entry's content hash
+ * changes (or the entry is pushed out) and the texture was decoded and uploaded again -- up to 60 ms of a frame in
+ * player logs. Now a texture leaving the cache (its address reused by other bytes, or the least recently used entry
+ * taken for a new one) is not released: it goes to this store, still in VRAM, keyed by its content hash and
+ * everything its picture depends on (format, size, levels, pitch, crossbar remap, cube, depth, span). A new entry,
+ * or an entry whose bytes changed, first looks its content up here: found = the same picture, taken back with no
+ * decode and no upload (one hash, which the cache computes anyway).
+ * Budget: the backend sets it from the card's memory (rsx_draw_engine_tex_resident_cap, vk_vram.inc: the
+ * device-local heap less 1.5 GB for the screen targets, the live cache and headroom) and lowers it while the
+ * driver's budget is nearly used; past it the store's oldest go first. At most ENG_RES_MAX textures (the backend's
+ * object table holds the live cache, the targets and these). Not kept: the button-prompt atlas (redrawn per glyph
+ * set), an entry marked for a re-upload (packs / HD switched), and everything when texture packs or HD textures are
+ * switched (flushed). The byte limit of the live cache (PS3RECOMP_ENG_TEXCACHE_MB, low VRAM) still releases.
+ *   PS3_TEX_RESIDENT=0: off (released as before).
+ * Log: "[texres]" every 600 frames while it moves: taken back / kept / dropped, what it holds. */
+#define ENG_RES_MAX   6144u
+#define ENG_RES_MIN_LIFE 600u            /* frames a content must have lived at its address to be worth keeping */
+#define ENG_RES_IDX   16384u                 /* power of two, > 2 x ENG_RES_MAX */
+#define ENG_RES_FIFO  (ENG_RES_MAX * 2u)
+typedef struct {
+    u64 content, key;
+    u32 fmt, w, h, levels, pitch, remap, cube, depth, span;
+    u32 handle, acct, gen;
+    u8  modded, hd, used;
+} eng_res;
+static eng_res s_res[ENG_RES_MAX];
+static u32 s_res_idx[ENG_RES_IDX];            /* slot + 1, 0 = empty */
+static u32 s_res_free[ENG_RES_MAX], s_res_nfree;
+static u32 s_res_fifo[ENG_RES_FIFO][2];       /* (slot, gen) in the order kept: the oldest go first */
+static u32 s_res_fh, s_res_ft;
+static u32 s_res_n;
+static u64 s_res_bytes;
+static volatile u64 s_res_cap = (u64)512 << 20;   /* until the backend says */
+static int s_res_on = -1;
+static u64 s_res_taken, s_res_kept, s_res_dropped;
+static inline u64 eng_res_mix(u64 content, u32 fmt, u32 w, u32 h, u32 levels, u32 pitch, u32 remap, u32 cube, u32 depth)
+{
+    u64 k = content ^ 0x9E3779B97F4A7C15ull;
+    const u32 v[8] = { fmt, w, h, levels, pitch, remap, cube, depth };
+    for (int i = 0; i < 8; i++) { k ^= v[i]; k *= 0xBF58476D1CE4E5B9ull; k ^= k >> 31; }
+    return k ? k : 1u;
+}
+static int eng_res_enabled(void)
+{
+    if (__builtin_expect(s_res_on < 0, 0)) {
+        const char* e = getenv("PS3_TEX_RESIDENT");
+        s_res_on = !(e && *e == '0');
+        s_res_nfree = 0;
+        for (u32 i = ENG_RES_MAX; i-- > 0;) s_res_free[s_res_nfree++] = i;
+        fprintf(stderr, "[texres] %s (PS3_TEX_RESIDENT): textures that leave the cache stay in VRAM by content (up to %u, "
+                "the backend's budget)\n", s_res_on ? "on" : "off", ENG_RES_MAX);
+    }
+    return s_res_on;
+}
+static void eng_res_unindex(u32 slot)
+{
+    const u32 mask = ENG_RES_IDX - 1u;
+    u32 p = (u32)s_res[slot].key & mask;
+    while (s_res_idx[p] && s_res_idx[p] != slot + 1u) p = (p + 1u) & mask;
+    if (!s_res_idx[p]) return;
+    u32 hole = p;                             /* backward-shift delete (as eng_tidx_remove) */
+    for (u32 q = (p + 1u) & mask; s_res_idx[q]; q = (q + 1u) & mask) {
+        const u32 home = (u32)s_res[s_res_idx[q] - 1u].key & mask;
+        if (((q - home) & mask) >= ((q - hole) & mask)) { s_res_idx[hole] = s_res_idx[q]; hole = q; }
+    }
+    s_res_idx[hole] = 0;
+}
+/* A slot out of the store: its texture released (release = 1) or handed to the caller (0). */
+static void eng_res_remove(u32 slot, int release)
+{
+    eng_res* r = &s_res[slot];
+    eng_res_unindex(slot);
+    if (release && r->handle) { g.be->texture_release(g.be->user, r->handle); s_res_dropped++; }
+    s_res_bytes -= r->acct;
+    s_res_n--;
+    r->handle = 0; r->acct = 0; r->gen++; r->used = 0;
+    s_res_free[s_res_nfree++] = slot;
+}
+static void eng_res_drop_oldest(void)
+{
+    while (s_res_fh != s_res_ft) {
+        const u32 slot = s_res_fifo[s_res_fh][0], gen = s_res_fifo[s_res_fh][1];
+        s_res_fh = (s_res_fh + 1u) % ENG_RES_FIFO;
+        if (s_res[slot].used && s_res[slot].gen == gen) { eng_res_remove(slot, 1); return; }
+    }
+}
+/* Under the cap again (the backend lowered it). Once a frame. */
+static void eng_res_trim(void)
+{
+    const u64 cap = __atomic_load_n(&s_res_cap, __ATOMIC_RELAXED);
+    while (s_res_n && s_res_bytes > cap) eng_res_drop_oldest();
+}
+static void eng_res_flush(const char* why)
+{
+    if (!s_res_n) return;
+    const u32 n = s_res_n;
+    for (u32 i = 0; i < ENG_RES_MAX && s_res_n; i++) if (s_res[i].used) eng_res_remove(i, 1);
+    s_res_fh = s_res_ft = 0;
+    if (why) fprintf(stderr, "[texres] %u kept texture(s) released: %s\n", n, why);
+}
+/* A cache entry's texture leaves the cache: kept here (1), or the caller releases it as before (0). */
+static int eng_res_put(const eng_texture* e)
+{
+    if (!e->handle || e->icon_atlas || e->res_marked || !eng_res_enabled()) return 0;
+    /* (native/all) a texture the game rewrites in place (one changed EVERY frame in the suite's routes: 6144 dead
+     * copies held, none ever taken back, and 50-400 ms stalls) is not a streamed one: content that lived under
+     * ENG_RES_MIN_LIFE frames is released as before */
+    if (g.frames - e->res_made < ENG_RES_MIN_LIFE) return 0;
+    const u64 cap = __atomic_load_n(&s_res_cap, __ATOMIC_RELAXED);
+    const u32 acct = e->acct ? e->acct : e->span;
+    if (!cap || acct > cap / 4u) return 0;
+    const u64 key = eng_res_mix(e->content_hash, e->format, e->width, e->height, e->levels, e->pitch, e->remap,
+                                e->cubemap, e->depth);
+    const u32 mask = ENG_RES_IDX - 1u;
+    for (u32 p = (u32)key & mask; s_res_idx[p]; p = (p + 1u) & mask) {
+        const eng_res* q = &s_res[s_res_idx[p] - 1u];
+        if (q->key == key && q->content == e->content_hash) return 0;   /* the same picture is kept already */
+    }
+    while (s_res_n && (s_res_n >= ENG_RES_MAX || s_res_bytes + acct > cap)) eng_res_drop_oldest();
+    if (s_res_n >= ENG_RES_MAX || !s_res_nfree) return 0;
+    if ((s_res_ft + 1u) % ENG_RES_FIFO == s_res_fh) {   /* the ring is full of stale pairs: skip past them */
+        while (s_res_fh != s_res_ft && !(s_res[s_res_fifo[s_res_fh][0]].used &&
+                                         s_res[s_res_fifo[s_res_fh][0]].gen == s_res_fifo[s_res_fh][1]))
+            s_res_fh = (s_res_fh + 1u) % ENG_RES_FIFO;
+        if ((s_res_ft + 1u) % ENG_RES_FIFO == s_res_fh) eng_res_drop_oldest();
+    }
+    const u32 slot = s_res_free[--s_res_nfree];
+    eng_res* r = &s_res[slot];
+    r->content = e->content_hash; r->key = key;
+    r->fmt = e->format; r->w = e->width; r->h = e->height; r->levels = e->levels; r->pitch = e->pitch;
+    r->remap = e->remap; r->cube = e->cubemap; r->depth = e->depth; r->span = e->span;
+    r->handle = e->handle; r->acct = acct; r->modded = e->modded; r->hd = e->hd; r->used = 1;
+    u32 p = (u32)key & mask;
+    while (s_res_idx[p]) p = (p + 1u) & mask;
+    s_res_idx[p] = slot + 1u;
+    s_res_fifo[s_res_ft][0] = slot; s_res_fifo[s_res_ft][1] = r->gen;
+    s_res_ft = (s_res_ft + 1u) % ENG_RES_FIFO;
+    s_res_n++; s_res_bytes += acct; s_res_kept++;
+    return 1;
+}
+/* The kept texture with this content and e's shape into *e (handle, modded, hd): 1 = taken back, no upload. */
+static int eng_res_take(eng_texture* e, u64 content)
+{
+    if (!s_res_n || s_res_on != 1) return 0;
+    const u64 key = eng_res_mix(content, e->format, e->width, e->height, e->levels, e->pitch, e->remap, e->cubemap, e->depth);
+    const u32 mask = ENG_RES_IDX - 1u;
+    for (u32 p = (u32)key & mask; s_res_idx[p]; p = (p + 1u) & mask) {
+        const u32 slot = s_res_idx[p] - 1u;
+        eng_res* r = &s_res[slot];
+        if (r->key != key || r->content != content || r->fmt != e->format || r->w != e->width || r->h != e->height ||
+            r->levels != e->levels || r->pitch != e->pitch || r->remap != e->remap || r->cube != e->cubemap ||
+            r->depth != e->depth || r->span != e->span)
+            continue;
+        /* (hdtex) an HD version may have come since it was kept: made again then (the pack's path decides) */
+        if (!r->hd && rsx_hdtex_on() && eng_hd_candidate(e)) { eng_res_remove(slot, 1); return 0; }
+        e->handle = r->handle; e->modded = r->modded; e->hd = r->hd; e->icon_atlas = 0; e->res_marked = 0;
+        eng_res_remove(slot, 0);
+        s_res_taken++;
+        return 1;
+    }
+    return 0;
+}
+/* Once a frame (eng_mods_poll): under the cap, and the log line. */
+static void eng_res_frame(void)
+{
+    static u32 frames;
+    static u64 pt, pk, pd;
+    if (s_res_on != 1) return;
+    eng_res_trim();
+    if (++frames < 600u) return;
+    frames = 0;
+    if (s_res_taken == pt && s_res_kept == pk && s_res_dropped == pd) return;
+    fprintf(stderr, "[texres] last 600 frames: %llu taken back (no decode/upload), %llu kept, %llu dropped (budget) | "
+            "holds %u textures, %llu of %llu MB\n", (unsigned long long)(s_res_taken - pt),
+            (unsigned long long)(s_res_kept - pk), (unsigned long long)(s_res_dropped - pd), s_res_n,
+            (unsigned long long)(s_res_bytes >> 20), (unsigned long long)(__atomic_load_n(&s_res_cap, __ATOMIC_RELAXED) >> 20));
+    pt = s_res_taken; pk = s_res_kept; pd = s_res_dropped;
+}
+void rsx_draw_engine_tex_resident_cap(unsigned long long bytes)
+{
+    __atomic_store_n(&s_res_cap, (u64)bytes, __ATOMIC_RELAXED);
+}
+void rsx_draw_engine_tex_resident_stats(unsigned* n, unsigned long long* bytes)
+{
+    if (n) *n = s_res_n;
+    if (bytes) *bytes = s_res_bytes;
+}
+
 static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                                  u32 levels, u32 pitch, int cube, u32 remap, u32 depth);
+
+/* (PS3_PC_TEXPREP, the draw thread, its first texture bind of a frame) converted textures into the cache ahead of
+ * their binds, up to the frame's byte budget: through the normal lookup (a new entry arms and hashes the span; an
+ * entry already there re-checks its bytes) with s_prep_cur set, so eng_texture_upload takes the converted levels. */
+static void eng_tp_drain(void)
+{
+    const int pause = eng_mods_wanted() || rsx_hdtex_on() || rsx_hdtex_make() || eng_texdump_on();
+    if (pause != s_tp_pause) __atomic_store_n(&s_tp_pause, pause, __ATOMIC_RELAXED);
+    u64 used = 0;
+    for (u32 n = 0; n < 64u && (pause || used < s_tp_frame_cap); n++) {
+        eng_tprep* p = NULL;
+        rsx_tp_lock();
+        if (s_tp_nrdy) { p = s_tp_rdy[0]; s_tp_rdy[0] = s_tp_rdy[--s_tp_nrdy]; s_tp_held -= p->bytes; rsx_tp_wake(); }
+        rsx_tp_unlock();
+        if (!p) break;
+        int there = 0;
+        for (u32 q = eng_tkey(RSX_LOCATION_LOCAL, p->offset, p->fmt, p->w, p->h, p->pitch, p->remap, p->cube, 1u);
+             s_tidx[q]; q = (q + 1) & (ENG_TIDX_SIZE - 1u)) {
+            const eng_texture* e = &g.textures[s_tidx[q] - 1];
+            if (e->location == RSX_LOCATION_LOCAL && e->offset == p->offset && e->format == p->fmt && e->width == p->w &&
+                e->height == p->h && e->pitch == p->pitch && e->remap == p->remap && e->cubemap == p->cube && e->depth == 1u) { there = 1; break; }
+        }
+        const u64 lim = eng_tex_limit();
+        if (pause || (!there && (g.n_textures >= eng_tex_cap() || (lim && s_tex_bytes + p->span > lim)))) {
+            TP_ADD(9, 1); eng_tp_free(p); continue;                  /* left to its bind (never evicts for a guess) */
+        }
+        s_prep_cur = p; s_prep_hit = 0;
+        (void)eng_texture_slot_impl(RSX_LOCATION_LOCAL, p->offset, p->fmt, p->w, p->h, p->levels, p->pitch,
+                                    (int)p->cube, p->remap, 1u);
+        s_prep_cur = NULL;
+        if (s_prep_hit) { TP_ADD(6, 1); used += p->bytes; }
+        else if (!there) TP_ADD(8, 1);                              /* bytes changed since: the normal decode ran */
+        eng_tp_free(p);
+    }
+}
+static void eng_tp_report(void)
+{
+    if (s_tp_on <= 0 || g.frames % 600u) return;
+    static u64 last;
+    const u64 noted = __atomic_load_n(&s_tp_st[0], __ATOMIC_RELAXED);
+    if (noted == last) return;
+    last = noted;
+    u64 v[10]; for (int i = 0; i < 10; i++) v[i] = __atomic_load_n(&s_tp_st[i], __ATOMIC_RELAXED);
+    fprintf(stderr, "[texprep] frame %u: %llu descriptors noted, %llu queued, %llu converted (%llu MB) on the worker;"
+                    " %llu made ahead, %llu taken at a bind; %llu moved while converting, %llu stale at use, %llu left to the bind,"
+                    " %llu dropped (queue full); holding %u (%llu MB)%s" "\n",
+            g.frames, (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[3], (unsigned long long)(v[4] >> 20),
+            (unsigned long long)v[6], (unsigned long long)v[7], (unsigned long long)v[5], (unsigned long long)v[8],
+            (unsigned long long)v[9], (unsigned long long)v[2], __atomic_load_n(&s_tp_nrdy, __ATOMIC_RELAXED),
+            (unsigned long long)(__atomic_load_n(&s_tp_held, __ATOMIC_RELAXED) >> 20), s_tp_pause ? " (paused: packs / HD / dumps)" : "");
+}
 
 /* A unit whose bytes could not become a texture samples the null (black)
  * texture, which is what a black object usually is. The first 48 distinct
@@ -3473,6 +4116,10 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
 static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                             u32 levels, u32 pitch, int cube, u32 remap, u32 depth)
 {
+    if (__builtin_expect(s_tp_on > 0, 0)) {   /* (PS3_PC_TEXPREP) the frame's first bind: converted textures in first */
+        static u32 tp_frame = ~0u;
+        if (tp_frame != g.frames) { tp_frame = g.frames; if (__atomic_load_n(&s_tp_nrdy, __ATOMIC_RELAXED)) eng_tp_drain(); }
+    }
     const u32 handle = eng_texture_slot_impl(location, offset, fmt, w, h, levels, pitch, cube, remap, depth);
     if (!handle) {
         static int on = -1; if (on < 0) { const char* e = getenv("PS3RECOMP_ENG_TEXFAIL"); on = e ? atoi(e) : 1; }
@@ -3633,8 +4280,10 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
             if (readable && hash != e->content_hash) {
                 const uint64_t ft_u0 = ps3_ft_now();
                 s_upload_hash = hash; s_upload_hash_ok = depth <= 1;   /* (a volume's span is not the 2D one) */
-                const u32 fresh = eng_texture_upload(location, offset, fmt, w, h,
-                                                     levels, pitch, cube, remap, depth);
+                eng_texture back = *e;                 /* (preload) the same picture kept in VRAM: no decode/upload */
+                const int took = !e->icon_atlas && eng_res_take(&back, hash);
+                const u32 fresh = took ? back.handle
+                                       : eng_texture_upload(location, offset, fmt, w, h, levels, pitch, cube, remap, depth);
                 s_upload_hash_ok = 0;
                 const uint64_t ft_u1 = ps3_ft_now();
                 g_rsx_hattr.tex_reup++; g_rsx_hattr.tex_bytes += span; g_rsx_hattr.tex_ns += ft_u1 - ft_u0;
@@ -3642,13 +4291,16 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
                 if (PS3_FT_ON()) ps3_ft_span(PS3_FT_TEXUP, 0, span >> 10, 1, ft_u0, ft_u1);
                 if (fresh) {
                     eng_texwatch_note(location, offset, w, h, fmt, e->content_hash, hash);   /* (ice) */
-                    g.be->texture_release(g.be->user, e->handle);
+                    if (!eng_res_put(e)) g.be->texture_release(g.be->user, e->handle);   /* (preload) kept by content */
                     e->handle = fresh;
                     e->content_hash = hash;
-                    e->icon_atlas = (u8)s_upload_atlas;
+                    e->icon_atlas = took ? 0 : (u8)s_upload_atlas;
                     e->icon_gen = s_icon_gen;
-                    e->modded = (u8)s_upload_modded;
-                    e->hd = (u8)s_upload_hd;
+                    e->modded = took ? back.modded : (u8)s_upload_modded;
+                    e->hd = took ? back.hd : (u8)s_upload_hd;
+                    e->res_marked = 0;
+                    e->res_made = g.frames;
+                    eng_tex_account(e);                   /* (an HD swap changes what it holds) */
                 }
             }
             if (wt_clean) {                     /* shadow mode: was the tracker right? */
@@ -3724,6 +4376,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
     e.levels = levels; e.span = span;
     e.last_hash_frame = g.frames;
     e.ws_frame = g.frames;
+    e.res_made = g.frames;
     e.last_full_frame = g.frames - (index & 7u);   /* staggered: not all due on one frame */
     e.last_use_serial = ++g.texture_use_serial;
     const uint64_t ft_u0 = ps3_ft_now();
@@ -3738,9 +4391,12 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
       e.sparse_hash = eng_texture_sparse_hash(location, offset, span, &readable); }
     const uint64_t ft_h1 = ps3_ft_now();
     s_upload_hash = e.content_hash; s_upload_hash_ok = new_readable && depth <= 1;
-    e.handle = eng_texture_upload(location, offset, fmt, w, h, levels, pitch,
-                                  cube, remap, depth);
+    const int took = new_readable && eng_res_take(&e, e.content_hash);   /* (preload) kept in VRAM: no decode/upload */
+    if (!took) e.handle = eng_texture_upload(location, offset, fmt, w, h, levels, pitch,
+                                             cube, remap, depth);
     s_upload_hash_ok = 0;
+    if (!e.handle && s_res_n)                 /* (preload) no room for a new one: the oldest kept ones go first */
+        for (int k = 0; k < 64 && s_res_n; k++) eng_res_drop_oldest();
     if (!e.handle)
         rsx_lim_event(RSX_LIM_TEXCACHE, 0, "a texture could not be made: it samples black (retried after 60 frames)");
     { const uint64_t ft_u1 = ps3_ft_now();
@@ -3749,10 +4405,12 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
       eng_tstat(ft_u1 - ft_u0); }
     e.wt_ok = (u8)(new_armed && new_readable && e.handle);
     e.wt_stamp = new_st;
-    e.icon_atlas = (u8)s_upload_atlas;
+    if (!took) {
+        e.icon_atlas = (u8)s_upload_atlas;
+        e.modded = (u8)s_upload_modded;
+        e.hd = (u8)s_upload_hd;
+    }
     e.icon_gen = s_icon_gen;
-    e.modded = (u8)s_upload_modded;
-    e.hd = (u8)s_upload_hd;
     s_slot_hash = e.content_hash;
     if (PS3_FT_ON()) ps3_ft_span(PS3_FT_TEXUP, 0, span >> 10, evicted ? 2u : 0u, ft_u0, ps3_ft_now());
     /* PS3RECOMP_ENG_TEXLOG=1: one line per texture the engine creates (guest
@@ -3761,7 +4419,8 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
     { static int on = -1; if (on < 0) on = getenv("PS3RECOMP_ENG_TEXLOG") ? 1 : 0;
       if (on) fprintf(stderr, "[rsx texlog] h%u <- loc %u off 0x%08X fmt 0x%02X %ux%u mips %u pitch %u cube %d remap 0x%04X span %u\n",
                       e.handle, location, offset, fmt, w, h, levels, pitch, cube, remap, span); }
-    if (e.handle && evicted) g.be->texture_release(g.be->user, evicted);
+    if (e.handle && evicted && !eng_res_put(&g.textures[index]))   /* (preload) kept by content, else released */
+        g.be->texture_release(g.be->user, evicted);
     if (e.handle || !evicted) {
         if (!appended) eng_tidx_remove(index);   /* the old key, still in the slot */
         if (!appended) { g.textures[index].handle = 0; eng_tex_account(&g.textures[index]); }   /* (lowend) */
@@ -3811,6 +4470,7 @@ static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
     out->wrap_s = (u8)(wrap & 0xFu);
     out->wrap_t = (u8)((wrap >> 8) & 0xFu);
     out->wrap_r = (u8)((wrap >> 16) & 0xFu);
+    out->guest_only = 0; out->pad[0] = out->pad[1] = out->pad[2] = 0;
     out->min_lod = (float)((control0 >> 19) & 0xFFFu) / 256.0f;
     out->max_lod = out->mip_present ? (float)((control0 >> 7) & 0xFFFu) / 256.0f
                                     : 0.0f;
@@ -3989,6 +4649,34 @@ static void eng_vpgen_set(int id, int v) { (void)id; __atomic_store_n(&s_vpgen_o
 #define ENG_FP_MEMO_MAX 64u
 static int s_fp_kpatch = -1;
 u64 g_rsx_eng_prog_vp, g_rsx_eng_prog_fp;      /* (shader064) see the pipeline_create call */
+/* (preload, shader harvest stage 1) Everything besides the two guest programs that the engine's shader text of a
+ * pipeline is made from (eng_pipeline_get: the decompiler's inputs and the text passes after it, the same values the
+ * pipeline key hashes), handed to the backend with the program hashes (g_rsx_eng_xlate, read in pipeline_create on
+ * this thread; NULL for a fixed-function pipeline). The backend keeps one per distinct set in <shader cache>/
+ * shaders.xrc next to the pipeline recipes: our own values, no shader text. A first start can then make the same
+ * text from the game's own programs (all_shaders.xpps on the player's disc data) and translate it at the title,
+ * before any draw asks (frame-time.md 6.3 item 2). Settings read at text time (alpha AA) are not in it:
+ * the harvest makes the text for the settings of its own run, which is what that run's draws ask for. */
+typedef struct {
+    u32 version, size;                      /* RSX_ENG_XLATE_VERSION, sizeof */
+    u64 vp_hash, fp_struct;
+    u32 vp_instrs, fp_size, fp_ctrl, fp_ctrl_key;
+    u32 cube_mask, vol_mask, vtex_mask, layout_mask;
+    u32 shadow_mask, srgb_output, gamma_units, expand_units;
+    u32 ucp, dbz, shade_bf, fx_off;
+    u32 dof_pf, fbf_cand, skin_key, rt_count;
+    u32 rt_fmt, pad;
+    u16 dof_gw[16], dof_gh[16];
+    u8  fbf_att[16]; u8 fbf_sel[16][4];
+    u8  gamma_masks[RSX_DSP_NUM_TEXTURES];
+    u8  expand_masks[RSX_DSP_NUM_TEXTURES];
+    rsx_fp_shadow_desc shadow[RSX_DSP_NUM_TEXTURES];
+    rsx_be_render_state rs;
+} eng_xlate;
+#define RSX_ENG_XLATE_VERSION 1u
+const void* g_rsx_eng_xlate;
+u32 g_rsx_eng_xlate_size;
+static eng_xlate s_xlate;
 static u8 s_fp_hint[256];                       /* (kpatch) key hash -> slot + 1 */
 static eng_fp_memo s_fp_memo[ENG_FP_MEMO_MAX];
 static u64 s_fp_key[ENG_FP_MEMO_MAX];           /* loc << 32 | off */
@@ -4999,6 +5687,216 @@ static void eng_skin_verify_report(void)
             (unsigned long long)s_skv_n[2], (unsigned long long)s_skv_n[3], (unsigned long long)s_skv_n[4]);
     memset(s_skv_n, 0, sizeof s_skv_n);
 }
+#include "rsx_eng_harvest.inc"   /* (preload, shader harvest stage 2) the programs of the game's shader file */
+
+/* ---- (preload, shader harvest stage 3) the shader text of a pipeline, from its recipe -----------------------
+ * Everything eng_pipeline_get did between "no pipeline has this key" and pipeline_create -- the two decompilers and
+ * every pass over their text -- as one function of the recipe (eng_xlate) and the two programs' bytes, so the draw
+ * path and the title-screen harvest (rsx_eng_harvest_text) make the same text from the same values. The draw path
+ * fills the recipe from its draw and calls it with its own buffers; the harvest calls it with a recipe read from
+ * shaders.xrc and the programs found in the game's shader file, on a pipeline worker.
+ *   want_nconst  the constant count the draw's program memo has (the text is refused when the decompiler counts
+ *                another); ~0u = not checked (the harvest: a recipe only exists for a pipeline that was made)
+ *   tmp          scratch of ps_cap bytes;  fbf_orig: the fragment text before the framebuffer-fetch pass (NULL: not
+ *                kept);  no_fbf: that pass left out (the draw path's fallback when the backend refuses the variant)
+ *   hv           the harvest: no log lines, no counters, none of the draw path's "said" budgets
+ * The decompilers and passes keep static scratch and are not all re-entrant, so every call is made under
+ * s_text_mx; the draw thread goes first (s_text_want). Settings read at text time (alpha AA, shadow
+ * filter, vendor paths) are this run's in both callers. */
+static pthread_mutex_t s_text_mx = PTHREAD_MUTEX_INITIALIZER;
+static volatile int s_text_want;
+static void eng_text_lock(int draw)
+{
+    if (draw) {
+        __atomic_store_n(&s_text_want, 1, __ATOMIC_RELEASE);
+        pthread_mutex_lock(&s_text_mx);
+        __atomic_store_n(&s_text_want, 0, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&s_text_want, __ATOMIC_ACQUIRE)) usleep(50);
+        pthread_mutex_lock(&s_text_mx);
+    }
+}
+static void eng_text_unlock(void) { pthread_mutex_unlock(&s_text_mx); }
+static void eng_make_text(const eng_xlate* x, const u8* vp_uc, const u8* fp_uc, u32 want_nconst,
+                          char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, char* fbf_orig,
+                          int no_fbf, int hv, int* out_vi, int* out_fi, u32* out_fbf_applied, int* out_skin_fail,
+                          u32* out_nconst)
+{
+    const rsx_be_render_state* rs = &x->rs;
+    const u64 in_vp = x->vp_hash, in_fp = x->fp_struct;
+    const u32 fp_ctrl = x->fp_ctrl, fp_ctrl_key = x->fp_ctrl_key, ucp = x->ucp, dbz = x->dbz;
+    const u32 shade_bf = x->shade_bf, fx_off = x->fx_off, dof_pf = x->dof_pf;
+    int vi = 1, fi = 1;
+    u32 nconst = 0;
+    *out_skin_fail = 0;
+    vi = rsx_vp_decompile_compact_ex(vp_uc, x->vp_instrs * 16u, x->vtex_mask,
+                                     x->layout_mask, vs,
+                                     vs_cap);
+    if (vi > 0 && x->skin_key) {   /* (m4) PS3_PC_GPUSKIN: a text it cannot rewrite stays the plain program */
+        const int r = rsx_vp_apply_skin(vs, vs_cap, x->skin_key);
+        static u32 said;
+        if (!hv && said++ < 4) fprintf(stderr, "[gpuskin] vertex program %016llx: skinning twin (key 0x%08X) %s\n",
+                                (unsigned long long)in_vp, x->skin_key, r > 0 ? "built" : "NOT built (text not in the expected form)");
+        if (r <= 0) *out_skin_fail = 1;   /* the draw path: this program's draws go unskinned from here on */
+    }
+    if (vi > 0 && ucp) {
+        if (rsx_vp_apply_user_clip(vs, vs_cap, ucp) < 0) vi = -1;
+        static u32 said;
+        if (!hv && said++ < 8)
+            fprintf(stderr, "[rsx engine] user clip planes 0x%06X (ops 0x%03X) in a vertex program%s\n",
+                    hv ? 0u : rsx_dsp_reg(&g.rsx, 0x1478u), ucp, vi > 0 ? "" : ": NOT applied (unexpected text)");
+    }
+    fi = rsx_fp_decompile_buffered_shadow_color_expand_vol_ex(fp_uc, x->fp_size, fp_ctrl, x->cube_mask, x->vol_mask,
+            x->shadow_mask ? x->shadow : NULL, x->gamma_units ? x->gamma_masks : NULL,
+            x->expand_units ? x->expand_masks : NULL,
+            ps, ps_cap, &nconst);
+    if (fi > 0 && want_nconst != ~0u && nconst != want_nconst) fi = -1;
+    if (fi > 0 && x->srgb_output &&
+        rsx_fp_apply_srgb_output(ps, ps_cap) < 0)
+        fi = -1;
+    if (fi > 0 && rs->alpha_test_enable &&
+        rsx_fp_apply_alpha_test_buffered(ps, ps_cap,
+                                         rs->alpha_func) < 0)
+        fi = -1;
+    /* [aa] PS3RECOMP_ALPHA_AA: the test keeps thin cut-outs at a distance
+     * (mip) and becomes a coverage mask in MSAA passes (cov). A text it
+     * cannot rewrite keeps the plain test. */
+    if (fi > 0 && rs->alpha_test_enable && (rsx_fp_alpha_aa_mip() || rsx_fp_alpha_aa_cov())) {
+        const int r = rsx_fp_apply_alpha_aa(ps, ps_cap, rs->alpha_func,
+                                            (fp_ctrl_key & RSX_FP_CTRL_DEPTH_EXPORT) != 0);
+        if (!hv) { if (r > 0) g_eng_aa_progs[0]++; else if (r == 0) g_eng_aa_progs[1]++; else g_eng_aa_progs[2]++; }
+        static u32 said;
+        if (!hv && ((r < 0 && said < 4) || (r > 0 && g_eng_aa_progs[0] == 1))) {
+            said += r < 0;
+            fprintf(stderr, "[aa] alpha-tested fp %016llx (func 0x%04X): %s\n", (unsigned long long)in_fp,
+                    rs->alpha_func, r > 0 ? "first program with the thin-cut-out test (more not logged)"
+                                          : "WARNING: text not the alpha test's own, plain test kept");
+        }
+    }
+    if (fi > 0 && (fp_ctrl_key & RSX_FP_CTRL_DEPTH_EXPORT)) {
+        if (rsx_fp_apply_depth_export(ps, ps_cap) < 0) fi = -1;
+        static u32 said;
+        if (!hv && said++ < 8)
+            fprintf(stderr, "[rsx engine] depth export (shader control 0x%08X) in a fragment program%s\n",
+                    fp_ctrl, fi > 0 ? "" : ": NOT applied (unexpected text)");
+    }
+    if (fi > 0 && dbz && rsx_fp_apply_depth_bounds(ps, ps_cap, dbz - 1u) < 0) {
+        static u32 said;   /* drawn unbounded rather than dropped */
+        if (!hv && said++ < 8)
+            fprintf(stderr, "[rsx engine] depth bounds NOT applied to fp %016llx (unexpected text)\n",
+                    (unsigned long long)in_fp);
+    }
+    /* PS3RECOMP_ENG_FP_PATCH=<fp hash>:<from>:<to>[;<fp hash>:<from>:<to>...]:
+     * DIAGNOSTIC. Replace every <from> with <to> in that fragment program's
+     * generated HLSL before it is compiled -- a hypothesis about one program's
+     * math tested in a run, without a rebuild. */
+    if (fi > 0) { const char* e = getenv("PS3RECOMP_ENG_FP_PATCH");
+        while (e && *e) {
+            char* d; const u64 h = strtoull(e, &d, 16);
+            if (*d != ':') break;
+            const char* from = d + 1; const char* c1 = strchr(from, ':'); if (!c1) break;
+            const char* to = c1 + 1; const char* c2 = strchr(to, ';');
+            const size_t fl = (size_t)(c1 - from), tl = c2 ? (size_t)(c2 - to) : strlen(to);
+            if (h == in_fp && fl) {
+                size_t o = 0; u32 hits = 0;
+                for (const char* q = ps; *q && o + tl + 1 < ps_cap; ) {
+                    if (!strncmp(q, from, fl)) { memcpy(tmp + o, to, tl); o += tl; q += fl; hits++; }
+                    else tmp[o++] = *q++;
+                }
+                tmp[o] = 0; memcpy(ps, tmp, o + 1);
+                if (!hv) fprintf(stderr, "[rsx engine] FP_PATCH %016llx: %u replacement(s)\n", (unsigned long long)h, hits);
+            }
+            e = c2 ? c2 + 1 : NULL;
+        } }
+    /* PS3RECOMP_ENG_SHADE_BACKFACE: right after the composite reads the sun
+     * mask (unit 2's R into h4), a receiver without stencil bit 7 (cc0.w, the
+     * program's own flag) whose N.L (h5.z, normal . sun) is negative counts as
+     * shadowed. Sampled after h5.z and cc0.w are set, before h4.x is used. */
+    if (fi > 0 && shade_bf) {
+        static const char anchor[] = "h[4].xyzw = _v.xyzw; }";
+        static const char fix[] = "\n    /* PS3RECOMP_ENG_SHADE_BACKFACE */ if (cc0.w == 0.0 && h[5].z < 0.0) h[4].x = 0.0;";
+        char* at = strstr(ps, "rsx_tex2.Sample(");
+        at = at ? strstr(at, anchor) : NULL;
+        const size_t len = strlen(ps);
+        if (at && len + sizeof fix < ps_cap && strstr(ps, "cc0.w = _v.w;") && strstr(ps, "h[5].z = _v.z;")) {
+            at += sizeof anchor - 1;
+            memmove(at + sizeof fix - 1, at, len + 1 - (size_t)(at - ps));
+            memcpy(at, fix, sizeof fix - 1);
+            static u32 said; if (!hv && said++ < 2) fprintf(stderr, "[rsx engine] shade-backface: composite %016llx patched\n", (unsigned long long)in_fp);
+        } else { static u32 said; if (!hv && said++ < 2) fprintf(stderr, "[rsx engine] shade-backface: composite %016llx NOT patched (unexpected text)\n", (unsigned long long)in_fp); }
+    }
+    /* PS3RECOMP_DOF=0 / PS3RECOMP_EDGE_BLUR=0: the DOF/edge-blur pass with
+     * those weights at 0 (see ENG_DOF_BLEND_FP). Each term must appear
+     * exactly once in the text the decompiler made, else it is left alone. */
+    if (fi > 0 && fx_off) {
+        int ok_dof = 1, ok_edge = 1;
+        memcpy(tmp, ps, strlen(ps) + 1);
+        if (fx_off & 1u)
+            ok_dof = eng_hlsl_replace(tmp, ps_cap, "((fp_constants[4]).xxxx)", "((float4)0)") == 1 &&
+                     eng_hlsl_replace(tmp, ps_cap, "((fp_constants[5]).xxxx)", "((float4)0)") == 1;
+        if (ok_dof && (fx_off & 2u))
+            ok_edge = eng_hlsl_replace(tmp, ps_cap, "((input.tc0).zzzz)", "((float4)0)") == 1;
+        if (ok_dof && ok_edge) memcpy(ps, tmp, strlen(tmp) + 1);
+        static u32 said;
+        if (!hv && said++ < 8)
+            fprintf(stderr, "[rsx engine] game post fx: depth of field %s, edge blur %s (fp %016llx)%s\n",
+                    (fx_off & 1u) ? "OFF" : "on", (fx_off & 2u) ? "OFF" : "on", (unsigned long long)in_fp,
+                    ok_dof && ok_edge ? "" : ": NOT applied (unexpected text)");
+    }
+    /* (dofres) PS3RECOMP_DOF_RES: a draw into a depth-of-field target reads
+     * its scaled inputs one PS3 texel at a time (rsx_fp_prefilter). */
+    if (fi > 0 && dof_pf) {
+        const int r = rsx_fp_prefilter(ps, ps_cap, dof_pf, x->dof_gw, x->dof_gh);
+        static u32 said;
+        if (!hv && said++ < 8)
+            fprintf(stderr, "[dofres] fp %016llx: units 0x%X read %s\n", (unsigned long long)in_fp, dof_pf,
+                    r > 0 ? "through the prefilter" : r == 0 ? "as they are (no 2D sample of them)" : "as they are (NOT applied: no room)");
+    }
+    /* PS3RECOMP_ENG_FBFETCH: the units that read their own target. */
+    u32 fbf_applied = 0;
+    if (fi > 0 && x->fbf_cand && !no_fbf) {
+        if (fbf_orig) memcpy(fbf_orig, ps, strlen(ps) + 1);
+        if (rsx_fp_apply_fbfetch(ps, ps_cap, x->fbf_cand, x->fbf_att, x->fbf_sel, &fbf_applied) < 0)
+            fbf_applied = 0;
+    }
+    if (fi > 0) eng_aa_lod(ps, ps_cap, hv);   /* [aa] the mip level the thin-cut-out test reads */
+    /* PS3RECOMP_ENG_TEXT_DUMP=<fp hex>[,<fp hex>..] (diagnostic): the final text of every pipeline made with one of
+     * these fragment programs (the HUD's: 2921adcb9c915692,c27f8c01b940df8a). */
+    { static const char* td; static int tinit; if (!tinit) { td = getenv("PS3RECOMP_ENG_TEXT_DUMP"); tinit = 1; }
+      for (const char* e = hv ? NULL : td; e && *e; ) {
+          char* q; const u64 h = strtoull(e, &q, 16);
+          if (q == e) break;
+          if (h == in_fp) fprintf(stderr, "[engtext] vp %016llx\n%s\n[engtext] fp %016llx\n%s\n[engtext] end\n",
+                                  (unsigned long long)in_vp, vs, (unsigned long long)in_fp, ps);
+          e = *q == ',' ? q + 1 : q;
+      } }
+    *out_vi = vi; *out_fi = fi; *out_fbf_applied = fbf_applied; *out_nconst = nconst;
+}
+
+u32 rsx_eng_xlate_size(void) { return (u32)sizeof(eng_xlate); }   /* this build's shader recipe (shaders.xrc records of another size are not ours) */
+/* (preload, shader harvest) rsx_draw_engine.h: the text of the recipe `blob` (an eng_xlate out of shaders.xrc) from
+ * the programs of the game's shader file. 1 = vs / ps made and *out_rs the recipe's render state; 0 = one of its
+ * programs is not in the file; -1 = another build's recipe, or the text cannot be made. Any thread. */
+int rsx_eng_harvest_text(const rsx_eng_harvest* hv, const void* blob, u32 blob_size, int no_fbf,
+                         char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, rsx_be_render_state* out_rs)
+{
+    eng_xlate x;
+    if (!hv || !blob || blob_size != (u32)sizeof x) return -1;
+    memcpy(&x, blob, sizeof x);
+    if (x.version != RSX_ENG_XLATE_VERSION || x.size != (u32)sizeof x) return -1;
+    const u8* fp_uc = eng_hv_fp(hv, x.fp_struct, x.fp_size);
+    const u8* vp_uc = eng_hv_vp(hv, x.vp_hash, x.vp_instrs);
+    if (!fp_uc || !vp_uc) return 0;
+    int vi = 0, fi = 0, skin_fail = 0;
+    u32 fbf = 0, nconst = 0;
+    eng_text_lock(0);
+    eng_make_text(&x, vp_uc, fp_uc, ~0u, vs, vs_cap, ps, ps_cap, tmp, NULL, no_fbf, 1, &vi, &fi, &fbf, &skin_fail, &nconst);
+    eng_text_unlock();
+    if (vi <= 0 || fi <= 0 || skin_fail) return -1;
+    if (out_rs) *out_rs = x.rs;
+    return 1;
+}
+
 static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
                             const rsx_be_render_state* rs,
                             rsx_be_format rt_fmt, u32 rt_count, int* out_fixed)
@@ -5173,11 +6071,10 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
         __atomic_store_n(&s_fx_dof_mode, eng_fx_dof_mode_of(getenv("PS3RECOMP_DOF")), __ATOMIC_RELAXED);
         eng_fx_dof_frame();   /* (dofov) =play: from the title's view */
     }
-    /* bit 2: the HUD's two programs (its opacity, see ENG_HUD_FP) */
     const u32 fx_off = (!fixed && in_fp == ENG_DOF_BLEND_FP)
                      ? (u32)(!__atomic_load_n(&s_fx_dof, __ATOMIC_RELAXED)) |
                        (u32)(!__atomic_load_n(&s_fx_edge, __ATOMIC_RELAXED)) << 1
-                     : (!fixed && (in_fp == ENG_HUD_FP || in_fp == ENG_HUD_MAP_FP) && eng_hud_in_world()) ? 4u : 0u;
+                     : 0u;
     /* (dofres) PS3RECOMP_DOF_RES: the units sink_bind_textures sends through
      * the prefilter, and the guest's size of each (its text has them) */
     const u32 dof_pf = fixed ? 0u : s_dofpf.mask;
@@ -5328,170 +6225,48 @@ key_done:;
     const uint64_t ft_c0 = PS3_FT_ON() ? ps3_ft_now() : 0;
     u32 handle = 0;
     int vi = 1, fi = 1;
-    u32 nconst = 0;
-    if (fixed) {
-        snprintf(s_vs_hlsl, sizeof s_vs_hlsl, "%s", kEngFixedVS);
-        snprintf(s_ps_hlsl, sizeof s_ps_hlsl, "%s", kEngFixedPS);
-    } else {
-        vi = rsx_vp_decompile_compact_ex(vp_uc, vp_instrs * 16u, vtex_mask,
-                                         layout->mask, s_vs_hlsl,
-                                         sizeof s_vs_hlsl);
-        if (vi > 0 && s_skin.on) {   /* (m4) PS3_PC_GPUSKIN: a text it cannot rewrite stays the plain program */
-            const int r = rsx_vp_apply_skin(s_vs_hlsl, sizeof s_vs_hlsl, s_skin.key);
-            static u32 said;
-            if (said++ < 4) fprintf(stderr, "[gpuskin] vertex program %016llx: skinning twin (key 0x%08X) %s\n",
-                                    (unsigned long long)in_vp, s_skin.key, r > 0 ? "built" : "NOT built (text not in the expected form)");
-            if (r <= 0) { if (s_skin.nfail < 8) s_skin.fail_vp[s_skin.nfail++] = in_vp; s_skin.on = 0; }
-        }
-        if (vi > 0 && ucp) {
-            if (rsx_vp_apply_user_clip(s_vs_hlsl, sizeof s_vs_hlsl, ucp) < 0) vi = -1;
-            static u32 said;
-            if (said++ < 8)
-                fprintf(stderr, "[rsx engine] user clip planes 0x%06X (ops 0x%03X) in a vertex program%s\n",
-                        rsx_dsp_reg(&g.rsx, 0x1478u), ucp, vi > 0 ? "" : ": NOT applied (unexpected text)");
-        }
-        fi = rsx_fp_decompile_buffered_shadow_color_expand_vol_ex(fp_uc, fp_size, fp_ctrl, cube_mask, vol_mask,
-                shadow_mask ? shadow : NULL, gamma_units ? gamma_masks : NULL,
-                expand_units ? expand_masks : NULL,
-                s_ps_hlsl, sizeof s_ps_hlsl, &nconst);
-        if (fi > 0 && nconst != g.fp_constants->count) fi = -1;
-        if (fi > 0 && srgb_output &&
-            rsx_fp_apply_srgb_output(s_ps_hlsl, sizeof s_ps_hlsl) < 0)
-            fi = -1;
-        if (fi > 0 && rs->alpha_test_enable &&
-            rsx_fp_apply_alpha_test_buffered(s_ps_hlsl, sizeof s_ps_hlsl,
-                                             rs->alpha_func) < 0)
-            fi = -1;
-        /* [aa] PS3RECOMP_ALPHA_AA: the test keeps thin cut-outs at a distance
-         * (mip) and becomes a coverage mask in MSAA passes (cov). A text it
-         * cannot rewrite keeps the plain test. */
-        if (fi > 0 && rs->alpha_test_enable && (rsx_fp_alpha_aa_mip() || rsx_fp_alpha_aa_cov())) {
-            const int r = rsx_fp_apply_alpha_aa(s_ps_hlsl, sizeof s_ps_hlsl, rs->alpha_func,
-                                                (fp_ctrl_key & RSX_FP_CTRL_DEPTH_EXPORT) != 0);
-            if (r > 0) g_eng_aa_progs[0]++; else if (r == 0) g_eng_aa_progs[1]++; else g_eng_aa_progs[2]++;
-            static u32 said;
-            if ((r < 0 && said < 4) || (r > 0 && g_eng_aa_progs[0] == 1)) {
-                said += r < 0;
-                fprintf(stderr, "[aa] alpha-tested fp %016llx (func 0x%04X): %s\n", (unsigned long long)in_fp,
-                        rs->alpha_func, r > 0 ? "first program with the thin-cut-out test (more not logged)"
-                                              : "WARNING: text not the alpha test's own, plain test kept");
-            }
-        }
-        if (fi > 0 && (fp_ctrl_key & RSX_FP_CTRL_DEPTH_EXPORT)) {
-            if (rsx_fp_apply_depth_export(s_ps_hlsl, sizeof s_ps_hlsl) < 0) fi = -1;
-            static u32 said;
-            if (said++ < 8)
-                fprintf(stderr, "[rsx engine] depth export (shader control 0x%08X) in a fragment program%s\n",
-                        fp_ctrl, fi > 0 ? "" : ": NOT applied (unexpected text)");
-        }
-        if (fi > 0 && dbz && rsx_fp_apply_depth_bounds(s_ps_hlsl, sizeof s_ps_hlsl, dbz - 1u) < 0) {
-            static u32 said;   /* drawn unbounded rather than dropped */
-            if (said++ < 8)
-                fprintf(stderr, "[rsx engine] depth bounds NOT applied to fp %016llx (unexpected text)\n",
-                        (unsigned long long)in_fp);
-        }
-    }
-    /* PS3RECOMP_ENG_FP_PATCH=<fp hash>:<from>:<to>[;<fp hash>:<from>:<to>...]:
-     * DIAGNOSTIC. Replace every <from> with <to> in that fragment program's
-     * generated HLSL before it is compiled -- a hypothesis about one program's
-     * math tested in a run, without a rebuild. */
-    if (fi > 0 && !fixed) { const char* e = getenv("PS3RECOMP_ENG_FP_PATCH");
-        while (e && *e) {
-            char* d; const u64 h = strtoull(e, &d, 16);
-            if (*d != ':') break;
-            const char* from = d + 1; const char* c1 = strchr(from, ':'); if (!c1) break;
-            const char* to = c1 + 1; const char* c2 = strchr(to, ';');
-            const size_t fl = (size_t)(c1 - from), tl = c2 ? (size_t)(c2 - to) : strlen(to);
-            if (h == in_fp && fl) {
-                static char tmp[sizeof s_ps_hlsl]; size_t o = 0; u32 hits = 0;
-                for (const char* q = s_ps_hlsl; *q && o + tl + 1 < sizeof tmp; ) {
-                    if (!strncmp(q, from, fl)) { memcpy(tmp + o, to, tl); o += tl; q += fl; hits++; }
-                    else tmp[o++] = *q++;
-                }
-                tmp[o] = 0; memcpy(s_ps_hlsl, tmp, o + 1);
-                fprintf(stderr, "[rsx engine] FP_PATCH %016llx: %u replacement(s)\n", (unsigned long long)h, hits);
-            }
-            e = c2 ? c2 + 1 : NULL;
-        } }
-    /* PS3RECOMP_ENG_SHADE_BACKFACE: right after the composite reads the sun
-     * mask (unit 2's R into h4), a receiver without stencil bit 7 (cc0.w, the
-     * program's own flag) whose N.L (h5.z, normal . sun) is negative counts as
-     * shadowed. Sampled after h5.z and cc0.w are set, before h4.x is used. */
-    if (fi > 0 && shade_bf) {
-        static const char anchor[] = "h[4].xyzw = _v.xyzw; }";
-        static const char fix[] = "\n    /* PS3RECOMP_ENG_SHADE_BACKFACE */ if (cc0.w == 0.0 && h[5].z < 0.0) h[4].x = 0.0;";
-        char* at = strstr(s_ps_hlsl, "rsx_tex2.Sample(");
-        at = at ? strstr(at, anchor) : NULL;
-        const size_t len = strlen(s_ps_hlsl);
-        if (at && len + sizeof fix < sizeof s_ps_hlsl && strstr(s_ps_hlsl, "cc0.w = _v.w;") && strstr(s_ps_hlsl, "h[5].z = _v.z;")) {
-            at += sizeof anchor - 1;
-            memmove(at + sizeof fix - 1, at, len + 1 - (size_t)(at - s_ps_hlsl));
-            memcpy(at, fix, sizeof fix - 1);
-            static u32 said; if (said++ < 2) fprintf(stderr, "[rsx engine] shade-backface: composite %016llx patched\n", (unsigned long long)in_fp);
-        } else { static u32 said; if (said++ < 2) fprintf(stderr, "[rsx engine] shade-backface: composite %016llx NOT patched (unexpected text)\n", (unsigned long long)in_fp); }
-    }
-    /* PS3RECOMP_DOF=0 / PS3RECOMP_EDGE_BLUR=0: the DOF/edge-blur pass with
-     * those weights at 0 (see ENG_DOF_BLEND_FP). Each term must appear
-     * exactly once in the text the decompiler made, else it is left alone. */
-    if (fi > 0 && (fx_off & 4u)) {   /* the HUD: the vertex colour's alpha 2.7 times (ENG_HUD_FP) */
-        /* test switches (2026-11-25, the minimap check): PS3RECOMP_HUD_ALPHA_K=<k> instead of 2.7;
-         * PS3RECOMP_HUD_HLSL_DUMP=1 prints each HUD program's text once, before the change */
-        static char kbuf[96]; static int kinit;
-        if (!kinit) { kinit = 1; const char* e = getenv("PS3RECOMP_HUD_ALPHA_K");
-                      snprintf(kbuf, sizeof kbuf, "(float4(saturate(input.col0).xyz, saturate(input.col0.w) * %s))",
-                               e && *e ? e : "2.7"); }
-        { const char* dd = getenv("PS3RECOMP_HUD_HLSL_DUMP"); static u64 dumped[2];
-          if (dd && *dd == '1' && dumped[0] != in_fp && dumped[1] != in_fp) {
-              dumped[dumped[0] ? 1 : 0] = in_fp;
-              fprintf(stderr, "[hudhlsl] fp %016llx\n%s\n[hudhlsl] end\n", (unsigned long long)in_fp, s_ps_hlsl); } }
-        int n = eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "((saturate(input.col0)).xyzw)", kbuf);
-        /* (2026-11-25, the white minimap) Both programs premultiply in the shader: rgb = (colour x texture).rgb
-         * x alpha. Unclamped, alpha reaches 2.7 and multiplies the colour itself, which clips toward white (the
-         * minimap's picture, the pale meters); the blend clamps alpha at 1 anyway, so it bought no opacity.
-         * The premultiply takes the alpha clamped at 1, after the texture's own alpha: as solid, true colours. */
-        if (n == 1 && eng_hlsl_replace(s_ps_hlsl, sizeof s_ps_hlsl, "(((h[0]).xyzw) * ((h[0]).wwww))",
-                                       "(((h[0]).xyzw) * saturate((h[0]).wwww))") != 1) n = 2;
-        static u32 said;
-        if (said++ < 4) fprintf(stderr, "[rsx engine] HUD alpha (fp %016llx)%s\n", (unsigned long long)in_fp,
-                                n == 1 ? "" : ": NOT applied (unexpected text)");
-    }
-    if (fi > 0 && (fx_off & 3u)) {
-        static char tmp[sizeof s_ps_hlsl];
-        int ok_dof = 1, ok_edge = 1;
-        memcpy(tmp, s_ps_hlsl, strlen(s_ps_hlsl) + 1);
-        if (fx_off & 1u)
-            ok_dof = eng_hlsl_replace(tmp, sizeof tmp, "((fp_constants[4]).xxxx)", "((float4)0)") == 1 &&
-                     eng_hlsl_replace(tmp, sizeof tmp, "((fp_constants[5]).xxxx)", "((float4)0)") == 1;
-        if (ok_dof && (fx_off & 2u))
-            ok_edge = eng_hlsl_replace(tmp, sizeof tmp, "((input.tc0).zzzz)", "((float4)0)") == 1;
-        if (ok_dof && ok_edge) memcpy(s_ps_hlsl, tmp, strlen(tmp) + 1);
-        static u32 said;
-        if (said++ < 8)
-            fprintf(stderr, "[rsx engine] game post fx: depth of field %s, edge blur %s (fp %016llx)%s\n",
-                    (fx_off & 1u) ? "OFF" : "on", (fx_off & 2u) ? "OFF" : "on", (unsigned long long)in_fp,
-                    ok_dof && ok_edge ? "" : ": NOT applied (unexpected text)");
-    }
-    /* (dofres) PS3RECOMP_DOF_RES: a draw into a depth-of-field target reads
-     * its scaled inputs one PS3 texel at a time (rsx_fp_prefilter). */
-    if (fi > 0 && dof_pf) {
-        const int r = rsx_fp_prefilter(s_ps_hlsl, sizeof s_ps_hlsl, dof_pf, s_dofpf.gw, s_dofpf.gh);
-        static u32 said;
-        if (said++ < 8)
-            fprintf(stderr, "[dofres] fp %016llx: units 0x%X read %s\n", (unsigned long long)in_fp, dof_pf,
-                    r > 0 ? "through the prefilter" : r == 0 ? "as they are (no 2D sample of them)" : "as they are (NOT applied: no room)");
-    }
-    /* PS3RECOMP_ENG_FBFETCH: the units that read their own target. */
-    u32 fbf_applied = 0;
+    u32 nconst = 0, fbf_applied = 0;
     static char fbf_orig[sizeof s_ps_hlsl];
-    if (fi > 0 && !fixed && s_fbf.cand) {
-        memcpy(fbf_orig, s_ps_hlsl, strlen(s_ps_hlsl) + 1);
-        if (rsx_fp_apply_fbfetch(s_ps_hlsl, sizeof s_ps_hlsl, s_fbf.cand, s_fbf.att, s_fbf.sel, &fbf_applied) < 0)
-            fbf_applied = 0;
-    }
-    if (fi > 0) eng_aa_lod();   /* [aa] the mip level the thin-cut-out test reads */
     /* (shader064) the guest programs this pipeline is made from, for the backend's recipes (read in
      * pipeline_create, on this thread): the VP hash and the FP's structural hash (inline constants out) */
     g_rsx_eng_prog_vp = in_vp; g_rsx_eng_prog_fp = in_fp;
+    g_rsx_eng_xlate = NULL; g_rsx_eng_xlate_size = 0;
+    if (fixed) {
+        snprintf(s_vs_hlsl, sizeof s_vs_hlsl, "%s", kEngFixedVS);
+        snprintf(s_ps_hlsl, sizeof s_ps_hlsl, "%s", kEngFixedPS);
+    } else {   /* (preload) the text's inputs: what eng_make_text reads, and the backend's shader recipe (shaders.xrc) */
+        eng_xlate* x = &s_xlate;
+        _Static_assert(sizeof x->dof_gw == sizeof s_dofpf.gw && sizeof x->fbf_att == sizeof s_fbf.att &&
+                       sizeof x->fbf_sel == sizeof s_fbf.sel && sizeof x->shadow == sizeof shadow &&
+                       sizeof x->gamma_masks == sizeof gamma_masks && sizeof x->expand_masks == sizeof expand_masks,
+                       "eng_xlate follows the key's inputs");
+        memset(x, 0, sizeof *x);
+        x->version = RSX_ENG_XLATE_VERSION; x->size = (u32)sizeof *x;
+        x->vp_hash = in_vp; x->fp_struct = in_fp;
+        x->vp_instrs = vp_instrs; x->fp_size = fp_size; x->fp_ctrl = fp_ctrl; x->fp_ctrl_key = fp_ctrl_key;
+        x->cube_mask = cube_mask; x->vol_mask = vol_mask; x->vtex_mask = vtex_mask; x->layout_mask = layout->mask;
+        x->shadow_mask = shadow_mask; x->srgb_output = srgb_output; x->gamma_units = gamma_units;
+        x->expand_units = expand_units; x->ucp = ucp; x->dbz = dbz; x->shade_bf = shade_bf; x->fx_off = fx_off;
+        x->dof_pf = dof_pf; x->fbf_cand = s_fbf.cand; x->skin_key = s_skin.on ? (u32)s_skin.key : 0u;
+        x->rt_count = rt_count; x->rt_fmt = (u32)rt_fmt;
+        if (dof_pf) { memcpy(x->dof_gw, s_dofpf.gw, sizeof x->dof_gw); memcpy(x->dof_gh, s_dofpf.gh, sizeof x->dof_gh); }
+        if (s_fbf.cand) { memcpy(x->fbf_att, s_fbf.att, sizeof x->fbf_att); memcpy(x->fbf_sel, s_fbf.sel, sizeof x->fbf_sel); }
+        if (gamma_units) memcpy(x->gamma_masks, gamma_masks, sizeof x->gamma_masks);
+        if (expand_units) memcpy(x->expand_masks, expand_masks, sizeof x->expand_masks);
+        if (shadow_mask) memcpy(x->shadow, shadow, sizeof x->shadow);
+        x->rs = *rs;
+        static char text_tmp[sizeof s_ps_hlsl];
+        int skin_fail = 0;
+        eng_text_lock(1);
+        eng_make_text(x, vp_uc, fp_uc, g.fp_constants->count, s_vs_hlsl, sizeof s_vs_hlsl, s_ps_hlsl, sizeof s_ps_hlsl,
+                      text_tmp, fbf_orig, 0, 0, &vi, &fi, &fbf_applied, &skin_fail, &nconst);
+        eng_text_unlock();
+        if (skin_fail) {   /* (m4) the text stayed the plain program: so does the recipe */
+            if (s_skin.nfail < 8) s_skin.fail_vp[s_skin.nfail++] = in_vp;
+            s_skin.on = 0; x->skin_key = 0;
+        }
+        g_rsx_eng_xlate = x; g_rsx_eng_xlate_size = (u32)sizeof *x;
+    }
     if (!fixed) {   /* (shader064) PS3RECOMP_ENG_PROG_BYTES, off by default */
         eng_prog_bytes_dump('f', in_fp, fp->bytes, fp->size, fp->loc, fp->off);
         eng_prog_bytes_dump('v', in_vp, vp->bytes, vp->instrs * 16u, 0, vp->start);
@@ -5506,7 +6281,7 @@ key_done:;
                                 (unsigned long long)in_fp);
         memcpy(s_ps_hlsl, fbf_orig, strlen(fbf_orig) + 1);
         fbf_applied = 0;
-        eng_aa_lod();
+        eng_aa_lod(s_ps_hlsl, sizeof s_ps_hlsl, 0);
         handle = g.be->pipeline_create(g.be->user, s_vs_hlsl, s_ps_hlsl, rs,
                                        layout, layout->stride, rt_fmt, rt_count);
     }
@@ -5931,6 +6706,7 @@ static u64 eng_ram_bytes(void)
     if (!v) v = 8ull << 30;
     return v;
 }
+unsigned long long rsx_eng_ram_bytes(void) { return eng_ram_bytes(); }
 static u32 eng_pow2_floor(u64 x, u32 lo, u32 hi)
 {
     u32 r = lo;
@@ -8435,6 +9211,8 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
     }
     const u32 fp_reads = eng_bind_unread() ? 0xFFFFu : eng_fp_tex_mask();
     const rsx_dsp_texture* units = eng_draw_textures();
+    const u64 hud_fp = eng_current_fp_structural();
+    const u8 hud_samp = hud_fp == ENG_HUD_FP || hud_fp == ENG_HUD_MAP_FP;
     for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
         /* (rsx5) the skip test before the copy of the decoded unit (same
          * test, same code after it): copying all sixteen units' state per
@@ -8452,6 +9230,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
         if (!t.enabled || !(fp_reads >> u & 1u)) continue;
         mask |= 1u << u;
         eng_decode_sampler(t.filter, t.wrap, t.control0, &samplers[u]);
+        samplers[u].guest_only = hud_samp;
         samplers[u].border = eng_border_class(t.format, t.border_color);
         /* Wrap modes that read SET_TEXTURE_BORDER_COLOR (4 BORDER, 5 CLAMP,
          * 7 MIRROR_ONCE_BORDER, 8 MIRROR_ONCE_CLAMP) with a colour the
@@ -8809,6 +9588,67 @@ static void eng_drop(const char* why, u32 prim)
             dc.n_idx, dc.n_verts, dc.fetch_ok, sf.color_offset[0], sf.clip_w, sf.clip_h, g.frames);
 }
 
+/* PS3RECOMP_ENG_HUDLOG_RAW=1 (diagnostic, with PS3RECOMP_ENG_HUDLOG): what the title itself gave this draw, straight
+ * from the RSX registers and guest memory, not from what this engine made of it: the output stage (surface format,
+ * SET_SHADER_PACKER = sRGB write, SHADER_CONTROL, alpha test, dither, logic op), each vertex array's format word, and
+ * the range its elements take over the draw's own indices (bytes for the 8-bit types, floats, signed 16-bit). */
+static void eng_hudlog_raw(const rsx_be_render_state* rs)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PS3RECOMP_ENG_HUDLOG_RAW"); on = e && *e == '1'; }
+    if (!on) return;
+    const u32* R = g.rsx.regs;
+    rsx_logf("[hudraw] surf_fmt=0x%X packer=0x%X shader_ctl=0x%X atest=%u func=0x%X ref=0x%X (used 0x%X) dither=%u logicop=%u/0x%X shade=0x%X aa_ctl=0x%X\n",
+             rsx_dsp_reg(&g.rsx, 0x0208), rsx_dsp_reg(&g.rsx, 0x1FEC), rsx_dsp_shader_control(&g.rsx),
+             rsx_dsp_reg(&g.rsx, M_ALPHA_TEST_ENABLE) & 1u, rsx_dsp_reg(&g.rsx, M_ALPHA_FUNC), rsx_dsp_reg(&g.rsx, M_ALPHA_REF),
+             rs->alpha_ref_raw, rsx_dsp_reg(&g.rsx, 0x0300) & 1u, rsx_dsp_reg(&g.rsx, 0x0374) & 1u, rsx_dsp_reg(&g.rsx, 0x0378),
+             rsx_dsp_reg(&g.rsx, 0x0368), rsx_dsp_reg(&g.rsx, 0x1D7C));
+    const u32 ictl = R[0x1820u >> 2], ioff = R[0x181Cu >> 2], i16 = ((ictl >> 4) & 0xFu) == 1u;
+    const u32 bidx = dc.n_idx ? eng_idx_base() : 0u;
+    for (u32 a = 0; a < 16u; a++) {
+        const u32 f = R[(0x1740u >> 2) + a], o = R[(0x1680u >> 2) + a];
+        const u32 type = f & 0xFu, cnt = (f >> 4) & 0xFu, stride = (f >> 8) & 0xFFu;
+        if (!cnt) {
+            if (a == 3u) { float v[4]; memcpy(v, &R[(0x1C00u >> 2) + a * 4u], sizeof v);
+                           rsx_logf("[hudraw]   attr 3: no array, register (%g %g %g %g)\n", v[0], v[1], v[2], v[3]); }
+            continue;
+        }
+        const u32 base = (o & 0x7FFFFFFFu) + R[0x1738u >> 2], loc = o >> 31;
+        float mn[4] = { 1e30f, 1e30f, 1e30f, 1e30f }, mx[4] = { -1e30f, -1e30f, -1e30f, -1e30f };
+        u32 n = 0; char first[4 * 10 + 1]; int fp = 0; first[0] = 0;
+        const eng_batch* bt = dc.n_idx ? dc.idx : dc.arr; const u32 nb = dc.n_idx ? dc.n_idx : dc.n_arr;
+        for (u32 b = 0; b < nb; b++) for (u32 k = 0; k < bt[b].count && n < 20000u; k++) {
+            u32 id = bt[b].first + k;
+            if (dc.n_idx) {
+                const u8* ip = eng_guest_ptr(NULL, (ictl & 0xFu) ? 1u : 0u, ioff + id * (i16 ? 2u : 4u), i16 ? 2u : 4u);
+                if (!ip) continue;
+                id = i16 ? (u32)ip[0] << 8 | ip[1] : (u32)ip[0] << 24 | (u32)ip[1] << 16 | (u32)ip[2] << 8 | ip[3];
+                if (id == (i16 ? 0xFFFFu : 0xFFFFFFFFu)) continue;
+                id += bidx;
+            }
+            const u32 sz = type == 2u ? cnt * 4u : (type == 4u || type == 7u) ? cnt : type == 6u ? 4u : cnt * 2u;
+            const u8* v = eng_guest_ptr(NULL, loc, base + id * stride, sz);
+            if (!v) continue;
+            for (u32 c = 0; c < cnt && c < 4u && type != 6u; c++) {
+                float x;
+                if (type == 2u) { const u32 w = (u32)v[c*4] << 24 | (u32)v[c*4+1] << 16 | (u32)v[c*4+2] << 8 | v[c*4+3]; memcpy(&x, &w, 4); }
+                else if (type == 4u || type == 7u) x = v[c];
+                else x = (float)(s16)((u32)v[c*2] << 8 | v[c*2+1]);
+                if (x < mn[c]) mn[c] = x;
+                if (x > mx[c]) mx[c] = x;
+            }
+            if (n < 4u && sz >= 4u) fp += snprintf(first + fp, sizeof first - (size_t)fp, " %02X%02X%02X%02X", v[0], v[1], v[2], v[3]);
+            n++;
+        }
+        rsx_logf("[hudraw]   attr %u fmt=0x%08X (type %u x%u stride %u) loc %u off 0x%08X n %u first%s range [%g..%g] [%g..%g] [%g..%g] [%g..%g]\n",
+                 a, f, type, cnt, stride, loc, base, n, first, mn[0], mx[0], mn[1], mx[1], mn[2], mx[2], mn[3], mx[3]);
+    }
+    for (u32 c = 256; c < 468u; c = c == 283u ? 440u : c + 1u) {
+        float v[4]; memcpy(v, g.rsx.constants[c], sizeof v);
+        if (v[0] != 0.0f || v[1] != 0.0f || v[2] != 0.0f || v[3] != 0.0f)
+            rsx_logf("[hudraw]   c[%u] = (%g %g %g %g)\n", c, v[0], v[1], v[2], v[3]);
+    }
+}
 static u32 uploaded_hud_n(u32 n_verts, u32 n_draw, int indexed) { return indexed ? n_verts : n_draw; }
 
 /* PS3_ASPECT_HUD_AFTER (see sink_end): the composite programs, the frame the
@@ -8836,7 +9676,10 @@ static int eng_wide_vp_kind(const eng_vp_memo* vm, int* vpb)
     int ui = 0, base = 0;
     if (vm->vpc_lo >= 256u && vm->vpc_lo + vm->vpc_n <= 468u) {
         static char txt[64 * 1024];
-        if (rsx_vp_decompile_compact_ex(vm->bytes, vm->instrs * 16u, 0, vm->input_mask, txt, sizeof txt) > 0) {
+        eng_text_lock(1);   /* the decompiler's scratch is static, and the title-screen harvest runs it on a worker */
+        const int nt = rsx_vp_decompile_compact_ex(vm->bytes, vm->instrs * 16u, 0, vm->input_mask, txt, sizeof txt);
+        eng_text_unlock();
+        if (nt > 0) {
             static const char* const pat[] = {
                 "((v[0]).xxxx),((vp_c[256]).xyzx)", "((v[0]).yyyy),((vp_c[257]).xyzx)",
                 "((v[0]).zzzz),((vp_c[258]).xyzx)", "((vp_c[259]).xyzx)",
@@ -9197,6 +10040,15 @@ static void eng_camera_send(const float* xf_unjit)
                                        M[12], M[13], M[14], M[0], M[1], M[2], (int)d[26]); }
     g.be->set_camera(g.be->user, d);
 }
+/* The rule for a draw that does not go through the whole tail (rsx_pcr_native.inc): a scene draw takes the jitter,
+ * nothing else does. eng_jitter_xf has the reasons. */
+static int eng_jitter_rule(u32 target, int z)
+{
+    if (!s_up_gate_tmp || !z || !g.be->get_jitter) return 0;
+    const eng_surface* s = &g.surfaces[target];
+    if (s->keep || s->w != g.width || s->h != g.height) return 0;
+    return !(s_jit_hud_frame == g.frames && s->offset == s_jit_hud_off);
+}
 static __attribute__((noinline)) void eng_jitter_xf(float* xf, const rsx_be_render_state* rs,
                                                     const u32* targets, u32 n_targets)
 {
@@ -9292,7 +10144,10 @@ static int eng_hs_sprite(const eng_vp_memo* vm)
     if (memo[i].hash == vm->hash && vm->hash) return memo[i].s;
     int sp = 0;
     static char txt[64 * 1024];
-    if (rsx_vp_decompile_compact_ex(vm->bytes, vm->instrs * 16u, 0, vm->input_mask, txt, sizeof txt) > 0)
+    eng_text_lock(1);   /* the decompiler's scratch is static, and the title-screen harvest runs it on a worker */
+    const int nt = rsx_vp_decompile_compact_ex(vm->bytes, vm->instrs * 16u, 0, vm->input_mask, txt, sizeof txt);
+    eng_text_unlock();
+    if (nt > 0)
         sp = strstr(txt, "(((v[9]).xyxx)+((r[0]).xyxx))") && strstr(txt, "((vp_c[256]).xyzw)") && strstr(txt, "((vp_c[257]).xyzw)") &&
              strstr(txt, "((vp_c[466]).xxxx)") && strstr(txt, "((vp_c[259]).xyzw)") && strstr(txt, "sin(((v[9]).zzzz)");
     memo[i].hash = vm->hash; memo[i].s = sp;
@@ -9457,6 +10312,7 @@ static __attribute__((noinline)) void eng_hud_next_frame_log(void)
 #include "rsx_draw_delta.inc"   /* (rnd1) PS3RECOMP_ENG_DELTA */
 static int s_dl_skin_left;   /* (small spoons 2) s_dl holds a skinned draw's record: never reused, dropped at the next draw */
 static int eng_nps_rec_on(void);   /* rsx_pcr_native.inc: PS3_PC_NP_SKIN */
+static void eng_nps_sweep(void);   /* (skin-store) */
 #include "rsx_draw_fast.inc"    /* (fastdraw) PS3RECOMP_ENG_FASTDRAW */
 #include "rsx_draw_merge.inc"   /* (draw-merge) PS3RECOMP_ENG_MERGE_STATS */
 #include "rsx_draw_sortstat.inc"   /* (sortstat) PS3RECOMP_ENG_SORT_STATS: what sorting / re-using draws could save */
@@ -10547,6 +11403,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                             u, t.enabled, t.location, t.offset, t.format, t.width, t.height, t.mipmaps, t.pitch,
                             t.cubemap, t.dimension, t.remap, t.filter, t.control0, t.wrap);
                 } }
+              eng_hudlog_raw(&rs);
               for (u32 c = g.vpc_lo; c < g.vpc_lo + g.vpc_n && c < g.vpc_lo + 6u && c < RSX_DSP_NUM_CONSTANTS; c++) {
                   float v4[4]; memcpy(v4, g.rsx.constants[c], sizeof v4);
                   rsx_logf("[hudlog]   c[%u] = (%g %g %g %g)\n", c, v4[0], v4[1], v4[2], v4[3]); }
@@ -10830,6 +11687,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     eng_apply_depth_bias(sf.zeta_offset, &rs);
     eng_apply_depth_clip(sf.zeta_offset, &rs, vp.scale[1]);
 
+    if (__builtin_expect(s_shc.ovr >= 0, 0) && zslot != ENG_INVALID && rs.depth_test && rs.depth_write)
+        eng_shc_slot_written(zslot, 0);   /* [shcache] before the draw */
     const u32 uploaded = indexed ? dc.n_verts : n_draw;
     DS_MARK(ns_bind);
     DL_MARK_DRAW0();
@@ -11081,6 +11940,7 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
                                   (u8)(zs & 0xFFu));
         g.zdepths[zslot].cleared = 1;
         if (mask & RSX_CLEAR_DEPTH) {
+            eng_shc_slot_cleared(zslot);   /* [shcache] */
             /* A clear invalidates the older published depth image; the next
              * texture consumer resolves the newly written pass exactly once. */
             g.zdepths[zslot].had_write = 0;
@@ -11421,12 +12281,14 @@ presented:;
               fprintf(stderr, "[rsx engine] world mark: frame %u, %u draws -> %s\n", g.frames, g.guest_draws, mark); } } }
     if (__builtin_expect(s_fs_on > 0, 0)) eng_fs_frame_end(buffer_id, target, s_present_src);   /* (flicker064) PS3RECOMP_ENG_FRAMESIG */
     g.frames++;
+    eng_tp_report();              /* (native/gfx) the [texprep] line every 600 frames */
     rsx_georeg_frame(g.frames);   /* (pcr) PS3_PC_RENDER: the registry's ages and its [pcr] line every 600 frames */
     dl_mo_report();               /* (pcr) the material objects' [pcr] line every 600 frames */
     prs_report();                 /* (pcr) PS3_PC_RING_STATS */
     { extern void rsx_pcr_lists_report(u32 frame); rsx_pcr_lists_report(g.frames); eng_raw_report(); }   /* (pcr) native lists */
     eng_wtblk_report();   /* (wtblk) PS3RECOMP_WTBLK_STATS=1 */
     eng_cache_sweep();    /* (render spoons 1) PS3_PC_CACHE_SPOON: the caches' dead keys, a slice a frame */
+    eng_nps_sweep();      /* (skin-store) the native skinned meshes nobody draws any more, a slice a frame */
     eng_cache_report();   /* (render spoons) the [spoonfix] cache line every 600 frames */
     eng_hs_frame();      /* (GitHub #174) PS3RECOMP_HUD_SCALE: the next frame's */
     eng_fd_hud_note();   /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD: a new frame (and the overlay verdict above) */
@@ -11574,6 +12436,7 @@ void rsx_draw_engine_shutdown(void)
     dl_frame_report_ex(1);   /* (rnd1) PS3RECOMP_ENG_DELTA: the last counters */
     if (g.ready && g.be->submit_and_wait)
         g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_SHUTDOWN);
+    eng_res_flush(NULL);   /* (preload) the kept textures */
     for (u32 i = 0; i < g.n_textures; i++)
         if (g.textures[i].handle) g.be->texture_release(g.be->user, g.textures[i].handle);
     for (u32 i = 0; i < g.n_pipelines; i++)

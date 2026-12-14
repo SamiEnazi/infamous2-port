@@ -11,6 +11,8 @@
 #    tools\after_update.py, which cleans what an older version left in natives\, patches\ and port_src\
 # 5. the game was not built: the one from before goes back. The saves are checked against the copy from step 2.
 # An update that was stopped half-way starts again from the beginning: port-version.txt is written last.
+# "inFAMOUS 2.exe" and its SDL3.dll may be running (they show this update): Windows lets such a file be moved, not
+# overwritten, so the old one goes to work\update\before and the new one takes its place for the next start.
 # Tests: PORT_SETUP_API=<http://127.0.0.1:port> stands in for https://api.github.com (as for Setup.exe); only then may
 # the zip's address be another one than this project's releases on GitHub.
 param([string]$Root = "", [string]$Rpcs3 = "", [switch]$NoShortcut)
@@ -32,6 +34,14 @@ $KeepTop = @("game", "work", "play", "saves-backup", "tools-cache", "deps", "bui
 $KeepFile = @("input.toml", "config.local.json", "settings.ini", "mods.ini", "spots.ini", "Setup.exe", "port-version.txt", ".zip-source")
 $Mine = @("input.toml", "config.local.json", "settings.ini", "mods.ini", "spots.ini")
 $GameFiles = @("Infamous2Recomp.exe", "SDL3.dll", "Infamous2Game.dll", "Infamous2Game_v2.dll", "nvngx_dlss.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll")
+
+$Launcher = @("inFAMOUS 2.exe", "SDL3.dll")
+function Move-Launcher([string]$Name) {
+    $old = Join-Path $Root "work\update\before"
+    New-Item -ItemType Directory -Force $old | Out-Null
+    Get-ChildItem -LiteralPath $old -File | ForEach-Object { try { [IO.File]::Delete($_.FullName) } catch {} }   # (one that still runs stays)
+    [IO.File]::Move((Join-Path $Root $Name), (Join-Path $old ("{0:yyyyMMdd-HHmmss}-{1}" -f (Get-Date), $Name)))
+}
 
 $sha = [Security.Cryptography.SHA256]::Create()
 function Get-Sum([string]$Path) { $s = [IO.File]::OpenRead($Path); try { [BitConverter]::ToString($sha.ComputeHash($s)).Replace("-", "") } finally { $s.Close() } }
@@ -146,7 +156,10 @@ foreach ($f in $list) {
     $from = Join-Path $new $f
     if (Test-Same $from $to) { $n.same++; continue }         # unchanged: keeps its time, so the build skips it
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
-    if (Test-Path -LiteralPath $to) { [IO.File]::SetAttributes($to, [IO.FileAttributes]::Normal) }
+    if (Test-Path -LiteralPath $to) {
+        [IO.File]::SetAttributes($to, [IO.FileAttributes]::Normal)
+        if ($Launcher -contains $f) { Move-Launcher $f }
+    }
     [IO.File]::Copy($from, $to, $true)
     [IO.File]::SetLastWriteTimeUtc($to, $now)
     $n.new++

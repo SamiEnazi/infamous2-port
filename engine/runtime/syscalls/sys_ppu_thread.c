@@ -179,6 +179,19 @@ int32_t ppu_thread_priority_of(uint64_t thread_id)
 /* ---------------------------------------------------------------------------
  * Host thread entry point
  * -----------------------------------------------------------------------*/
+/* A detached thread ends (table locked): its two Windows handles are closed with its slot. The game starts one such
+ * thread for every save, and each left both behind. */
+static void detached_close_locked(ppu_thread_info* t)
+{
+#ifdef _WIN32
+    if (t->host_thread) CloseHandle(t->host_thread);   /* the handle only: the thread runs to its end */
+    if (t->finish_event) CloseHandle(t->finish_event);
+    t->host_thread = NULL; t->finish_event = NULL;
+#else
+    (void)t;
+#endif
+}
+
 #ifdef _WIN32
 static DWORD WINAPI ppu_host_thread_proc(LPVOID param)
 #else
@@ -280,12 +293,19 @@ static void* ppu_host_thread_proc(void* param)
     info->exit_status = (int64_t)info->ctx.gpr[3];
 
     if (info->state == PPU_THREAD_STATE_DETACHED) {
-        /* Detached threads self-clean */
+        /* Detached threads self-clean: nobody joins one, so there is nobody to signal, and the slot may have its next
+         * owner the moment the table is unlocked (touch nothing of it after) */
+        detached_close_locked(info);
         info->state = PPU_THREAD_STATE_FREE;
         stack_pool_put_locked(info);   /* its guest code has ended */
-    } else {
-        info->state = PPU_THREAD_STATE_FINISHED;
+        table_unlock();
+#ifdef _WIN32
+        return 0;
+#else
+        return NULL;
+#endif
     }
+    info->state = PPU_THREAD_STATE_FINISHED;
     table_unlock();
 
     /* Signal anyone waiting for join */
@@ -746,6 +766,7 @@ int64_t sys_ppu_thread_exit(ppu_context* ctx)
     if (t) {
         t->exit_status = (int64_t)status;
         if (t->state == PPU_THREAD_STATE_DETACHED) {
+            detached_close_locked(t);
             t->state = PPU_THREAD_STATE_FREE;
             stack_pool_put_locked(t);  /* it never returns to guest code */
         } else {
@@ -753,7 +774,7 @@ int64_t sys_ppu_thread_exit(ppu_context* ctx)
         }
 
 #ifdef _WIN32
-        SetEvent(t->finish_event);
+        if (t->finish_event) SetEvent(t->finish_event);
 #else
         pthread_mutex_lock(&t->finish_mutex);
         t->finished = 1;

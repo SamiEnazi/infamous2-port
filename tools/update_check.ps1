@@ -409,6 +409,14 @@ function Start-PortUpdate {
     if (Test-Path -LiteralPath $StatusFile) {
         foreach ($l in [IO.File]::ReadAllLines($StatusFile)) { if ($l -match '^latest=(.+)$') { $latest = $Matches[1].Trim() } }
     }
+    # the full zip's own launcher shows the same update (tools\update_port.ps1) in its window
+    $launcher = Join-Path $Root "inFAMOUS 2.exe"
+    if ((Test-Path -LiteralPath $launcher) -and (Test-Path -LiteralPath (Join-Path $Root "SDL3.dll"))) {
+        if ($DryRun) { "dry run: would start $launcher --update"; return }
+        "Starting the update$(if ($latest) { " to $latest" }): the launcher shows how far it is, then Play."
+        try { Start-Process -FilePath $launcher -ArgumentList "--update" -WorkingDirectory $Root; return }
+        catch { Start-ScriptUpdate $latest "Windows did not start the launcher ($($_.Exception.GetBaseException().Message.Trim().TrimEnd('.'))). The update runs with the port's scripts instead."; return }
+    }
     $own = Join-Path $Root "Setup.exe"
     if (-not (Test-Path -LiteralPath $own)) {
         # made from the full zip: there never was one. Else it was deleted, or taken away

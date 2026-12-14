@@ -355,6 +355,7 @@ static void jr_restore(spu_context* c, const jr_state* s)
         c->resident_code[i].image_id = s->resident_code[i].image_id;
         c->resident_code[i].reloc = s->resident_code[i].reloc;
     }
+    c->slot_gen++;   /* (jw3) the API memo's key (spu_context.api_*) */
     c->list_stall_mask = s->list_stall_mask; c->list_stall_stat = s->list_stall_stat;
     memcpy(c->list_stall_elem_lsa, s->list_stall_elem_lsa, sizeof s->list_stall_elem_lsa);
     memcpy(c->list_stall_remaining, s->list_stall_remaining, sizeof s->list_stall_remaining);
@@ -558,6 +559,45 @@ void spu_jobrec_unwound(spu_context* ctx)
 /* ------------------------------------------------------------------------- */
 static __attribute__((noreturn)) void jr_fail(jr_tls* t, const char* fmt, ...);
 
+/* (native/spu, 2026-12-10) the "same output, not same bytes" rule for natives that do their float math the PC's way:
+ * a differing big-endian word passes when both are floats (exponent 1..254, or a zero) of the same sign within
+ * PS3_JOBREPLAY_FTOL units in the last place, or (PS3_JOBREPLAY_FABS_NANO, x 1e-9) that close in value (values near
+ * zero). Both 0 by default: every byte exact. Used by the native pass's PUT check and, for the lifted job with
+ * plain-C natives inside (job 218's ops), its PUTs and its end local store. */
+static int s_jr_ftol = -1;
+static double s_jr_fabs;
+static int jr_tol_on(void)
+{
+    if (s_jr_ftol < 0) {
+        const char* t = getenv("PS3_JOBREPLAY_FABS_NANO");
+        s_jr_fabs = t ? atoi(t) * 1e-9 : 0.0;
+        t = getenv("PS3_JOBREPLAY_FTOL");
+        const int v = t ? atoi(t) : 0;
+        s_jr_ftol = v > 0 ? v : 0;
+    }
+    return s_jr_ftol > 0 || s_jr_fabs > 0.0;
+}
+static int jr_word_close(const uint8_t* p, const uint8_t* q)
+{
+    const uint32_t a = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+    const uint32_t b = (uint32_t)q[0] << 24 | (uint32_t)q[1] << 16 | (uint32_t)q[2] << 8 | q[3];
+    if (a == b) return 1;
+    const uint32_t ea = (a >> 23) & 255u, eb = (b >> 23) & 255u;
+    if (!(((a << 1) == 0 || (ea && ea != 255u)) && ((b << 1) == 0 || (eb && eb != 255u)))) return 0;
+    if ((a >> 31) == (b >> 31) && (a > b ? a - b : b - a) <= (uint32_t)s_jr_ftol) return 1;
+    float fa, fb; memcpy(&fa, &a, 4); memcpy(&fb, &b, 4);
+    const double d = (double)fa - (double)fb;
+    return (d < 0 ? -d : d) <= s_jr_fabs;
+}
+/* the 16-byte LS lines at a (a multiple of 16) the same within the tolerance */
+static int jr_line_close(const uint8_t* p, const uint8_t* q)
+{
+    if (!memcmp(p, q, 16)) return 1;
+    if (!jr_tol_on()) return 0;
+    for (int w = 0; w < 16; w += 4) if (!jr_word_close(p + w, q + w)) return 0;
+    return 1;
+}
+
 static void jr_vfail(jr_tls* t, const char* fmt, va_list ap)
 {
     if (!t->failed) {
@@ -730,9 +770,12 @@ int spu_jobrec_dma(spu_context* ctx, uint32_t lsa, uint64_t ea, uint32_t size, u
         const uint8_t* rec = t->f->data + e->off;
         if (e->len != n) jr_fail(t, "PUT size %u, recording %u", n, e->len);
         for (uint32_t i = 0; i < n; i++)
-            if (ctx->ls[l + i] != rec[i])
-                jr_fail(t, "PUT ea=0x%08X size=0x%X: byte +0x%X (LS 0x%05X) is %02X, recording %02X",
-                        (uint32_t)ea, size, i, l + i, ctx->ls[l + i], rec[i]);
+            if (ctx->ls[l + i] != rec[i] &&
+                !(jr_tol_on() && (i & ~3u) + 4 <= n && jr_word_close(ctx->ls + l + (i & ~3u), rec + (i & ~3u))))
+                jr_fail(t, "PUT ea=0x%08X size=0x%X: byte +0x%X (LS 0x%05X) is %02X, recording %02X (word %02X%02X%02X%02X, recording %02X%02X%02X%02X)",
+                        (uint32_t)ea, size, i, l + i, ctx->ls[l + i], rec[i], ctx->ls[l + (i & ~3u)], ctx->ls[l + (i & ~3u) + 1],
+                        ctx->ls[l + (i & ~3u) + 2], ctx->ls[l + (i & ~3u) + 3], rec[i & ~3u], rec[(i & ~3u) + 1], rec[(i & ~3u) + 2],
+                        rec[(i & ~3u) + 3]);
     } else if (e->len) {
         memcpy(ctx->ls + l, t->f->data + e->off, e->len);
         if (mfc_is_get(cmd))
@@ -1355,13 +1398,13 @@ static int jr_compare_end(const jr_file* f, spu_context* ctx, const uint8_t* rec
     int ls_diff = 0;
     if (t_dead_n || t_adead_n) {   /* a native ran / the API pass: the ranges declared dead are not compared */
         for (uint32_t a = 0; a < SPU_LS_SIZE && !ls_diff; a += 16)
-            if (!jr_ls_dead(a) && memcmp(ctx->ls + a, rec_ls + a, 16)) ls_diff = 1;
+            if (!jr_ls_dead(a) && !jr_line_close(ctx->ls + a, rec_ls + a)) ls_diff = 1;
     } else ls_diff = memcmp(ctx->ls, rec_ls, SPU_LS_SIZE) != 0;
     if (ls_diff) {
         uint32_t first = 0, lines = 0;
         for (uint32_t a = 0; a < SPU_LS_SIZE; a += 16)
-            if (!jr_ls_dead(a) && memcmp(ctx->ls + a, rec_ls + a, 16)) { if (!lines) first = a; lines++; }
-        uint32_t k = first; while (ctx->ls[k] == rec_ls[k]) k++;
+            if (!jr_ls_dead(a) && !jr_line_close(ctx->ls + a, rec_ls + a)) { if (!lines) first = a; lines++; }
+        uint32_t k = first; while (k < first + 15 && ctx->ls[k] == rec_ls[k]) k++;
         int n = snprintf(why, wn, "end local store: %u line(s) differ, first at LS 0x%05X; line 0x%05X replay/recording/start:",
                          lines, k, first);
         for (int row = 0; row < 3 && n < (int)wn - 60; row++) {
@@ -1484,9 +1527,21 @@ static void jr_nput(wws_njob* nj, uint32_t ea, const uint8_t* src, uint32_t size
         return;
     }
     const uint8_t* rec = f->data + e->off;
+    /* (native/spu, 2026-12-09) PS3_JOBREPLAY_FTOL=<ulps>: the "same output, not same bytes" rule for natives that
+     * do their float math the PC's way: a differing 4-byte word (aligned to the PUT's start) passes when both are
+     * floats of the same sign within <ulps> units in the last place (0 = every byte exact, the default) */
     for (uint32_t i = 0; i < size; i++)
         if (src[i] != rec[i] && !(dc && dc[i])) {
-            jr_nfail(s, "native PUT #%u ea=0x%08X size=0x%X: byte +0x%X is %02X, recording %02X", s->nput, ea, size, i, src[i], rec[i]);
+            if (jr_tol_on() && (i & ~3u) + 4 <= size && jr_word_close(src + (i & ~3u), rec + (i & ~3u))) { i = (i & ~3u) + 3; continue; }
+        {   /* the words around it, native / recording (a model's first look at what it got wrong) */
+            char ctx[200]; int cl = 0;
+            const uint32_t w0 = (i & ~3u) >= 8 ? (i & ~3u) - 8 : 0;
+            for (uint32_t w = w0; w + 4 <= size && w < w0 + 20 && cl < 180; w += 4)
+                cl += snprintf(ctx + cl, sizeof ctx - (size_t)cl, " %02X%02X%02X%02X/%02X%02X%02X%02X", src[w], src[w + 1], src[w + 2],
+                               src[w + 3], rec[w], rec[w + 1], rec[w + 2], rec[w + 3]);
+            jr_nfail(s, "native PUT #%u ea=0x%08X size=0x%X: byte +0x%X is %02X, recording %02X; words from +0x%X native/recording:%s",
+                     s->nput, ea, size, i, src[i], rec[i], w0, ctx);
+        }
             return;
         }
 }
@@ -1541,7 +1596,13 @@ static int jr_njob_build(const jr_file* f, const wws_nmod* m, wws_njob* nj, jr_n
         b->used = 1; b->ea = e1 & ~15u; b->size = ((e0 >> 8) & 0x3FFF) << 4;
         b->load = b->ea && b->size; b->list = b->load && (m->list_sets >> set & 1); b->share = (e0 >> 30) & 1;
         b->pages = (uint8_t)ppb; b->nbufs = (uint8_t)((S >> 8) & 0x7F);
-        if (!b->load || !set) continue;                       /* set 0: the job code */
+        if (!b->load) continue;
+        if (!set) {                                           /* set 0: the job code (a native may read its image) */
+            if ((page << 10) + b->size <= SPU_LS_SIZE && nst < WWS_NJOB_SETS) {
+                st[nst].dst = page << 10; st[nst].ea = b->ea; st[nst].size = b->size; st[nst].list = 0; st[nst].lls = 0; nst++;
+            }
+            continue;
+        }
         st[nst].dst = page << 10; st[nst].ea = b->ea; st[nst].size = b->size; st[nst].list = b->list;
         st[nst].lls = b->list ? ((page + ppb) << 10) - b->size : 0;   /* the list at the region's end (D & 7 = 0) */
         if (st[nst].dst + (b->list ? 0 : b->size) > SPU_LS_SIZE || st[nst].lls + b->size > SPU_LS_SIZE) {
@@ -1643,6 +1704,9 @@ static int jr_native_pass(const jr_file* f, jr_result* r)
         return 0;
     }
     if (ran != 1) {
+        static int s_dlog = -1;   /* PS3_JOBREPLAY_DECLINE_LOG=1: one line per declined job (file, reasons) */
+        if (s_dlog < 0) { const char* e = getenv("PS3_JOBREPLAY_DECLINE_LOG"); s_dlog = e && *e == '1'; }
+        if (s_dlog) fprintf(stderr, "[jobreplay] declined %s 0x%X\n", f->name, fb);
         __atomic_add_fetch(&s_nat_decl[o], 1, __ATOMIC_RELAXED);
         for (int b = 0; b < 32; b++) if (fb >> b & 1) __atomic_add_fetch(&s_nat_why[o][b], 1, __ATOMIC_RELAXED);
         return 1;
@@ -1716,6 +1780,7 @@ static void jr_replay_one(const jr_file* f, jr_result* r, uint8_t* rec_ls, jr_sl
         for (unsigned k = 0; k < SPU_RESIDENT_CODE_SLOTS; k++)
             if (ctx->resident_code[k].image_id == 3) memset(&ctx->resident_code[k], 0, sizeof ctx->resident_code[k]);
         ctx->ib_gen++;
+        ctx->slot_gen++;   /* (jw3) */
         t->active = 1; t->ctx = ctx; t->recording = 0; t->replaying = 1; t->skip = 0;
         t->f = f; t->cur[0] = t->cur[1] = 0; t->failed = 0; t->done = 0; t->why[0] = 0;
         g_spu_native_ran = 0; t_dead_n = 0; t_primed_n = 0; t->guest_locked = 0; t->native_ran = 0; t->prime_ticks = 0; t->nat_atom = 0;

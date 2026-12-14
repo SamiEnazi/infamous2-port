@@ -1102,6 +1102,10 @@ SPU__X_INLINE __m128i spu__xflush(__m128i x) {
 SPU__X_INLINE __m128 spu__xfma_rz(__m128 x, __m128 y, __m128 z) {
 #if defined(__FMA__)
     return _mm_fmadd_ps(x, y, z);
+#elif defined(SPU_XFMA_AVX1)
+    /* (native/spu3) a caller compiled for AVX without FMA3 (Sandy / Ivy Bridge): the same steps as below, the four
+     * lanes as one 256-bit double each (the same RZ truncations, so the same bits) */
+    return _mm256_cvtpd_ps(_mm256_add_pd(_mm256_mul_pd(_mm256_cvtps_pd(x), _mm256_cvtps_pd(y)), _mm256_cvtps_pd(z)));
 #else
     const __m128 xh = _mm_movehl_ps(x, x), yh = _mm_movehl_ps(y, y), zh = _mm_movehl_ps(z, z);
     const __m128d lo = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(x), _mm_cvtps_pd(y)), _mm_cvtps_pd(z));

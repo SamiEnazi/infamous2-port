@@ -50,6 +50,7 @@
 #include "rsx_split.h"
 #include "rsx_dispatch.h"
 #include "rsx_tc.h"
+#include "../../include/ps3emu/ps3_pcr.h"   /* (native/gfx) pcr_imm */
 
 #include <stddef.h>
 #include <stdio.h>
@@ -915,6 +916,61 @@ void rsx_split_method(u32 method, u32 arg)
     rsx_dispatch_method(s_sp.a, m, arg);
 }
 
+/* (native/gfx) an inline native block (rsx_pcr_lists.c rsx_pcr_inline_run): after its SP_NATIVE record, the walker's own
+ * instance takes the block's state too -- what a job-204 list's final-state words do -- so the PS3 words after the
+ * block (and the next blocks' tokens) find the registers, constants and index array the block left. Draw methods are
+ * not run here (the list draws them on the exec thread); the index array of a PCR_OP_DRAW is. */
+static inline int sp_drawish(u32 m)
+{
+    return m == 0x1808u || m == 0x1814u || m == 0x1818u || m == 0x1824u || m == 0x1D94u || m == 0x1800u;
+}
+int rsx_pcr_vprog_apply(rsx_dispatch* e, const u32* w, u32 n);   /* rsx_pcr_lists.c */
+const pcr_imm* rsx_pcr_imm_at(const u32* w, u32 n);
+void rsx_split_apply_ops(const u32* w, u32 n)
+{
+    rsx_dispatch* a = s_sp.a;
+    if (!a) return;
+    const u32* end = w + n;
+    while (w < end) {
+        const u32 h = *w++, op = h >> 24, k = h & 0xFFFFFFu;
+        if (w + k > end) break;
+        if (op == 1u) {                                   /* PCR_OP_REGS */
+            const u32 c = k ? w[0] : 0u;
+            for (u32 i = 0; i < c && 2u + 2u * i < k; i++) {
+                const u32 m = w[1 + 2 * i] & 0x1FFCu;
+                if (!sp_drawish(m)) rsx_dispatch_method(a, m, w[2 + 2 * i]);
+            }
+        } else if (op == 2u) {                            /* PCR_OP_CONST */
+            if (k >= 2u && 2u + 4u * w[1] <= k) {
+                const u32 nw = 4u * w[1];
+                for (u32 i = 0; i < nw; i++) {
+                    if (!(i & 31u)) rsx_dispatch_method(a, 0x1EFCu, w[0] + i / 4u);
+                    rsx_dispatch_method(a, 0x1F00u + 4u * (i & 31u), w[2 + i]);
+                }
+                rsx_dispatch_method(a, 0x1EFCu, w[0]);    /* the load id as one burst leaves it */
+            }
+        } else if (op == 3u) {                            /* PCR_OP_DRAW: its index array stays set */
+            if (k >= 3u) { rsx_dispatch_method(a, 0x181Cu, w[0]); rsx_dispatch_method(a, 0x1820u, w[1]); }
+        } else if (op == 6u) {                            /* PCR_OP_VPROG: the walker's program memory too */
+            rsx_pcr_vprog_apply(a, w, k);
+        } else if (op == 8u) {                            /* PCR_OP_IMM: its attribute words leave current values */
+            const pcr_imm* p = rsx_pcr_imm_at(w, k);
+            if (p) { const u32* pp = PCR_IMM_PAIRS(p);
+                     for (u32 i = 0; i < p->npairs; i++) if (!sp_drawish(pp[2 * i])) rsx_dispatch_method(a, pp[2 * i], pp[2 * i + 1]); }
+        } else if (op == 7u) {                            /* PCR_OP_DRAWX: its index array, or the cache invalidates */
+            if (k >= 5u && w[2]) {
+                if (w[4] != ~0u) { rsx_dispatch_method(a, 0x181Cu, w[3]); rsx_dispatch_method(a, 0x1820u, w[4]); }
+                else for (int i = 0; i < 3; i++) rsx_dispatch_method(a, 0x1714u, 0u);
+            }
+        } else if (op == 0xFFu) break;
+        w += k;
+    }
+}
+/* the walker's instance is between a BEGIN and its END (a block met there is replayed as PS3 methods instead) */
+int rsx_split_in_begin(void) { return s_sp.a && s_sp.a->in_begin_end; }
+/* (native/gfx) the walker's instance: op blocks are applied to it (rsx_pcr_lists.c pcr_ops_walk) */
+rsx_dispatch* rsx_split_instance(void) { return s_sp.a; }
+
 /* (track C) PS3_RSX_LBLWAIT: which label an action writes (gcm_split_run's cases) */
 static void sp_lbl_note(u32 kind, u32 a)
 {
@@ -1038,6 +1094,9 @@ void rsx_pcr_exec_list(rsx_dispatch* e, u32 id);
 rsx_dispatch* rsx_draw_engine_dsp(void);
 void rsx_pcr_exec_list_here(u32 id);
 void rsx_split_native(u32 id) { rsx_pcr_exec_list_here(id); }
+void rsx_split_apply_ops(const u32* w, u32 n) { (void)w; (void)n; }
+int rsx_split_in_begin(void) { return 0; }
+rsx_dispatch* rsx_split_instance(void) { return NULL; }
 void rsx_split_wait_labels(void) {}
 void rsx_split_wait_label(u32 la) { (void)la; }
 int  rsx_split_idle(void) { return 1; }

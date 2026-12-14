@@ -143,13 +143,15 @@ Measured on the test PC (i5-13600K, RTX 2070 Super) with the same save and the s
 1. Download **`inFAMOUS2-port-v…-Windows-full.zip`** from the [latest release](../../releases/latest) and unpack the
    whole zip into a folder of its own, for example `C:\Games\inFAMOUS2`. Don't start it from inside the zip, and don't
    use Program Files.
-2. Double-click **Install inFAMOUS 2.cmd**. Windows may ask if you want to run it, because it came from the internet.
+2. Double-click **inFAMOUS 2.exe**. Windows may say it doesn't know this program: it is new and not signed yet. If you
+   got the zip from this page, click *More info*, then *Run anyway*.
 3. Choose **your game** (its folder, a disc image `.iso` or a PSN package `.pkg`), press **Install**, wait, press
-   **Play**. Later, use the shortcut on your desktop or **Play inFAMOUS 2.cmd**.
+   **Play**. Later, start the same program (also the shortcut on your desktop): it has Play, the settings and updates.
 
 That's all. No RPCS3, no Git, no Python, no Visual Studio, no admin rights, and nothing is installed into Windows.
-There is no `Setup.exe` in this zip: the installer is made of plain scripts in its `tools` folder that you can read, and
-the port's own tools are inside. It still downloads one small script from GitHub, and 433 MB from Sony's servers (the
+The program only shows the window: the install is done by plain scripts in the zip's `tools` folder that you can read,
+and the port's own tools are inside. Prefer scripts only? **Install inFAMOUS 2.cmd** and **Play inFAMOUS 2.cmd** do the
+same without the program. It still downloads one small script from GitHub, and 433 MB from Sony's servers (the
 game's 1.04 update and the PS3 system software, the same files a PS3 downloads; you can also
 [get those yourself](#sony-files)). Then it copies your game into the port's folder and builds it once. The install
 takes about 10 to 40 minutes.
@@ -473,8 +475,8 @@ Story videos and cutscenes run at 30 fps in both, as on the PS3.
 
 ## What you get
 
-- **Native 1080p and up:** F2 → Quality → *Internal resolution*: 720p / 1080p / 1440p / 4K, with SMAA, FXAA or
-  MSAA, NVIDIA DLSS and DLAA, AMD FSR, and sharpening; resolution and upscaler change in the running game.
+- **Native 1080p and up:** F2 → Quality → *Internal resolution*: 720p / 1080p / 1440p / 4K, with SMAA, temporal SMAA,
+  FXAA or MSAA, NVIDIA DLSS and DLAA, AMD FSR, and sharpening; resolution and upscaler change in the running game.
 - **HD texture pack support:** sharper textures with the HD pack ([a separate download](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing)).
 - **Any controller, plug and play:** Xbox, DualShock 4, DualSense, Switch Pro, 8BitDo and every pad in the
   community [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB). The button pictures follow what
@@ -599,8 +601,8 @@ cd infamous2-port
   offline it just starts). **F2 → Updates and About** shows what's new and installs it. Your saves, settings, mods and
   controls are kept, and the saves are copied to `saves-backup\` first.
 - An update rebuilds only what changed, so it takes minutes.
-- An install made from the Windows-full zip is updated by the port's scripts, in the install window. By hand: unpack a
-  newer full zip over the folder and run **Install inFAMOUS 2.cmd** again.
+- An install made from the Windows-full zip is updated by the port's scripts, in the same window. By hand: unpack a newer
+  full zip over the folder and install again.
 - **From v0.5.x:** F2 → Updates and About (or `Setup.exe` on your folder) moves the install to the new layout. It deletes the
   old 2 GB of build tools and copies your game folder into the port's folder (it asks once and shows the size;
   your folder is not changed).

@@ -92,6 +92,9 @@ void spu_coh_notify_write(uint32_t ea);
 /* Remove a context from the reserving set. MUST be called before a
  * transient (stack-allocated) spu_context goes out of scope. */
 void spu_coh_unregister(spu_context* ctx);
+/* (spu-cost) whether ctx is in the reserving set now (no lock: a racy look, exact for the calling thread's own
+ * context, which only that thread adds) */
+int spu_coh_registered(const spu_context* ctx);
 void spu_process_barrier(void);
 void spu_coh_forget_range(uintptr_t lo, uintptr_t hi);  /* thread exit */
 /* As above, but leaves `self`'s own reservation alone: an SPU's own MFC
