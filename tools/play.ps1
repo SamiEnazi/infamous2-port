@@ -419,7 +419,7 @@ if ($NoLog -and $null -eq $env:PS3RECOMP_HITCHCATCH) { $vars["PS3RECOMP_HITCHCAT
 # now" it ends with exit code 0x55504454 ("UPDT"): Setup.exe --update, or the port's scripts when the folder has no
 # Setup.exe (tools\update_check.ps1 -StartUpdate), then installs the new version
 # (below, after the game ended). Not for RecompLauncher (it updates from the releases itself, and
-# Setup.exe --play says so), a git clone, a folder without port-version.txt, or a -RecordRoute test.
+# tools\recomplauncher.ps1 and Setup.exe --play say so), a git clone, a folder without port-version.txt, or a -RecordRoute test.
 # PS3_UPDATE_CHECK=0 in the settings file (F2 > Update's checkbox): only "Check now" asks GitHub.
 # With each question it also fetches the supporters list of F2 > About (supporters.json, GitHub; off with
 # the same setting) into work\update; the copy that came with this folder is what shows until then.

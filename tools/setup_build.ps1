@@ -1,4 +1,4 @@
-# The work behind Setup.exe and Setup.cmd (also usable on its own). v0.6.0, the slim Setup:
+# The work behind Setup.exe, Setup.cmd and RecompLauncher.cmd (also usable on its own). v0.6.0, the slim Setup:
 #   1. check this PC and the game                                    (tools\setup_common.ps1)
 #   2. the port's tools: the prebuilt engine, clang + lld, an embeddable Python (and pycryptodome), about 110 MB from
 #      the GitHub release in tools\slim_assets.json, SHA-256 checked, into tools-cache\slim\ (tools\slim_tools.ps1).
@@ -17,8 +17,8 @@
 #   9. a desktop shortcut
 #  10. with -Cleanup: delete what only this build needed (tools\setup_cleanup.ps1). The port's tools (about 220 MB
 #      unpacked) and the build files stay for the next update: an update that changes a few files then downloads only
-#      a changed tool and rebuilds only what changed, in minutes. -NoBuildCache (or PORT_BUILD_CACHE=0: Setup.exe
-#      --prepare, for RecompLauncher) deletes them too.
+#      a changed tool and rebuilds only what changed, in minutes. -NoBuildCache (or PORT_BUILD_CACHE=0:
+#      tools\recomplauncher.ps1 and Setup.exe --prepare, for RecompLauncher) deletes them too.
 #   tools\setup_build.ps1 -Source <game folder | .iso | .pkg> [-DiscKey <file>] [-Rap <file>] [-Rpcs3 <RPCS3 folder>]
 #                         [-NoShortcut] [-Cleanup] [-NoBuildCache] [-Pgo] [-KeepGameLink] [-NoAsk] [-Jobs <n>]
 # -Disc is the old name of -Source (Setup.exe 0.5.x, which runs this script when it updates an install in place, and
@@ -41,7 +41,7 @@
 # An install of v0.5.x whose game\disc is a link to the player's game folder: the folder is copied in (Setup asks
 # once, shows the size; -NoAsk or PORT_SETUP_NO_ASK=1: copied without asking; -KeepGameLink: the link stays, and the
 # port's folder then still needs the player's game folder where it is). The player's folder is never changed.
-# Lines for Setup.exe: "== [n/10] <step>", "  progress: <n>% <what>", "== FAILED: <why>", "  needs: disc-key" /
+# Lines for Setup.exe and tools\recomplauncher.ps1: "== [n/10] <step>", "  progress: <n>% <what>", "== FAILED: <why>", "  needs: disc-key" /
 # "  needs: rap <content id>" (Setup asks for that file and runs this again with -DiscKey / -Rap).
 param(
     [string]$Source = "",
@@ -152,7 +152,7 @@ $running = @(Get-Process Infamous2Recomp -ErrorAction SilentlyContinue |
 if ($running.Count) { throw "the game is still open from this folder (Infamous2Recomp.exe): close it, then press Try again" }
 foreach ($sub in @(@("engine", "CMakeLists.txt"), @("base", "infamous2-lle\CMakeLists.txt"))) {
     if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $root $sub[0]) $sub[1]))) {
-        throw "$($sub[0])\$($sub[1]) is missing: download the port again with Setup.exe (or 'git clone')"
+        throw "$($sub[0])\$($sub[1]) is missing: download the port again (or 'git clone')"
     }
     "  $($sub[0]): ok"
 }

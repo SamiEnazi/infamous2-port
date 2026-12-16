@@ -204,9 +204,24 @@ about a new, unsigned file: the README's FAQ says what to click and links the re
 
 [RecompLauncher](https://recomplauncher.com) installs the port from the release's
 `inFAMOUS2-port-v<version>-Windows-x64.zip` (made by `tools\make_release_zip.ps1`: the port at the release's
-commit, with `engine\` and `base\`, and `Setup.exe`, `port-version.txt` and `recomplauncher.json` at the top). The
-repo's `recomplauncher.json` tells it to use Setup.exe in two ways, both without a window. Without these
-switches Setup.exe is exactly as before.
+commit, with `engine\` and `base\`, and `RecompLauncher.cmd`, `port-version.txt` and `recomplauncher.json` at the top).
+**That zip has no Setup.exe any more.** `recomplauncher.json` names `RecompLauncher.cmd`, which runs the script
+`tools\recomplauncher.ps1` with the same two switches, checks, lines, logs, lock and exit codes as below (a new check or
+exit code goes into both). Setup.exe keeps the switches for an install whose `recomplauncher.json` still names it.
+
+What `tools\recomplauncher.ps1` does differently:
+
+- It says "Setup is already running" (69) without emptying the running one's `play\setup.log`.
+- 83 means that Windows (a policy on a managed PC) or an antivirus program did not let the script run. Files marked as
+  downloaded from the internet are no problem for it, and it leaves the mark on them.
+- It only works in its own folder: it does not look for another install of the port.
+- play.ps1's lines are read as UTF-8, so the session's log is found in a folder named in any alphabet.
+- It puts itself in no job object: RecompLauncher ends the whole step itself. When only `RecompLauncher.cmd` was ended, the
+  script ends the build and itself within a second.
+- With `--pgo` and `PORT_TRAIN_PGO=1` (12 steps) every step counts the same in the progress.
+- `RecompLauncher.cmd` with no switch opens `Setup.cmd`'s install window (`tools\setup.ps1`).
+
+The two switches, as Setup.exe has them:
 
 - `Setup.exe --prepare --disc <game folder> [--rpcs3 <folder>]` (`--game` works as well as `--disc`) is the launcher's setup step, after the player
   picks their game folder. It does what Install does after the download:

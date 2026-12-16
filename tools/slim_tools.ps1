@@ -17,7 +17,7 @@ $script:SlimRepo = "SamiEnazi/infamous2-port"
 function Get-SlimManifest {
     $root = Split-Path -Parent $PSScriptRoot
     $p = Join-Path $root "tools\slim_assets.json"
-    if (-not (Test-Path -LiteralPath $p)) { throw "tools\slim_assets.json is missing: download the port again with Setup.exe" }
+    if (-not (Test-Path -LiteralPath $p)) { throw "tools\slim_assets.json is missing: download the port again" }
     Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
 }
 

@@ -29,13 +29,13 @@
     }
   ],
   "prepare": {
-    "program": ["Setup.exe", "setup.sh"],
+    "program": ["RecompLauncher.cmd", "setup.sh"],
     "args": ["--prepare", "--game={input:game}", "--rap={input:rap}", "--disc-key={input:disckey}"],
     "label": "Building the game from your copy: about 15 minutes, with about 110 MB of the port's tools downloaded from GitHub and the game's update and the PS3 firmware files from Sony's servers. Nothing is installed",
     "done": ["{install}/work/launcher-built-with.txt"],
     "keeps_copy": true
   },
-  "start": {"program": ["Setup.exe", "setup.sh"], "args": ["--play"]},
+  "start": {"program": ["RecompLauncher.cmd", "setup.sh"], "args": ["--play"]},
   "system": {
     "windows": {"version": "10", "graphics": {"vulkan": "1.0"}},
     "linux": {"glibc": "2.35", "graphics": {"vulkan": "1.0"}}
@@ -105,7 +105,7 @@
     "79": "The build stopped. Open Logs, attach setup.log to an issue at github.com/SamiEnazi/infamous2-port, then pick your copy again to retry.",
     "80": "The game isn't built yet. Pick your copy on the game's page to set it up.",
     "82": "The game couldn't be started. Open Logs and attach launcher.log to an issue at github.com/SamiEnazi/infamous2-port.",
-    "83": "Windows marked the port's files as downloaded from the internet, so its setup scripts won't run. Please open Logs and attach setup.log to an issue at github.com/SamiEnazi/infamous2-port.",
+    "83": "Windows or an antivirus program didn't let the port's setup script run (tools/recomplauncher.ps1): the last lines say why. On a work or school PC, ask whoever manages it. Otherwise please open an issue at github.com/SamiEnazi/infamous2-port with those lines.",
     "84": "The disc image is encrypted and needs its disc key: choose its .dkey or .ird file in the disc key row (or put it next to the .iso with the same name), or pick the game's decrypted folder, then set up again.",
     "85": "The digital (PSN) version needs your license: choose your <CONTENT_ID>.rap file in the license row (or put it next to the game folder), then set up again."
   },

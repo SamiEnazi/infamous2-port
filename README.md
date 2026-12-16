@@ -399,7 +399,7 @@ A stability update.
 - **Linux:** this version was built and run by us on one Linux PC only (Ubuntu 22.04, Radeon RX 550, RADV). Other
   distributions and graphics cards: please [report](../../issues).
 - **`Setup.exe` is not code-signed,** so Windows or an antivirus may warn about it or block it ([FAQ](#faq)). The
-  Windows-full zip installs without it.
+  Windows-full zip and RecompLauncher install without it.
 
 Every version and its changes: [Releases](../../releases).
 
@@ -608,7 +608,8 @@ cd infamous2-port
   your folder is not changed).
 - F2 → Updates and About → *Check for updates automatically* turns the check off, and with it the supporters list of the
   About page. Nothing about you or your PC is sent.
-- A copy installed by RecompLauncher is updated by RecompLauncher.
+- A copy installed by RecompLauncher is updated by RecompLauncher. Its zip has no `Setup.exe`: `RecompLauncher.cmd` runs
+  the port's scripts (`tools/recomplauncher.ps1`).
 
 ## Playing
 
@@ -665,7 +666,8 @@ A decrypted image is read directly. An encrypted one (a raw copy of the disc) ne
 `Setup.exe` is not code-signed, and it downloads tools and starts scripts, which looks suspicious to an antivirus. Many
 of them flag it ([VirusTotal's report for the current one](https://www.virustotal.com/gui/file/0409c899c36dfb8a65ed4f742f80b9edbb2fd6e0d93a0f26225c80828d8fb197)).
 Use **`inFAMOUS2-port-v…-Windows-full.zip`** instead: it has no `Setup.exe`, only scripts you can read and the port's
-tools. A build of that zip was scanned on VirusTotal on December 12, 2026:
+tools. [RecompLauncher](https://recomplauncher.com/game/infamous2-port) doesn't need `Setup.exe` either: the zip it
+installs has no program in it, only scripts and source code. A build of the Windows-full zip was scanned on VirusTotal on December 12, 2026:
 [0 of 57 engines flagged it](https://www.virustotal.com/gui/file/b837c985184f842b306e3728f4c6d61e5cfe4e3de44ce4ae7b2fce5bd6662bd3).
 The released zip is made again from the same files, so its checksum is different. A clean scan is no promise: if Windows,
 your browser or your antivirus still stops it, don't go on if you are not sure, and [tell us](../../issues) the name it

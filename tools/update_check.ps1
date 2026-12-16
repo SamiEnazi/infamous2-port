@@ -3,7 +3,8 @@
 #   tools\update_check.ps1 [-Root <port folder>] [-Force] [-CacheOnly]   one check; prints the status file
 #   tools\update_check.ps1 -StartUpdate [-DryRun]                         start Setup.exe --update (play.ps1,
 #                                                                         after the game asked for the update)
-# An install without Setup.exe (made from the full zip: "Install inFAMOUS 2.cmd") is updated by a script instead, in the
+# An install without Setup.exe (made from the full zip: "Install inFAMOUS 2.cmd", or from RecompLauncher's zip and
+# started outside RecompLauncher) is updated by a script instead, in the
 # install window: tools\setup.ps1 -Update (tools\update_port.ps1). Also when Setup.exe is gone or Windows does not start
 # it: the window then says so. No program is built or started for it.
 # It compares this copy (port-version.txt: the commit Setup.exe downloaded, or the release a zip came from)
@@ -419,9 +420,10 @@ function Start-PortUpdate {
     }
     $own = Join-Path $Root "Setup.exe"
     if (-not (Test-Path -LiteralPath $own)) {
-        # made from the full zip: there never was one. Else it was deleted, or taken away
-        $full = try { ([IO.File]::ReadAllLines((Join-Path $Root "port-version.txt")))[0] -match 'Windows-full' } catch { $false }
-        Start-ScriptUpdate $latest $(if ($full) { "" } else { "Setup.exe is not in this folder any more (deleted, or removed by an antivirus program). The update runs with the port's scripts instead." })
+        # made from the full zip or RecompLauncher's: there never was one. Else it was deleted, or taken away
+        $never = Test-Path -LiteralPath (Join-Path $Root "RecompLauncher.cmd")
+        if (-not $never) { $never = try { ([IO.File]::ReadAllLines((Join-Path $Root "port-version.txt")))[0] -match 'Windows-full' } catch { $false } }
+        Start-ScriptUpdate $latest $(if ($never) { "" } else { "Setup.exe is not in this folder any more (deleted, or removed by an antivirus program). The update runs with the port's scripts instead." })
         return
     }
     $exe = Get-UpdateSetup
