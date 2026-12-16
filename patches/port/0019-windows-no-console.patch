@@ -1,0 +1,21 @@
+Subject: [PATCH] Start the Windows game without allocating a console
+
+A direct launch (including a Steam shortcut) gets a console before main
+even though the PowerShell setup child is hidden. Use the GUI subsystem
+and retain the CRT's normal main(argc, argv) entry point. The launcher's
+redirected handles and the direct launch session logs still work.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -124,6 +124,10 @@
+ # Every engine TU reaches the game module's shared state through ps3_mv_* (the runtime library's
+ # own CMakeLists does the same for its TUs).
+ if(MSVC)
++    # Steam and Explorer start the game directly. Keep main(argc, argv) and
++    # its CRT initialization without Windows creating a terminal at startup.
++    set_target_properties(${PROJECT_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
++    target_link_options(${PROJECT_NAME} PRIVATE /ENTRY:mainCRTStartup)
+     target_compile_options(${PROJECT_NAME} PRIVATE "/FI${PS3RECOMP_DIR}/runtime/module/ps3_module_vars.h")
+ else()
+     target_compile_options(${PROJECT_NAME} PRIVATE -include "${PS3RECOMP_DIR}/runtime/module/ps3_module_vars.h")
