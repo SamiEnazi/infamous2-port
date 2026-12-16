@@ -73,6 +73,10 @@ int  ps3_button_icons_mode_setting(void);
 /* What auto resolves to right now (PS3_ICONS_PLAYSTATION/XBOX/KEYBOARD). */
 int  ps3_button_icons_effective(void);
 
+/* Movie skip prompt for Cross (0) or Start (1). Empty text keeps the PS
+ * artwork. An Xbox face button also returns its atlas colour (RGB 0..1). */
+const float* rsx_button_icons_skip_label(int start, char text[32]);
+
 /* For tests and tools: redraw an atlas image for `mode` (an explicit mode,
  * not auto) with the given input map (NULL = the defaults' look). */
 void rsx_button_icons_draw(uint8_t* rgba, uint32_t row_bytes, int mode,
