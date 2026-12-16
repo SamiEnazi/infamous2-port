@@ -35,6 +35,7 @@
 #include "vk_ffxup.h"  /* [up] the Upscaler row: the FSR version in use */
 #include "vk_postfx.h"
 #include "rsx_hdtex.h"   /* (hdtex) the HD texture pack */
+#include "rsx_button_icons.h"
 #include "vk_overlay_theme.h"   /* the inFAMOUS look: Hero (blue) / Infamous (red) */
 #include "../../include/ps3emu/ps3_pad_icons.h"
 #include "../../runtime/spu/spu_patch.h"   /* [trim] the SPU instruction alternatives (Mesh trimming) */
@@ -87,9 +88,6 @@ void  cellPad_host_set_rumble_strength(int pct);
 int   cellPad_host_input_mode(void);
 void  cellPad_host_set_input_mode(int mode);
 void  cellPad_host_input_map(PadInputMap* out);
-void  ps3_button_icons_set_mode(int mode);      /* rsx_button_icons.h */
-int   ps3_button_icons_mode_setting(void);
-int   ps3_button_icons_effective(void);
 void  ps3_host_quit(const char* why);           /* libs/system/cellSysutil.c */
 void  ps3_host_restart(const char* why);        /* [modsui] "Restart to apply" (cellSysutil.c) */
 int   ps3_host_can_restart(void);
@@ -2320,10 +2318,7 @@ static void draw_movie_ring(void)
       const float dx = mx - c.x, dy = my - c.y;
       inf2_movie_skip_mouse(focus && (mb & SDL_BUTTON_LMASK) && dx * dx + dy * dy <= r * r * 2.25f); }
     if (alpha <= 0.01f) return;
-    if (glyph < 0) {   /* before a press: the controller's CROSS when one is plugged in, else Enter */
-        char names[2][128];
-        glyph = cellPad_host_controller_names(names, 2) > 0 ? 0 : 2;
-    }
+    if (glyph < 0) glyph = 0;  /* hint the current Cross binding before a press */
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const auto col = [alpha](int r8, int g8, int b8, float a) { return IM_COL32(r8, g8, b8, (int)(255.0f * a * alpha)); };
     const float th = S(4.0f);
@@ -2334,6 +2329,9 @@ static void draw_movie_ring(void)
         dl->PathArcTo(c, r - th * 0.5f, a0, a0 + 2.0f * IM_PI * (fill < 1.0f ? fill : 1.0f), 48);
         dl->PathStroke(col(255, 255, 255, 0.95f), 0, th);
     }
+    char mapped[32] = {};
+    const float* face = glyph <= 1 ? rsx_button_icons_skip_label(glyph, mapped) : nullptr;
+    if (mapped[0]) glyph = -1;
     const float g = r * 0.42f;
     switch (glyph) {
     case 0: {   /* CROSS: the PlayStation blue x */
@@ -2347,10 +2345,19 @@ static void draw_movie_ring(void)
         break;
     default: {  /* a key's name, or the mouse */
         static const char* const kName[] = { "", "", "Enter", "Esc", "Space", "Click" };
-        const char* t = kName[glyph >= 2 && glyph <= 5 ? glyph : 2];
-        const float fs = ImGui::GetFontSize() * 0.8f;
-        const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
-        dl->AddText(ImGui::GetFont(), fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col(255, 255, 255, 0.95f), t);
+        const char* t = mapped[0] ? mapped : kName[glyph >= 2 && glyph <= 5 ? glyph : 2];
+        ImU32 ink = col(255, 255, 255, 0.95f);
+        if (face) {
+            dl->AddCircleFilled(c, r * 0.66f, col(int(face[0]*255), int(face[1]*255), int(face[2]*255), 1.0f), 32);
+            ink = col(12, 12, 12, 1.0f);
+        }
+        float fs = face ? r : ImGui::GetFontSize() * 0.8f;
+        ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
+        if (ts.x > r * 1.55f) {
+            fs *= r * 1.55f / ts.x;
+            ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
+        }
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), ink, t);
         break; }
     }
 }

@@ -17,6 +17,7 @@
 #pragma GCC diagnostic ignored "-Wunused-function"   /* the parser half of the header */
 #endif
 #include "../input/pad_input_map.h"
+#include "../input/pad_remap.h"
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -1058,6 +1059,43 @@ static const char* pad_label(int in, char* buf, size_t n)
     else if (in >= PIM_PAD_AXIS_FIRST + 4 && in < PIM_PAD_N_INPUTS) snprintf(buf, n, "RS");
     else snprintf(buf, n, "?");
     return buf;
+}
+
+const float* rsx_button_icons_skip_label(int start, char text[32])
+{
+    const int mode = ps3_button_icons_effective();
+    text[0] = 0;
+    if (mode == PS3_ICONS_PLAYSTATION) return NULL;
+    /* The overlay can run on another thread. Take the same family-resolved
+     * snapshot as the atlas rather than reading its mutable drawing state. */
+    PadInputMap m;
+    if (g_ps3_pad_icons.input_map) g_ps3_pad_icons.input_map(&m); else pim_defaults(&m);
+    /* Either action skips. If one is unbound, hint the other. */
+    for (int i = 0; i < 2; ++i) {
+        const int ctl = (start != i) ? PIM_START : PIM_CROSS;
+        if (mode == PS3_ICONS_XBOX) {
+            const int in = first_bit(m.pad[ctl]);
+            if (in < 0) continue;
+            /* The atlas uses private arrow symbols. ImGui needs plain text. */
+            if (in >= 11 && in <= 14) {
+                static const char* const arrows[] = { "Up", "Down", "Left", "Right" };
+                snprintf(text, 32, "%s", arrows[in - 11]);
+            } else pad_label(in, text, 32);
+            static const float* const face[] = { kColA, kColB, kColX, kColY };
+            return in < 4 ? face[in] : NULL;
+        }
+        const int key = first_key(&m, ctl);
+        const int mb = first_bit(m.mouse[ctl]);
+        char buf[32];
+        if (mb >= 0 && (key < 0 || !g_ps3_pad_icons.mouse_camera || g_ps3_pad_icons.mouse_camera()))
+            snprintf(text, 32, "%s", prm_mouse_name(1u << mb, buf, sizeof buf));
+        else if (key >= 0)
+            snprintf(text, 32, "%s", prm_key_name((uint32_t)key, buf, sizeof buf));
+        else continue;
+        return NULL;
+    }
+    snprintf(text, 32, "Click");  /* clicking the ring is always available */
+    return NULL;
 }
 
 int rsx_button_icons_image_render(int image, int mode, const void* map, int mouse_camera, uint8_t* rgba)
