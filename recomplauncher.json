@@ -3,6 +3,7 @@
   "format": 1,
   "name": "inFAMOUS 2: native Windows port",
   "repo": "SamiEnazi/infamous2-port",
+  "handles_discord_presence": true,
   "inputs": [
     {
       "id": "game",
