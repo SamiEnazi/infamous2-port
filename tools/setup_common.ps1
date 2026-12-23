@@ -58,19 +58,40 @@ function Get-PortTool([string]$Key) {
     $v
 }
 
+# The game's copy in game\disc: "whole", "part" (Setup was stopped while it came in: tools\game_source.py's mark says
+# "complete": false until its end) or "" (none). An old link and a copy without a mark count as whole.
+function Get-OwnCopy([string]$Root) {
+    $d = Join-Path $Root "game\disc"
+    if (-not (Test-Path -LiteralPath (Join-Path $d "PS3_GAME"))) { return "" }
+    try { if ([IO.File]::ReadAllText((Join-Path $d ".port-source.json")) -match '"complete":\s*false') { return "part" } } catch {}
+    "whole"
+}
+# What the player chose for a Setup that is not done yet: work\setup-source.txt, one line each: the game, the disc key,
+# the license. Written by tools\setup_build.ps1, deleted when it is done; "inFAMOUS 2.exe" reads it too.
+function Read-SetupPick([string]$Root) {
+    try { $l = [IO.File]::ReadAllLines((Join-Path $Root "work\setup-source.txt")) } catch { return $null }
+    if (-not $l.Count -or -not $l[0] -or -not (Test-Path -LiteralPath $l[0])) { return $null }
+    $k = @(foreach ($i in 1, 2) { if ($i -lt $l.Count -and $l[$i] -and (Test-Path -LiteralPath $l[$i] -PathType Leaf)) { $l[$i] } else { "" } })
+    @{ Source = $l[0]; DiscKey = $k[0]; Rap = $k[1] }
+}
+
 # Download a file: progress lines ("  progress: 45% <what> (12 of 27 MB)"), retried once, checked
-# against a SHA-256 when one is given. Only what Windows has (.NET's HttpWebRequest).
+# against a SHA-256 when one is given (then a download that was stopped goes on where it stopped). Only what Windows has
+# (.NET's HttpWebRequest).
 function Save-Url([string]$Url, [string]$Out, [string]$What, [string]$Sha256 = "", [long]$Size = 0) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     for ($try = 1; $try -le 2; $try++) {
         try {
             $req = [Net.HttpWebRequest]::Create($Url)
             $req.UserAgent = "inFAMOUS2-port-setup"; $req.Timeout = 60000; $req.ReadWriteTimeout = 120000
+            $had = if ($Sha256 -and (Test-Path -LiteralPath "$Out.part")) { (Get-Item -LiteralPath "$Out.part").Length } else { 0L }
+            if ($had -and (-not $Size -or $had -lt $Size)) { $req.AddRange($had) } else { $had = 0L }
             $resp = $req.GetResponse()
-            $total = if ($resp.ContentLength -gt 0) { $resp.ContentLength } else { $Size }
-            $in = $resp.GetResponseStream(); $fs = [IO.File]::Create("$Out.part")
+            if ([int]$resp.StatusCode -ne 206) { $had = 0L }   # (this server sends it all again)
+            $total = if ($resp.ContentLength -gt 0) { $had + $resp.ContentLength } else { $Size }
+            $in = $resp.GetResponseStream(); $fs = [IO.File]::Open("$Out.part", $(if ($had) { "Append" } else { "Create" }), "Write")
             try {
-                $buf = New-Object byte[] 1048576; $done = 0L; $last = Get-Date
+                $buf = New-Object byte[] 1048576; $done = $had; $last = Get-Date
                 while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
                     $fs.Write($buf, 0, $n); $done += $n
                     if (((Get-Date) - $last).TotalSeconds -ge 1) {
@@ -87,6 +108,7 @@ function Save-Url([string]$Url, [string]$Out, [string]$What, [string]$Sha256 = "
             Move-Item -Force -LiteralPath "$Out.part" -Destination $Out
             return
         } catch {
+            if ("$($_.Exception.GetBaseException().Message)" -match '\(416\)') { Remove-Item -LiteralPath "$Out.part" -ErrorAction SilentlyContinue }
             if ($try -eq 2) { throw "downloading $What failed: $($_.Exception.Message). Check the internet connection and try again." }
             "  ${What}: $($_.Exception.Message) -- trying once more"
             Start-Sleep -Seconds 3
@@ -496,6 +518,38 @@ function Find-RapNear([string]$Source, [string]$ContentId) {
     $null
 }
 
+# What kind of drive a path is on: "a hard disk", "an SSD", or "" (Windows does not say: a USB stick, a RAID ...)
+function Get-DriveKind([string]$Path) {
+    try {
+        $l = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)).Substring(0, 1)
+        $ns = "root\Microsoft\Windows\Storage"
+        $n = @(Get-CimInstance -Namespace $ns -ClassName MSFT_Partition -ErrorAction Stop | Where-Object { "$($_.DriveLetter)" -eq $l })[0].DiskNumber
+        $m = @(Get-CimInstance -Namespace $ns -ClassName MSFT_PhysicalDisk -ErrorAction Stop | Where-Object { $_.DeviceId -eq "$n" })[0].MediaType
+        if ($m -eq 3) { return "a hard disk" } elseif ($m -eq 4) { return "an SSD" }
+    } catch {}
+    ""
+}
+# How long an install takes on this PC, for the player: "about 5 to 12 minutes on this PC (10 cores, a hard disk)".
+# From the logs of real installs (14 and 10 cores): compiling takes about 28 core-minutes, translating the game and
+# preparing its shaders 5, the rest 2 minutes; the copy goes on beside it (9 GB: under a minute on an SSD, about 5 on a
+# hard disk). A slower or faster processor: the two factors. tools\installer\plan.cpp has the same numbers (it can't ask
+# for the drive).
+$script:FixedMinutes = 2; $script:TranslateCoreMinutes = 5; $script:CompileCoreMinutes = 28; $script:Fastest = 0.8; $script:Slowest = 1.6
+function Get-SetupTime([string]$Root, [string]$Source) {
+    $cores = 0
+    try { $cores = [int](@(Get-CimInstance Win32_Processor -ErrorAction Stop) | Measure-Object NumberOfCores -Sum).Sum } catch {}
+    if ($cores -le 0) { $cores = [math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
+    $t = $script:FixedMinutes + $script:TranslateCoreMinutes / $cores + $script:CompileCoreMinutes / (Get-BuildJobs).Jobs
+    $from = [math]::Max(3, [math]::Floor($t * $script:Fastest)); $to = [math]::Ceiling($t * $script:Slowest)
+    $kind = Get-DriveKind $Root
+    $slow = @($kind, $(if ($Source -and [IO.Path]::GetPathRoot($Source) -ne [IO.Path]::GetPathRoot($Root)) { Get-DriveKind $Source })) -contains "a hard disk"
+    $whole = (Get-OwnCopy $Root) -eq "whole"
+    if ($slow -and -not $whole) { $from = [math]::Max(5, $from); $to = [math]::Max(12, $to) }   # (the 9 GB then take longer than the build)
+    $on = "on this PC ($cores core$(if ($cores -ne 1) { 's' })$(if ($slow) { ', a hard disk' } elseif ($kind) { ", $kind" }))"
+    if ($whole -and (Test-Path -LiteralPath (Join-Path $Root "work\port\.lift"))) { return "2 to $to minutes ${on}: only what changed is made again" }
+    "about $from to $to minutes $on"
+}
+
 # One row per check: Ok (true/false/$null = a note, never blocking), Name, Detail
 #   -Disc: the one pick (a game folder, an .iso, a .pkg; the port's own game\disc on an update)
 #   -DiscKey / -Rap: the files Setup asked for (an encrypted image's disc key, a PSN copy's license)
@@ -513,11 +567,15 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
     Add $(if ($avx2) { $true } else { $null }) "Processor" $(if ($avx2) { "AVX2: yes" } elseif ($sse42) { "no AVX2: Setup builds the version for older processors (slower, but it plays)" } else { "Windows does not report SSE4.2 or AVX2 here: the game checks the processor itself when it starts (it needs SSE4.2: Intel Core from 2009 / AMD from 2011 or newer)" })
     $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
     Add $(if ($ram -ge 16) { $true } else { $null }) "Memory" "$ram GB$(if ($ram -lt 16) { ' (16 GB or more recommended: the build is large)' })"
+    try { Add $true "Time" (Get-SetupTime $root $Disc) } catch {}
     $drive = (Get-Item -LiteralPath $root).PSDrive
     $free = [math]::Round($drive.Free / 1GB)
     $own = Join-Path $root "game\disc"
-    $ownCopy = (Test-Path -LiteralPath (Join-Path $own ".port-source.json")) -and -not ((Get-Item -LiteralPath $own -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+    $ownCopy = (Get-OwnCopy $root) -eq "whole" -and (Test-Path -LiteralPath (Join-Path $own ".port-source.json")) -and -not ((Get-Item -LiteralPath $own -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
     $needGb = if ($ownCopy) { 6 } else { 16 }
+    if ((Get-OwnCopy $root) -eq "part") {   # (what the last try copied counts)
+        try { $needGb = [math]::Max(6, 16 - [math]::Floor((Get-ChildItem -LiteralPath $own -Recurse -File -Force | Measure-Object Length -Sum).Sum / 1GB)) } catch {}
+    }
     Add $(if ($free -ge $needGb) { $true } else { $null }) "Free disk space on $($drive.Name):" "$free GB (about $needGb GB needed: $(if (-not $ownCopy) { 'your game''s files, about 9 GB, are copied into the port''s folder; ' })the build needs about 5 GB, and keeps about 3 GB for quick updates)"
     # (v0.6.0) the port's folder holds everything itself, no link out: any local drive works. A network drive is
     # too slow for the build (and the game reads its files from there).
@@ -692,16 +750,20 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
 # stays for Windows, Setup and the build's driver. jobs = max(1, min(cores, floor((free MB - 1536) / 1024))).
 # Before: 8 on every PC (an 8 GB PC with 5 GB free could run 8 x 0.8 GB). PORT_JOBS set by the caller (or -Jobs)
 # wins. Returns @{ Jobs; Why }.
+# (2026-12-23) The free memory is the smaller of two: the RAM that is free, and what Windows can still promise to
+# programs (FreeVirtualMemory: RAM + page file - what they have asked for). With a small page file the second runs out
+# first: 11 compiles on a PC with 13 GB of RAM free, and Windows gave neither the compiler nor the copy any more.
 function Get-BuildJobs([int]$Override = 0) {
     $perJobMb = 1024; $reserveMb = 1536
     if ($Override -gt 0) { return @{ Jobs = $Override; Why = "$Override (-Jobs)" } }
     if ($env:PORT_JOBS -and [int]$env:PORT_JOBS -gt 0) { return @{ Jobs = [int]$env:PORT_JOBS; Why = "$($env:PORT_JOBS) (PORT_JOBS set)" } }
-    $cores = 0; $freeMb = 0; $totMb = 0
+    $cores = 0; $freeMb = 0; $totMb = 0; $kind = "free"
     try { $cores = [int](@(Get-CimInstance Win32_Processor -ErrorAction Stop) | Measure-Object NumberOfCores -Sum).Sum } catch {}
     if ($cores -le 0) { $cores = [math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
-    try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $freeMb = [int]($os.FreePhysicalMemory / 1024); $totMb = [int]($os.TotalVisibleMemorySize / 1024) } catch {}
+    try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $freeMb = [int]($os.FreePhysicalMemory / 1024); $totMb = [int]($os.TotalVisibleMemorySize / 1024)
+          $canMb = [int]($os.FreeVirtualMemory / 1024); if ($canMb -gt 0 -and $canMb -lt $freeMb) { $freeMb = $canMb; $kind = "free with the page file" } } catch {}
     $ramJobs = if ($freeMb -gt 0) { [math]::Max(1, [math]::Floor(($freeMb - $reserveMb) / $perJobMb)) } else { 4 }
     $jobs = [int][math]::Max(1, [math]::Min($cores, $ramJobs))
-    @{ Jobs = $jobs; Why = ("{0} = min({1} physical cores, ({2:N1} GB free of {3:N1} GB - 1.5 GB) / 1 GB a job = {4}); PORT_JOBS=<n> overrides" -f
-                            $jobs, $cores, ($freeMb / 1024), ($totMb / 1024), $ramJobs) }
+    @{ Jobs = $jobs; Why = ("{0} = min({1} physical cores, ({2:N1} GB {5} of {3:N1} GB - 1.5 GB) / 1 GB a job = {4}); PORT_JOBS=<n> overrides" -f
+                            $jobs, $cores, ($freeMb / 1024), ($totMb / 1024), $ramJobs, $kind) }
 }

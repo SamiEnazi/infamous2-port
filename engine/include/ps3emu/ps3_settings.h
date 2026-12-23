@@ -48,7 +48,7 @@ extern "C" {
 
 typedef int (*ps3_setting_fn)(const char* value);
 
-enum { PS3_SETTINGS_MAX = 48 };
+enum { PS3_SETTINGS_MAX = 128 };
 
 typedef struct {
     char lock;
@@ -92,14 +92,32 @@ static inline ps3_setting_fn ps3_setting_applier(const char* name)
     return fn;
 }
 
-/* Set (value non-empty) or clear (NULL or "") an environment variable. */
+/* Set (value non-empty) or clear (NULL or "") an environment variable. Under the lock: ps3_setting_read. */
 static inline void ps3_setting_setenv(const char* name, const char* value)
 {
+    ps3_settings_lock();
 #ifdef _WIN32
     _putenv_s(name, value ? value : "");   /* "" removes it */
 #else
     if (value && *value) setenv(name, value, 1); else unsetenv(name);
 #endif
+    ps3_settings_unlock();
+}
+
+/* A menu variable read again while the game runs, on another thread than the menu's (the RSX thread): a copy in buf, or NULL
+ * when it is not set. getenv() hands out the C library's own string, and a change in the menu frees it (Windows), so what it
+ * points at can be gone while it is parsed. A read once at start, or on the menu's thread, may stay a getenv(). */
+static inline const char* ps3_setting_read(const char* name, char* buf, size_t size)
+{
+    ps3_settings_lock();
+    const char* e = getenv(name);
+    if (e) {
+        size_t n = strlen(e);
+        if (n >= size) n = size - 1;
+        memcpy(buf, e, n); buf[n] = 0;
+    }
+    ps3_settings_unlock();
+    return e ? buf : 0;
 }
 
 /* The environment first, then the module's applier. 1 = live now, 0 = at

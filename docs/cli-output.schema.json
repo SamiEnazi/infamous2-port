@@ -1,0 +1,251 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "One line of 'inf2 <command> --json' (docs/CLI.md)",
+  "oneOf": [ { "$ref": "#/definitions/event" }, { "$ref": "#/definitions/result" } ],
+  "definitions": {
+    "string_or_null": { "type": ["string", "null"] },
+    "command": { "enum": ["", "help", "version", "status", "check", "install", "update", "play", "settings list", "settings get", "settings set", "settings reset", "mods list", "mods enable", "mods disable", "saves list", "saves backup", "logs latest", "logs bundle"] },
+    "event": {
+      "type": "object",
+      "required": ["schema", "type", "command", "event"],
+      "properties": {
+        "schema": { "const": 1 },
+        "type": { "const": "event" },
+        "command": { "enum": ["install", "update", "play"] },
+        "event": { "enum": ["progress", "started"] },
+        "fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+        "text": { "type": "string" },
+        "session": { "type": "string" }
+      },
+      "additionalProperties": false,
+      "if": { "properties": { "event": { "const": "progress" } } },
+      "then": { "required": ["fraction", "text"] },
+      "else": { "required": ["session"] }
+    },
+    "result": {
+      "type": "object",
+      "required": ["schema", "type", "command", "ok", "exit_code", "error", "message", "help", "data"],
+      "properties": {
+        "schema": { "const": 1 },
+        "type": { "const": "result" },
+        "command": { "$ref": "#/definitions/command" },
+        "ok": { "type": "boolean" },
+        "exit_code": { "enum": [0, 2, 4, 5, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 82, 83, 84, 85, 86, 87, 88, 89, 90] },
+        "error": { "enum": [null, "usage", "unknown-setting", "bad-value", "cpu-too-old", "vulkan-failed", "setup-running", "port-files-missing", "not-a-game", "game-not-supported", "license-not-found", "firmware-missing", "game-update-missing", "rpcs3-open", "pc-not-supported", "network-drive", "build-failed", "check-failed", "not-built", "play-failed", "script-blocked", "disc-key-needed", "license-needed", "game-ended-badly", "game-running", "no-logs", "no-saves", "unknown-mod", "update-failed", "internal-error", "python-missing"] },
+        "message": { "type": "string", "minLength": 1 },
+        "help": { "type": "string" },
+        "data": { "type": "object" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        { "if": { "properties": { "ok": { "const": true } } },
+          "then": { "properties": { "exit_code": { "const": 0 }, "error": { "const": null }, "help": { "const": "" } } },
+          "else": { "properties": { "exit_code": { "not": { "const": 0 } }, "error": { "type": "string" }, "help": { "minLength": 1 } } } },
+        { "if": { "properties": { "command": { "const": "help" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/help" } } } },
+        { "if": { "properties": { "command": { "const": "version" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/version" } } } },
+        { "if": { "properties": { "command": { "const": "status" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/status" } } } },
+        { "if": { "properties": { "command": { "const": "check" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/check" } } } },
+        { "if": { "properties": { "command": { "const": "install" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/install" } } } },
+        { "if": { "properties": { "command": { "const": "update" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/update" } } } },
+        { "if": { "properties": { "command": { "const": "play" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/play" } } } },
+        { "if": { "properties": { "command": { "const": "settings list" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/settings" } } } },
+        { "if": { "properties": { "command": { "const": "settings get" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/settings" } } } },
+        { "if": { "properties": { "command": { "const": "settings set" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/settings" } } } },
+        { "if": { "properties": { "command": { "const": "settings reset" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/settings" } } } },
+        { "if": { "properties": { "command": { "const": "mods list" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/mods" } } } },
+        { "if": { "properties": { "command": { "enum": ["mods enable", "mods disable"] } } }, "then": { "properties": { "data": { "$ref": "#/definitions/mod_changed" } } } },
+        { "if": { "properties": { "command": { "const": "saves list" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/saves" } } } },
+        { "if": { "properties": { "command": { "const": "saves backup" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/saves_copied" } } } },
+        { "if": { "properties": { "command": { "const": "logs latest" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/logs" } } } },
+        { "if": { "properties": { "command": { "const": "logs bundle" } } }, "then": { "properties": { "data": { "$ref": "#/definitions/bundle" } } } }
+      ]
+    },
+    "help": {
+      "type": "object",
+      "properties": {
+        "commands": { "type": "array", "items": {
+          "type": "object", "required": ["name", "usage", "text", "options"], "additionalProperties": false,
+          "properties": { "name": { "type": "string" }, "usage": { "type": "string" }, "text": { "type": "string" },
+            "options": { "type": "array", "items": { "type": "object", "required": ["name", "value", "text"], "additionalProperties": false,
+              "properties": { "name": { "type": "string" }, "value": { "$ref": "#/definitions/string_or_null" }, "text": { "type": "string" } } } } } } },
+        "options": { "type": "array", "items": { "type": "object" } },
+        "exit_codes": { "type": "array", "items": { "type": "object", "required": ["code", "errors", "means", "help"] } }
+      },
+      "additionalProperties": false
+    },
+    "version": {
+      "type": "object",
+      "properties": {
+        "version": { "$ref": "#/definitions/string_or_null" },
+        "commit": { "$ref": "#/definitions/string_or_null" },
+        "source": { "$ref": "#/definitions/string_or_null" },
+        "cli_schema": { "const": 1 },
+        "platform": { "enum": ["windows", "linux"] }
+      },
+      "additionalProperties": false
+    },
+    "update_answer": {
+      "type": "object",
+      "required": ["state", "installed", "latest", "title", "published", "url", "checked", "message"],
+      "properties": {
+        "state": { "enum": ["current", "available", "unknown", "off"] },
+        "installed": { "$ref": "#/definitions/string_or_null" },
+        "latest": { "$ref": "#/definitions/string_or_null" },
+        "title": { "$ref": "#/definitions/string_or_null" },
+        "published": { "$ref": "#/definitions/string_or_null" },
+        "url": { "$ref": "#/definitions/string_or_null" },
+        "checked": { "$ref": "#/definitions/string_or_null" },
+        "message": { "$ref": "#/definitions/string_or_null" }
+      },
+      "additionalProperties": false
+    },
+    "status": {
+      "type": "object",
+      "properties": {
+        "folder": { "type": "string" },
+        "state": { "enum": ["installed", "not-installed", "damaged", "installing"] },
+        "installed": { "type": "boolean" },
+        "version": { "$ref": "#/definitions/string_or_null" },
+        "commit": { "$ref": "#/definitions/string_or_null" },
+        "build": { "type": "object", "required": ["exists", "from_version", "current", "missing"], "additionalProperties": false,
+          "properties": { "exists": { "type": "boolean" }, "from_version": { "$ref": "#/definitions/string_or_null" }, "current": { "type": ["boolean", "null"] },
+            "missing": { "type": "array", "items": { "type": "string" } } } },
+        "game": { "oneOf": [ { "type": "null" }, { "type": "object", "required": ["title_id", "title", "kind", "folder", "linked"], "additionalProperties": false,
+          "properties": { "title_id": { "type": "string" }, "title": { "type": "string" }, "kind": { "enum": ["disc", "psn"] }, "folder": { "type": "string" }, "linked": { "type": "boolean" } } } ] },
+        "running": { "type": "boolean" },
+        "setup_running": { "type": "boolean" },
+        "folders": { "type": "object", "required": ["game", "saves", "backups", "mods", "logs", "settings"], "additionalProperties": { "type": "string" } },
+        "update": { "oneOf": [ { "type": "null" }, { "$ref": "#/definitions/update_answer" } ] }
+      },
+      "additionalProperties": false
+    },
+    "input": { "enum": [null, "game", "rap", "disckey"] },
+    "check": {
+      "type": "object",
+      "properties": {
+        "game": { "$ref": "#/definitions/string_or_null" },
+        "input": { "$ref": "#/definitions/input" },
+        "checks": { "type": "array", "items": { "type": "object", "required": ["name", "result", "detail"], "additionalProperties": false,
+          "properties": { "name": { "type": "string" }, "result": { "enum": ["ok", "note", "fail"] }, "detail": { "type": "string" } } } }
+      },
+      "additionalProperties": false
+    },
+    "install": {
+      "type": "object",
+      "properties": {
+        "already_built": { "type": "boolean" },
+        "dry_run": { "type": "boolean" },
+        "input": { "$ref": "#/definitions/input" },
+        "log": { "$ref": "#/definitions/string_or_null" },
+        "game": { "$ref": "#/definitions/string_or_null" },
+        "checks": { "$ref": "#/definitions/check/properties/checks" }
+      },
+      "additionalProperties": false
+    },
+    "update": {
+      "type": "object",
+      "properties": {
+        "updated": { "type": "boolean" },
+        "dry_run": { "type": "boolean" },
+        "update": { "$ref": "#/definitions/update_answer" },
+        "log": { "$ref": "#/definitions/string_or_null" }
+      },
+      "additionalProperties": false
+    },
+    "play": {
+      "type": "object",
+      "properties": {
+        "dry_run": { "type": "boolean" },
+        "session": { "$ref": "#/definitions/string_or_null" },
+        "minutes": { "type": ["integer", "null"] },
+        "game_exit_code": { "type": ["integer", "null"] },
+        "log": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "setting": {
+      "type": "object",
+      "required": ["name", "label", "group", "advanced", "kind", "value", "default", "keys", "help"],
+      "properties": {
+        "name": { "type": "string" }, "label": { "type": "string" }, "group": { "type": "string" }, "advanced": { "type": "boolean" },
+        "kind": { "enum": ["choice", "range"] },
+        "value": { "type": ["string", "number", "null"] }, "default": { "type": ["string", "number", "null"] },
+        "choices": { "type": "array", "items": { "type": "string" } },
+        "min": { "type": "number" }, "max": { "type": "number" }, "step": { "type": "number" },
+        "keys": { "type": "object", "additionalProperties": { "type": "string" } },
+        "help": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "file": { "type": "string" },
+        "settings": { "type": "array", "items": { "$ref": "#/definitions/setting" } },
+        "setting": { "$ref": "#/definitions/setting" },
+        "changed": { "type": "boolean" },
+        "before": { "type": ["string", "number", "null"] },
+        "names": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "mod": {
+      "type": "object",
+      "required": ["folder", "name", "version", "author", "enabled", "problem"],
+      "properties": {
+        "folder": { "type": "string" }, "name": { "type": "string" }, "version": { "$ref": "#/definitions/string_or_null" },
+        "author": { "$ref": "#/definitions/string_or_null" }, "enabled": { "type": "boolean" }, "problem": { "$ref": "#/definitions/string_or_null" }
+      },
+      "additionalProperties": false
+    },
+    "mods": {
+      "type": "object",
+      "properties": { "folder": { "type": "string" }, "use_mods": { "type": "boolean" }, "mods": { "type": "array", "items": { "$ref": "#/definitions/mod" } } },
+      "additionalProperties": false
+    },
+    "mod_changed": {
+      "type": "object",
+      "properties": { "changed": { "type": "boolean" }, "mod": { "$ref": "#/definitions/mod" }, "folders": { "type": "array", "items": { "type": "string" } } },
+      "additionalProperties": false
+    },
+    "saves": {
+      "type": "object",
+      "properties": {
+        "folder": { "type": "string" },
+        "saves": { "type": "array", "items": { "type": "object", "required": ["folder", "title", "detail", "bytes", "modified"], "additionalProperties": false,
+          "properties": { "folder": { "type": "string" }, "title": { "type": "string" }, "detail": { "type": "string" }, "bytes": { "type": "integer" }, "modified": { "$ref": "#/definitions/string_or_null" } } } },
+        "backup_folder": { "type": "string" },
+        "backups": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "saves_copied": {
+      "type": "object",
+      "properties": { "changed": { "type": "boolean" }, "files": { "type": "integer" }, "folder": { "type": "string" } },
+      "additionalProperties": false
+    },
+    "file": {
+      "type": "object", "required": ["path", "bytes", "modified"], "additionalProperties": false,
+      "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "modified": { "type": "string" } }
+    },
+    "logs": {
+      "type": "object",
+      "properties": {
+        "session": { "$ref": "#/definitions/string_or_null" },
+        "files": { "type": "array", "items": { "$ref": "#/definitions/file" } },
+        "setup_log": { "oneOf": [ { "type": "null" }, { "$ref": "#/definitions/file" } ] },
+        "launcher_log": { "oneOf": [ { "type": "null" }, { "$ref": "#/definitions/file" } ] }
+      },
+      "additionalProperties": false
+    },
+    "bundle": {
+      "type": "object",
+      "properties": {
+        "zip": { "type": "string" }, "bytes": { "type": "integer" },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "left_out": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    }
+  }
+}

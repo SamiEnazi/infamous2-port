@@ -185,6 +185,52 @@ static void test_pictures(const PadInputMap* def)
     s_test_map = *def;
 }
 
+static void test_skip_ring(void)
+{
+    char label[32];
+    const float* color;
+    const PadInputMap saved = s_test_map;
+    pim_defaults(&s_test_map);
+    ps3_button_icons_set_mode(PS3_ICONS_AUTO);
+    g_ps3_pad_icons.source = -1;
+    g_ps3_pad_icons.connected = 1 + 1; /* Steam Input presenting an Xbox 360 pad */
+    rsx_button_icons_frame();
+    color = rsx_button_icons_skip_label(0, label);
+    CHECK(color && color[1] > color[0] && !strcmp(label, "A"));
+    CHECK(!rsx_button_icons_skip_label(1, label) && !strcmp(label, "MENU"));
+    s_test_map.pad[PIM_CROSS] = 1u << 1;
+    rsx_button_icons_frame();
+    color = rsx_button_icons_skip_label(0, label);
+    CHECK(color && color[0] > color[1] && !strcmp(label, "B"));
+    g_ps3_pad_icons.source = 1 + 7;  /* DualSense */
+    rsx_button_icons_frame();
+    CHECK(!rsx_button_icons_skip_label(0, label) && !label[0]);
+    CHECK(!rsx_button_icons_skip_label(1, label) && !label[0]);
+    g_ps3_pad_icons.source = 0;  /* keyboard */
+    rsx_button_icons_frame();
+    CHECK(!rsx_button_icons_skip_label(0, label) && !strcmp(label, "Space"));
+    CHECK(!rsx_button_icons_skip_label(1, label) && !strcmp(label, "Esc"));
+    memset(s_test_map.key[PIM_CROSS], 0, sizeof s_test_map.key[PIM_CROSS]);
+    pim_key_set(s_test_map.key[PIM_CROSS], 0x0C);
+    rsx_button_icons_frame();
+    CHECK(!rsx_button_icons_skip_label(0, label) && !strcmp(label, "Q"));
+    s_test_map.mouse[PIM_CROSS] = 2;
+    rsx_button_icons_frame();
+    CHECK(!rsx_button_icons_skip_label(0, label) && !strcmp(label, "Right mouse"));
+    ps3_button_icons_set_mode(PS3_ICONS_XBOX);
+    s_test_map.pad[PIM_CROSS] = 1u << 11;
+    rsx_button_icons_frame();
+    CHECK(!rsx_button_icons_skip_label(0, label) && !strcmp(label, "Up"));
+    s_test_map.pad[PIM_CROSS] = 0;
+    rsx_button_icons_frame();
+    CHECK(!rsx_button_icons_skip_label(0, label) && !strcmp(label, "MENU"));
+    s_test_map.pad[PIM_START] = 0;
+    rsx_button_icons_frame();
+    CHECK(!rsx_button_icons_skip_label(0, label) && !strcmp(label, "Click"));
+    s_test_map = saved;
+    ps3_button_icons_set_mode(-1);
+}
+
 int main(void)
 {
     setenv("PS3RECOMP_METAL_HEADLESS", "1", 1);
@@ -320,6 +366,7 @@ int main(void)
     }
 
     test_pictures(&def);
+    test_skip_ring();
 
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     printf("test_button_icons: ok\n");

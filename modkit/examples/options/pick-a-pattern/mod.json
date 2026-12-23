@@ -1,0 +1,8 @@
+{
+  "game": "inf2",
+  "name": "Pick a pattern (options example)",
+  "author": "inFAMOUS 2 port",
+  "version": "1.0",
+  "description": "A drop-down with three patterns for Cole's arms. It starts with the game's own picture.",
+  "live": true
+}

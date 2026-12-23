@@ -41,10 +41,12 @@
  *                                  the points checked (Cole and 4 points 300 m round him)
  *   PS3_PC_SHADOW_CACHE_CASCADE=<i> the cascade index to cache (default: the highest = the far one)
  *   PS3_PC_SHADOW_CACHE_LOG=<0|1|2> [shcache] line every 10 s (1, default) / + ordering + learned ranges (2)
- *   PS3_PC_SHADOW_CACHE_FAULTS=<n> reuse off for the run after n engine faults (default 5)
+ *   PS3_PC_SHADOW_CACHE_FAULTS=<n> reuse rests after n frames without their map (default 5; a good minute
+ *                                  takes one off)
  */
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
+#include "pc_shadow_sched.h"            /* psh_moved_texels: the rule both caches share */
 
 #include <math.h>
 #include <stdint.h>
@@ -99,6 +101,9 @@ static inline void W32(u32 ea, u32 v)   /* a guest store as the lean lift makes 
  * frame id and cull records (+0x8800..), nor the one-byte flag at +0x4788 the call also changes */
 static const u32 s_keep[][2] = { { 0x100u, 0x280u }, { 0x8A00u, 0x8B00u } };
 
+#ifndef SHC_NOW
+#  define SHC_NOW() ((int64_t)time(NULL))
+#endif
 static struct {
     int on, period, log, want_idx;
     float texels;
@@ -110,6 +115,8 @@ static struct {
     u32 calls;                   /* far-view calls seen (learning starts after 30) */
     int cache_ok, age, decision; /* decision of this frame: 0 none, 1 drawn, 2 reused */
     int backoff, faults, max_faults;
+    int counted; u32 good;       /* this wait has its fault; frames since the last one */
+    int resting, rests; int64_t rest_from;   /* seconds of the rest it is in (0 = none), rests so far, when it began */
     u32 seen_rs, seen_rm, seen_br, seen_sm;
     u32 mat_draws[MAX_MAT]; u32 mat_ids[MAX_MAT]; u32 nmat;   /* last drawn frame: draws per material (+0x34) */
     u32 pa[MAX_ENT]; u32 npa;
@@ -134,38 +141,14 @@ static int cole_pos(float p[3])
     for (int k = 0; k < 3; k++) p[k] = RF(c + 0x1560u + 4u * (u32)k);
     return p[0] == p[0] && p[1] == p[1] && p[2] == p[2];
 }
-static void mat_load(const u8* b, float m[16])   /* 16 big-endian floats */
-{
-    for (int i = 0; i < 16; i++) { u32 v; memcpy(&v, b + 4 * i, 4); v = __builtin_bswap32(v); memcpy(&m[i], &v, 4); }
-}
 /* how far the far cascade's map matrix (the composed shadow matrix 0x2F3860 writes at +0x8A50) moves points round
- * Cole between the drawn state and now, in texels of a 1024 map: both storage orders are tried, the larger wins
- * (the cut / fast-turn guard; the value is logged so its unit can be checked) */
+ * Cole between the drawn state and now, in texels of a 1024 map (the cut / fast-turn guard; the value is logged so its
+ * unit can be checked) */
 static float moved_texels(const u8* a, const u8* b)
 {
-    float A[16], B[16], p0[3];
-    mat_load(a + 0x8A50u, A); mat_load(b + 0x8A50u, B);
-    if (!cole_pos(p0)) p0[0] = p0[1] = p0[2] = 0.f;
-    static const float off[5][3] = { { 0, 0, 0 }, { 30000, 0, 0 }, { -30000, 0, 0 }, { 0, 0, 30000 }, { 0, 0, -30000 } };
-    float worst = 0.f;
-    for (int k = 0; k < 5; k++) {
-        const float p[4] = { p0[0] + off[k][0], p0[1] + off[k][1], p0[2] + off[k][2], 1.f };
-        for (int lay = 0; lay < 2; lay++) {
-            float ua[4], ub[4];
-            for (int r = 0; r < 4; r++) {
-                ua[r] = ub[r] = 0.f;
-                for (int c = 0; c < 4; c++) {
-                    const int i = lay ? c * 4 + r : r * 4 + c;
-                    ua[r] += A[i] * p[c]; ub[r] += B[i] * p[c];
-                }
-            }
-            const float wa = fabsf(ua[3]) > 1e-6f ? ua[3] : 1.f, wb = fabsf(ub[3]) > 1e-6f ? ub[3] : 1.f;
-            const float dx = ua[0] / wa - ub[0] / wb, dy = ua[1] / wa - ub[1] / wb;
-            const float d = sqrtf(dx * dx + dy * dy) * 1024.f;
-            if (d == d && d > worst) worst = d;
-        }
-    }
-    return worst;
+    float p[3];
+    if (!cole_pos(p)) p[0] = p[1] = p[2] = 0.f;
+    return psh_moved_texels(a + 0x8A50u, b + 0x8A50u, p);
 }
 
 static void line(int final)
@@ -203,15 +186,27 @@ static void log_learned(void)
 }
 
 /* the renderer's answers since the last decision: a lost pin, a read it could not serve or a draw into a served map
- * stops reuse for 2 s (the 5th time: for the session) */
+ * stops reuse for 2 s. A fault is only what cost a picture its map: a served frame that missed or was drawn into, once for
+ * each such wait, and 3600 good frames take one off; the 5th stops reuse for 30 s, and
+ * from there one more is enough for the next rest, twice as long each time, up to 8 minutes (a fault costs one picture). A pass that was kept while nobody
+ * read it (a death, a load: 159 in a row) costs the wait and no more */
 static void check_engine(void)
 {
     const u32 sm = g_shc_save_miss, rm = g_shc_restore_miss, br = g_shc_broken;
+    if (S.backoff <= 0) S.counted = 0;
     if (sm != S.seen_sm || rm != S.seen_rm || br != S.seen_br) {
+        const int fault = rm != S.seen_rm || br != S.seen_br;
         S.seen_sm = sm; S.seen_rm = rm; S.seen_br = br;
         S.cache_ok = 0; S.backoff = 120;
-        if (++S.faults == S.max_faults) fprintf(stderr, "[shcache] the draw engine lost the far cascade's map %d times: reuse off for this run\n", S.faults);
-    }
+        if (!fault || S.counted) return;
+        S.counted = 1; S.good = 0;
+        if (++S.faults == S.max_faults) {
+            S.resting = 30 << (S.rests < 4 ? S.rests : 4); S.rests++; S.rest_from = SHC_NOW();
+            fprintf(stderr, "[shcache] the draw engine lost the far cascade's map too often: no reuse for %d s\n", S.resting);
+        }
+    } else if (S.faults >= S.max_faults) {
+        if (S.max_faults > 0 && (uint64_t)(SHC_NOW() - S.rest_from) >= (uint64_t)S.resting) { S.faults = S.max_faults - 1; S.resting = 0; S.good = 0; S.cache_ok = 0; }
+    } else if (++S.good >= 3600u) { S.good = 0; if (S.faults > 0) S.faults--; else S.rests = 0; }
 }
 
 /* 0x2F4A8C (r3 view, r4 the sun light, r5 camera): the cascade view's light camera for this frame; 1 = submit it */
@@ -306,6 +301,9 @@ static void h_2ED354(ppu_context* c, ppu_hook_body b)
     ppu_hook_call(c, b);
     W32(a1, head);
 }
+
+/* (pc_walk.c) this view is the far cascade and its kept map serves it this frame: nothing is culled for it */
+int inf2_shadowcache_reused(u32 view) { return S.decision == 2 && view == S.far_view; }
 
 /* 0xCDE2C flush_render_passes: patches the passes' 204 chunk words, unlinks the passes. Before: the far pass's
  * placeholder words; after: one still-0 word (an empty chunk) becomes the marker; the job weights */

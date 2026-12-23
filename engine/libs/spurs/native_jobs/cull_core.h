@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <immintrin.h>
 #include "../wws_njob.h"
+#include "../../game/pc_shadow_filter.h"
 
 /* everything below is built for AVX2 + FMA (the lifted code this exe runs needs them already).
  * (cpu-compat, 2026-11-30) NJ_V2: the same jobs again for a processor without AVX2 (job2xx_v2.c include the
@@ -268,6 +269,36 @@ typedef struct {
     cull_bsp bsp;
 } cull_view;
 
+/* (pc/gpu) a sun cascade's view: a box smaller than its map's texels need is left out (job210.c has the table) */
+extern volatile uint32_t g_psh_cull[3][2];
+static inline void cull_caster_size(cull_view* V, uint32_t view)
+{
+    for (int i = 0; i < 3; i++) {
+        if (g_psh_cull[i][0] != view || !view) continue;
+        const uint32_t b = g_psh_cull[i][1];
+        float a, q; memcpy(&a, &V->minsize2, 4); memcpy(&q, &b, 4);
+        if (q > a && q < 1e12f) V->minsize2 = b;
+        return;
+    }
+}
+
+/* (pc/shadow2) a kept sun-shadow map's frame: the draws that map holds already are left out (pc_shadow_filter.h). The
+ * job's own function sits between begin and end; it calls _view once it has read whose job it is. */
+typedef struct { psf_view* f; uint32_t kind; int seen; psf_count n; } cull_psf;
+static inline void cull_psf_begin(cull_psf* p) { memset(p, 0, sizeof *p); }
+static inline void cull_psf_view(cull_psf* p, const wws_njob* nj, uint32_t view, uint32_t id)
+{
+    p->seen = 1;
+    p->f = psf_job(g_psf, view, id, nj->capture != 0, &p->kind);
+}
+static inline int cull_psf_end(cull_psf* p, int ran)
+{
+    if (p->f) psf_job_end(p->f, &p->n, ran);
+    else if (!p->seen && !ran) psf_job_unknown(g_psf);
+    p->f = NULL;
+    return ran;
+}
+
 /* 210 0x4030, 208 0x445C..0x47D4: height clip, size and distance thresholds, then the BSP */
 static int cull_box(const cull_view* V, F4 mn, F4 mx, const X4* X, uint32_t* fallback)
 {
@@ -288,6 +319,16 @@ static int cull_box(const cull_view* V, F4 mn, F4 mx, const X4* X, uint32_t* fal
         if (GT0(FMUL(FSPL(dist, 0), F4W(V->ratio, 0, 0, 0)), FSPL(s, 0))) return 0;
     }
     return bsp_test(&V->bsp, wmn, wmx, fallback) & 255;
+}
+
+/* The draws the renderer makes by itself in this view (wws_njob.h g_wws_cull_owned): NULL = none */
+static wws_owned_fn cull_owned_for(wws_njob* nj, uint32_t view, uint32_t* key)
+{
+    const wws_owned_fn f = g_wws_cull_owned;
+    const wws_owned_view_fn of = g_wws_cull_owned_view;
+    if (!f || !of || nj->capture) return NULL;
+    *key = of(view);
+    return *key ? f : NULL;
 }
 
 /* ---- items, batches, the bucket sort (210 0x6050, 208 0x4D08) ------------------------------------ */

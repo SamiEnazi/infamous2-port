@@ -42,6 +42,9 @@
 00093B34   # [fov]   mode 0x00938ADC (the aim camera 0x00098A00 has its slot above)
 0008BEB4   # [fov] camera mode starts (vtable slot 2; r3 the mode, r4 the camera taken over): mode 0x00938DBC
 00099B68   # [fov]   the aim camera's start (keeps C+0x29C at A+0x25C)
+0030A038   # [script] [worldclock] the game's event bus: RaiseEvent(r3 bus, r4 event 0..109, r5 -> {entries, count}). Two users, one
+           # slot: the world clock (libs/game/inf2_worldclock.c: what was hit, targeted, lifted, used runs every frame for a
+           # while; PS3_PC_WORLDCLOCK_EVENTS) and on top of it, while a mod's script listens, cheats.cpp hook_raise_event
 # [jobs] the native job runner (engine/libs/spurs/wws_runner.c, PS3_NATIVE_JOBS; work/native/B1_CONTRACT.md)
 0038AC78   # [jobs] ring_buffer_flush(r3 manager): cellSpursReadyCountStore(spurs, wid, count) -- the publish point
 0038B43C   # [jobs] token wait(r3 manager, r4 -> token {pool slot, seq, u16 index}): spins until done, then byte0 = 0xFF
@@ -86,7 +89,7 @@
 0048E074   # [rthread] release_effect_slots(r3): end of the walk; reads a submission write
 002BBDE0   # [rthread] effect buffers' double-buffer flip (r3): main loop, after 0xDD450
 002BBE3C   # [rthread] effect buffers' bind (r3): main loop, start of a frame
-0046B7EC   # [rthread] the five per-object phase lists (r3 world): the v1 fence (first step whose writes the submission reads: 0x31F3D8)
+0046B7EC   # [main1] world_run_first_phases; [rthread] the five per-object phase lists (r3 world): the v1 fence (first step whose writes the submission reads: 0x31F3D8)
 0031F3D8   # [rthread] character_update_transform: writes the character transforms the submission's 0x31E444 reads (v2 fence point)
 004E7568   # [rthread] heap_remove_slot (slot heap): deferred while the submission runs (lifetime)
 000419D0   # [rthread] ai_entity_activate(r3 view+18432): end of the walk; kicks job 216 on the walk's managers, so it is queued behind the submission
@@ -109,7 +112,7 @@
            # deadline = [0x009A14A8] (0.1) x one 30 fps frame): inf2_frame.c sizes it for the PC (PS3_LOAD_SLICE_PLAY/_SCREEN)
 001BA6C4   # [spoons2] the frame's light list (cut to 48 lights): once a world frame; inf2_frame.c marks world frames here
 0014936C   # [spoons2] item 9: a ground probe's collision query (r3 = the probe; hot caller 0x14A094, the probe class's per-frame
-           # vtable slot): far street walkers' probes every 2nd / 4th frame on small CPUs (libs/game/inf2_farwork.c)
+           # vtable slot): left out in the frames in which the world clock leaves its owner out (libs/game/inf2_farwork.c)
 003BA7F8   # [spoons2] traffic manager update (r3 = T), once a frame from the main loop 0x1EF000: 7 scheme records at
            # [T+112] (+0 target, +4 live), TRAFFIC_RADIUS float [T+320]; inf2_pop.c scales them for the call (PS3_POP_DETAIL)
 002E6484   # [spoons2] parked car spawner update (r3 = S): AUTO_MAX [S+160], live [S+292], despawn radius float 0x009AA24C
@@ -162,6 +165,9 @@
 0054A170   # [gfx] stage C: immediate attribute r4 = 4 bytes r5..r8 (0x1940)
 002F902C   # [gfx] textures: a texture descriptor into a material slot (r5 the texture) -> converted ahead (PS3_PC_TEXPREP)
 002FDAC4   # [gfx] whole binds: the material bind (r3 bind object, r4 pass or -1) as one op run (PS3_PC_PPU_NATIVE bit 1024)
+0034E97C   # [gfx] (gfx2) capture: the material switch's inline PS3 words become ops (PS3_PC_PPU_NATIVE bit 2048)
+0034C278   # [gfx] (gfx2) capture: the vertex-shader table's inline PS3 words become ops (bit 2048)
+0018358C   # [gfx] (gfx2) capture: the mesh draw's inline arrays, index array and draw become ops, the draw PCR_OP_DRAW / DRAWX (bit 2048)
 002FE058   # [gfx] PS3_PC_GFX_TIME: timed (gcm_flush_deferred_commands)
 00301094   # [gfx] PS3_PC_GFX_TIME: timed (render_draw_mesh)
 00300ED8   # [gfx] PS3_PC_GFX_TIME: timed (gcm_set_bone_matrix_constant)
@@ -188,3 +194,410 @@
 # [shadow] native/shadow (2026-12-10): the far sun-shadow cascade kept in VRAM and reused (engine/libs/game/inf2_shadowcache.c)
 002F4A8C   # [shadow] a light's shadow camera for this frame (r3 view; from 0x2F4E20 the sun cascades, view +0x284 = cascade index)
 002ED354   # [shadow] a view's cull kicks (r3 world light manager: [r3] = the cell list head, r4 view, r5 pass type)
+# [main1] the game's main-thread functions as PC code (natives/main, PS3_PC_MAIN1; names and what they do: natives/main/main_thread.cpp)
+004ABB84   # [main1] node_get_local_matrix
+004AB55C   # [main1] node_get_world_matrix
+004AB698   # [main1] node_update_world_matrix
+004AED48   # [main1] node_change_space
+004A7088   # [main1] body_get_motion
+004ABA38   # [main1] node_get_motion
+004ADD44   # [main1] node_spin_of_motion
+004ACB98   # [main1] node_get_spin
+004AB0E8   # [main1] node_get_velocity
+004ACFE4   # [main1] node_get_parent_rotation
+004A7B7C   # [main1] body_move
+004A7604   # [main1] body_turn
+004A9494   # [main1] body_step_free
+00325804   # [main1] entity_step_body
+004EA0F8   # [main1] matrix_orthonormalize
+004E9ED4   # [main1] matrix_is_rotation
+004EB51C   # [main1] matrix_decompose
+004EFB24   # [main1] quat_from_rotation_vector
+004EA6D4   # [main1] matrix_from_rotation_vector
+004EA460   # [main1] matrix_from_axis_angle
+0032D84C   # [main1] model_get_motion
+0032BF14   # [main1] model_move_palette
+00662EF0   # [main1] mesh_part_matrix
+000CD6BC   # [main1] pass_build_jobs
+000D7B08   # [main1] lamps_draw_glow
+0046B9E4   # [main1] world_run_last_phases
+000323C8   # [main1] fades_update
+00100F04   # [main1] script_find_object
+004661EC   # [main1] entity_draw_children: read ahead
+00389E28   # [main1] character_moves: read ahead
+00030158   # [main1] pose_commands: read ahead
+000ECF10   # [main1] the lamp picture (only set while lamps_draw_glow is checked)
+004E71AC   # [main1] the broadphase tree insert (only set while physics_build_broadphase is checked; 0x29C23C has its slot under [phys])
+00622830   # [main1] fmod_float (math_leaves.cpp, PS3_PC_MATH2)
+006222A0   # [main1] atan2_float (math_leaves.cpp, PS3_PC_MATH2)
+006227B0   # [main1] floor_float (math_leaves.cpp, PS3_PC_MATH2)
+0062400C   # [main1] float_drop_fraction (math_leaves.cpp, PS3_PC_MATH2)
+004F2D34   # [main1] float_to_half (math_leaves.cpp, PS3_PC_MATH2)
+004F3B5C   # [main1] sin_cos_clamped (math_leaves.cpp, PS3_PC_MATH2)
+004F3C68   # [main1] quadratic_roots (math_leaves.cpp, PS3_PC_MATH2)
+004F3D08   # [main1] travel_with_accel (math_leaves.cpp, PS3_PC_MATH2)
+004EFEAC   # [main1] move_toward_point (math_leaves.cpp, PS3_PC_MATH2)
+004E50DC   # [main1] triangle_plane (math_leaves.cpp, PS3_PC_MATH2)
+004E52A0   # [main1] plane_through_points (math_leaves.cpp, PS3_PC_MATH2)
+00547D00   # [main1] quat_from_matrix_rows (math_leaves.cpp, PS3_PC_MATH2)
+00548068   # [main1] quat_from_euler (math_leaves.cpp, PS3_PC_MATH2)
+004F15C0   # [main1] closest_point_on_line_xy (math_leaves.cpp, PS3_PC_MATH2)
+004F004C   # [main1] closest_point_on_segment_xy (math_leaves.cpp, PS3_PC_MATH2)
+004F02C0   # [main1] circle_tangent_point_xy (math_leaves.cpp, PS3_PC_MATH2)
+002952B8   # [main1] divide_by_axis_lengths (math_leaves.cpp, PS3_PC_MATH2)
+004E0A60   # [main1] hex_corners (math_leaves.cpp, PS3_PC_MATH2)
+004E0F64   # [main1] hex_bounds (math_leaves.cpp, PS3_PC_MATH2)
+004E13E8   # [main1] hex_cell_of_point (math_leaves.cpp, PS3_PC_MATH2)
+00678898   # [main1] compare_by_camera_distance (math_leaves.cpp, PS3_PC_MATH2)
+006A4078   # [main1] light_tree_query (light_tree.cpp, PS3_PC_LIGHTTREE)
+004F0F60   # [main1] box_through_matrix (light_tree.cpp, PS3_PC_LIGHTTREE)
+004ECBF8   # [main1] sphere_touches_box (light_tree.cpp, PS3_PC_LIGHTTREE)
+0065EF90   # [main1] hashmap_lookup_quad (containers.cpp, PS3_PC_LOOKUPS)
+00625868   # [main1] binary_search_callback (containers.cpp, PS3_PC_LOOKUPS)
+00484AD4   # [main1] get_alloc_block_info (containers.cpp, PS3_PC_LOOKUPS)
+0030EFF0   # [main1] find_child_by_type_id (containers.cpp, PS3_PC_LOOKUPS)
+00671A34   # [main1] hashmap_find (containers.cpp, PS3_PC_LOOKUPS)
+0038BED4   # [main1] get_child_range (containers.cpp, PS3_PC_LOOKUPS)
+0002C91C   # [main1] get_adjacency_link (containers.cpp, PS3_PC_LOOKUPS)
+00324310   # [main1] bone_index_remap (containers.cpp, PS3_PC_LOOKUPS)
+000CDC40   # [main1] insert_bucket_item (containers.cpp, PS3_PC_LISTS)
+0065F0A8   # [main1] list_remove_node (containers.cpp, PS3_PC_LISTS)
+0033B85C   # [main1] handle_binary_search_insert (containers.cpp, PS3_PC_LISTS)
+0033B614   # [main1] render_list_remove_range (containers.cpp, PS3_PC_LISTS)
+004E73F8   # [main1] heap_alloc_slot (containers.cpp, PS3_PC_LISTS)
+004CF0A4   # [main1] free_ptr (containers.cpp, PS3_PC_LISTS)
+00351D88   # [main1] spu_job2_alloc_entry (containers.cpp, PS3_PC_LISTS)
+000CE464   # [main1] draw_lists_grouped (model_draws.cpp, PS3_PC_MODELDRAW)
+000CE35C   # [main1] draw_list (model_draws.cpp, PS3_PC_MODELDRAW)
+002FDE18   # [main1] bind_and_draw (model_draws.cpp, PS3_PC_MODELDRAW)
+000DE9A4   # [main1] noise_texture (model_draws.cpp, PS3_PC_MODELDRAW)
+002FB8F0   # [main1] texture_units_and_constants (model_draws.cpp, PS3_PC_MODELDRAW)
+002FEDB0   # [main1] fragment_constants (model_draws.cpp, PS3_PC_MODELDRAW)
+# [main1] also 0034E97C material_constants and 0034C278 vertex_constants (PS3_PC_MODELDRAW): their slots are under [gfx] (gfx2 captures; inf2_gfx.c leaves them to natives/main when it set them)
+# [main1] also 004B902C physics_step (physics_step.cpp, PS3_PC_PHYSSTEP) and 004BB2D0 (its check): their slots are under [phys]
+0002E644   # [main1] update_anim_clip_weights (anim_clips.cpp, PS3_PC_ANIMCLIPS)
+0010EF44   # [main1] anim_query_by_type (anim_clips.cpp)
+0010F2D8   # [main1] anim_query_by_type_one (anim_clips.cpp)
+0032557C   # [main1] entity_transform_update (anim_clips.cpp)
+0035C8D4   # [main1] update_attached_objects (anim_clips.cpp)
+004A95A4   # [main1] an entity's state-machine tick: anim_clips.cpp's check of 0x32557C reads what the game wrote before it (check mode only)
+004DC700   # [main1] spline_closest_point (effects_splines.cpp, PS3_PC_EFFECTS)
+002559BC   # [main1] path_move_along (effects_splines.cpp)
+00289990   # [main1] area_update_bounds (effects_splines.cpp)
+00076448   # [main1] clip_polygon (effects_splines.cpp)
+004A1E30   # [main1] particle_batch (render_work.cpp, PS3_PC_RENDERWORK)
+00183ABC   # [main1] dispatch_entity_components (render_work.cpp)
+002601FC   # [main1] shadow_casters_in_box (render_work.cpp)
+001B8BEC   # [main1] light_contribution (render_work.cpp)
+00104718   # [main1] script_vm_dispatch (script_vm.cpp, PS3_PC_SCRIPTVM)
+# [main1] also 00294BB8 refresh_and_copy_bones and 00139460 object_cull_and_submit: their slots are under [critprobe]
+00032C04   # [main1] render_submit_geometry_batch (pose_commands.cpp, PS3_PC_POSE)
+0002D288   # [main1] build_anim_blend_set (pose_commands.cpp, PS3_PC_POSE)
+0002D8E4   # [main1] clip_weighted_poses (pose_commands.cpp, PS3_PC_POSE)
+0002DC84   # [main1] clip_phase_matched_poses (pose_commands.cpp, PS3_PC_POSE)
+0002C9B8   # [main1] sample_fade_curve (pose_commands.cpp, PS3_PC_POSE)
+004E6C08   # [main1] box_tree_init (box_tree.cpp, PS3_PC_BOXTREE)
+004E6A3C   # [main1] box_tree_open_root (box_tree.cpp, PS3_PC_BOXTREE)
+004E6A2C   # [main1] box_tree_open_all (box_tree.cpp, PS3_PC_BOXTREE)
+004E6934   # [main1] box_tree_compact (box_tree.cpp, PS3_PC_BOXTREE)
+004E6AC8   # [main1] box_tree_rebalance (box_tree.cpp, PS3_PC_BOXTREE)
+004E62AC   # [main1] box_tree_finish (box_tree.cpp, PS3_PC_BOXTREE)
+005D6138   # [main1] log10_fast (small_leaves.cpp, PS3_PC_LEAVES2)
+00033014   # [main1] matrix_inverse_from_columns (small_leaves.cpp, PS3_PC_LEAVES2)
+0057F8EC   # [main1] curve_table_sample (small_leaves.cpp, PS3_PC_LEAVES2)
+004F34C4   # [main1] remap_clamped (small_leaves.cpp, PS3_PC_LEAVES2)
+004E9AC0   # [main1] matrix_longest_axis (small_leaves.cpp, PS3_PC_LEAVES2)
+004EE174   # [main1] closest_point_on_segment (small_leaves.cpp, PS3_PC_LEAVES2)
+004EE674   # [main1] closest_point_on_line (small_leaves.cpp, PS3_PC_LEAVES2)
+0062423C   # [main1] float_exp_scaled (small_leaves.cpp, PS3_PC_LEAVES2)
+006AB288   # [main1] matrix_multiply (small_leaves.cpp, PS3_PC_LEAVES2)
+00461BC0   # [main1] analog_to_step (small_leaves.cpp, PS3_PC_LEAVES2)
+0012D0F4   # [main1] time_range_index (small_leaves.cpp, PS3_PC_LEAVES2)
+004E9C38   # [main1] matrices_close (small_leaves.cpp, PS3_PC_LEAVES2)
+00465404   # [main1] hud_widget_alpha (small_leaves.cpp, PS3_PC_LEAVES2)
+00139350   # [main1] entity_visibility_update (small_leaves.cpp, PS3_PC_LEAVES2)
+002EC588   # [main1] copy_light_transforms (small_leaves.cpp, PS3_PC_LEAVES2)
+002C11AC   # [main1] actor_get_world_matrix (small_leaves.cpp, PS3_PC_LEAVES2)
+0001F5C4   # [main1] get_entity_transform (small_leaves.cpp, PS3_PC_LEAVES2)
+0036576C   # [main1] anim_get_bone_matrix (small_leaves.cpp, PS3_PC_LEAVES2)
+002BF708   # [main1] effect_build_matrix (small_leaves.cpp, PS3_PC_LEAVES2)
+0013810C   # [main1] check_light_affects_object (small_leaves.cpp, PS3_PC_LEAVES2)
+0021FD14   # [main1] gcm_get_viewport (small_leaves.cpp, PS3_PC_LEAVES2)
+00482D74   # [main1] box_in_plane_tree (small_leaves.cpp, PS3_PC_LEAVES2)
+006ECE10   # [main1] point_tree_leaf (small_leaves.cpp, PS3_PC_LEAVES2)
+004D8F60   # [main1] point_tree_leaf_of (small_leaves.cpp, PS3_PC_LEAVES2)
+0029A1E0   # [main1] boxes_in_tree (small_leaves.cpp, PS3_PC_LEAVES2)
+0036D168   # [main1] ai_choose_targets: the AI characters' choice of a point of interest (ai_target.cpp, PS3_PC_AITARGET; fnmap: render_batch_flush)
+# [aitarget] the check's recorders (PS3_PC_AITARGET_CHECK / PS3_PC_MAIN1_CHECK): the calls 0x36D168 makes, told by their return address
+00483738   # [aitarget] visible from a place (r3 volume node, v2 the place)
+003696CC   # [aitarget] a point not taken lately, or a roll of the random numbers (r3 point)
+00368CC4   # [aitarget] room for one more user (r3 point)
+00369188   # [aitarget] the character is one of the point's users (r3 point, r4 character)
+0036C8DC   # [aitarget] the point's score for the character -> f1 (r3 point, r4 character)
+004F2BC4   # [aitarget] the next random number (r3 the generator: +0x40C index, +0x410 a table of 256)
+001F2294   # [aitarget] the character's point (+0x1FA0) set, its components told (r3 character, r4 point)
+# [main1] also 0038ACAC ring_buffer_alloc, 0038B644 job_push, 004E7568 heap_remove_slot (PS3_PC_LISTS), 00630538 memset (PS3_PC_LOOKUPS),
+# 002FDAC4 material_bind, 00301094 render_draw_mesh, 00300ED8 bone_matrix_constants (PS3_PC_MODELDRAW), 00030158 build_anim_pose_commands (PS3_PC_POSE):
+# their slots are above ([rthread], [dlogic], [gfx], [main1])
+# [sys2] S2 scene walk + effects as PC code (natives/main, work/maps/main-thread-systems-plan.md); 002C7C8C's slot is [arccol]'s above
+002D523C   # [sys2] fx_ribbon_kick: a ribbon's job (r3 -> token; effect_kicks.cpp, PS3_PC_FXKICKS)
+00483450   # [sys2] light_job_records: a light record's draw job, then the manager's flush (effect_kicks.cpp, PS3_PC_FXKICKS)
+004830CC   # [sys2] light_job_shadow: a shadow light's draw job (effect_kicks.cpp, PS3_PC_FXKICKS)
+0012026C   # [sys2] light_job_shadow2: the other shadow light draw job (effect_kicks.cpp, PS3_PC_FXKICKS)
+001205D8   # [sys2] light_job_list: a light list's job, then the manager's flush (effect_kicks.cpp, PS3_PC_FXKICKS)
+002ECF74   # [sys2] the light list (r3 the world's light manager): one batch of 0x1205D8 kicks, one flush at its end
+002C0020   # [sys2] the actor step (r3 the actor manager): one batch of emitter / ribbon kicks, one flush a manager at its end
+002EE4F0   # [sys2] the light records (ten light jobs a call): one batch, one flush at its end
+# [sys2] particle_batch's check (PS3_PC_MAIN1_CHECK, PARTICLES): the first call of each step of the game's pass is told
+006E1760   # [sys2] a particle set's bucket lists set up (r3 the lists, r4 how many)
+006E2E24   # [sys2] an array's count cut (r3 the array, r4 the new count): the particles still going
+0049E458   # [sys2] a particle bucket's geometry (r3 bucket, r4 the pass's, r5 the records, r6 its index list)
+006E2408   # [sys2] the records' block freed (r3 its array)
+006E1858   # [sys2] the bucket lists freed (r3 the lists)
+# [menu] the game's own Options screen with the port's settings in it (engine/libs/game/inf2_menu.c)
+001CE5C8   # [menu] a menu screen is put up (r3 menu: [+0x14] -> definition, +0x10 its name id): its script builds the rows
+001CD0B8   # [menu] a menu screen's frame: pad, focus, actions (r3 menu)
+001CE83C   # [menu] back to the screen before (r3 menu; returns it)
+001CE940   # [menu] a menu screen is taken away (r3 menu)
+00490414   # [menu] a row's value was changed by the player (r3 row widget)
+0039A118   # [menu] text id -> text entry (r3 text manager, r4 id, r5 dictionary)
+# [s0] the shared runtime as PC code (natives/main/runtime_heap.cpp, runtime_leaves.cpp; PS3_PC_HEAP .. PS3_PC_RTLEAVES).
+# Also theirs: 00632160 mspace_malloc, 0063132C mspace_free, 004CF5A4 / 004CF884 the frame allocators' push / pop
+# ([rthread]), 00626900 memcpy ([dlogic]), 004CF0A4 free_ptr ([main1])
+006346BC   # [s0] gheap_malloc(r3 bytes) -> mspace_malloc(0xBA3650, bytes)
+00634690   # [s0] gheap_free(r3 mem) -> mspace_free(0xBA3650, mem)
+004CF080   # [s0] free_slow(r3 mem) -> 0x634690
+004CF35C   # [s0] alloc(r3 &{bytes, alignment}) -> 0 for 0 bytes
+004CF4A0   # [s0] alloc(r3 bytes): at least 4, alignment 16
+00473C10   # [s0] arena take (r3 out, r5 bytes, r6 from, r7 &cursor, r8 limit, r9 alignment): lwarx/stwcx bump + copy
+00473CEC   # [s0] arena_alloc_128(r3 out, r4 arena, r5 bytes, r6 from)
+002FA488   # [s0] acquire_buffer(r3 holder): its data into the frame's arena
+00626EC4   # [s0] memmove(r3 to, r4 from, r5 bytes)
+0054D598   # [s0] job_array_get_size_kb(r3 buffer)
+004E84D4   # [s0] heap_ptr_to_index_fast(r3 pool, r4 pointer)
+00100E48   # [s0] nth_linked_node(r3 owner, r4 n)
+0021E904   # [s0] resolve_pointer_handle(r3 object)
+006AD358   # [s0] array_insert_at(r3 array, r4 at, r5 &8 bytes)
+006460F8   # [s0] array_find_dword(r3 array, r4 &key) -> index or -1
+005D5948   # [s0] ringbuf_write(r3 ring, r4 from, r5 bytes) -> 1 / 52
+004CEDF0   # [s0] thunk_alloc(r3 allocator, r4 desc): its vtable +0x14 (allocator, desc) when desc
+004CEDEC   # [s0] thunk_alloc_free(r3 allocator, r4 &{mem, bytes}) -> 0x4CEB5C
+004CEB5C   # [s0] allocator_dispatch_free(r3 allocator, r4 &{mem, bytes}): its vtable +0xC (allocator, mem, bytes) when mem
+# [sys3] S3, the entity + animation update (natives/main/entity_tick.cpp, native/sys3): group 40 PS3_PC_ENTITYTICK, 41 PS3_PC_ANIMLISTS
+004A9EB0   # [sys3] tick_visibility: an entity's visibility item in the world tick (r3 entity): vt+0xA4, then 0x4A9CFC
+00323D8C   # [sys3] entity_update: an animated entity in the world tick (r3 entity): its update, then the visibility state, the bones
+004A9CFC   # [sys3] visibility_state (r3 entity): 1 / 0 / -1 from its controller, parent item, type and animation; the setter vt+0x90 on a change
+00032F24   # [sys3] anim_poll_or_update (r3 animation): its pose job's token, or the owner's update + the pose kick 0x32C04 + 0x2CC34
+0002CC34   # [sys3] anim_fades_done (r3 animation): +0x62C counts down, 2 again while a clip still moves or ends later
+002BB630   # [sys3] node_update_world_indexed (r3 node): the world matrix 0x4AB698, then the indexed heap's key 0x1E8ACC
+000F3540   # [sys3] visibility_node_reset (r3 node): counts and words to 0 (with 4 x 0x663F48)
+000F35E0   # [sys3] visibility_node_free (r3 owner): 0xF3540 on its node +0x44
+00033B04   # [sys3] command_list_reset (r3 list): 0x647CC8 + 2 x 0x647E1C to 0, four words 0
+000F38B8   # [sys3] command_list_release (r3 owner): 0x33B04 on its list +0x48
+0067F484   # [sys3] the phase lists' thunk to a character's frame (addi r3,r3,-0x314; b 0x1F4298)
+001F4298   # [sys3] char_frame (r3 character): 0x367674, 0x1F4084, 0x1F1764, 0x1F0790, 0x1EFD44, then 0x1F2088
+00367674   # [sys3] actor_frame (r3 actor; Cole's 0x1578F8 too): scripts, transforms, timers, ..., the node tree under an iterator guard
+001F1764   # [sys3] char_state_pick (r3 character): 0x1F02A8 or 0x1F0254
+001F0790   # [sys3] health_timer (r3 character): SetHealth(+0x7EC * +0x2064) once the timer is up
+001EFD44   # [sys3] colour_byte (r3 character): vt+0x188's x * 255 into byte 3 of the record +0x128
+001EFECC   # [sys3] timer_up (r3 character) -> r3
+001EFE88   # [sys3] flag_set (r3 character) -> r3: +0x1FDC != 0
+006AFC5C   # [sys3] guard_pop (r3 guard record): out of the iterator guards' list
+# [sys1] S1, the draw dispatch (natives/main/draw_dispatch.cpp, native/sys1): group 50 PS3_PC_FPCONST, 51 PS3_PC_AUDIOQ
+002FFB1C   # [sys1] fp_standard_constants (r3 fragment program, r4 view block): eye, viewport x3, colour, frame time, blend -> 0x2FEDB0 / 0x2FA518
+002FFE04   # [sys1] fp_standard_constants_n: 0x2FFB1C, then (+0x78 >= 0) a normalised constant (that case: the game's)
+002FD088   # [sys1] fp_bind_program (r3 program): its microcode copy's address to 0x54B010 (0x08E4) when re-fetched, +0x14 = 0
+0033AC54   # [sys1] audio_param_command (r4 id, f1 value, r6 extra): 0x572338's 20-byte command 2 into the sound queue
+00575148   # [sys1] audio_queue_push (r3 queue, r4 message, r5 bytes): light mutex, 0x574F44 (size, ring 0x5D5948, wait when full)
+# [sys1] also 0021EBA4 surface_apply (r3 surface, r4 stack entry; PS3_PC_SURFACE): its slot is [gfx]'s PS3_PC_GFX_TIME one above
+0021EDD8   # [sys1] surface_push (r3 surface): {surface, 0, 0, w, h} onto the viewport stack, then 0x21EBA4
+0021EDB8   # [sys1] surface_pop: the viewport stack's count - 1, then 0x21ED6C
+0021ED6C   # [sys1] surface_top: 0x21EBA4 on the stack's top entry (none: nothing)
+# [sys5] S5, the frame housekeeping (natives/main/frame_house.cpp, native/sys5): groups 60-63. 0013ACE8's slot is [perf]'s above
+# (engine/libs/game/inf2_sys5.c, PS3_PC_FRAMEWAIT)
+0038E684   # [sys5] param_tree_apply (r3 tree, r4 node or 0, r5 / r6 -> the float / int vectors): the emitters' parameter tree walk (PS3_PC_PARAMTREE)
+00079D34   # [sys5] timer_start (r3 timer, r4 due time, r5 list 0 / 1 / other): fields, id, the due list or the sorted insert (PS3_PC_TIMERS)
+0007A1AC   # [sys5] timer_lists_run (r3 the lists' owner): the three timer lists, due items' vt+0 / vt+4 (PS3_PC_TIMERS)
+004CE310   # [sys5] type_size (r3 type 0..25) -> bytes: a jump table of constants (PS3_PC_S5LEAVES)
+00324388   # [sys5] script_queue_flush (r3 entity): 0x292934 on +0x138 when the entity owns it (PS3_PC_S5LEAVES)
+0035BE50   # [sys5] entity_release (r3 entity): 0x325298, then 0x30C94C on +0x378 (PS3_PC_S5LEAVES)
+# [sys6] S6, physics + collision (natives/main/physics_s6.h, native/sys6): groups 70 PS3_PC_QUERIES .. 74 PS3_PC_LINKS.
+# Also theirs: 00298FF4 the query kick, 004BB2D0 the body kick ([phys]), 0029A8EC the query drain ([jobs])
+004BB070   # [sys6] the contact solver's driver (r3 physics, r4 flags): bodies, islands, order, per island contacts + 0x4B9FCC (pair_solver.cpp)
+004B7924   # [sys6] the islands' union-find (r3 the bodies' array): the check's recorder (PS3_PC_S6_CHECK)
+004BAC94   # [sys6] the islands' solve loop (r3 physics, r4 flags, r5 n, r6 bodies): the check's recorder
+004B7690   # [sys6] an island's contacts gathered (r4 flags, r5 n, r6 bodies, r7 the list): the check's recorder
+004BAB04   # [sys6] an island's flags filtered, then 0x4B9FCC (r4 flags, r7 contacts, r8 their list): the check's recorder
+004B9FCC   # [sys6] the contact solver (r4 the flags it was given): the check's recorder
+001E2810   # [sys6] stream request finished (r3 request: +0x58 error, +0x1C state > 4) without the stream manager's lwmutex
+004A385C   # [sys6] update_entity_connections (r3 entity, r4 its list, r5 the ids' table, r6 id): the codes, 0x4A2EB4 for a changed one
+# [w1b] W1b, the world tick on the world clock (engine/libs/game/inf2_tick_run.h, PS3_PC_TICK)
+004AF3D8   # [w1b] an entity hangs on another now (r3 entity, r4 the other or 0, r5 bone): every change of entity +0x1C but birth and death
+# [left1] S6 group 75 PS3_PC_MESHCACHE (natives/main/nav_mesh_cache.cpp, native/left1): the obstacles' collision meshes kept
+0027632C   # [left1] nav_mesh_rebuild (r3 the obstacle system): the queued obstacles' meshes removed, rebuilt, triangulated; kept while unchanged
+000D3E7C   # [left1] nav_tri_remove (r3 triangulator, r4 id or -1): counted (the mesh cache's stamps), then the game's
+000D40C8   # [left1] nav_tri_add (r3 triangulator, r7 id): counted, then the game's
+000D3844   # [left1] nav_tri_remap (r3 triangulator): counted (every kept mesh dropped), then the game's
+000D312C   # [left1] nav_tri_triangulate (r3 triangulator, r4 mesh): counted outside 0x27632C, then the game's
+002FA518   # [left1] fp_patch_constant (r3 program, r4 slot, f1-f4): no PC version; the S1 check's recorder of the constants 0x2FFB1C hands over (draw_dispatch.cpp)
+# [s4a] S4a, characters + AI + cover (natives/main/characters_s4a.h, native/s4a): groups 80 PS3_PC_GROUNDQUERY, 81 PS3_PC_CHARRATE, 82 PS3_PC_MOVECHOICE (0x389E28, listed above), 83 PS3_PC_BLENDWEIGHTS, 84 PS3_PC_PATHMEMO, 85 PS3_PC_CHARMOVE.
+# [s4a] S4a, characters + AI + cover (natives/main/characters_s4a.h, native/s4a): groups 80 PS3_PC_GROUNDQUERY, 81 PS3_PC_CHARRATE, 82 PS3_PC_MOVECHOICE (0x389E28, listed above), 83 PS3_PC_BLENDWEIGHTS, 84 PS3_PC_PATHMEMO, 85 PS3_PC_CHARMOVE, 86 PS3_PC_WALKCONTROL (no hook of its own: 85's finish calls it for 0x1DF860), 87 PS3_PC_WALKPREPARE (no hook of its own: 85 and 86 call it for 0x1DBFA0, 0x1D9F90, 0x1DABF0, 0x1DE860, 0x1DB1CC, 0x277F3C, 0x1DD4D0, 0x352758).
+0028859C   # [s4a] where a point stands (r3 nav object, v2 radius, v3 point; r9 / r10 / caller's r1+0x74 / +0x7C -> layer, leaf, mesh, triangle list): a grid per layer (ground_query.cpp)
+# [space] the world's spatial service (natives/main/space_world.h, pc/cover): PS3_PC_SPACE, _GROUND, _COVER, _TARGETS, _FILTER, _KEEP. Also theirs: 00289990 [main1] (its hook goes round the row's)
+0027C6D8   # [space] the ground at a point (r3 world, v2 point, r7 region or -1, r8 layers' bits) -> r3 the mesh, 0 none
+0027C2E4   # [space] a ground mesh joins the world (r3 world, r4 mesh): the kept grids are made anew at the next question
+00279BFC   # [space] the world is emptied (r3 world): the same
+001DD7F0   # [space] who gets which place around a target (r3 the characters' manager), once a frame, with each one's state 0x1DC6B4
+001DC884   # [space] has a character reached his goal (r3 mover) -> r3 0 / 1
+001DC330   # [space] near his goal and on its level (r3 mover) -> r3 0 / 1: PS3_PC_SPACE_CHECK's comparison (its callers are PC code)
+00269774   # [space] the question object of an entity (r3 the object, r4 the entity or 0) (space_contact.cpp, PS3_PC_SPACE_CONTACT)
+00280F18   # [space] where one can stand at a point (r3 world, v2 point, r4 region, r5 filter, r6 mesh or 0) -> r9 place, r10 mesh, r1+0x74 polygon
+001DBA0C   # [space] the point of a character's path nearest to a place (r3 mover, v2 place) -> r7 point, r8 distance
+00266898   # [space] the nearest point of a path (r3 path, r4 1, v3 point) -> r9 point, r10 distance, r1+0x74 {stretch, on a bend}
+00278800   # [space] the free parts of a straight way, as characters ask it (r3 world, v2 from, v3 to, r4 region, r5 filter) (space_sight.cpp, PS3_PC_SPACE_SIGHT)
+00285CC4   # [space] the free parts of a straight way (r3 world + 0x10, v2 from, v3 to, r4 region, r5 first piece or -1, r6 leaves, r7 filter, r8 reach)
+00288B40   # [s4a] its dispatch (r3 obj, r9 -> layer, r10 -> leaf): one layer = the line tree's leaf only
+00288EA8   # [s4a] its layer (r3 obj, v2 point) -> r3, from each character's frame 0x1DBFA0 and the nav paths
+00288BD4   # [s4a] its leaf (r3 obj, v2 radius, v3 point) -> r3
+00314E04   # [s4a] a character's behaviour (r3 the behaviour, +48 its character; via the thunk 006A8EB0) on the world clock (character_brain.cpp, PS3_PC_CHARRATE)
+001DDFA4   # [s4a] the characters' controllers prepared, their jobs kicked (r3 the manager 0xA76400) (locomotion.cpp, PS3_PC_CHARMOVE)
+001DFE78   # [s4a] the jobs waited for, the controllers finished (r3 the manager) (locomotion.cpp, PS3_PC_CHARMOVE)
+0001FD5C   # [s4a] a blended animation's weights toward the wanted ones (r3 blend, r7 count, r8 wanted, v2 profile), and its clips (blend_weights.cpp)
+00266E5C   # [s4a] the smoothed walking path (r3 path, r4 points' count, r5 points, v2 radius, v3 / v4 speeds, v5 the end's): built again only when these change (path_memo.cpp)
+# [s4b] S4b, the player + camera + input system (natives/main/s4b.cpp, native/s4b): group 90 PS3_PC_S4BSPLINE, 91 PS3_PC_S4BANIM. 0029A1E0's slot is [main1]'s above (PS3_PC_BOXFILTER)
+004DD0F4   # [s4b] spline_clamp_param (r3 spline, f1 t) -> f1: clamp to the first / last knot, or the loop's range (outside it: the game's wrap 0x4F4190)
+004DD188   # [s4b] spline_find_segment (r3 spline, f1 t, r5 -> t - knot, r6 -> knot length) -> the segment, cached at +0x3C (PS3_PC_S4BSPLINE)
+004DE02C   # [s4b] spline_value (r3 spline, f1 t) -> f1: the linear kind's (1-u) v[i] + u v[i+1]; another kind: the game's (PS3_PC_S4BSPLINE)
+004ECA60   # [s4b] polar_vector (f1 angle, f2 a, f3 b) -> v2 {a cos, a sin, b, b} through 0x4F3B5C (PS3_PC_S4BSPLINE)
+000220B8   # [s4b] set_anim_time_all (r3 owner, f1 time, f2 rate): the clips' time stamps, due times and mask bits in the owner's list (PS3_PC_S4BANIM)
+0067A1A4   # [s4b] bvh_ray_intersect_recursive (r3 tree, r4 query, r5 node) -> 0 outside / 1 inside / 2 crossing: the aim rays' BSP walk, its crossing nodes in the query's hit list (PS3_PC_S4BRAY)
+00360F90   # [s4b] update_script_timers (r3 entity): nothing to do while [r3+0x1380] = -14400 (PS3_PC_S4BTICK ends that call at once)
+00367554   # [s4b] update_emitter_slots (r3 emitter): nothing to do while the byte +0xC and the word +4 are 0 (PS3_PC_S4BTICK)
+# [s4c] S4c, the world managers (natives/main/world_managers.cpp, native/s4c): groups 100 PS3_PC_S4C_SKIN, 101 PS3_PC_S4C_ATTACH, 102 PS3_PC_S4C_GRID (s4c.h)
+0032D444   # [s4c] update_skinning_dirty (r3 entity; vt+0x94): clean (+0x1D4 == +0xF0) = nothing to do, else the game's re-skin (PS3_PC_S4C_SKIN)
+0032771C   # [s4c] character_update_attach_children (r3 entity; vt+8): vt+0xA8, vt+0x124, vt+0x94, visibility + bones, the children's vt+0x98 (PS3_PC_S4C_ATTACH)
+00325514   # [s4c] entity_post_destroy (r3 entity; vt+0x98): vt+0x98, the second bone set, then 0x324388 (PS3_PC_S4C_ATTACH)
+00278C04   # [s4c] gather_visible_objects (r3 grid, r4 cells, r5 -> cell ids, r6 flags, r7 max, r8 -> out): the cells' object lists, marks cleared (PS3_PC_S4C_GRID)
+# [u1] U1, transforms and the updaters no system owned (natives/main/updaters_u1.h, transforms.h, native/u1): groups 110-114, 004AB698's slot is [main1]'s above (115 PS3_PC_TRANSFORMS)
+0014A6A0   # [u1] contact_record_set: (r3 record, r4 hit or 0) (PS3_PC_U1PROBES)
+0014A9D8   # [u1] contact_update: (r3, r4 frame, r7 hits or 0) (PS3_PC_U1PROBES)
+0014A918   # [u1] contact_records: (r3, r4 frame, r7 the hits of the used records or 0) (PS3_PC_U1PROBES)
+001481FC   # [u1] hits_merge:  (PS3_PC_U1PROBES)
+0035C614   # [u1] attached_item: (r3 entity) -> the item (+0xA0) of its mount, else of its parent (PS3_PC_U1PROBES)
+0014AB48   # [u1] contact_probe:  (PS3_PC_U1PROBES)
+004A64AC   # [u1] body_at_rest: (r3 body) -> no velocity and no spin worth a tick (PS3_PC_U1BODIES)
+004A6B28   # [u1] body_take_velocity:  (PS3_PC_U1BODIES)
+004A6568   # [u1] body_take_spin:  (PS3_PC_U1BODIES)
+004A6C64   # [u1] body_aim_place: (r3 body, v2 the next place, parent space) (PS3_PC_U1BODIES)
+004A8590   # [u1] body_set_world: (r3 body, v2 place, v3 velocity, both in the world) (PS3_PC_U1BODIES)
+004A6E7C   # [u1] body_set_rotation: (r3 body, v2 rotation, v3 spin, both in the world) (PS3_PC_U1BODIES)
+004A6FE8   # [u1] body_set_matrix: (r3 body, r4 matrix, v2 spin) (PS3_PC_U1BODIES)
+004A73F0   # [u1] body_aim_rotation: (r3 body, v2 the next rotation in the world) (PS3_PC_U1BODIES)
+004A757C   # [u1] body_aim_matrix: (r3 body, r4 matrix) (PS3_PC_U1BODIES)
+004A63A0   # [u1] body_tick:  (PS3_PC_U1BODIES)
+00368804   # [u1] character_step: (r3 character, r4 body): a body's step (vt+0x88) (PS3_PC_U1BODIES)
+001DA560   # [u1] pose_submit: (r3, r4 body): the AI's step with its own goal (PS3_PC_U1BODIES)
+004EDA14   # [u1] ray_sphere:  (PS3_PC_U1MATH)
+004DD3C0   # [u1] arc_segment: (r3 spline, f1 t, r5 -> t - knot, r6 -> length) -> the segment (PS3_PC_U1MATH)
+004DD94C   # [u1] arc_point: (r3 spline, f1 t, r5 -> point or 0, r6 -> tangent or 0): lines; curves are the game's (PS3_PC_U1MATH)
+00295760   # [u1] force_response: (r3, v2) -> v2 (PS3_PC_U1MATH)
+00295A5C   # [u1] force_at_point: (r3, v2 point, v3 force) -> v2: the spin it gives (PS3_PC_U1MATH)
+004ABCC0   # [u1] vector_between: (r3 from or 0, r4 to or 0, v2) -> v2 (PS3_PC_U1MATH)
+004EA234   # [u1] matrix_axis_angle: (r3 matrix, r4 -> angle, r5 -> axis) (PS3_PC_U1MATH)
+004EA860   # [u1] matrix_from_euler: (r3 -> matrix, v2 angles about x, y, z) (PS3_PC_U1MATH)
+004EAB00   # [u1] matrix_delta: (r3 ->, r4 from, r5 to): the rotation that turns from into to (PS3_PC_U1MATH)
+004ABDFC   # [u1] node_move_to: (r3 node, v2 its place in the world), then the node's vt+0x5C (PS3_PC_U1MATH)
+0003686C   # [u1] pose_job_args: (r3 cloth, r4 list) -> 1 (PS3_PC_U1JOBARGS)
+00033FF0   # [u1] array_job_args: (r3, r4 list) -> 1: two arrays of vectors (PS3_PC_U1JOBARGS)
+00035648   # [u1] id_job_args: (r3, r4 list) -> 1: a character's two ids, or zeros (PS3_PC_U1JOBARGS)
+001081B8   # [u1] script_state:  (PS3_PC_U1SCRIPT)
+00101C60   # [u1] stream_window:  (PS3_PC_U1SCRIPT)
+00101D48   # [u1] stream_reserve: (r3 stream, r4 bytes, r5 alignment) (PS3_PC_U1SCRIPT)
+00100D7C   # [u1] stream_deltas: (r3 stream, r4 / r5 / r6 -> its three places from the start) (PS3_PC_U1SCRIPT)
+00109010   # [u1] script_state_from_bool:  (PS3_PC_U1SCRIPT)
+0003748C   # [u1] timer_action: (r3 timer): the callable kept at +0x24 (PS3_PC_U1SCRIPT)
+
+# [arcs] lightning arcs, track E1b (engine/libs/game/inf2_arcs.c, PS3_PC_ARCS): all four or none
+002CFAB8   # [arcs] arc_emitter_step (r3 emitter) -> 1 while it has nodes: its two ends, then every node; kicked job 217 per node
+002CF8F0   # [arcs] arc_emitter_hand (r3 emitter, r4 pass): its nodes in view to the pass (0x2BB874, lr 0x002CFA40 as [arccol] knows it)
+002CDF88   # [arcs] arc_node_draw (r3 node, r4 shader): one draw of the node's record; was one draw per arc
+002CFEC8   # [arcs] arc_emitter_keep (r3 emitter): a frame without a step; copied the job's arcs into the new frame's buffers
+# [trails] trails and streaks, track E1b (engine/libs/game/inf2_trails.c, PS3_PC_TRAILS): all six or none
+002CD7E0   # [trails] streak_emitter_step (r3 emitter) -> 1 while it has nodes; kicked job 207 per node
+002CC4C0   # [trails] streak_node_draw (r3 node, r4 shader): one draw of the node's record; was the job's sprites as quads
+002CD2C8   # [trails] streak_emitter_keep (r3 emitter): a frame without a step; copied the job's pieces into the new frame's buffers
+002D6A24   # [trails] trail_emitter_step (r3 emitter) -> 1 while it has nodes: the plane below, the space it hangs in, then every node; kicked job 205 per node
+002D5A74   # [trails] trail_node_draw (r3 node, r4 shader): one draw of the node's record; was the job's points as an indexed strip
+002D679C   # [trails] trail_emitter_keep (r3 emitter): a frame without a step; copied the job's particles into the new frame's buffers
+
+# [house] track C5 (natives/main/pc_house.cpp)
+00038758   # [house] script_wake (r3 the wake action): the scripts waiting on a timer run or wait for the next pass (PS3_PC_SCRIPTWAKE)
+
+# [s4c2] the city at the world's rate (natives/main/world_traffic.cpp, world_zones.cpp, native/s4c2): groups 103-106. The road traffic's root 003BA7F8 has its slot above ([spoons2])
+003B790C   # [s4c2] update_entity_slots (r3 = T), once a frame from the main loop: waits for the traffic job, its answers to the cars, the traffic lights (PS3_PC_S4C_TRAFFIC, _ROADPC)
+0016B674   # [s4c2] mission_update (r3 = the zones' manager), from the main loop: the zones around Cole, their loading and fading (PS3_PC_S4C_ZONES)
+
+# [skin] W2b, the characters' poses once on the GPU, blended there (engine/libs/game/pc_skin.c, PS3_PC_SKINPOSE); 00184170's slot is [gfx]'s above
+00351738   # [skin] spu_job2_begin_frame (r3 the job object 0x00A93E00): the skinned pieces' descriptor pool changed halves
+# [blend] drawn places, blended between an object's last two updates (engine/libs/game/pc_blend.c, PS3_PC_BLEND). Also theirs, chained:
+# 002E7BEC the scene walk, 00139460 / 00183ABC an object's cull and its parts, 004AB55C / 004AAF28 a helper node's matrix and place
+0066BDDC   # [blend] a part's box in the world (r3 out, r4 instance, r5 part): the game's bounds, made with the game's own matrices
+0046AC58   # [blend] a part's height above its node (r3 instance, r4 part): the same
+00138288   # [blend] a draw instance's destructor (r3)
+002EC214   # [blend] a model's parts go on a list only the SPU jobs read (r3 list, r4 -> {node, ..})
+
+# [fxgpu] the particle emitters on the GPU (engine/libs/game/pc_fx_emitters.c, PS3_PC_FXGPU, track E1a); 0047D664's slot is [rthread]'s above
+002BE9E8   # [fxgpu] effects_frame_begin (r3 the effects' manager): the clock's copy, the view, the picture for the fades
+002C31F0   # [fxgpu] particle_node_step (r3 node, r4 flags, r5 / r6 -> bytes: it lives, it may go): the script, then the update
+002C7068   # [fxgpu] particle_node_update (r3 node) -> 1 = a buffer is left: one job 201 per buffer
+002C4DA8   # [fxgpu] particle_node_idle (r3 node): the world stands, the particles go to the next frame's memory
+002C3C74   # [fxgpu] emitter_buffer_end (r3 buffer): waits for its job; called wherever a buffer is given back
+# [lightshadow] the sun-shadow maps drawn when they have to be (engine/libs/game/pc_shadow.c, PS3_PC_SHADOW; pc/gpu R2b). Also theirs: 002ED354 and 000CDE2C ([shadow], [frame])
+002F3860   # [lightshadow] cascade_receiver_matrix (r3 view): the map's matrix (+0x130) with the camera -> +0x8A50; the cascade is fitted: the decision
+0048210C   # [lightshadow] build_visibility_tree (r3 cull context, r4 flags: 1 shapes, 2 no occluders, r5 kind): the 212 kicks, then 216's
+002EEFC0   # [lightshadow] pass_casters_begin (r3 view, r4 the map's side): after the pass's clear, before its lists
+002EF698   # [lightshadow] cascade_add_part (r3 view, r4 part; vtable +0x68 of the cascades): what the main thread puts into a shadow map past the cells; only parts of type 39 get in
+002EE1EC   # [lightshadow] cell_streams_rebuild (r3 cell): when its byte +88 is set ([walk] chains to it: its trees and lists are made anew)
+000F49F8   # [lightshadow] build_ao_job (r3 token out, r4 manager, r5 parameters; ten calls in a row from 0x35435C, its only caller): one job 226 (pc_light_kicks.c, PS3_PC_LIGHT_JOBS)
+# [walk] track R1c, the scene walk without the city (engine/libs/game/pc_walk.c, PS3_PC_WALK); 002ED354 is [shadow]'s and 002EE4F0 [sys2]'s above
+000D7404   # [walk] render group 1 opens (no arguments, once a frame, from draw_lists_grouped 0xCE464): the picture's surface pushed and cleared; behind it the city's token
+002EDECC   # [walk] cell_add_object (r3 light manager + .., r4 object): a record in each of the four trees, bit 0 of +0x59
+002ECBD8   # [walk] cell_remove_object (r4 object): the records taken out again, the last one of the tree into the hole
+# [reticle] the scripts' aiming mark on the screen (natives/main/aim_reticle.h, PS3_PC_RETICLERATE)
+002EB7CC   # [reticle] aim_mark_step (r3 the mark: +0x60 its place, +0x70 its way in a frame, +0x2C its picture): place += way once a drawn frame
+
+# [pcphys] the PC physics (natives/main/pc_physics.h, pc/phys). Its other entries are other sections' slots: 0029C23C, 004B902C, 004BB070, 00298FF4, 0029A8EC
+00292178   # [pcphys] a part leaves its box tree (r3 the part): its box is forgotten, and who lay near it is looked at again (pc_physics_boxes.cpp, PS3_PC_PHYS_SLEEP)
+
+# [worldrate] broken pieces and clouds at any frame rate (natives/main/world_rates.h, PS3_PC_WORLDRATE; bug pass 2026-12-22)
+000621D8   # [worldrate] pieces_frame (no arguments, once a frame from main_frame_loop): the farthest broken piece of the last frame = of this one
+00063DFC   # [worldrate] piece_touched (r3 the piece: +0x340 what it broke off, +0x344 the tick of its first turn): contacts with its siblings dropped in that frame
+0031F83C   # [worldrate] sky_clouds (r3 the sky: +0x360 four places, +0x370 and +0x380 their ways a day): places += ways * dt / 86400 * speed, each fmod 1
+
+# [city] track R1a, the static city on the GPU (engine/libs/game/pc_city_game.c, PS3_PC_CITY). Also its: 00138288, [blend]'s above, chained
+002EC3F4   # [city] cell_add_static (r3 cell, r4 instance): a draw instance that never moves goes into the scene
+002EC070   # [city] cell_remove_static (r3 cell, r4 instance): it comes out
+002EC8AC   # [city] cell_clear (r3 cell): a cell is unlinked or destroyed with what is still on its lists
+00137F88   # [city] an instance is hidden (r3 its first word, bit 63 of the 64)
+00137F78   # [city] ... shown again
+00138668   # [city] entries hidden by a list of numbers (r3 instance, r4 -> {array, count})
+0013840C   # [city] ... shown again
+00138778   # [city] the entries of one mesh hidden (r3 instance, r4 mesh)
+001387F0   # [city] ... shown again
+0013886C   # [city] all entries hidden (r3 instance)
+001388C8   # [city] a range of entries hidden (r3 instance, r4 first, r5 end)
+0013891C   # [city] ... shown again
+001385D8   # [city] an entry gets another material (r3 instance, r4 entry, r5 what it was asked for)
+# [frfight] the fight at any frame rate (natives/main/fight_rates.h, PS3_PC_FIGHTRATE). Also theirs: 0036D168 ([main1], ai_target.cpp)
+00175280   # [frfight] controller_shaken (r3 the gun skill): the motion sensor against the last call's sample +0xF60, over the frame's length
+0048A494   # [frfight] impact_effects (r3 the contacts, r4 the kind, r5 the thing hit, stack +0x74 the contact or 0): the effects born at a rate
+0048A2FC   # [frfight] contact_end (r3 the contacts, r4 the contact): from 0048AAE4 in the first frame without a touch
+001D3E84   # [frfight] missile_wander (r3 the missile): outside its radius a new random direction every frame
+# [cole] Cole, the camera and the sticks at any frame rate (cheats.cpp, bug/fr-cole)
+00198808   # [cole] the stick filter: dead zone, and the old direction held while a stick springs back (r6 x, r7 y, r8 length, r9 what it remembers): PS3_STICK_HOLD_TIME
+003B1514   # [cole] the Ionic Vortex: did what it carries bump into something (r3 its record; -> 1 lets go): PS3_VORTEX_BUMP
+# [frlast] the last steps that depended on the frame rate (natives/main/world_rates.h fall + springs, fight_rates.h turret; bug pass 2026-12-23)
+004A8778   # [frlast] body_velocity_now (r3 a body, v2 a velocity in the world): from 00367810 for a person with no ground under him, from 00366258 for a hovering thing
+002A657C   # [frlast] camera_spring (f1 -brake, f2 pull, f3 seconds, v2 the target, r8 -> place, r9 -> speed): one step of a damped spring
+0019BAB8   # [frlast] fall_pace (r3 the jump skill): the clock's factor 17, the slow motion of a fast fall, from Cole's speed downwards (natives/main/world_rates.h slowmo)
+003C1EBC   # [frlast] turret_target_worth (r3 the turret's skill, r5 a target, r6 -> what it is worth): takes a refused one with a chance of 5% a call

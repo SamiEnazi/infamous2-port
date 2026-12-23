@@ -18,11 +18,17 @@
 param([string]$Root = "", [string]$Rpcs3 = "", [switch]$NoShortcut)
 $ErrorActionPreference = "Stop"
 if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = [Text.Encoding]::UTF8 }
-trap { "== FAILED: $_"; exit 1 }
+trap {
+    if (Get-Command Get-StopLines -ErrorAction SilentlyContinue) { Get-StopLines $_ $script:stepNow $Root } else { "== FAILED: $_" }
+    exit 1
+}
 if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Root = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\')
 $Repo = "SamiEnazi/infamous2-port"
 . (Join-Path $PSScriptRoot "setup_common.ps1")   # Save-Url, Remove-Tree
+. (Join-Path $PSScriptRoot "setup_errors.ps1")
+function Part([string]$text) { $script:stepNow = "while $text"; "== $text" }
+$stepNow = "before it started"
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
 if ((Test-Path -LiteralPath (Join-Path $Root "PLAN.md")) -or (Test-Path -LiteralPath (Join-Path $Root ".git"))) { throw "this is a git folder: update it with git" }
@@ -66,7 +72,7 @@ function Read-Version([string]$Dir) {
     ""
 }
 
-"== looking for the newest version on GitHub"
+Part "looking for the newest version on GitHub"
 $api = if ($env:PORT_SETUP_API) { $env:PORT_SETUP_API.TrimEnd('/') } else { "https://api.github.com" }
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 try {
@@ -94,7 +100,7 @@ if (-not ((Test-Path -LiteralPath $zip) -and (Get-Sum $zip) -eq $want)) { Save-U
 if ((Get-Item -LiteralPath $zip).Length -ne [long]$asset.size) { throw "$($asset.name) has the wrong size" }
 "  $($asset.name): size and SHA-256 checked"
 
-"== unpacking the new version"
+Part "unpacking the new version"
 if (Test-Path -LiteralPath $new) { Remove-Tree $new }
 New-Item -ItemType Directory -Force $new | Out-Null
 $za = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -113,7 +119,7 @@ foreach ($f in "port-version.txt", ".port-files", "tools\setup_build.ps1", "tool
 $newSha = Read-Version $new
 if (-not $newSha) { throw "$($asset.name) does not say which version it is: not used" }
 
-"== keeping a copy of your saves and settings"
+Part "keeping a copy of your saves and settings"
 $saves = Join-Path $Root "game\gamedata\dev_hdd0\home\00000001\savedata"
 $bld = Join-Path $Root "work\port\build"
 $bak = Join-Path $Root ("saves-backup\setup-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
@@ -131,7 +137,7 @@ foreach ($f in $GameFiles) { if (Test-Path -LiteralPath (Join-Path $bld $f)) { [
 "  $nb files in $bak"
 @(Get-ChildItem -LiteralPath (Join-Path $Root "saves-backup") -Directory -Filter "setup-*" | Sort-Object Name -Descending | Select-Object -Skip 3) | ForEach-Object { Remove-Tree $_.FullName }
 
-"== putting the new version in place"
+Part "putting the new version in place"
 if ((Read-Version $Root) -eq $newSha) { "  this folder has these files already ($($newSha.Substring(0, 7))): checking them" }
 foreach ($w in $Whole) {
     $d = Join-Path $Root $w

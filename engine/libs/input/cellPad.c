@@ -26,8 +26,11 @@
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host */
 #include "pad_input_map.h"                  /* PS3_INPUT_MAP: keyboard/mouse/controller bindings */
 #include "pad_stick.h"                      /* dead zones, anti-dead zone, saturation, squircle */
+#include "../../include/ps3emu/pc_bench.h"   /* the benchmark holds the pad */
 #include "pad_mouse_direct.h"               /* [mouse] direct mode's claim, PS3_MOUSE_SCRIPT */
 #include "../../include/ps3emu/ps3_pad_icons.h"   /* the last device used, for the prompt glyphs */
+#include "../game/pc_guns_game.h"           /* Cole's guns: their trigger */
+#include "../game/inf2_guns_page.h"         /* ...and the next one on the D-pad */
 
 /* ---------------------------------------------------------------------------
  * Backend selection
@@ -1696,6 +1699,51 @@ static void pad_poll_file(u16* out_btns, int* out_lx, int* out_ly, int* out_rx, 
  * of it (pad_input_map.h). */
 volatile uint32_t g_pad_host_keys[4];
 
+/* [amp-aim] Is Cole's Amp aim held? (engine/libs/spurs/native_jobs/job218_aim.h, engine/docs/AMP_AIM.md) The key
+ * PS3_AMP_AIM_KEY (a key name as in [keyboard] of docs/INPUT.md; default g, which the built-in layout leaves free; none =
+ * no key) or all of the buttons PS3_AMP_AIM_PAD (control names joined by +, as r3 or l2+r2, or a mask 0x...; default r3;
+ * none = no buttons) on port 0, as the title gets them (PAD_SCRIPT steps too). Never while a menu of the port is open. */
+extern volatile int g_pad_overlay_open;
+static volatile uint32_t s_keys_seen[4];
+static volatile uint16_t s_title_btn0;
+static volatile int s_amp_key = -2;
+static volatile uint32_t s_amp_pad;
+static uint32_t amp_aim_pad_parse(const char* e)
+{
+    if (!e || !*e) return CELL_PAD_CTRL_R3;
+    if (e[0] == '0' && (e[1] == 'x' || e[1] == 'X')) return (uint32_t)strtoul(e, NULL, 16) & 0xFFFFu;
+    char buf[96]; uint32_t m = 0; size_t n = 0;
+    for (const char* p = e;; p++) {
+        if (*p && *p != '+' && *p != ',' && *p != ' ') { if (n + 1 < sizeof buf) buf[n++] = (char)tolower((unsigned char)*p); continue; }
+        buf[n] = 0;
+        if (n && strcmp(buf, "none")) {
+            const int id = pim_lookup(pim_controls, PIM_COUNT(pim_controls), buf);
+            if (id >= 0 && id < 16) m |= 1u << id;
+            else fprintf(stderr, "[amp-aim] PS3_AMP_AIM_PAD: '%s' is not a button (l1 r1 l2 r2 l3 r3 cross circle square triangle up down left right select start)\n", buf);
+        }
+        n = 0;
+        if (!*p) break;
+    }
+    return m;
+}
+int cellPad_amp_aim_held(void)
+{
+    if (s_amp_key == -2) {
+        s_amp_pad = amp_aim_pad_parse(getenv("PS3_AMP_AIM_PAD"));
+        const char* e = getenv("PS3_AMP_AIM_KEY"); char buf[32]; size_t n = 0;
+        if (!e || !*e) e = "g";
+        for (; e[n] && n + 1 < sizeof buf; n++) buf[n] = (char)tolower((unsigned char)e[n]);
+        buf[n] = 0;
+        int k = strcmp(buf, "none") ? pim_lookup(pim_keys, PIM_COUNT(pim_keys), buf) : -1;
+        if (k < 0 && strcmp(buf, "none")) fprintf(stderr, "[amp-aim] PS3_AMP_AIM_KEY=%s: not a key name (docs/INPUT.md); no key\n", e);
+        s_amp_key = k < 0 ? -1 : k & 127;
+    }
+    if (g_pad_overlay_open) return 0;
+    const int k = s_amp_key; const uint32_t pad = s_amp_pad;
+    if (k >= 0 && (s_keys_seen[k >> 5] >> (k & 31) & 1u)) return 1;
+    return pad && (s_title_btn0 & pad) == pad;
+}
+
 /* Mouse camera. The window (macOS) or the raw-input thread (Windows,
  * pad_host_thread) adds motion in 1/16 px to
  * g_pad_mouse_dx/dy, wheel turns in 1/16 lines to g_pad_mouse_wheel (+ = up,
@@ -1936,7 +1984,7 @@ int cellPad_host_mouse_direct_take(float* dx, float* dy, float* sens, float* aim
     *dx = *dy = 0.0f;
     pad_mouse_settings_load();
     *sens = s_mouse_sens; *aim_sens = s_mouse_aim_sens;
-    if (!s_mouse_on || !s_mouse_mode || cellPad_host_input_mode() == PAD_MODE_CONTROLLER || g_pad_overlay_open)
+    if (!s_mouse_on || !s_mouse_mode || cellPad_host_input_mode() == PAD_MODE_CONTROLLER || g_pad_overlay_open || pc_bench_active())
         return 0;
     const unsigned long long now = pad_now_us();
     int32_t mx, my;
@@ -2590,6 +2638,7 @@ static void pad_poll_keys(int merge)
           s_menu_keys[i] = menu ? 0xFFFFFFFFu : s_menu_keys[i] & keys[i];
           keys[i] &= ~s_menu_keys[i];
       } }
+    for (int i = 0; i < 4; i++) s_keys_seen[i] = keys[i];   /* [amp-aim] the keys of this poll (cellPad_amp_aim_held) */
     { const int sh = (int)((keys[0x38 >> 5] >> (0x38 & 31)) & 1u) | (int)((keys[0x3C >> 5] >> (0x3C & 31)) & 1u);
       s_map_shift = sh;   /* [map] */
       if (sh && pad_now_us() < s_map_up_until_us) {
@@ -2784,6 +2833,24 @@ static void pad_finalize_ports(void)
 {
     if (cellPad_host_overlay_open()) pad_overlay_neutral();
     pad_track_assign();
+}
+
+/* The benchmark runs: the game gets its buttons and none of the player's; Circle (B) stops it. */
+static int pad_bench(CellPadData* data)
+{
+    static int was, held;
+    const int circle = (data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] & 0x20) != 0, on = pc_bench_active();
+    if (on && was && circle && !held) pc_bench_stop("You stopped the benchmark.");
+    held = circle; was = on;
+    if (!on) return 0;
+    const uint32_t b = pc_bench_pad(), s = pc_bench_sticks();
+    data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] = (u16)(b & 0xFF);
+    data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] = (u16)((b >> 8) & 0xFF);
+    data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X] = (u16)(s & 0xFF);
+    data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y] = (u16)((s >> 8) & 0xFF);
+    data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = (u16)((s >> 16) & 0xFF);
+    data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = (u16)((s >> 24) & 0xFF);
+    return 1;
 }
 
 /* PS3_PAD_STATS=1: once a second, what the game asked for and what a poll
@@ -3455,6 +3522,12 @@ skip_inject: ;
           else if (stick_was) { hs->analog_lx = hs->analog_ly = hs->analog_rx = hs->analog_ry = 128; stick_was = 0; }
       } }
 
+    { extern volatile int g_gun_show_stick, g_gun_show_look; static int was, was_look;    /* (guns) a picture run's left stick (libs/game/pc_gun_test.c) */
+      const int k = g_gun_show_stick;
+      if (port_no == 0 && !sysdlg && (k >= 0 || was)) { hs->analog_lx = (u8)(k >= 0 ? k & 255 : 128); hs->analog_ly = (u8)(k >= 0 ? k >> 8 : 128); was = k >= 0; }
+      const int q = g_gun_show_look;
+      if (port_no == 0 && !sysdlg && (q >= 0 || was_look)) { hs->analog_rx = (u8)(q >= 0 ? q & 255 : 128); hs->analog_ry = (u8)(q >= 0 ? q >> 8 : 128); was_look = q >= 0; } }
+
     /* PAD_FILE=<path> -- closed-loop input. Each poll, if the file holds a
      * button mask (same encoding as PAD_SCRIPT), press it for a fixed number
      * of polls and empty the file. A driver outside the process can then look
@@ -3584,7 +3657,7 @@ skip_inject: ;
     if (port_no == 0) {
         static int pk_was_open;
         static uint16_t pk_hold;
-        const int open = g_pad_overlay_open != 0;
+        const int open = g_pad_overlay_open != 0 || pad_bench(data);
         const uint16_t b = (uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & 0xFF) | ((data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] & 0xFF) << 8));
         if (pk_was_open && !open) pk_hold = b;
         pk_hold &= b;
@@ -3594,6 +3667,21 @@ skip_inject: ;
         }
         pk_was_open = open;
     }
+    /* Cole's guns (libs/game/pc_guns.c, PS3_PC_GUNS): R1 pulled while one is aimed is its trigger, not the title's */
+    uint16_t guns_keep = 0, page_keep = 0;
+    if (port_no == 0) {   /* L1 + a tap of D-pad left / right: the next gun / bullet (libs/game/inf2_guns_page.c) */
+        page_keep = pc_guns_page_pad((uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & 0xFF) | ((data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] & 0xFF) << 8)));
+        data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] &= (uint16_t)~(page_keep & 0xFF);
+    }
+    if (port_no == 0) {
+        uint16_t add;
+        const uint16_t keep = pc_guns_pad((uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & 0xFF) | ((data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] & 0xFF) << 8)), &add);
+        guns_keep = keep;
+        if (keep | add) {
+            data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] = (uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] | (add & 0xFF)) & ~(keep & 0xFF));
+            data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] = (uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] | (add >> 8)) & ~(keep >> 8));
+        }
+    }
     /* a cutscene movie skips when a held START / CROSS fills its ring (libs/game/inf2_movie_skip.c; PS3_MOVIE_SKIP=0 = off) */
     if (port_no == 0) {
         const uint16_t keep = inf2_movie_skip_pad((uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & 0xFF) |
@@ -3602,6 +3690,8 @@ skip_inject: ;
             data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] &= (uint16_t)~(keep & 0xFF);
             data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] &= (uint16_t)~(keep >> 8);
         }
+        /* [amp-aim] port 0's buttons as the title gets them (keys, pads, PAD_SCRIPT steps alike) */
+        s_title_btn0 = (uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & 0xFF) | ((data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] & 0xFF) << 8));
     }
 
     /* Pressure-sensitive buttons (only meaningful if PRESS_ON) */
@@ -3643,6 +3733,9 @@ skip_inject: ;
         for (unsigned k = 0; k < sizeof pm / sizeof pm[0]; k++)
             if ((data->button[pm[k].word] & pm[k].bit) && data->button[pm[k].off] == 0)
                 data->button[pm[k].off] = 255;
+        if (guns_keep & PC_GUNS_R1) data->button[CELL_PAD_BTN_OFFSET_PRESS_R1] = 0;
+        if (page_keep & CELL_PAD_CTRL_LEFT)  data->button[CELL_PAD_BTN_OFFSET_PRESS_LEFT] = 0;
+        if (page_keep & CELL_PAD_CTRL_RIGHT) data->button[CELL_PAD_BTN_OFFSET_PRESS_RIGHT] = 0;
     }
 
     /* Sensor data (only meaningful if SENSOR_ON) */
@@ -3776,9 +3869,11 @@ static s32 pad_get_info(CellPadInfo2* info)
  * allows and the frame goes straight to the screen: about one cap period less between a
  * press and the picture. The game sees the same inputs in the same order; what moves is
  * the moment it samples them. What in the game depends on that moment (input-latency.md
- * section 7, C2): nothing found -- its dt comes from its clock tick 0x89610, which runs
- * before this call on the same beat; its button edges and hold timers compare packets and
- * its own tick stamps inside one call. The cost: the present follows the frame's own build
+ * section 7, C2): its button edges and hold timers compare packets and its own tick stamps
+ * inside one call. Its dt does depend on it: the clock tick 0x89610 runs before this call, so
+ * with the wait here a frame's length was the beat plus this build minus the last. Since
+ * 2026-12-22 the main loop waits right before that tick (ps3_pace_frame_start, from
+ * inf2_rthread.c frame_start, PS3_PC_FRAMECLOCK); here only other loops wait. The cost: the present follows the frame's own build
  * time, so build jitter shows (+1.7 ms frame-time p99 at a 60 cap) instead of being slept away.
  * g_ps3_input_pace_us: the cap's period, kept by vk_frame_limit (0 = no cap: no wait). */
 volatile unsigned g_ps3_input_pace_us;
@@ -3819,8 +3914,7 @@ static volatile unsigned long s_flip_tid;   /* the thread that writes the flips:
  *   - the fps guard: the flip period with the sleep is checked against the period measured
  *     without it, and a frame that comes late shrinks the sleep (pad_c4_pace).
  *     On a main-bound PC there is no such wait and C4 never sleeps.
- * dt is unchanged in kind: the game clock 0x89610 ticks before this call (as with C2); the
- * interval between frames stays the draw engine's. */
+ * The interval between frames stays the draw engine's. */
 typedef void (*ps3_usleep_note_fn)(unsigned lr, unsigned long long usec);
 extern ps3_usleep_note_fn g_ps3_usleep_note;   /* runtime/syscalls/sys_timer.c */
 enum { C4_LRS = 4 };
@@ -4035,9 +4129,24 @@ static void pad_front_pace(void)
     if (mode == 2) pad_c4_pace();
 }
 
+/* the main loop, right before the game's clock tick: the wait that GetInfo2 would do behind it (that call then finds this
+ * frame's done) */
+void ps3_pace_frame_start(void) { pad_front_pace(); }
+
+/* the frame-rate lab in real time (pc_bench_beat): a frame every `s` seconds of the wall clock. One that is up to 0.1 s late is
+ * caught up with, so a scene takes as long as it says; later than that a new beat begins. 0 = no waiting */
+void ps3_pace_beat(double s)
+{
+    static double next;
+    if (!(s > 0.0)) { next = 0.0; return; }
+    const double now = (double)pad_now_us();
+    next = next <= 0.0 || now > next + 1e5 ? now : next + s * 1e6;
+    if (next > now) pad_sleep_until((unsigned long long)next);
+}
+
 static s32 pad_get_info2(CellPadInfo2* info_guest)
 {
-    pad_front_pace();   /* (input064) PS3_INPUT_PACE */
+    pad_front_pace();   /* (input064) PS3_INPUT_PACE; a loop without ps3_pace_frame_start */
     if (!s_pad_initialized)
         return CELL_PAD_ERROR_NOT_OPENED;
 

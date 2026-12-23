@@ -42,6 +42,8 @@
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/inf2_frame.h"
+#include "../../include/ps3emu/ps3_settings.h"   /* ps3_setting_read */
+#include "../../include/ps3emu/pc_bench.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -71,7 +73,7 @@ enum {
     K_RAMP = 0x009AA1E4u, K_RAMP_V = 0x40A00000u,      /* 5.0f */
     K_PARK_R = 0x009AA24Cu, K_PARK_R_V = 0x46947000u,  /* 19000.0f */
     MISSION_SLOT = 0x009AA134u, MISSION_OFF = 0x7Cu,
-    T_SCHEMES = 112u, T_RADIUS = 320u, S_AUTO_MAX = 160u, S_LIVE = 292u, P_LIST = 0x180u, P_LIST_N = 0x184u,
+    T_SCHEMES = 112u, T_RADIUS = 320u, T_DISABLED = 552u, S_AUTO_MAX = 160u, S_LIVE = 292u, P_LIST = 0x180u, P_LIST_N = 0x184u,
 };
 
 static double now_ms(void)
@@ -110,7 +112,8 @@ static void refresh_detail(void)
     const double t = now_ms();
     if (t - s_detail_at < 1000.0) return;
     s_detail_at = t;
-    const float k = parse_detail(getenv("PS3RECOMP_DETAIL_DISTANCE"));
+    char b[32];
+    const float k = parse_detail(ps3_setting_read("PS3RECOMP_DETAIL_DISTANCE", b, sizeof b));
     if (k != s_detail) {
         s_detail = k;
         if (s_on)
@@ -187,9 +190,12 @@ static int scale_targets(const uint32_t* t, uint32_t* o, float k)   /* sum x k r
     }
     return 1;
 }
+static int s_empty;                             /* PS3_BENCH_EMPTY=1: no new cars (benchmark pictures) */
 static void hook_traffic(ppu_context* c, ppu_hook_body b)
 {
     const uint32_t tm = (uint32_t)c->gpr[3];
+    uint32_t off0 = 0, off1 = 0;
+    if (s_empty && gptr(tm)) { off0 = R32(tm + T_DISABLED); off1 = (int32_t)off0 > 0 ? off0 : 1u; W32(tm + T_DISABLED, off1); }
     const PopState s = pop_state();
     s_kc_bits = f2u(s.kc); s_kr_bits = f2u(s.kr);
     const uint32_t r = gptr(tm) ? R32(tm + T_SCHEMES) : 0;
@@ -206,6 +212,7 @@ static void hook_traffic(ppu_context* c, ppu_hook_body b)
         }
     }
     if (s_prev_traffic) s_prev_traffic(c, b); else ppu_hook_call(c, b);
+    if (off1 && R32(tm + T_DISABLED) == off1) W32(tm + T_DISABLED, off0);
     if (radn && R32(tm + T_RADIUS) == radn) W32(tm + T_RADIUS, radg);
     if (scaled) for (int i = 0; i < 7; i++) if (sc[i] != tg[i] && R32(r + 24u * (uint32_t)i) == sc[i]) W32(r + 24u * (uint32_t)i, tg[i]);
     add(C_FRAMES, 1);
@@ -221,7 +228,45 @@ static void hook_traffic(ppu_context* c, ppu_hook_body b)
 
 /* ---- parked cars (0x2E6484) --------------------------------------------------------------------------------------- */
 static int s_park_r_ok = -1, s_ramp_ok = -1;   /* the EBOOT's constants checked against memory at the first call */
+/* The cars that stand in their parking spots: every spot group (list from [0x009AA14C], next at +176) has {spots, count} at
+ * +160, a spot is 32 bytes with its car at +4. ([S+292] counts only those that were moved or damaged and left their spot.) */
+static int parked_in_spots(void)
+{
+    int n = 0, guard = 0;
+    for (uint32_t g = R32(0x009AA14Cu); gptr(g) && gptr(g = R32(g)) && guard < 4096; g += 176u, guard++) {
+        const uint32_t s = R32(g + 160u), k = R32(g + 164u);
+        if (gptr(s) && k <= 256u) for (uint32_t i = 0; i < k; i++) n += R32(s + 32u * i + 4u) != 0;
+    }
+    return n;
+}
+/* PS3_BENCH_PARK=<n> (pictures of a tour): the spawner starts afresh at every station with up to n cars where the camera looks.
+ * On its own it looks every 360 frames and fills only spots nobody sees, so whether cars stand in a picture is luck. */
+static int s_park_n, s_park_say;
+static void hook_parked_game(ppu_context* c, ppu_hook_body b);
 static void hook_parked(ppu_context* c, ppu_hook_body b)
+{
+    static int at = -1;
+    const uint32_t sp = (uint32_t)c->gpr[3];
+    int on = 0;
+    const int st = s_park_say ? pc_bench_station(&on, NULL) : -1, fresh = on && st != at && gptr(sp);
+    uint32_t was = 0;
+    if (fresh) {
+        at = st;
+        fprintf(stderr, "[bench] station %d: %d parked cars stand in their spots\n", st, parked_in_spots());
+        if (s_park_n) {
+            W32(sp + 164u, (R32(sp + 164u) & 0x00FF00FFu) | 0x01000000u);   /* +164: afresh, in view; +166: skip once */
+            W32(sp + 168u, 0);                                              /* the frame it waits for */
+            was = R32(sp + S_AUTO_MAX);
+            W32(sp + S_AUTO_MAX, (uint32_t)s_park_n);
+        }
+    }
+    if (s_park_n) { if (s_prev_parked) s_prev_parked(c, b); else ppu_hook_call(c, b); } else hook_parked_game(c, b);
+    if (fresh && s_park_n) {
+        W32(sp + S_AUTO_MAX, was);
+        fprintf(stderr, "[bench] station %d: %d after a fresh start\n", st, parked_in_spots());
+    }
+}
+static void hook_parked_game(ppu_context* c, ppu_hook_body b)
 {
     const uint32_t sp = (uint32_t)c->gpr[3];
     const PopState s = pop_state();
@@ -239,7 +284,9 @@ static void hook_parked(ppu_context* c, ppu_hook_body b)
     if (pr1 && R32(K_PARK_R) == pr1) W32(K_PARK_R, K_PARK_R_V);
     if (am1 && R32(sp + S_AUTO_MAX) == am1) W32(sp + S_AUTO_MAX, am0);
     if (gptr(sp)) {
-        const long long live = (int32_t)R32(sp + S_LIVE), cap = (int32_t)R32(sp + S_AUTO_MAX);
+        static int every, spots;
+        if (every-- <= 0) { every = 240; spots = parked_in_spots(); }
+        const long long live = (long long)(int32_t)R32(sp + S_LIVE) + spots, cap = (int32_t)R32(sp + S_AUTO_MAX);
         add(C_PARK_N, 1); add(C_PARK, live); peak(C_PARK_MAX, live);
         add(C_PARK_CAP, am1 ? (long long)am1 : cap); add(C_PARK_CAP_GAME, cap);
     }
@@ -274,6 +321,8 @@ void inf2_pop_install(void)
     if (done) return;
     done = 1;
     { const char* e = getenv("PS3_POP_DETAIL"); s_on = !(e && e[0] == '0' && e[1] == 0); }
+    { const char* e = getenv("PS3_BENCH_EMPTY"); s_empty = e && e[0] == '1' && !e[1]; }
+    { const char *e = getenv("PS3_BENCH_PARK"), *p = getenv("PS3_BENCH_SHOTS"); const int n = e && p && *p ? atoi(e) : 0; s_park_n = n < 0 ? 0 : n > 60 ? 60 : n; s_park_say = p && *p; }
     /* the hooks also count with the switch off or at x1.0 (the batch's baseline); they write only above x1.0 */
     s_prev_traffic = ppu_hook_get(FN_TRAFFIC); ppu_hook_set(FN_TRAFFIC, hook_traffic);
     s_prev_parked = ppu_hook_get(FN_PARKED); ppu_hook_set(FN_PARKED, hook_parked);

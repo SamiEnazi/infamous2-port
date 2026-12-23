@@ -111,9 +111,11 @@
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../runtime/platform/win32_compat.h"
 #include "../../runtime/platform/host_place.h"
+#include "../../include/ps3emu/pc_stats.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/ps3_hitchcatch.h"   /* (mainperf) pool threads in the hitch catcher */
 #include "../../include/ps3emu/ps3_ftrace.h"   /* (sz1) kinds 20, 21, 24, 25 (diag build); (mainperf) 26 and 29 in every build */
+#include "../../include/ps3emu/pc_phys_host.h" /* (pc/phys) batches on the pool: pc_batch.c */
 #include "../../include/ps3emu/crit_probe.h"   /* (critprobe) PS3_CRIT_PROBE: work/maps/critical-jobs */
 
 #include <stdio.h>
@@ -403,7 +405,7 @@ static void critcuts_cfg(void)
 }
 /* (critcuts) PS3_CRIT_PHYS: a 213 job's predicted run time = its body's last measured one (keyed by the body; racy
  * stores are fine: a prediction only orders the pool's picks) */
-#define PHYS_COST_CAP 4096u
+#define PHYS_COST_CAP 4096u                           /* (12 bits: the hash) */
 static volatile uint32_t s_pc_body[PHYS_COST_CAP], s_pc_ns[PHYS_COST_CAP];
 static inline int pc_gptr(uint32_t ea) { return ea >= 0x10000u && ea < 0xF0000000u; }
 static uint32_t phys_body_of(uint32_t desc)
@@ -417,7 +419,7 @@ static uint32_t phys_cost(uint32_t desc)
 {
     const uint32_t body = phys_body_of(desc);
     if (!body) return 0;
-    uint32_t sl = (body * 2654435761u) & (PHYS_COST_CAP - 1);
+    uint32_t sl = (body * 2654435761u) >> 20;         /* the high bits: a body's address ends in zeros */
     for (int i = 0; i < 16; i++, sl = (sl + 1) & (PHYS_COST_CAP - 1)) {
         const uint32_t b = s_pc_body[sl];
         if (b == body) return s_pc_ns[sl] | 1u;
@@ -430,15 +432,19 @@ static void phys_cost_note(uint32_t desc, uint64_t ns)
 {
     const uint32_t body = phys_body_of(desc);
     if (!body) return;
-    uint32_t sl = (body * 2654435761u) & (PHYS_COST_CAP - 1);
-    for (int i = 0; i < 16; i++, sl = (sl + 1) & (PHYS_COST_CAP - 1)) {
-        const uint32_t b = s_pc_body[sl];
-        if (b == body || !b) { s_pc_body[sl] = body; s_pc_ns[sl] = ns > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)ns; return; }
-    }
+    static uint32_t turn;
+    const uint32_t home = (body * 2654435761u) >> 20;
+    uint32_t sl = home;
+    int i = 0;
+    for (; i < 16; i++, sl = (sl + 1) & (PHYS_COST_CAP - 1)) if (s_pc_body[sl] == body || !s_pc_body[sl]) break;
+    if (i == 16) sl = (home + (turn++ & 15u)) & (PHYS_COST_CAP - 1);        /* 16 others: bodies from before a load stay behind; one goes, the next time another */
+    s_pc_body[sl] = body; s_pc_ns[sl] = ns > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)ns;
 }
 
+static void pcs_jobs_frame(void);
 static void cfg_init(void)
 {
+    pc_stats_on_frame(pcs_jobs_frame);
     const char* e = getenv("PS3_NATIVE_JOBS");
     if (!e || !*e) e = "1";            /* the default: every manager to the runner (PS3_NATIVE_JOBS=0 = SPURS) */
     if (strcmp(e, "0") != 0) {
@@ -668,6 +674,9 @@ static mgr_state* mgr_get(uint32_t ea)
         if (s_log)
             fprintf(stderr, "[jobs] manager %08X (wid %u, first job module %d): %s\n", ea, m->wid, m->module,
                     m->owned ? "native runner" : "SPURS");
+    } else if (!m) {
+        static int said;
+        if (!said) { said = 1; fprintf(stderr, "[jobs] %u job managers: %08X and other new ones go to SPURS\n", MAX_MGRS, ea); }
     }
     ReleaseSRWLockExclusive(&s_mgr_lock);
     return m;
@@ -1039,6 +1048,45 @@ static uint32_t token_take(void)
 static void token_give(uint32_t b) { __atomic_fetch_or(&s_spu_tokens, 1L << b, __ATOMIC_ACQ_REL); }
 
 static volatile uint64_t s_mod_jobs[256], s_mod_ns[256], s_busy_ns, s_jobs_total, s_help_jobs, s_help_ns, s_wait_ns, s_waits, s_test_help;
+/* ---- pc_stats.h: job programs per frame, as PC code / as translated code, from s_mod_jobs and the natives' own counts.
+ * Rows "all"; the eight most frequent kinds get rows of their own once enough jobs have run to tell which they are ---- */
+uint64_t wws_njob_pc_count(int module);
+#define PCS_KINDS 8
+static void pcs_jobs_frame(void)
+{
+    static uint64_t was_all[256], was_pc[256], *all[2], *own[PCS_KINDS][2];
+    static char name[PCS_KINDS][2][48];
+    static int kind[PCS_KINDS], kinds;
+    if (!all[0]) {
+        all[0] = pc_stat_slot("Jobs", "as PC code", "job programs run as PC code", PC_STAT_COUNT);
+        all[1] = pc_stat_slot("Jobs", "as translated code", "job programs run as translated PS3 code", PC_STAT_COUNT);
+    }
+    if (!kinds && s_jobs_total >= 200000u) {
+        uint8_t taken[256] = { 0 };
+        for (; kinds < PCS_KINDS; kinds++) {
+            int best = -1;
+            for (int m = 0; m < 256; m++) if (!taken[m] && s_mod_jobs[m] && (best < 0 || s_mod_jobs[m] > s_mod_jobs[best])) best = m;
+            if (best < 0) break;
+            taken[best] = 1; kind[kinds] = best;
+            for (int k = 0; k < 2; k++) {
+                snprintf(name[kinds][k], sizeof name[0][0], "job %d, %s", best, k ? "translated" : "PC code");
+                own[kinds][k] = pc_stat_slot("Jobs", name[kinds][k], "job programs of this one kind", PC_STAT_COUNT);
+            }
+        }
+    }
+    for (int m = 0; m < 256; m++) {
+        const uint64_t total = __atomic_load_n(&s_mod_jobs[m], __ATOMIC_RELAXED);
+        uint64_t pc = wws_njob_pc_count(m);
+        if (m == 204) pc += __atomic_load_n(&s_cut_e204_n, __ATOMIC_RELAXED);
+        const uint64_t dt = total - was_all[m];
+        uint64_t dp = pc - was_pc[m];
+        was_all[m] = total; was_pc[m] = pc;
+        if (dp > dt) dp = dt;                   /* (the two are counted a moment apart) */
+        if (!dt) continue;
+        pc_stat_add(all[0], dp); pc_stat_add(all[1], dt - dp);
+        for (int i = 0; i < kinds; i++) if (kind[i] == m) { pc_stat_add(own[i][0], dp); pc_stat_add(own[i][1], dt - dp); }
+    }
+}
 static volatile uint64_t s_lat_ns, s_lat_n, s_lat_b[4];
 enum { W_TYPE, W_WAIT, W_BARRIER, W_CELL, W_RESET, W_REINIT, W_HEAL, W_N };
 static const char* const s_warn_name[W_N] = { "unknown entry type", "stalled wait", "stalled barrier",
@@ -1876,7 +1924,6 @@ static void b204_run(wset* ws, uint32_t own_spu, mgr_state* m, const qjob* q)
             const uint64_t js0 = p0 ? j4p_tsc() : 0;
             wws_native_run(w, &j, &r);
             if (js0) wws_j4p_lifted(&j, j4p_tsc() - js0);
-            wws_204_checked(e);
             if (!r.ok) {
                 fprintf(stderr, "[jobs] FATAL: job %08X:%u #%u (desc %08X, module %d, a batch's) not run: %s\n",
                         m->ea, b->slot, idx, e->lo, r.module, r.why ? r.why : "?");
@@ -2017,6 +2064,8 @@ static wws_worker* wset_pick(wset* s, uint32_t spu, int module)
     return s->w[i];
 }
 
+/* (pc/phys) pc_batch.c's tickets: this manager has no queue and no game object, only its address in the ring */
+static mgr_state s_batch_mgr;
 static DWORD WINAPI pool_main(LPVOID arg)
 {
     const uint32_t idx = (uint32_t)(uintptr_t)arg;
@@ -2061,6 +2110,7 @@ static DWORD WINAPI pool_main(LPVOID arg)
         }
         if (!got) {
             m = ready_pop();
+            if (m == &s_batch_mgr) { pc_batch_help(); continue; }   /* (pc/phys) a ticket of a batch, no job behind it */
             AcquireSRWLockExclusive(&m->lock);
             got = mq_pop_pool_locked(m, &q);
             ReleaseSRWLockExclusive(&m->lock);
@@ -2439,6 +2489,16 @@ static void pool_start(void)
     if (s_stats) CreateThread(NULL, 1u << 16, stats_main, NULL, 0, NULL);
     fprintf(stderr, "[jobs] native job runner: %d pool threads, managers: %s, waits %s\n", s_threads,
             s_all ? "all" : getenv("PS3_NATIVE_JOBS"), s_wait ? "native" : "the game's");
+}
+
+/* (pc/phys) n tickets of the critical ring for pc_batch_help(); 0 = the pool does not run (the caller does the work) */
+uint32_t wws_pool_threads(void) { return __atomic_load_n(&s_started, __ATOMIC_ACQUIRE) ? (uint32_t)s_threads : 0u; }
+uint32_t wws_pool_lend(uint32_t n)
+{
+    const uint32_t have = wws_pool_threads();
+    if (n > have) n = have;
+    ready_add_n(&s_batch_mgr, n, 1);
+    return n;
 }
 
 static mgr_state* owned(uint32_t ea)
@@ -3029,19 +3089,22 @@ static uint64_t s_lw_begin; static volatile uint32_t s_lw_obj2;   /* (main-waits
  * and job threads it waits for: in the #15 player's slow frames (i7-3770, 4 cores / 8 threads, all busy) main spent 52%
  * of its time there. Now it polls for a short while as before, then sleeps until the RSX publishes a fence or a flip /
  * vblank is there to deliver (cellGcmSys.c gcm_wake_main); a 500 us timer is the safety net for anything else.
- *   PS3_MAIN_WAIT=<us>  how long it polls first; 30 suits 8 hardware threads, 200 more; unset or 0 = always poll (off since
- *                       2026-12-14: no gain in flight, 128.4 off / 127.2 on, and hardly a wait in a crowd; a slow GPU is untested) */
+ *   PS3_MAIN_WAIT=<us>  how long it polls first; 0 = always poll. Default since 2026-12-17: 30 with 8 hardware threads or
+ *                       fewer, else 0. Measured by CPU time a frame, not fps (v2, 4C/8T, with PS3RECOMP_GCM_SPIN_US=50; four
+ *                       crowd runs): 31.1 -> 29.6 ms, fps 164.9 -> 167.2, low 149.6 -> 150.8. The job pool's spin
+ *                       (PS3_NATIVE_JOBS_POOL_SPIN_US) stays at 100: 40 and 10 save more CPU but cost 2-4% fps in the crowd. */
 #ifdef _WIN32
 extern void cellGcm_main_wait_event(void* ev);
 extern int cellGcm_ref_held(void);
 extern int ps3_host_cpus(void);
 static HANDLE s_mw_ev; static int64_t s_mw_spin_ns = -1;
 static volatile uint64_t s_mw_sleeps, s_mw_woken, s_mw_ns;
+static int main_wait_us(void) { return env_int("PS3_MAIN_WAIT", ps3_host_cpus() <= 8 ? 30 : 0); }
 static int main_ref_wait(void)
 {
     static uint64_t t_run0, t_last, t_log, l_n, l_w, l_ns;   /* the main thread only (one call site) */
     if (__builtin_expect(s_mw_spin_ns < 0, 0)) {
-        const int us = env_int("PS3_MAIN_WAIT", 0);
+        const int us = main_wait_us();
         if (us > 0 && (s_mw_ev = CreateEventW(NULL, FALSE, FALSE, NULL))) cellGcm_main_wait_event(s_mw_ev);
         s_mw_spin_ns = s_mw_ev ? (int64_t)us * 1000 : 0;
         fprintf(stderr, s_mw_spin_ns ? "[main-wait] end_frame polls for the RSX for %d us, then sleeps until it is done\n"
@@ -3377,7 +3440,7 @@ static void kick_install(void)
     ppu_hook_set(HOOK_EDGE_KICKER, hook_edge_kicker);
     g_ps3_usleep_hook = kick_usleep;
 #ifdef _WIN32
-    { const int us = env_int("PS3_MAIN_WAIT", 0);   /* (main-waits) */
+    { const int us = main_wait_us();   /* (main-waits) */
       if (s_kwake && us > 0 && (s_lw_ev = CreateEventW(NULL, FALSE, FALSE, NULL))) {
           s_lw_spin_us = us; ppu_hook_set(HOOK_LIGHT_POLL, hook_light_poll); } }
 #endif

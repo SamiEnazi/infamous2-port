@@ -14,6 +14,9 @@
 #include <unistd.h>    /* sysconf */
 #endif
 
+/* runtime/spu/spu_vm_pagemap.c: this memory is there and usable, no job needs to ask the system about it */
+extern void spu_vm_pages_committed(uint32_t ea, uint32_t size);
+
 /* ---------------------------------------------------------------------------
  * Globals
  * -----------------------------------------------------------------------*/
@@ -337,6 +340,8 @@ int64_t sys_memory_allocate(ppu_context* ctx)
         return (int64_t)(int32_t)CELL_ENOMEM;
     }
 
+    spu_vm_pages_committed(alloc_addr, size);
+
     fprintf(stderr, "[sys_memory] allocate -> 0x%08X\n", alloc_addr);
 
     if (addr_out != 0) {
@@ -541,7 +546,7 @@ int64_t sys_mmapper_allocate_address(ppu_context* ctx)
     bump_unlock();
 
     /* Commit the reserved region */
-    vm_commit(alloc_addr, size);
+    if (vm_commit(alloc_addr, size) == CELL_OK) spu_vm_pages_committed(alloc_addr, size);
 
     if (addr_out != 0) {
         write_be32(addr_out, alloc_addr);
@@ -639,7 +644,7 @@ int64_t sys_mmapper_allocate_memory(ppu_context* ctx)
     }
     bump_unlock();
 
-    vm_commit(addr, size);
+    if (vm_commit(addr, size) == CELL_OK) spu_vm_pages_committed(addr, size);
 
     if (addr_out != 0)
         write_be32(addr_out, addr);
@@ -688,6 +693,7 @@ int64_t sys_mmapper_map_shared_memory(ppu_context* ctx)
     int32_t rc = vm_commit(addr, s->size);
     if (rc != CELL_OK)
         return (int64_t)(int32_t)rc;
+    spu_vm_pages_committed(addr, s->size);
 
     s->addr = addr;
     memset(vm_to_host(addr), 0, s->size);

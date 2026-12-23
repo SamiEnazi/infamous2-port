@@ -1,5 +1,6 @@
 /* ps3_limits.c -- the runtime's side of PS3RECOMP_LIMITS; see include/ps3emu/ps3_limits.h. */
 #include "ps3emu/ps3_limits.h"
+#include "ps3emu/ps3_stopped.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -177,6 +178,35 @@ static double lim_ms(void)
 #endif
 }
 
+/* [debug] the snapshots keep static buffers: one reader at a time (this thread, ps3_stopped.c) */
+static volatile long s_snap_busy;
+static void snap_lock(void)
+{
+    while (LIM_CAS(&s_snap_busy, 1, 0) != 0) {
+#ifdef _WIN32
+        Sleep(1);
+#else
+        usleep(1000);
+#endif
+    }
+}
+static void snap_unlock(void) { LIM_CAS(&s_snap_busy, 0, 1); }
+int ps3_stall_text(char* buf, int size)
+{
+    if (size < 2048) return 0;
+    snap_lock();
+    int k = snprintf(buf, (size_t)size, "game threads (t<number>: the system call it is in @ where it was called from):");
+    k += ppu_stall_snapshot(buf + k, size / 2);
+    k += snprintf(buf + k, (size_t)(size - k), "\njobs:");
+    k += spu_stall_snapshot(buf + k, (size - k) / 3);
+    k += snprintf(buf + k, (size_t)(size - k), "\ndraw list:");
+    k += gcm_stall_snapshot(buf + k, (size - k) / 3);
+    k += snprintf(buf + k, (size_t)(size - k), "\ndraw threads: ");
+    k += rsx_stall_snapshot(buf + k, size - k);
+    snap_unlock();
+    return k;
+}
+
 #ifdef _WIN32
 static DWORD WINAPI stall_thread(LPVOID p)
 #else
@@ -200,6 +230,7 @@ static void* stall_thread(void* p)
         if (f != last || !f) { last = f; since = now; next = thr; continue; }
         const double gap = now - since;
         if (gap < next) continue;
+        snap_lock();
         int k = snprintf(buf, sizeof buf, "[stall] t=%.2fs no guest flip for %.0f ms (flips %u) PPU:",
                          (now - t0) / 1000.0, gap, f);
         k += ppu_stall_snapshot(buf + k, (int)sizeof buf - k - 512);
@@ -212,6 +243,7 @@ static void* stall_thread(void* p)
         /* (rsx-par2) the walker, rsx_exec and the recording worker: waits, RIPs, stacks, rings */
         { static char rb[3072];
           if (rsx_stall_snapshot(rb, (int)sizeof rb) > 0) fprintf(stderr, "[stall-rsx] t=%.2fs %s\n", (now - t0) / 1000.0, rb); }
+        snap_unlock();
         fflush(stderr);
         lines++;
         next = next < 2.5 * thr ? 2.5 * thr : next < 5 * thr ? 5 * thr : next + 1000.0;
@@ -265,6 +297,7 @@ void ps3_limits_init(void)
 {
     static volatile long once;
     if (LIM_CAS(&once, 1, 0) != 0) return;
+    ps3_stopped_start();                       /* [debug] no frame for 3 s: where the threads are, for a player's report */
     const char* e = getenv("PS3RECOMP_LIMITS");
     stall_start(e && *e && *e != '0');
     if (!(e && *e && *e != '0')) return;

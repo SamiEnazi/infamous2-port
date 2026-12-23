@@ -62,6 +62,8 @@ INI = {
     "present":   dict(ini="PS3RECOMP_VK_PRESENT", values=("array", "kPresent"), default="mailbox"),
     "full":      dict(ini="PS3RECOMP_VK_FULLSCREEN", values=("toggle", "1", "0"), default="0"),
     "capture":   dict(ini="PS3RECOMP_VK_CAPTURE_FRIENDLY", values=("toggle", "1", "0"), default="0"),
+    # unset: on for Windows and for Linux with 6+ physical cores, off below (vk_threaded_rec.h vk_tq_default_on)
+    "vkthr":     dict(ini="PS3RECOMP_VK_THREADED", values=("toggle", "1", "0"), default="1"),
     "aspect":    dict(ini="PS3RECOMP_ASPECT", values=("array", "kAspect"), default="16:9"),
     "fov":       dict(ini="PS3_FOV", values=("slider", 1, "%d"), default="100"),
     "theme":     dict(ini="PS3_OVERLAY_THEME", values=("list", ["hero", "infamous"]), default="hero"),
@@ -70,6 +72,8 @@ INI = {
     "preset":    dict(ini="PS3_QUALITY_PRESET", values=("array", "kQualityVal"), default=None),
     "res":       dict(ini="PS3RECOMP_RENDER_SCALE", values=("array", "kScale"), default="1"),
     "upmode":    dict(ini="PS3RECOMP_UPSCALE_MODE", values=("array", "kUpMode"), default="off"),
+    "drs":       dict(ini="PS3_PC_DRS", values=("toggle", "1", "0"), default="0"),
+    "drsmin":    dict(ini="PS3_PC_DRS_FLOOR", values=("slider", 1, "%d"), default="67"),
     "uptech":    dict(ini="PS3RECOMP_UPSCALER", values=("array", "kUpTech"), default="auto"),
     "aa":        dict(ini=["PS3RECOMP_AA", "PS3RECOMP_MSAA"], values=("multi", {"PS3RECOMP_AA": ("array", "post"), "PS3RECOMP_MSAA": ("array", "ms")}),
                       default={"PS3RECOMP_AA": "smaa", "PS3RECOMP_MSAA": "off"}),
@@ -100,7 +104,9 @@ INI = {
     "fxres":     dict(ini="PS3RECOMP_FX_RES", values=("kval",), default="1"),
     "dofres":    dict(ini="PS3RECOMP_DOF_RES", values=("kval",), default="0"),
     "edge":      dict(ini="PS3RECOMP_EDGE_BLUR", values=("toggle", "1", "0"), default="1"),
+    "bench":     dict(ini=None, values=("action", None), default=None, game_only=True),
     "ps3look":   dict(ini=None, values=("action", None), default=None, game_only=True),
+    "debug":     dict(ini=None, values=("action", None), default=None, game_only=True),
     "ps3reset":  dict(ini=None, values=("action", {"PS3RECOMP_SOFT_SHADOWS": "0", "PS3RECOMP_SSAO": "0", "PS3RECOMP_SSAO_STRENGTH": "100",
                                                    "PS3RECOMP_LIGHT_DITHER": "0", "PS3RECOMP_TONE_SHADOWS": "0", "PS3RECOMP_TONE_MIDTONES": "0",
                                                    "PS3RECOMP_TONE_HIGHLIGHTS": "0", "PS3RECOMP_CLARITY": "0", "PS3RECOMP_SHADOW_RES": "1"}),
@@ -473,11 +479,25 @@ def build():
                 v = vals[li]
                 if e["kind"] == "slider":
                     per[lv] = {e["ini"]: e["format"] % (v * e["scale"])}
+                elif e["kind"] == "toggle" and isinstance(e.get("on"), dict):
+                    per[lv] = dict(e["on"] if v else e["off"], label="On" if v else "Off")
                 elif e.get("choices") and 0 <= int(v) < len(e["choices"]):
                     per[lv] = dict(e["choices"][int(v)]["writes"], label=e["choices"][int(v)]["label"])
                 else:
                     problems.append(f"kPreset {i}: level {lv} value {v} out of range")
             pre["rows"][i] = per
+        # [preset] Auto's own table (vk_overlay.cpp kAuto) must write what kPreset's rows write
+        am = re.search(r"kAuto\[\]\s*=\s*\{(.*?)\n\};", cpp, re.S)
+        auto = {}
+        for m in re.finditer(r'\{\s*"(\w+)",\s*"\w*",\s*\{([^}]*)\}\s*\}', am.group(1) if am else ""):
+            auto[m.group(1)] = [x.strip().strip('"') for x in m.group(2).split(",")]
+        for i, per in pre["rows"].items():
+            for li, lv in enumerate(levels):
+                for key, w in per.get(lv, {}).items():
+                    if key == "label" or w is None:
+                        continue
+                    if key not in auto or not _same(auto[key][li], w):
+                        problems.append(f"kAuto {key}: level {lv} is {auto.get(key, ['?'] * 4)[li]}, the row {i} writes {w}")
     return dict(generated_by="tools/check_settings_parity.py", source="engine/libs/video/vk_overlay_menu.inc + vk_overlay.cpp (kGroups)",
                 defaults_note="default = what the row shows with no line in settings.ini when started by tools/play.ps1 "
                               "(its PS3_OVERLAY_DEFAULTS win over the engine's own); null = nothing written",

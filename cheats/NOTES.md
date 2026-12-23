@@ -312,7 +312,7 @@ How the game turns its camera:
 The hooks (cheats.cpp, hooks.txt):
 | Address | Hook |
 |---|---|
-| 0x0007E0A4 | take the mouse motion (cellPad_host_mouse_direct_take; nothing in stick mode, controller-only input or a menu) into an owed turn (yaw -dx, pitch +dy, x 0.0008 x sens); run the step; if its manual branch ran (0x0008D7C8 seen from 0x7E714, D+0x1A8 == 1) put as much of the owed turn into the target D+0x1C0/0x1C4 as keeps it within 0.19 rad of the view D+0x180/0x184 (pitch held in the limits at 0x007442B0); keep the manual branch (epsilon stick) while some is owed and 45 frames after, so the view catches up; drop it when there is no player control (no manual branch) |
+| 0x0007E0A4 | take the mouse motion (cellPad_host_mouse_direct_take; nothing in stick mode, controller-only input or a menu) into an owed turn (yaw -dx, pitch +dy, x 0.0008 x sens); run the step; if its manual branch ran (0x0008D7C8 seen from 0x7E714, D+0x1A8 == 1) put as much of the owed turn into the target D+0x1C0/0x1C4 as keeps it within 0.19 rad of the view D+0x180/0x184 (pitch held in the limits at 0x007442B0); keep the manual branch (epsilon stick) while some is owed and 0.75 s after, so the view catches up; drop it when there is no player control (no manual branch) |
 | 0x00098A00 | take the motion; if it moved and the aim's manual case ran in its previous frame: A+0x254 -= dx * k, A+0x258 -= dy * k (k = 0.0008 * 0.2553/0.4831 * aim sens: the crosshair crosses the screen as fast as the free view at the same setting; held in A+0x150..0x154), before the step (the aim is made inside it: same frame) |
 | 0x0008D7C8 | marks "this camera's manual path ran" (ctx->lr = 0x7E718 free, 0x993EC aim) |
 | 0x0019609C | free camera, while the mouse turn is being given and the stick is centred: a 1e-6 long stick pointing where the mouse last moved instead of 0 (call site 0x7E538 only), so the game takes its manual branch as for a stick (state 4, last-input time, D+0x1A8, and its axis snap marks D+0x1E4 yaw / D+0x1E5 pitch as player-turned) -- a turn rate of ~4e-6 rad/s |
@@ -1007,3 +1007,17 @@ from bungholio's list: that mission "did not count kills while that power was al
 - A mission scene crowd made by a ped factory the mission adds (ADD_PED_FACTORY) goes through the same manager and
   is thinned too. Story and mission characters placed by the script are not.
 - Fewer walkers = fewer people to heal or Bio Leech, and fewer bystanders for karma; no mission seen to count them.
+
+## Cole and the sticks at any frame rate (2026-12-22, bug/fr-cole; static + host test, NOT run)
+
+The game moves Cole, his cameras and its timers by the frame's length nearly everywhere. What counted frames:
+
+- 0x198808, the stick filter: the memory that holds the old direction while a released stick springs back fades 0.2 a FRAME
+  (83 ms at 60 fps, 17 at 300). `hook_stick_filter` fades it by time in frames shorter than 1/60 s
+  (engine/include/ps3emu/ps3_stick_hold.h, libs/input/tests/test_stick_hold.c). `PS3_STICK_HOLD_TIME=0`: the game's.
+- 0x3B1514, the Ionic Vortex: it drops what it carries when (v - last v) / frame length is more than 10000 off its pull: a
+  bump of 333 units/s at 30 fps, 33 at 300. `hook_vortex_bump` raises the limit (0x9AD114) for the call so that the bump
+  is 333 at any rate. `PS3_VORTEX_BUMP=0`: the game's.
+- Ours: the mouse camera's hold after motion was 45 frames; it is 0.75 s now (no switch).
+- Left as it is: on wires, rails and ledges (0x23C25C, 0x23EE38) Cole's turn mixes in a part of the wanted turn rate per
+  frame, only with the stick between 50% and 75% out; the camera shake (0x1947A0) is by time.

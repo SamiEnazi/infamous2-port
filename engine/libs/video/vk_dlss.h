@@ -16,6 +16,8 @@ typedef struct {
     unsigned w, h;
 } vk_dlss_image;
 
+/* [drs] the ladder's render sizes: a feature for each, made together (n = 0: the input's size alone) */
+void vk_dlss_set_steps(int n, const uint32_t* w, const uint32_t* h);
 int  vk_dlss_active(void);                                   /* [live] DLSS chosen now and NGX ready */
 int  vk_dlss_ready(void);                                    /* NGX ready (DLSS can run on this GPU), chosen or not */
 int  vk_dlss_wanted(void);                                   /* PS3RECOMP_UP_DLSS=1 and built with the SDK */

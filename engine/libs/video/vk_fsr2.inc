@@ -306,6 +306,8 @@ static void fsr2_free_images(void)
         memset(im, 0, sizeof *im);
     }
 }
+static uint32_t s_fsr2_max_w, s_fsr2_max_h;   /* [drs] the largest render size that will come (0 = the input's) */
+void vk_postfx_fsr2_set_max(uint32_t w, uint32_t h) { s_fsr2_max_w = w; s_fsr2_max_h = h; }
 static int fsr2_images(uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh)
 {
     uint32_t lw = rw / 2u, lh = rh / 2u, lm = 1;
@@ -414,7 +416,7 @@ static void fsr2_clear(VkCommandBuffer cmd, int id, float r, float g)
 }
 
 static struct { int tried; unsigned bits; float value, fx; VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline pipe;
-                VkDescriptorPool pool; VkDescriptorSet set; pfx_image img; unsigned n; VkImageView on; } F2R;   /* [up] vk_postfx_reactive */
+                VkDescriptorPool pool; VkDescriptorSet set[MV_SETS]; pfx_image img; unsigned n; VkImageView on; } F2R;   /* [up] vk_postfx_reactive */
 /* the image a binding names this frame */
 static VkImageView fsr2_resolve(int what, int odd, VkImageView in_color, VkImageView in_depth, VkImageView in_mv)
 {
@@ -622,9 +624,9 @@ static int react_init(void)
                                           { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL } };
     VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = b };
     VkPushConstantRange pcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 32 };
-    VkDescriptorPoolSize ps[3] = { { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1 }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 },
-                                   { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 } };
-    VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 3, .pPoolSizes = ps };
+    VkDescriptorPoolSize ps[3] = { { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MV_SETS }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, MV_SETS },
+                                   { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MV_SETS } };
+    VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = MV_SETS, .poolSizeCount = 3, .pPoolSizes = ps };
     VkShaderModuleCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)n * 4u, .pCode = spv };
     VkShaderModule m = VK_NULL_HANDLE;
     if (qvkCreateDescriptorSetLayout(P.dev, &lci, NULL, &F2R.dsl) != VK_SUCCESS) return 0;
@@ -638,43 +640,81 @@ static int react_init(void)
         .layout = F2R.pl };
     const VkResult r = qvkCreateComputePipelines(P.dev, P.cache, 1, &cci, NULL, &F2R.pipe);
     qvkDestroyShaderModule(P.dev, m, NULL);
+    VkDescriptorSetLayout sl[MV_SETS];
+    for (uint32_t k = 0; k < MV_SETS; k++) sl[k] = F2R.dsl;
     VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = F2R.pool,
-                                        .descriptorSetCount = 1, .pSetLayouts = &F2R.dsl };
-    if (r != VK_SUCCESS || qvkAllocateDescriptorSets(P.dev, &dai, &F2R.set) != VK_SUCCESS) {
+                                        .descriptorSetCount = MV_SETS, .pSetLayouts = sl };
+    if (r != VK_SUCCESS || qvkAllocateDescriptorSets(P.dev, &dai, F2R.set) != VK_SUCCESS) {
         if (F2R.pipe) qvkDestroyPipeline(P.dev, F2R.pipe, NULL);
         F2R.pipe = VK_NULL_HANDLE; return 0; }
     PFX_LOG("[up] reactive mask: characters (stencil 0x%02X) %.2f, particle layer x %.2f (PS3RECOMP_UP_FSR2_REACT, PS3RECOMP_UP_REACT_FX)\n",
             F2R.bits, (double)F2R.value, (double)F2R.fx);
     return 1;
 }
+/* [drs] the mask's image per step (vk_postfx_steps) */
+static pfx_image s_react_step[PFX_STEPS], s_react_other;
+static int react_is_step(void)
+{
+    for (int k = 0; k < PFX_STEPS; k++) if (F2R.img.img && s_react_step[k].img == F2R.img.img) return 1;
+    return 0;
+}
+static void react_steps_free(void)
+{
+    if (react_is_step()) F2R.img = s_react_other;
+    memset(&s_react_other, 0, sizeof s_react_other);
+    for (int k = 0; k < PFX_STEPS; k++) pfx_image_destroy(&s_react_step[k]);
+}
+static void react_steps_make(VkCommandBuffer cmd)
+{
+    for (int k = 0; k < s_steps.n; k++)
+        if (!s_react_step[k].img && !pfx_image_make(&s_react_step[k], VK_FORMAT_R8_UNORM, s_steps.w[k], s_steps.h[k],
+                            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_NULL_HANDLE))
+            pfx_to_general(cmd, s_react_step[k].img);
+}
+static void react_step_pick(VkCommandBuffer cmd, uint32_t w, uint32_t h)
+{
+    if (!s_steps.n || (F2R.img.w == w && F2R.img.h == h)) return;
+    int at = -1;
+    for (int k = 0; k < s_steps.n; k++) if (s_steps.w[k] == w && s_steps.h[k] == h) at = k;
+    if (at >= 0) {
+        react_steps_make(cmd);
+        if (!s_react_step[at].img) return;
+        if (!react_is_step()) s_react_other = F2R.img;
+        F2R.img = s_react_step[at];
+    } else if (react_is_step())
+        F2R.img = s_react_other;
+}
+
 int vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView particles, uint32_t rw, uint32_t rh,
                        VkImage* img, VkImageView* view)
 {
     *img = VK_NULL_HANDLE; *view = VK_NULL_HANDLE;
     if (!P.ok || !stencil || !react_init()) return 0;
+    react_step_pick(cmd, rw, rh);                   /* [drs] */
     if (F2R.img.w != rw || F2R.img.h != rh) {
         qvkDeviceWaitIdle(P.dev);
         pfx_image_destroy(&F2R.img);
         if (pfx_image_make(&F2R.img, VK_FORMAT_R8_UNORM, rw, rh,
-                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_NULL_HANDLE)) return 0;
+                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT /* (guns) vk_gfx_mask */, VK_NULL_HANDLE)) return 0;
         pfx_to_general(cmd, F2R.img.img);
     }
     const int fx = particles && F2R.fx > 0.0f;
+    const VkDescriptorSet set = F2R.set[F2R.n % MV_SETS];   /* (vk_motion.inc's note) */
     VkDescriptorImageInfo ii[3] = { { VK_NULL_HANDLE, stencil, VK_IMAGE_LAYOUT_GENERAL },
                                     { VK_NULL_HANDLE, F2R.img.view, VK_IMAGE_LAYOUT_GENERAL },
                                     { P.linear, fx ? particles : F2R.img.view, VK_IMAGE_LAYOUT_GENERAL } };   /* (not read without fx) */
     VkWriteDescriptorSet w[3] = {
-        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = F2R.set, .dstBinding = 0, .descriptorCount = 1,
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0, .descriptorCount = 1,
           .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &ii[0] },
-        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = F2R.set, .dstBinding = 1, .descriptorCount = 1,
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 1, .descriptorCount = 1,
           .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[1] },
-        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = F2R.set, .dstBinding = 2, .descriptorCount = 1,
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 2, .descriptorCount = 1,
           .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[2] } };
     qvkUpdateDescriptorSets(P.dev, 3, w, 0, NULL);
     struct { uint32_t m[4]; float k[4]; } pc = { { F2R.bits, (uint32_t)fx, rw, rh }, { F2R.value, F2R.fx, 0, 0 } };
     pfx_barrier(cmd);
     qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F2R.pipe);
-    qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F2R.pl, 0, 1, &F2R.set, 0, NULL);
+    qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F2R.pl, 0, 1, &set, 0, NULL);
     qvkCmdPushConstants(cmd, F2R.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     qvkCmdDispatch(cmd, (rw + 7u) / 8u, (rh + 7u) / 8u, 1);
     pfx_barrier(cmd);
@@ -683,15 +723,18 @@ int vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView par
     return 1;
 }
 
+/* tried and given up (no video memory for its images, a pipeline that cannot be built): it does not run again */
+int vk_postfx_fsr2_dead(void) { return F2.tried && !F2.ok; }
 int vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, VkImageView mv, VkImageView react,
                    uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, const float cam[6], int reset,
                    VkImage* out, uint32_t* ow, uint32_t* oh)
 {
     if (!fsr2_init() || !color || !depth || !mv) return 0;
-    if (F2.rw != rw || F2.rh != rh || F2.dw != dw || F2.dh != dh) {
+    const uint32_t mw = s_fsr2_max_w > rw ? s_fsr2_max_w : rw, mh = s_fsr2_max_h > rh ? s_fsr2_max_h : rh;
+    if (F2.rw != mw || F2.rh != mh || F2.dw != dw || F2.dh != dh) {
         qvkDeviceWaitIdle(P.dev);
         fsr2_free_images();
-        if (fsr2_images(rw, rh, dw, dh)) { fsr2_free_images(); F2.ok = 0; return 0; }
+        if (fsr2_images(mw, mh, dw, dh)) { fsr2_free_images(); F2.ok = 0; return 0; }
         F2.first = 1; F2.luts_done = 0;
         PFX_LOG("[up] FSR 2: %ux%u -> %ux%u\n", rw, rh, dw, dh);
     }
@@ -724,11 +767,12 @@ int vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, Vk
     /* the constants (fsr2Dispatch) */
     fsr2_consts* c = &F2.c;
     const float n = cam[0], f = cam[1], tx = cam[2], ty = cam[3];
-    c->renderSize[0] = c->maxRenderSize[0] = c->inputColorResourceDimensions[0] = (int32_t)rw;
-    c->renderSize[1] = c->maxRenderSize[1] = c->inputColorResourceDimensions[1] = (int32_t)rh;
+    c->renderSize[0] = c->inputColorResourceDimensions[0] = (int32_t)rw;
+    c->renderSize[1] = c->inputColorResourceDimensions[1] = (int32_t)rh;
+    c->maxRenderSize[0] = (int32_t)F2.rw; c->maxRenderSize[1] = (int32_t)F2.rh;
     c->displaySize[0] = (int32_t)dw; c->displaySize[1] = (int32_t)dh;
     c->lumaMipLevelToUse = 4;
-    c->lumaMipDimensions[0] = (int32_t)((float)rw / 32.0f); c->lumaMipDimensions[1] = (int32_t)((float)rh / 32.0f);
+    c->lumaMipDimensions[0] = (int32_t)((float)F2.rw / 32.0f); c->lumaMipDimensions[1] = (int32_t)((float)F2.rh / 32.0f);
     c->frameIndex = reset ? 0 : c->frameIndex + 1;
     const float fq = f / (n - f);
     c->deviceToViewDepth[0] = -fq; c->deviceToViewDepth[1] = fq * n;

@@ -201,6 +201,7 @@ wws_worker* wws_worker_create(uint32_t spu_num)
     return w;
 }
 void wws_worker_set_spu_num(wws_worker* w, uint32_t spu_num) { w->spu_num = spu_num; }
+uint32_t wws_worker_spu_num(const wws_worker* w) { return w->spu_num; }
 struct spu_context* wws_worker_ctx(wws_worker* w) { return w->ctx; }
 void wws_worker_park(wws_worker* w)
 {

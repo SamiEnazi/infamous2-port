@@ -89,6 +89,58 @@ static uint64_t bswap64(uint64_t v)
  * EVENT QUEUES
  * ========================================================================= */
 
+static void evq_lock(sys_event_queue_info* q)
+{
+#ifdef _WIN32
+    EnterCriticalSection(&q->lock);
+#else
+    pthread_mutex_lock(&q->lock);
+#endif
+}
+
+static void evq_unlock(sys_event_queue_info* q)
+{
+#ifdef _WIN32
+    LeaveCriticalSection(&q->lock);
+#else
+    pthread_mutex_unlock(&q->lock);
+#endif
+}
+
+/* A free slot becomes an empty queue; the caller holds the table lock. The
+ * slot's lock stays what it was (sys_event.h: lock_made). */
+static void evq_open(sys_event_queue_info* q, uint64_t key, int32_t size)
+{
+    if (!q->lock_made) {
+#ifdef _WIN32
+        InitializeCriticalSection(&q->lock);
+        InitializeConditionVariable(&q->not_empty);
+#else
+        pthread_mutex_init(&q->lock, NULL);
+        pthread_cond_init(&q->not_empty, NULL);
+#endif
+        q->lock_made = 1;
+    }
+    evq_lock(q);
+    q->protocol = 0;
+    q->type     = SYS_PPU_QUEUE;
+    memset(q->name, 0, sizeof q->name);
+    q->key      = key;
+    q->capacity = size;
+    q->head = q->tail = q->count = 0;
+    q->cancelled = 0;
+    q->waiters  = 0;
+    q->active   = 1;
+    evq_unlock(q);
+    PS3_LIM_COUNT(s_lim_evq, g_sys_event_queues, SYS_EVENT_QUEUE_MAX, active);
+}
+
+/* Still nothing for a waiter that started when the queue's gen was `gen`? */
+static int evq_empty(const sys_event_queue_info* q, uint32_t gen)
+{
+    return q->count == 0 && q->active && !q->cancelled && q->gen == gen;
+}
+
 /* ---------------------------------------------------------------------------
  * sys_event_queue_create
  *
@@ -116,26 +168,7 @@ uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size)
     }
     if (slot < 0) { ps3_lim_full(&s_lim_evq, "queue_create_direct -> 0"); evt_table_unlock(); return 0; }
 
-    sys_event_queue_info* q = &g_sys_event_queues[slot];
-    memset(q, 0, sizeof(*q));
-    q->active   = 1;
-    PS3_LIM_COUNT(s_lim_evq, g_sys_event_queues, SYS_EVENT_QUEUE_MAX, active);
-    q->key      = key;
-    q->capacity = size;
-    q->type     = SYS_PPU_QUEUE;
-
-    /* The waiter primitives MUST be initialised here too. memset+fields is
-     * not enough: a zeroed CRITICAL_SECTION is not a valid one, and the
-     * first EnterCriticalSection on it faults writing near offset 0x24 of a
-     * null internal pointer -- which is exactly how YDKJ's FMOD audio thread
-     * died the moment it was finally given a real queue to block on. */
-#ifdef _WIN32
-    InitializeCriticalSection(&q->lock);
-    InitializeConditionVariable(&q->not_empty);
-#else
-    pthread_mutex_init(&q->lock, NULL);
-    pthread_cond_init(&q->not_empty, NULL);
-#endif
+    evq_open(&g_sys_event_queues[slot], key, size);
 
     evt_table_unlock();
 
@@ -167,15 +200,7 @@ int64_t sys_event_queue_create(ppu_context* ctx)
     }
 
     sys_event_queue_info* q = &g_sys_event_queues[slot];
-    memset(q, 0, sizeof(*q));
-    q->active   = 1;
-    PS3_LIM_COUNT(s_lim_evq, g_sys_event_queues, SYS_EVENT_QUEUE_MAX, active);
-    q->key      = key;
-    q->capacity = size;
-    q->head     = 0;
-    q->tail     = 0;
-    q->count    = 0;
-    q->type     = SYS_PPU_QUEUE;
+    evq_open(q, key, size);
     /* id_out names the owner: libsre's cellSpursEventFlagAttachLv2EventQueue
      * passes &eventFlag->eventQueueId, so this line locates the flag struct. */
     fprintf(stderr, "[evt] queue_create -> id=%d key=0x%llX size=%d id_out=0x%08X lr=0x%08X\n",
@@ -202,14 +227,6 @@ int64_t sys_event_queue_create(ppu_context* ctx)
         memcpy(q->name, attr_raw + 8, 8);
     }
 
-#ifdef _WIN32
-    InitializeCriticalSection(&q->lock);
-    InitializeConditionVariable(&q->not_empty);
-#else
-    pthread_mutex_init(&q->lock, NULL);
-    pthread_cond_init(&q->not_empty, NULL);
-#endif
-
     uint32_t queue_id = (uint32_t)(slot + 1);
     if (id_out_addr != 0) {
         write_be32(id_out_addr, queue_id);
@@ -219,9 +236,26 @@ int64_t sys_event_queue_create(ppu_context* ctx)
     return CELL_OK;
 }
 
+/* ---------------------------------------------------------------------------
+ * sys_event_queue_destroy
+ *
+ * r3 = queue_id
+ * r4 = mode (0, or 1 = SYS_EVENT_QUEUE_DESTROY_FORCE)
+ *
+ * With threads waiting on the queue, mode 0 is refused with EBUSY; FORCE wakes
+ * them all and their receive returns ECANCELED.
+ *
+ * This used to delete the queue's lock and wake nobody. inFAMOUS 2's shutdown
+ * stops its service threads this way (destroy with FORCE, then
+ * sys_ppu_thread_join): the "HTTP Thread" (0x4CC23C) waits without a timeout
+ * and never came back, so the shutdown hung there and the host had to end the
+ * game; the "Motion Controller Update" thread (0x1C4AD0) wakes on its 1 s
+ * timeout and took the deleted lock, an access violation in ntdll.
+ * -----------------------------------------------------------------------*/
 int64_t sys_event_queue_destroy(ppu_context* ctx)
 {
     uint32_t queue_id = LV2_ARG_U32(ctx, 0);
+    uint32_t mode     = LV2_ARG_U32(ctx, 1);
 
     if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX)
         return getenv("YDKJ_EVT_LENIENT") ? CELL_OK : (int64_t)(int32_t)CELL_ESRCH;  /* idempotent teardown */
@@ -234,14 +268,22 @@ int64_t sys_event_queue_destroy(ppu_context* ctx)
         return getenv("YDKJ_EVT_LENIENT") ? CELL_OK : (int64_t)(int32_t)CELL_ESRCH;  /* idempotent teardown */
     }
 
+    evq_lock(q);
+    if (q->waiters > 0 && mode == 0) {
+        evq_unlock(q);
+        evt_table_unlock();
+        return (int64_t)(int32_t)CELL_EBUSY;
+    }
+    q->active  = 0;
+    q->count   = 0;
+    q->waiters = 0;
+    q->gen++;
 #ifdef _WIN32
-    DeleteCriticalSection(&q->lock);
+    WakeAllConditionVariable(&q->not_empty);
 #else
-    pthread_cond_destroy(&q->not_empty);
-    pthread_mutex_destroy(&q->lock);
+    pthread_cond_broadcast(&q->not_empty);
 #endif
-
-    q->active = 0;
+    evq_unlock(q);
     evt_table_unlock();
     return CELL_OK;
 }
@@ -479,17 +521,15 @@ int64_t sys_event_queue_receive(ppu_context* ctx)
         spu_dispatch_frame_by_queue(queue_id, 0);
     }
 
-#ifdef _WIN32
-    EnterCriticalSection(&q->lock);
+    evq_lock(q);
+    const uint32_t gen = q->gen;
+    int timed_out = 0;
+    q->waiters++;
 
+#ifdef _WIN32
     if (timeout_us == 0) {
-        while (q->count == 0 && q->active && !q->cancelled) {
+        while (evq_empty(q, gen))
             SleepConditionVariableCS(&q->not_empty, &q->lock, INFINITE);
-        }
-        if (q->count == 0 && q->cancelled) {
-            LeaveCriticalSection(&q->lock);
-            return (int64_t)(int32_t)CELL_ECANCELED;
-        }
     } else if (timeout_us < 1000) {
         /* Sub-millisecond timeout = the title's non-blocking event poll (it polls
          * queues 2 & 3 every frame with a 30us timeout). Windows' ~15.6ms timer
@@ -498,43 +538,20 @@ int64_t sys_event_queue_receive(ppu_context* ctx)
          * (each frame ate ~30ms in two polls). Honor the intent: check once and
          * return ETIMEDOUT immediately if empty -- same result the game already
          * handles, just without the bogus 15ms stall. */
-        if (q->count == 0 || !q->active) {
-            LeaveCriticalSection(&q->lock);
-            return (int64_t)(int32_t)CELL_ETIMEDOUT;
-        }
+        timed_out = q->count == 0 || !q->active;
     } else {
         DWORD ms = (DWORD)(timeout_us / 1000);
-        while (q->count == 0 && q->active && !q->cancelled) {
-            if (!SleepConditionVariableCS(&q->not_empty, &q->lock, ms)) {
-                if (GetLastError() == ERROR_TIMEOUT) {
-                    LeaveCriticalSection(&q->lock);
-                    return (int64_t)(int32_t)CELL_ETIMEDOUT;
-                }
+        while (evq_empty(q, gen)) {
+            if (!SleepConditionVariableCS(&q->not_empty, &q->lock, ms) && GetLastError() == ERROR_TIMEOUT) {
+                timed_out = 1;
+                break;
             }
         }
     }
-
-    if (q->count == 0 && q->cancelled) {
-        LeaveCriticalSection(&q->lock);
-        return (int64_t)(int32_t)CELL_ECANCELED;
-    }
-    if (!q->active || q->count == 0) {
-        LeaveCriticalSection(&q->lock);
-        return (int64_t)(int32_t)CELL_ESRCH;
-    }
-
-    sys_event_t evt = q->buffer[q->head];
-    q->head = (q->head + 1) % q->capacity;
-    q->count--;
-
-    LeaveCriticalSection(&q->lock);
 #else
-    pthread_mutex_lock(&q->lock);
-
     if (timeout_us == 0) {
-        while (q->count == 0 && q->active && !q->cancelled) {
+        while (evq_empty(q, gen))
             pthread_cond_wait(&q->not_empty, &q->lock);
-        }
     } else {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
@@ -544,30 +561,32 @@ int64_t sys_event_queue_receive(ppu_context* ctx)
             ts.tv_sec++;
             ts.tv_nsec -= 1000000000L;
         }
-        while (q->count == 0 && q->active && !q->cancelled) {
-            int rc = pthread_cond_timedwait(&q->not_empty, &q->lock, &ts);
-            if (rc == ETIMEDOUT) {
-                pthread_mutex_unlock(&q->lock);
-                return (int64_t)(int32_t)CELL_ETIMEDOUT;
+        while (evq_empty(q, gen)) {
+            if (pthread_cond_timedwait(&q->not_empty, &q->lock, &ts) == ETIMEDOUT) {
+                timed_out = 1;
+                break;
             }
         }
     }
+#endif
 
-    if (q->count == 0 && q->cancelled) {
-        pthread_mutex_unlock(&q->lock);
+    if (q->gen != gen) {                       /* destroyed (FORCE) while this thread waited */
+        evq_unlock(q);
         return (int64_t)(int32_t)CELL_ECANCELED;
     }
-    if (!q->active || q->count == 0) {
-        pthread_mutex_unlock(&q->lock);
-        return (int64_t)(int32_t)CELL_ESRCH;
+    q->waiters--;
+    if (timed_out || q->count == 0) {
+        const int32_t rc = timed_out    ? (int32_t)CELL_ETIMEDOUT
+                         : q->cancelled ? (int32_t)CELL_ECANCELED
+                         :                (int32_t)CELL_ESRCH;
+        evq_unlock(q);
+        return (int64_t)rc;
     }
 
     sys_event_t evt = q->buffer[q->head];
     q->head = (q->head + 1) % q->capacity;
     q->count--;
-
-    pthread_mutex_unlock(&q->lock);
-#endif
+    evq_unlock(q);
 
     /* lv2 sys_event_queue_receive returns the event in REGISTERS r4..r7
      * (r3=rc, r4=source, r5=data1, r6=data2, r7=data3) -- this is the ABI the
@@ -702,7 +721,7 @@ int64_t sys_event_queue_drain(ppu_context* ctx)
  * EVENT PORTS
  * ========================================================================= */
 
-/* Helper to enqueue an event into a queue */
+/* Helper to enqueue an event into a queue: 0, -1 full, -2 destroyed meanwhile */
 static int event_queue_push(sys_event_queue_info* q, const sys_event_t* evt)
 {
     /* PS3_EVQSTAT=<n>: every n pushes, report each live queue's push count and
@@ -729,11 +748,8 @@ static int event_queue_push(sys_event_queue_info* q, const sys_event_t* evt)
                               (unsigned)g_sys_event_queues[k - 1].count);
               fprintf(stderr, "\n"); fflush(stderr);
           } } }
-#ifdef _WIN32
-    EnterCriticalSection(&q->lock);
-#else
-    pthread_mutex_lock(&q->lock);
-#endif
+    evq_lock(q);
+    if (!q->active) { evq_unlock(q); return -2; }
 
     if (q->count >= q->capacity) {
         /* EBUSY to the sender, as on the console (127 events at most there too) */
@@ -938,15 +954,20 @@ int32_t sys_event_queue_pop_internal(uint32_t queue_id, int blocking, sys_event_
     if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX) return (int32_t)CELL_EINVAL;
     sys_event_queue_info* q = &g_sys_event_queues[queue_id - 1];
     if (!q->active) return (int32_t)CELL_EINVAL;
+    evq_lock(q);
+    const uint32_t gen = q->gen;
+    q->waiters++;
+    while (blocking && evq_empty(q, gen))
 #ifdef _WIN32
-    EnterCriticalSection(&q->lock);
-    while (blocking && q->count == 0 && q->active && !q->cancelled)
         SleepConditionVariableCS(&q->not_empty, &q->lock, INFINITE);
 #else
-    pthread_mutex_lock(&q->lock);
-    while (blocking && q->count == 0 && q->active && !q->cancelled)
         pthread_cond_wait(&q->not_empty, &q->lock);
 #endif
+    if (q->gen != gen) {                       /* destroyed (FORCE) while this thread waited */
+        evq_unlock(q);
+        return (int32_t)CELL_ECANCELED;
+    }
+    q->waiters--;
     int32_t rc;
     if (q->count > 0) {
         *out = q->buffer[q->head];
@@ -958,11 +979,7 @@ int32_t sys_event_queue_pop_internal(uint32_t queue_id, int blocking, sys_event_
            : !q->active   ? (int32_t)CELL_EINVAL
            :                (int32_t)CELL_EBUSY;
     }
-#ifdef _WIN32
-    LeaveCriticalSection(&q->lock);
-#else
-    pthread_mutex_unlock(&q->lock);
-#endif
+    evq_unlock(q);
     return rc;
 }
 
@@ -1067,7 +1084,10 @@ int64_t sys_event_port_send(ppu_context* ctx)
           return CELL_OK;
       g_spu_pending_evt_valid = 0; }
 
-    if (event_queue_push(q, &evt) < 0) {
+    const int pushed = event_queue_push(q, &evt);
+    if (pushed == -2)
+        return (int64_t)(int32_t)CELL_ESRCH;
+    if (pushed < 0) {
         fprintf(stderr, "[evt] port_send(port=%u): queue %d FULL -> EBUSY%c",
                 port_id, qidx, 10);
         return (int64_t)(int32_t)CELL_EBUSY;

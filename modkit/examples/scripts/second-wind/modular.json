@@ -1,0 +1,5 @@
+{
+  "modules": [
+    { "id": "second_wind", "name": "Second wind (stop a deadly beating once a minute)", "paths": [] }
+  ]
+}

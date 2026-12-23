@@ -47,6 +47,8 @@
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/inf2_frame.h"
+#include "../../include/ps3emu/ps3_settings.h"   /* ps3_setting_read */
+#include "../../include/ps3emu/pc_bench.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -81,21 +83,30 @@ static double now_ms(void)
 #endif
 }
 
-/* ---- target frame time: the cap, else the display's refresh (as the OS reports it), re-read every 2 s ---------- */
+/* ---- target frame time: the cap, else the display's refresh (as the OS reports it), re-read every 2 s ----------
+ * The main thread never asks Windows for the refresh in play: how long that call takes is up to Windows (300 calls
+ * outside the game: 0.07 ms on average, 1.9 ms at worst). Asked once at install, then every 2 s by stats_main below. */
 static volatile double s_target_ms = 1000.0 / 60.0;
+static volatile double s_hz = 60.0;                /* the display's refresh; written by ask_refresh only */
 static double s_target_read_at = -1e9;
-static double read_target(void)
+static void ask_refresh(void)
 {
-    const char* e = getenv("PS3RECOMP_FPS_CAP");   /* (the F2 menu's setting writes the variable) */
-    const double cap = e ? atof(e) : 0.0;
-    if (cap > 1.0) return 1000.0 / cap;
     double hz = 0.0;
 #ifdef _WIN32
     DEVMODEW dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
     if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = (double)dm.dmDisplayFrequency;
 #endif
     if (hz < 24.0 || hz > 1000.0) hz = 60.0;
-    return 1000.0 / hz;
+    s_hz = hz;
+}
+static int s_capped;                               /* the player's own frame cap is on */
+static double read_target(void)
+{
+    char b[32];
+    const char* e = ps3_setting_read("PS3RECOMP_FPS_CAP", b, sizeof b);   /* (the F2 menu's setting writes the variable) */
+    const double cap = e ? atof(e) : 0.0;
+    s_capped = cap > 1.0;
+    return 1000.0 / (cap > 1.0 ? cap : s_hz);
 }
 double inf2_frame_target_ms(void) { return s_target_ms; }
 
@@ -110,14 +121,21 @@ double inf2_frame_period_ms(void) { return s_period_ema; }
 double inf2_frame_work_ms(void) { return s_work_n ? s_work_max : 0.0; }
 /* (#171) the last frame alone: the game's own work (ms) and, into *slice_ms, its loader slice (the play log's DIP lines) */
 static volatile double s_last_work;
+static volatile uint32_t s_main_frames;            /* how often the main loop came round */
+uint32_t inf2_frame_count(void) { return s_main_frames; }
 double inf2_frame_last_ms(double* slice_ms) { if (slice_ms) *slice_ms = s_last_slice; return s_last_work; }
-int inf2_frame_over_target(void) { return s_work_n >= 8 && s_over_ema > 1.02; }
+int inf2_frame_over_target(void) { return s_work_n >= 8 && s_over_ema > 1.02 && !pc_bench_active(); }   /* (the benchmark: the same work on every PC) */
+/* a frame cap is set and the last 8 frames left room for the loader's whole slice under it: waiting there costs nothing */
+int inf2_frame_slice_free(void) { return s_capped && s_work_n >= 8 && s_work_max + 4.0 < s_target_ms && !pc_bench_active(); }
+static volatile int s_loader_busy;                 /* the last slice left loads queued */
+int inf2_frame_loader_busy(void) { return s_loader_busy; }
 
 static volatile double s_world_ms;                 /* the last world frame (0x1BA6C4) */
 int inf2_frame_loading(void) { const double w = s_world_ms; return w <= 0.0 || now_ms() - w > 250.0; }
 
 /* ---- the slice ------------------------------------------------------------------------------------------------------- */
 static int s_play_on, s_screen_on;
+static double s_fixed_ms;                        /* PS3_LOAD_SLICE_FIXED_MS: a test: this long in play, whatever the rest says; 0 = off */
 static uint32_t s_f_orig;                          /* [0x009A14A8] as the game has it (0.1) */
 static volatile long long s_c_play, s_c_play_left, s_c_screen, s_c_screen_left, s_c_stop;
 static volatile double s_c_max_ms, s_c_screen_ms, s_c_play_ms, s_c_stop_ms, s_c_stop_max;
@@ -129,10 +147,18 @@ static inline int stream_pending(uint32_t w)
     return 0;
 }
 
+extern void (*g_ps3_frame_point)(void);   /* ppu_fs.cpp: NULL, or a live mod's switch (ppu_fs_mods_place.h) */
+
 static void hook_slice(ppu_context* c, ppu_hook_body b)
 {
+    /* (models) between two frames on the main thread: the last one is submitted (0xDD450, and pc-rthread's fence in
+     * 0xDD5D4), this one has kicked no geometry job yet */
+    void (*const fp)(void) = __atomic_load_n(&g_ps3_frame_point, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(fp != NULL, 0)) fp();
     const double t0 = now_ms();
     static int checked;
+    s_main_frames++;
+    pc_bench_clock();   /* the benchmark: every frame is 1/60 s of game time */
     if (!checked) {   /* the EBOOT's 0.1 must be there, or this is not the lift the addresses are for */
         checked = 1;
         if (R32(0x009A14A8u) != s_f_orig) {
@@ -170,6 +196,7 @@ static void hook_slice(ppu_context* c, ppu_hook_body b)
     const uint32_t w = (uint32_t)c->gpr[3];
     double slice = -1.0;   /* < 0 = the game's own */
     if (loading) { if (s_screen_on) slice = target; }
+    else if (s_fixed_ms > 0.0) slice = s_fixed_ms;
     else if (s_play_on) {
         slice = s_work_n ? target - s_work_max : 10.0 / 3.0;
         const double floor_ms = 10.0 / 3.0, ceil_ms = target * 0.5;
@@ -187,6 +214,7 @@ static void hook_slice(ppu_context* c, ppu_hook_body b)
     const double t1 = now_ms(), d = t1 - t0;
     s_last_start = t0; s_last_slice = d;
     const int left = w >= 0x10000u && w < 0xC0000000u && stream_pending(w);
+    s_loader_busy = left;
     if (loading) { s_c_screen++; s_c_screen_ms += d; s_c_screen_left += left; }
     else if (stopped) { s_c_stop++; s_c_stop_ms += d; if (d > s_c_stop_max) s_c_stop_max = d; }   /* (#171) */
     else { s_c_play++; s_c_play_ms += d; s_c_play_left += left; if (d > s_c_max_ms) s_c_max_ms = d; }
@@ -215,6 +243,7 @@ static void hook_contact_budget(ppu_context* c, ppu_hook_body b)   /* 0x217104(r
     }
     double ms = 0.05 * period;   /* (period < 250 ms: at most 12.5 ms) */
     const double game_ms = 0.05 * 1000.0 / 30.0;
+    if (pc_bench_active()) ms = 8.0;   /* never used up, so a slow PC solves the same contacts */
     if (ms < game_ms) ms = game_ms;   /* never below the PS3's 1.67 ms: it only grows where frames are long */
     ppu_lean_st64(out, (uint64_t)(int64_t)((double)tb * ms / 1000.0));
     s_cb_set++; s_cb_ms_sum += ms;
@@ -239,7 +268,12 @@ static void print_line(const char* when)
             s_cb_set ? s_cb_ms_sum / (double)s_cb_set : 0.0, s_cb_out);
 }
 #ifdef _WIN32
-static DWORD WINAPI stats_main(LPVOID a) { (void)a; for (;;) { Sleep(30000); print_line("30s"); } return 0; }
+static DWORD WINAPI stats_main(LPVOID a)
+{
+    (void)a;
+    for (unsigned n = 1;; n++) { Sleep(2000); ask_refresh(); if (n % 15u == 0) print_line("30s"); }
+    return 0;
+}
 #else
 static void* stats_main(void* a) { (void)a; for (;;) { sleep(30); print_line("30s"); } return NULL; }
 #endif
@@ -259,11 +293,12 @@ void inf2_frame_install(void)
     done = 1;
     s_play_on = env_on("PS3_LOAD_SLICE_PLAY", 1);     /* (native/frame) default on */
     s_screen_on = env_on("PS3_LOAD_SLICE_SCREEN", 1);
+    { const char* e = getenv("PS3_LOAD_SLICE_FIXED_MS"); const double v = e && *e ? atof(e) : 0.0; s_fixed_ms = v >= 0.05 && v <= 30.0 ? v : 0.0; }
     s_cb_on = env_on("PS3_CONTACT_BUDGET", 1);
     ppu_hook_set(0x00217104u, hook_contact_budget);
     ppu_hook_set(0x0028254Cu, hook_contact_flush);
     s_f_orig = 0x3DCCCCCDu;   /* 0.1f: the EBOOT's value at 0x009A14A8 (checked against memory at the first call) */
-    s_target_ms = read_target(); s_target_read_at = now_ms();
+    ask_refresh(); s_target_ms = read_target(); s_target_read_at = now_ms();
     /* the frame clock is needed by the other spoons2 parts (item 10's governor) even with both slices off */
     s_prev_slice = ppu_hook_get(0x000B1388u);
     ppu_hook_set(0x000B1388u, hook_slice);

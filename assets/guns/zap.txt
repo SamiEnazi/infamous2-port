@@ -1,0 +1,10 @@
+# Zap: straight, at once. damage and energy are times the gun's.
+damage = 1
+energy = 1
+speed = 30000       # cm/s, only what is seen
+
+# The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
+#: name   = Zap
+#: line   = Flies straight and hits at once.
+#: order  = 0
+#: ready  = 1

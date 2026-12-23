@@ -32,6 +32,8 @@
 #include "spu_helpers.h"
 #include "spu_jobrec.h"
 #include "ps3emu/ps3_pcr.h"
+#include "ps3emu/ps3_edge223.h"
+#include "ps3emu/pc_skin.h"
 
 int spu_native_register(int image_id, uint32_t addr, int (*fn)(spu_context*));
 
@@ -52,7 +54,7 @@ static int edge_method_ok(uint32_t m)
 }
 
 typedef struct {
-    uint32_t ops[2048]; uint32_t nops;
+    uint32_t ops[6144]; uint32_t nops;   /* (pc/skin: room for a blended palette) */
     uint32_t regv[2048]; uint16_t regi[2048]; uint8_t regt[2048]; uint32_t nreg;   /* final values, first-touch order */
     uint32_t regs_at;
     uint32_t out[1100]; uint32_t nout;
@@ -60,7 +62,7 @@ typedef struct {
 } EdgeConv;
 static _Thread_local EdgeConv* t_ec;
 
-static int ec_put(EdgeConv* c, uint32_t w) { if (c->nops >= 2048u) return 0; c->ops[c->nops++] = w; return 1; }
+static int ec_put(EdgeConv* c, uint32_t w) { if (c->nops >= 6144u) return 0; c->ops[c->nops++] = w; return 1; }
 static void ec_close_regs(EdgeConv* c)
 {
     if (c->regs_at == ~0u) return;
@@ -151,8 +153,68 @@ static uint32_t t_why, t_word;
 static const char* k_why[16] = { "-", "bad header", "method", "begin_end", "batch", "in-draw word", "no draw / open draw",
                                  "too big", "refused", "range", "ops full" };
 
-/* hole words [b, b + 4n) of ls into c's list + output block; 1 = converted (c->out / c->nout hold the new words) */
-static int edge_convert(EdgeConv* c, const uint8_t* ls, uint32_t b, uint32_t nw, uint32_t* ndraws_out)
+/* (gfx2, 2026-12-19) PS3_PC_LIST_FINAL_HOST (default 1; 0 = as before; the same switch as job 204's): the registers
+ * the hole leaves behind go with the list as one PCR_OP_REGS (rsx_pcr_list_submit_fin, applied where the walker meets
+ * the token), so the hole is the token and the NOP skip only -- no register words after the token for the walker. */
+static int s_efin = -1;
+static _Thread_local uint32_t* t_efin;
+static inline int efin_on(void)
+{
+    if (__builtin_expect(s_efin < 0, 0)) { const char* e = getenv("PS3_PC_LIST_FINAL_HOST"); s_efin = !(e && *e == '0'); }
+    return s_efin;
+}
+/* n registers, register i's index ri(i) and value rv(i), as one PCR_OP_REGS in t_efin; its words (0 = none, write them) */
+#define EFIN_BUILD(n_, ri_, rv_) ({ \
+    uint32_t nf_ = 0; \
+    if (efin_on() && (n_) && 2u + 2u * (n_) <= PCR_FIN_MAX && (t_efin || (t_efin = (uint32_t*)malloc(PCR_FIN_MAX * 4u)))) { \
+        t_efin[nf_++] = ((uint32_t)PCR_OP_REGS << 24) | (1u + 2u * (n_)); t_efin[nf_++] = (n_); \
+        for (uint32_t r_ = 0; r_ < (n_); r_++) { t_efin[nf_++] = (uint32_t)(ri_(r_)) << 2; t_efin[nf_++] = (rv_(r_)); } \
+    } \
+    nf_; })
+
+/* (pc/skin) A piece the job itself still skins the old way (its mesh is not known yet, or never will be) carries the game's
+ * own palette: the newest pose. While its character is shown between two poses, such a piece would run ahead of the rest
+ * of the body, so its list also gets the same matrices blended (PCR_OP_SKPAL). A matrix that is not the character's own
+ * (the extra one of descriptor word 3) stays as the job made it.
+ * s_pose: pieces drawn from poses, pieces from the game's palette, job pieces given a blended palette, matrices left */
+static uint64_t s_pose[5];
+#define POADD(i, n) __atomic_fetch_add(&s_pose[i], (uint64_t)(n), __ATOMIC_RELAXED)
+static inline uint32_t G32(uint32_t ea);
+static void edge_blend_pal(EdgeConv* c, const uint32_t took[8], const pcr_skin* bk)
+{
+    pc_skin_ref r;
+    const uint32_t ib = took[1], npal = bk->npal;
+    if (!pc_skin_on() || !ib || (ib & 15u) || !spu_native_ea_ok(ib, 0x50) || !spu_native_ea_ok(took[5], 0x80) || !npal || npal > 255u) return;
+    if (!pc_skin_find(0, took[2], took[3] ? 0u : 48u, &r) || !pc_skin_moves(&r)) return;
+    const uint32_t i12 = G32(ib + 48u), i13 = G32(ib + 52u), i14 = G32(ib + 56u);   /* (edge_capture_body: the palette's two runs) */
+    const uint32_t off1 = i12 & 0xFFFFu, n1 = (i13 & 0xFFFFu) / 48u, off2 = i13 >> 16, n2 = (i14 >> 16) / 48u;
+    float org[3];
+    for (uint32_t k = 0; k < 3u; k++) { const uint32_t u = G32(took[5] + 0x74u + 4u * k); memcpy(&org[k], &u, 4); }
+    if (c->nops + 2u + 12u * npal + 8u > 6144u) return;
+    const float* kp = (const float*)((const uint8_t*)bk + bk->pal_off);
+    uint32_t* o = &c->ops[c->nops];
+    o[0] = ((uint32_t)PCR_OP_SKPAL << 24) | (1u + 12u * npal); o[1] = npal;
+    uint32_t left = 0;
+    for (uint32_t i = 0; i < npal; i++) {
+        const uint32_t off = i < n1 ? off1 + 48u * i : off2 + 48u * (i - n1);
+        const float* k = kp + 12u * i;
+        float m[12];
+        int same = i < n1 + n2 && !(off & 3u) && off + 48u <= r.bones * 48u;
+        for (uint32_t e = 0; e < 12u && same; e++) {
+            const float g = r.c[off / 4u + e] - ((e & 3u) == 3u ? org[e >> 2] : 0.0f), d = g - k[e], a = fabsf(k[e]);
+            same = fabsf(d) <= 1e-3f * (a > 1.0f ? a : 1.0f);   /* (0 for a value that is not finite) */
+        }
+        if (!same || !pc_skin_palette(&r, &off, 1u, org, m)) { memcpy(m, k, 48); left++; }
+        memcpy(&o[2u + 12u * i], m, 48);
+    }
+    if (left == npal) { POADD(3, left); return; }
+    c->nops += 2u + 12u * npal;
+    POADD(2, 1); POADD(3, left);
+}
+
+/* hole words [b, b + 4n) of ls into c's list + output block; 1 = converted (c->out / c->nout hold the new words)
+ * took: the descriptor of the segment at hole_ea */
+static int edge_convert(EdgeConv* c, const uint8_t* ls, uint32_t b, uint32_t nw, uint32_t* ndraws_out, uint32_t hole_ea, const uint32_t took[8])
 {
     for (uint32_t q = 0; q < c->nreg; q++) c->regt[c->regi[q]] = 0;
     c->nops = 0; c->nreg = 0; c->regs_at = ~0u; c->nout = 0; c->sk = NULL; c->sk_key = 0;
@@ -180,6 +242,7 @@ static int edge_convert(EdgeConv* c, const uint8_t* ls, uint32_t b, uint32_t nw,
                             !ec_put(c, seq) || !ec_put(c, key)) { t_why = 10; return 0; }
                         __atomic_fetch_add(&s_gk[0], 1, __ATOMIC_RELAXED);
                         c->sk = bk; c->sk_key = key;
+                        if (took[0] == hole_ea) edge_blend_pal(c, took, bk);
                     } else __atomic_fetch_add(&s_gk[bk ? 2 : 1], 1, __ATOMIC_RELAXED);
                 }
                 if (!nidx || !ec_put(c, ((uint32_t)PCR_OP_DRAW << 24) | 3) || !ec_put(c, ix_off) || !ec_put(c, ix_fmt) || !ec_put(c, nidx)) { t_why = 10; return 0; }
@@ -212,18 +275,24 @@ static int edge_convert(EdgeConv* c, const uint8_t* ls, uint32_t b, uint32_t nw,
     /* the new words: [zero pad] token, then the final registers as incrementing runs (first-touch order) */
     uint32_t pad = 0;
     if (((b & 127u) + 12u) > 128u) pad = (128u - (b & 127u)) / 4u;
+#define EC_RI(r) (c->regi[r])
+#define EC_RV(r) (c->regv[c->regi[r]])
+    const uint32_t nfin = EFIN_BUILD(c->nreg, EC_RI, EC_RV);
+#undef EC_RI
+#undef EC_RV
     uint32_t need = pad + 3;
-    for (uint32_t r = 0; r < c->nreg; ) {
+    if (!nfin) for (uint32_t r = 0; r < c->nreg; ) {
         uint32_t k = 1;
         while (r + k < c->nreg && c->regi[r + k] == c->regi[r] + k && k < 2047u) k++;
         need += 1 + k; r += k;
     }
     if (need > nw || need > 1100u) { t_why = 7; t_word = need; return 0; }
-    const uint32_t id = rsx_pcr_list_submit(c->ops, c->nops, ndraws);
+    const uint32_t id = nfin ? rsx_pcr_list_submit_fin(c->ops, c->nops, ndraws, NULL, t_efin, nfin)
+                             : rsx_pcr_list_submit(c->ops, c->nops, ndraws);
     if (!id) { t_why = 8; return 0; }
     for (uint32_t i = 0; i < pad; i++) c->out[c->nout++] = 0;
     c->out[c->nout++] = 0x00080100u; c->out[c->nout++] = PCR_TOKEN_MAGIC; c->out[c->nout++] = id;
-    for (uint32_t r = 0; r < c->nreg; ) {
+    if (!nfin) for (uint32_t r = 0; r < c->nreg; ) {
         uint32_t k = 1;
         while (r + k < c->nreg && c->regi[r + k] == c->regi[r] + k && k < 2047u) k++;
         c->out[c->nout++] = (k << 18) | ((uint32_t)c->regi[r] << 2);
@@ -297,6 +366,11 @@ extern uint64_t spu_lockline_mask_ea(uint32_t);
 extern void spu_lockline_lock_mask(uint64_t);
 extern void spu_lockline_unlock_mask(uint64_t);
 extern void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
+/* the engine's count of "mesh bytes were replaced in place" (a live mod; rsx_pcr_lists.c), from mesh_init_once on */
+static const volatile uint32_t s_gen_none;
+static const volatile uint32_t* s_gen = &s_gen_none;
+/* 1: m was last compared before such a moment. (No branch of its own at its users: their speed profile stays theirs.) */
+#define MESH_OLD(m) (__atomic_load_n(&(m)->gen, __ATOMIC_RELAXED) != __atomic_load_n(s_gen, __ATOMIC_ACQUIRE))
 extern unsigned long long ps3_ms_now(void);
 
 #define EDGE_CLAIM 0x5428u   /* claim the next segment: GETLLAR / PUTLLC on the work-queue line, the descriptor GET */
@@ -335,11 +409,13 @@ typedef struct EdgeMesh {
     uint64_t scrc;       /* the streams' bytes (seg_crc) when learned: checked again every 64th stand-in */
     uint32_t uses;
     uint32_t last;       /* (skin-store) ms of the last stand-in */
+    uint32_t gen;        /* *s_gen when its streams were last compared */
     uint64_t sig2;       /* (skin-store) the store's key, whatever the switch (the counters) */
     uint64_t epoch;      /* retired at */
     struct EdgeMesh* rnext;
     struct EdgeGeom* geo;   /* the shared rows + indexes (NULL: its own, pm.vtx / pm.idx) */
     uint32_t* pal_off;   /* per matrix: byte offset from the descriptor's palette base (word 2) */
+    uint32_t pal_end;    /* (pc/skin) the last of them + 48; 0 = the vertex rows do not name the character's bones */
     uint16_t* regi; uint32_t* regv;
 } EdgeMesh;
 #define MT_N 65536u
@@ -380,7 +456,8 @@ static uint64_t s_epoch = 1;
 static _Thread_local uint32_t t_rd;         /* slot + 1; ~0: none left (that thread stands nothing in) */
 static int rd_enter(void)
 {
-    if (__builtin_expect(!t_rd, 0)) { const uint32_t i = __atomic_fetch_add(&s_rd_n, 1u, __ATOMIC_SEQ_CST); t_rd = i < RD_N ? i + 1u : ~0u; }
+    if (__builtin_expect(!t_rd, 0)) { const uint32_t i = __atomic_fetch_add(&s_rd_n, 1u, __ATOMIC_SEQ_CST); t_rd = i < RD_N ? i + 1u : ~0u;
+        if (i == RD_N) fprintf(stderr, "[edge-lists] %u threads have read the kept meshes: the job itself runs on new ones\n", RD_N); }
     if (t_rd == ~0u) return 0;
     __atomic_store_n(&s_rd[t_rd - 1u].e, __atomic_load_n(&s_epoch, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* the table is read after the epoch is seen */
@@ -550,7 +627,7 @@ static int seen_before(uint64_t* set, uint64_t v)
 }
 static uint64_t s_seen_seg[65536], s_seen_geo[65536], s_seen_stale[65536];
 
-typedef struct { uint32_t desc[8], info[20]; uint64_t sig, sig2; int valid; uint32_t ls; } EdgePeek;   /* ls: the claim's descriptor buffer in LS */
+typedef struct { uint32_t desc[8], info[20]; uint64_t sig, sig2; int valid; uint32_t ls, ea; } EdgePeek;   /* ls: the claim's descriptor buffer in LS */
 static _Thread_local EdgePeek t_peek;
 static _Thread_local struct { EdgeMesh* m; uint32_t hole_ea; } t_ver;
 
@@ -594,6 +671,7 @@ static int seg_read(uint32_t desc_ea, EdgePeek* pk)
 {
     if (!spu_native_ea_ok(desc_ea, 32)) return 0;
     for (int i = 0; i < 8; i++) pk->desc[i] = G32(desc_ea + 4u * i);
+    pk->ea = desc_ea;
     return seg_key(pk);
 }
 /* the index, vertex and weight streams' bytes (0 = unreadable); (skin-store) and the stream descriptions */
@@ -646,6 +724,7 @@ static void mesh_init_once(void)
     const char* cn = getenv("PS3_PC_GPUSKIN_CENSUS");
     s_census = cn && *cn == '1';
     s_budget = rsx_pcr_mesh_budget(s_store ? 0u : MT_CAP);
+    s_gen = rsx_pcr_mesh_gen_ptr();
     if (on) fprintf(stderr, "[edge-mesh] PS3_PC_GPUSKIN=4: known Edge segments skip the job (owned meshes, GPU skinning), runs of %u a claim; "
                     "mesh store (PS3_PC_GPUSKIN_STORE) %s, %llu MB\n", s_run, s_store ? "on: one copy per content, the least used dropped" :
                     "off: as before it, nothing freed", (unsigned long long)(s_budget >> 20));
@@ -674,6 +753,9 @@ static void mesh_report(void)
     st_lock();
     for (const EdgeMesh* m = s_ret; m && wait < 10000u; m = m->rnext) wait++;
     st_unlock();
+    if (pc_skin_on())
+        fprintf(stderr, "[pc-skin] pieces: %llu named their character's poses, %llu carried their own palette (%llu KB gathered); %llu of the job's got a blended palette, %llu matrices were not the character's\n",
+                (unsigned long long)s_pose[0], (unsigned long long)s_pose[1], (unsigned long long)(s_pose[4] >> 10), (unsigned long long)s_pose[2], (unsigned long long)s_pose[3]);
     fprintf(stderr, "[edge-mesh]%s | %llu MB owned | store: of %llu MB, %u segments, %u contents, evicted %llu (%llu MB freed, %u waiting), "
             "unused limit %u ms%s, not kept twice %llu MB, no slot %llu | learned again: %llu the same segment, %llu the same content\n", bb,
             (unsigned long long)(s_mt_bytes >> 20), (unsigned long long)(s_budget >> 20), s_mt_used, s_gt_n, (unsigned long long)s_ss[SS_EVICT],
@@ -719,20 +801,19 @@ static void edge_standin(spu_context* ctx, EdgeMesh* m, const EdgePeek* pk)
     if (!t_mops) t_mops = (uint32_t*)malloc(4096u * 4u);
     if (!t_mhole) t_mhole = (uint32_t*)malloc(4096u * 4u);
     const uint32_t nw = m->hole_bytes >> 2;
-    uint32_t nh = 0, id = 0;
+    uint32_t nh = 0, id = 0, nfin = 0;
     int fresh = 1;
     const uint64_t c0 = cs_t();
     uint64_t c1 = c0, c2 = c0;
-    if (s_store <= 0 && (__atomic_fetch_add(&m->uses, 1u, __ATOMIC_RELAXED) & 63u) == 0 && seg_crc(pk) != m->scrc) {
+    if (s_store <= 0 && (((__atomic_fetch_add(&m->uses, 1u, __ATOMIC_RELAXED) & 63u) == 0) | MESH_OLD(m)) && seg_crc(pk) != m->scrc) {
         fresh = 0; __atomic_store_n(&m->state, 2u, __ATOMIC_RELEASE); MSADD(MS_STALE);
     }
+    if (s_store <= 0) __atomic_store_n(&m->gen, __atomic_load_n(s_gen, __ATOMIC_ACQUIRE), __ATOMIC_RELAXED);
     if (fresh && t_mops && t_mhole) {
         uint32_t* o = t_mops; uint32_t n = 0;
         o[n++] = ((uint32_t)PCR_OP_REGS << 24) | (1u + 2u * m->nreg); o[n++] = m->nreg;
         for (uint32_t r = 0; r < m->nreg; r++) { o[n++] = (uint32_t)m->regi[r] << 2; o[n++] = m->regv[r]; }
         const uint64_t pv = (uint64_t)(uintptr_t)&m->pm;
-        o[n++] = ((uint32_t)PCR_OP_MESH << 24) | (4u + 12u * m->npal);
-        o[n++] = (uint32_t)pv; o[n++] = (uint32_t)(pv >> 32); o[n++] = m->pm.key; o[n++] = m->npal;
         int ok = 1;
         const uint32_t base = pk->desc[2];
         float org[3] = { 0, 0, 0 };
@@ -741,7 +822,29 @@ static void edge_standin(spu_context* ctx, EdgeMesh* m, const EdgePeek* pk)
             if (!spu_native_ea_ok(oa, 2u * m->org_st + 4u)) ok = 0;
             else for (int r = 0; r < 3; r++) { const uint32_t u = G32(oa + (uint32_t)r * m->org_st); memcpy(&org[r], &u, 4); }
         }
-        for (uint32_t i = 0; i < m->npal && ok; i++) {
+        pc_skin_ref r;
+        const int pose = ok && m->pal_end && pc_skin_find(pk->ea, base, m->pal_end, &r);
+        int mine = pose;   /* the matrices are taken care of */
+        if (pose) {   /* (pc/skin) the character's poses are in the skinning buffer: name them */
+            pcr_pose p;
+            p.mesh_lo = (uint32_t)pv; p.mesh_hi = (uint32_t)(pv >> 32); p.key = m->pm.key; p.npal = m->npal;
+            p.cur = r.cur; p.prev = r.prev; p.w = r.w; memcpy(p.org, org, sizeof org);
+            memcpy(p.move, r.move, sizeof p.move); memcpy(p.lmove, r.lmove, sizeof p.lmove);
+            p.lcur = r.lcur; p.lprev = r.lprev; p.lw = r.lw; p.bones = r.bones;
+            _Static_assert(sizeof p == 4u * PCR_POSE_WORDS, "pcr_pose");
+            o[n++] = ((uint32_t)PCR_OP_POSE << 24) | PCR_POSE_WORDS;
+            memcpy(&o[n], &p, sizeof p); n += PCR_POSE_WORDS;
+            POADD(0, 1);
+        } else {
+            o[n++] = ((uint32_t)PCR_OP_MESH << 24) | (4u + 12u * m->npal);
+            o[n++] = (uint32_t)pv; o[n++] = (uint32_t)(pv >> 32); o[n++] = m->pm.key; o[n++] = m->npal;
+            POADD(1, 1); POADD(4, 48u * m->npal);
+            /* rows that do not name the character's bones: a palette of its own, but blended as the rest of the body is */
+            if (ok && !m->pal_end && pc_skin_find(pk->ea, base, 48u, &r) && pc_skin_moves(&r) && pc_skin_palette(&r, m->pal_off, m->npal, org, (float*)&o[n])) {
+                n += 12u * m->npal; mine = 1;
+            }
+        }
+        for (uint32_t i = 0; i < m->npal && ok && !mine; i++) {
             const uint32_t ea = base + m->pal_off[i];
             if (!spu_native_ea_ok(ea, 48)) { ok = 0; break; }
             for (uint32_t k = 0; k < 12u; k++) o[n++] = G32(ea + 4u * k);
@@ -754,13 +857,19 @@ static void edge_standin(spu_context* ctx, EdgeMesh* m, const EdgePeek* pk)
         c1 = cs_t();
         if (ok) {
             __atomic_fetch_add(&m->pm.refs, 1u, __ATOMIC_ACQ_REL);   /* (skin-store) the list's: rsx_pcr_lists.c gives it back */
-            id = rsx_pcr_list_submit(o, n, 1);
+            /* the list's own REGS op is the state the hole leaves behind (nothing after it writes a register) */
+#define EM_RI(r) (m->regi[r])
+#define EM_RV(r) (m->regv[r])
+            nfin = EFIN_BUILD(m->nreg, EM_RI, EM_RV);
+#undef EM_RI
+#undef EM_RV
+            id = nfin ? rsx_pcr_list_submit_fin(o, n, 1, NULL, t_efin, nfin) : rsx_pcr_list_submit(o, n, 1);
             if (!id) __atomic_fetch_sub(&m->pm.refs, 1u, __ATOMIC_ACQ_REL);
         }
         c2 = cs_t();
         if (id) {
             t_mhole[nh++] = 0x00080100u; t_mhole[nh++] = PCR_TOKEN_MAGIC; t_mhole[nh++] = id;
-            for (uint32_t r = 0; r < m->nreg; ) {
+            if (!nfin) for (uint32_t r = 0; r < m->nreg; ) {
                 uint32_t k = 1;
                 while (r + k < m->nreg && m->regi[r + k] == m->regi[r] + k && k < 2047u) k++;
                 t_mhole[nh++] = (k << 18) | ((uint32_t)m->regi[r] << 2);
@@ -822,16 +931,17 @@ static void mesh_never(uint64_t sig)
     if (!mt_insert(m)) st_free(m);
 }
 /* a converted hole of the peeked segment: a candidate mesh */
-static void edge_capture_body(spu_context* ctx, const EdgeConv* c, uint32_t hole_bytes)
+/* took: the descriptor of the segment at hole_ea */
+static void edge_capture_body(uint32_t hole_ea, const uint32_t took[8], const EdgeConv* c, uint32_t hole_bytes)
 {
     EdgePeek* pk = &t_peek;
-    if (pk->valid && ctx->gpr[5]._u32[0] != pk->desc[0] && s_store > 0) {
+    if (pk->valid && hole_ea != pk->desc[0] && s_store > 0) {
         /* (skin-store) another SPU took the segment the hook peeked at and the lifted claim the one after it (one in six
-         * at #15's): the descriptor of the one it took is in the claim's LS buffer */
-        for (uint32_t i = 0; i < 8u; i++) pk->desc[i] = ER32(ctx->ls, pk->ls + 4u * i);
-        if (ctx->gpr[5]._u32[0] != pk->desc[0] || !seg_key(pk)) pk->valid = 0;
+         * at #15's) */
+        memcpy(pk->desc, took, sizeof pk->desc);
+        if (hole_ea != pk->desc[0] || !seg_key(pk)) pk->valid = 0;
     }
-    if (!pk->valid || ctx->gpr[5]._u32[0] != pk->desc[0]) { MSADD(MS_PEEKMISS); return; }
+    if (!pk->valid || hole_ea != pk->desc[0]) { MSADD(MS_PEEKMISS); return; }
     if (mt_find(pk->sig)) return;
     const pcr_skin* bk = c->sk;
     if (!bk || !c->sk_key || !(bk->pad & 1u)) return;
@@ -916,12 +1026,28 @@ static void edge_capture_body(spu_context* ctx, const EdgeConv* c, uint32_t hole
     memcpy(m->pal_off, pal_off, 4u * npal);
     for (uint32_t r = 0; r < c->nreg; r++) { m->regi[r] = c->regi[r]; m->regv[r] = c->regv[c->regi[r]]; }
     memcpy(vtx, (const uint8_t*)bk + bk->vtx_off, (size_t)vbytes);
+    if (pc_skin_on() && org == 1u + 0x74u && org_st == 4u) {   /* (pc/skin) the matrices by the character's bone numbers, for its poses */
+        uint32_t end = 0;
+        for (uint32_t i = 0; i < npal; i++) {
+            if (pal_off[i] % 48u || pal_off[i] >= 48u * 65535u) { end = 0; break; }
+            if (pal_off[i] + 48u > end) end = pal_off[i] + 48u;
+        }
+        for (uint32_t v = 0; v < numv && end; v++) {
+            float* r = vtx + 16u * (size_t)v + 12u;
+            uint8_t bi[4]; uint16_t bone[4];
+            memcpy(bi, r, 4);
+            for (int j = 0; j < 4; j++) bone[j] = (uint16_t)(bi[j] < npal ? pal_off[bi[j]] / 48u : 0u);
+            memcpy(r + 2, bone, 8);
+        }
+        m->pal_end = end;
+    }
     m->pm.magic = PCR_MESH_MAGIC; m->pm.numv = numv; m->pm.nidx = nidx; m->pm.key = c->sk_key; m->pm.vtx = vtx; m->pm.idx = NULL;
     m->pm.uid = m->pm.guid = __atomic_fetch_add(&s_uid, 1u, __ATOMIC_RELAXED);
     m->sig2 = pk->sig2; m->last = (uint32_t)ps3_ms_now();
     m->sig = pk->sig; m->state = 0; m->hole_bytes = hole_bytes; m->npal = npal; m->nreg = c->nreg;
     m->ix_off = c->d_ixoff; m->ix_fmt = c->d_ixfmt; m->org = org; m->org_st = org_st;
     m->scrc = seg_crc(pk);
+    m->gen = __atomic_load_n(s_gen, __ATOMIC_ACQUIRE);
     if (org) MSADD(MS_ORG);
     __atomic_fetch_add(&s_mt_bytes, vbytes, __ATOMIC_RELAXED);
     if (!mt_insert(m)) { __atomic_fetch_sub(&s_mt_bytes, vbytes, __ATOMIC_RELAXED); st_free(vtx); st_free(m); return; }
@@ -929,21 +1055,34 @@ static void edge_capture_body(spu_context* ctx, const EdgeConv* c, uint32_t hole
     t_ver.m = m; t_ver.hole_ea = pk->desc[0];
 }
 
-static void edge_capture(spu_context* ctx, const EdgeConv* c, uint32_t hole_bytes)
+static void edge_capture(uint32_t hole_ea, const uint32_t took[8], const EdgeConv* c, uint32_t hole_bytes)
 {
     if (!rd_enter()) return;
-    edge_capture_body(ctx, c, hole_bytes);
+    edge_capture_body(hole_ea, took, c, hole_bytes);
     rd_leave();
 }
 
-static int edge_claim_body(spu_context* ctx, uint32_t now)
+/* a run of known segments claimed for the whole-job function (native_jobs/job223.c): entries idx .. idx + k of the queue,
+ * less those another thread took meanwhile */
+typedef struct { uint32_t base, idx, k, from, to; } EdgeRun;
+static void run_fn(uint8_t* l, void* a)
+{
+    EdgeRun* r = (EdgeRun*)a;
+    const uint32_t cnt = ER32(l, 0) & 0xFFFFu, idx = ER32(l, 4) >> 16;
+    r->from = r->to = 0;
+    if (ER32(l, 12) != r->base || idx < r->idx || idx >= r->idx + r->k || cnt <= idx) return;
+    r->from = idx; r->to = r->idx + r->k < cnt ? r->idx + r->k : cnt;
+    l[4] = (uint8_t)(r->to >> 8); l[5] = (uint8_t)r->to;
+}
+
+/* ctx: the lifted job's claim (through its channels; line and dls from its registers); NULL: the whole-job function's,
+ * through nj and update */
+static int edge_claim_body(spu_context* ctx, struct wws_njob* nj, edge_line_update update, uint32_t line, uint32_t dls, uint32_t now)
 {
     if ((MSADD(MS_CALLS) & 0x3FFFu) == 0x3FFFu) mesh_report();
     if (t_ver.m) mesh_verify();
     t_peek.valid = 0;
-    const uint32_t dls = ctx->gpr[4]._u32[0];           /* where the lifted claim GETs its descriptor */
-    uint8_t* ls = ctx->ls;
-    const uint32_t line = ER32(ls, ctx->gpr[3]._u32[0] + 4u);
+    uint8_t* ls = ctx ? ctx->ls : NULL;
     if (!line || (line & 127u) || !spu_native_ea_ok(line, 128)) return 0;
     /* (m4f) a RUN of consecutive known segments with one GETLLAR / PUTLLC (PS3_PC_GPUSKIN_RUN=<n>, default 16, 1 = one
      * segment a claim as before): if another SPU took the first ones meanwhile, the rest of the run is still claimed */
@@ -968,7 +1107,8 @@ static int edge_claim_body(spu_context* ctx, uint32_t now)
                  * something else there). Others now: the mesh goes, and the job, and the learning, take the segment; a
                  * second time while in use (streams the game rewrites): the job's for as long as it is used */
                 const uint32_t l = __atomic_load_n(&m->last, __ATOMIC_RELAXED);
-                const int cold = (int32_t)(now - l) > 1000;
+                const uint32_t gen = __atomic_load_n(s_gen, __ATOMIC_ACQUIRE);
+                const int cold = ((int32_t)(now - l) > 1000) | (__atomic_load_n(&m->gen, __ATOMIC_RELAXED) != gen);
                 if (((__atomic_fetch_add(&m->uses, 1u, __ATOMIC_RELAXED) & 63u) == 0 || cold) && seg_crc(&pk[k]) != m->scrc) {
                     MSADD(MS_STALE);
                     if (!cold && seen_before(s_seen_stale, m->sig)) __atomic_store_n(&m->state, 2u, __ATOMIC_RELEASE);
@@ -977,17 +1117,27 @@ static int edge_claim_body(spu_context* ctx, uint32_t now)
                     MSADD(MS_UNKNOWN); pk[0].valid = 1; pk[0].ls = dls; t_peek = pk[0];
                     return 0;
                 }
+                __atomic_store_n(&m->gen, gen, __ATOMIC_RELAXED);      /* (the line is this thread's: uses, just now) */
                 if (now - l > 50u) __atomic_store_n(&m->last, now, __ATOMIC_RELAXED);
             }
             ms[k++] = m;
         }
         const uint64_t c1 = cs_t();
-        (void)mfc_atomic(ctx, line, 0xD0u);             /* GETLLAR */
-        const uint32_t cnt2 = (uint32_t)ls[0x82] << 8 | ls[0x83], idx2 = (uint32_t)ls[0x84] << 8 | ls[0x85], base2 = ER32(ls, 0x8Cu);
-        if (base2 != base || idx2 < idx || idx2 >= idx + k || cnt2 <= idx2) { MSADD(MS_RETRY); continue; }   /* another SPU took them */
-        const uint32_t end = idx + k < cnt2 ? idx + k : cnt2;
-        ls[0x84] = (uint8_t)(end >> 8); ls[0x85] = (uint8_t)end;
-        if (mfc_atomic(ctx, line, 0xB4u) != 0) { MSADD(MS_RETRY2); continue; }   /* PUTLLC lost: again */
+        uint32_t idx2, end;
+        if (!ctx) {
+            EdgeRun r = { base, idx, k, 0, 0 };
+            update(nj, line, run_fn, &r);
+            if (r.to <= r.from) { MSADD(MS_RETRY); continue; }   /* another thread took them */
+            idx2 = r.from; end = r.to;
+        } else {
+            (void)mfc_atomic(ctx, line, 0xD0u);         /* GETLLAR */
+            const uint32_t cnt2 = (uint32_t)ls[0x82] << 8 | ls[0x83], base2 = ER32(ls, 0x8Cu);
+            idx2 = (uint32_t)ls[0x84] << 8 | ls[0x85];
+            if (base2 != base || idx2 < idx || idx2 >= idx + k || cnt2 <= idx2) { MSADD(MS_RETRY); continue; }   /* another SPU took them */
+            end = idx + k < cnt2 ? idx + k : cnt2;
+            ls[0x84] = (uint8_t)(end >> 8); ls[0x85] = (uint8_t)end;
+            if (mfc_atomic(ctx, line, 0xB4u) != 0) { MSADD(MS_RETRY2); continue; }   /* PUTLLC lost: again */
+        }
         MSADD(MS_RUNS);
         if (s_census) {
             CSADD(CS_T_LOOK, c1 - c0); CSADD(CS_T_CLAIM, cs_t() - c1); CSADD(CS_SEG, end - idx2);
@@ -1007,21 +1157,27 @@ static int edge_claim_body(spu_context* ctx, uint32_t now)
     return 0;
 }
 
-static int edge_claim(spu_context* ctx)
+static int edge_claim_any(spu_context* ctx, struct wws_njob* nj, edge_line_update update, uint32_t line, uint32_t dls)
 {
     if (__builtin_expect(__atomic_load_n(&s_mesh, __ATOMIC_ACQUIRE) < 0, 0)) mesh_init();
     if (!s_mesh || g_spu_jobrec_mode || !rsx_pcr_lists_on()) return 0;
     if (!rd_enter()) return 0;
     const uint32_t now = (uint32_t)ps3_ms_now();
     const uint64_t c0 = cs_t();
-    const int r = edge_claim_body(ctx, now);
+    const int r = edge_claim_body(ctx, nj, update, line, dls, now);
     rd_leave();
     if (s_census) { CSADD(CS_CALLS, 1); CSADD(CS_T_ALL, cs_t() - c0); }
     if (s_store > 0) store_step(now);
     return r;
 }
 
-static int edge_endhole(spu_context* ctx)
+static int edge_claim(spu_context* ctx)
+{
+    return edge_claim_any(ctx, NULL, NULL, ER32(ctx->ls, ctx->gpr[3]._u32[0] + 4u), ctx->gpr[4]._u32[0] /* where the lifted claim GETs its descriptor */);
+}
+static void edge223_known(struct wws_njob* nj, edge_line_update update, uint32_t line) { (void)edge_claim_any(NULL, nj, update, line, 0); }
+
+static void lists_init(void)
 {
     if (__builtin_expect(s_on < 0, 0)) {
         const char* e = getenv("PS3_PC_EDGE_LISTS");
@@ -1031,46 +1187,73 @@ static int edge_endhole(spu_context* ctx)
         fprintf(stderr, "[edge-lists] Edge Geometry's draws as native lists (PS3_PC_EDGE_LISTS): %s%s\n", s_on ? "on" : "off",
                 s_on && !rsx_pcr_lists_on() ? " (but the engine's lists are off: PS3_PC_RENDER bit 4)" : "");
     }
+}
+/* the commands at buf + b .. buf + cur, in a place of `len` bytes at hole_ea, as a native list: 1 = they are now the
+ * list's token and the registers (c->nout words), 0 = they stay */
+static int hole_list(uint8_t* buf, uint32_t b, uint32_t cur, uint32_t hole_ea, uint32_t len, const uint32_t took[8])
+{
+    if (!t_ec) { t_ec = (EdgeConv*)calloc(1, sizeof(EdgeConv)); if (!t_ec) return 0; }
+    EdgeConv* c = t_ec;
+    const uint32_t nw = (cur - b) >> 2;
+    uint32_t nd = 0;
+    const int ok = edge_convert(c, buf, b, nw, &nd, hole_ea, took);
+    if (s_dump > 0) {
+        static int nd_; if (__atomic_fetch_add(&nd_, 1, __ATOMIC_RELAXED) < s_dump) {
+            char line[4096]; int lp = 0;
+            lp += snprintf(line, sizeof line, "[edge-lists] hole ea 0x%08X at 0x%05X..0x%05X (0x%X bytes) %s:", hole_ea, b, cur, len, ok ? "converted" : "kept");
+            for (uint32_t i = 0; i < nw && lp < 3900; i++) lp += snprintf(line + lp, sizeof line - (size_t)lp, " %08X", ER32(buf, b + 4 * i));
+            if (!ok) lp += snprintf(line + lp, sizeof line - (size_t)lp, " | why %u word 0x%X", t_why, t_word);
+            fprintf(stderr, "%s\n", line);
+        }
+    }
+    if (!ok) {
+        if (t_why < 16) { __atomic_fetch_add(&s_why[t_why], 1, __ATOMIC_RELAXED); s_wm[t_why] = t_word; }
+        t_why = 0;
+        edge_note(2);
+        return 0;
+    }
+    edge_fmt_census(c);
+    if (s_mesh > 0 && nd == 1) edge_capture(hole_ea, took, c, len);   /* (m4c) c keeps the draw's registers and skin block */
+    t_peek.valid = 0;
+    for (uint32_t i = 0; i < c->nout; i++) EP32(buf, b + 4 * i, c->out[i]);
+    __atomic_fetch_add(&s_draws, nd, __ATOMIC_RELAXED);
+    edge_note(1);
+    return 1;
+}
+/* the same for the whole-job function (ps3_edge223.h) */
+static uint32_t edge223_list(const uint8_t* desc, uint8_t* buf, uint32_t at, uint32_t cur, uint32_t len)
+{
+    lists_init();
+    if (!s_on || g_spu_jobrec_mode || !rsx_pcr_lists_on() || cur <= at || cur - at > len) return cur;
+    uint32_t took[8];
+    for (uint32_t i = 0; i < 8u; i++) took[i] = ER32(desc, 4u * i);
+    return hole_list(buf, at, cur, took[0], len, took) ? at + 4u * t_ec->nout : cur;
+}
+
+static int edge_endhole(spu_context* ctx)
+{
+    lists_init();
     if (!s_on || g_spu_jobrec_mode || !rsx_pcr_lists_on()) return 0;
     if (ctx->gpr[0]._u32[0] != EDGE_DRAWRET || !ctx->gpr[5]._u32[0]) { edge_note(3); return 0; }
     uint8_t* ls = ctx->ls;
     const uint32_t rec = ctx->gpr[4]._u32[0] & SPU_LS_MASK & ~3u;
     const uint32_t b = ER32(ls, rec), e = ER32(ls, rec + 4), cur = ER32(ls, rec + 8);
-    if ((b & 3u) || (cur & 3u) || b >= cur || cur > e || e > SPU_LS_SIZE || cur - b > 0x4000u) { t_why = 9; t_word = cur - b; goto kept; }
-    {
-        if (!t_ec) { t_ec = (EdgeConv*)calloc(1, sizeof(EdgeConv)); if (!t_ec) return 0; }
-        EdgeConv* c = t_ec;
-        const uint32_t nw = (cur - b) >> 2;
-        uint32_t nd = 0;
-        const int ok = edge_convert(c, ls, b, nw, &nd);
-        if (s_dump > 0) {
-            static int nd_; if (__atomic_fetch_add(&nd_, 1, __ATOMIC_RELAXED) < s_dump) {
-                char line[4096]; int lp = 0;
-                lp += snprintf(line, sizeof line, "[edge-lists] hole ea 0x%08X ls 0x%05X..0x%05X (end 0x%05X) %s:", ctx->gpr[5]._u32[0], b, cur, e, ok ? "converted" : "kept");
-                for (uint32_t i = 0; i < nw && lp < 3900; i++) lp += snprintf(line + lp, sizeof line - (size_t)lp, " %08X", ER32(ls, b + 4 * i));
-                if (!ok) lp += snprintf(line + lp, sizeof line - (size_t)lp, " | why %u word 0x%X", t_why, t_word);
-                fprintf(stderr, "%s\n", line);
-            }
-        }
-        if (!ok) goto kept;
-        edge_fmt_census(c);
-        if (s_mesh > 0 && nd == 1) edge_capture(ctx, c, e - b);   /* (m4c) c keeps the draw's registers and skin block */
-        t_peek.valid = 0;
-        for (uint32_t i = 0; i < c->nout; i++) EP32(ls, b + 4 * i, c->out[i]);
-        EP32(ls, rec + 8, b + 4 * c->nout);
-        __atomic_fetch_add(&s_draws, nd, __ATOMIC_RELAXED);
-        edge_note(1);
-        return 0;   /* the lifted 0x7EC0 ends the hole as before */
+    if ((b & 3u) || (cur & 3u) || b >= cur || cur > e || e > SPU_LS_SIZE || cur - b > 0x4000u) {
+        __atomic_fetch_add(&s_why[9], 1, __ATOMIC_RELAXED); s_wm[9] = cur - b;
+        edge_note(2);
+        return 0;
     }
-kept:
-    if (t_why < 16) { __atomic_fetch_add(&s_why[t_why], 1, __ATOMIC_RELAXED); s_wm[t_why] = t_word; }
-    t_why = 0;
-    edge_note(2);
-    return 0;
+    uint32_t took[8];
+    for (uint32_t i = 0; i < 8u; i++) took[i] = ER32(ls, t_peek.ls + 4u * i);   /* the claim's LS buffer */
+    if (hole_list(ls, b, cur, ctx->gpr[5]._u32[0], e - b, took)) EP32(ls, rec + 8, b + 4 * t_ec->nout);
+    return 0;   /* the lifted 0x7EC0 ends the hole as before */
 }
 
+int edge223_geometry(const edge_seg* s, edge_geo* out);   /* edge223_native.c */
+static const edge223_ops s_ops223 = { edge223_geometry, edge223_known, edge223_list };
 __attribute__((constructor)) static void edge_lists_register(void)
 {
     spu_native_register(EDGE_IMAGE, EDGE_ENDHOLE, edge_endhole);
     spu_native_register(EDGE_IMAGE, EDGE_CLAIM, edge_claim);   /* (m4c) PS3_PC_GPUSKIN=4 */
+    edge223_register(&s_ops223);                               /* the whole job in PC code (native_jobs/job223.c) */
 }

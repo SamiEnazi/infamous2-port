@@ -24,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -83,8 +84,8 @@ def find_llvm(host, llvm):
 # ---- the translation units ------------------------------------------------------------------
 def sources(port, tk, host, isa="v3"):
     """[(group, path)]: ppu = lifted EBOOT + firmware PPU code (C++), spu = lifted SPU images,
-    firmware SPU code, the rewrites, the registrations, spu_dispatch_mt.c (C), mod = the module's
-    own side of the interface (C)."""
+    firmware SPU code, the rewrites, the registrations, spu_dispatch_mt.c (C), pc = the game's functions
+    written as PC code (C++), mod = the module's own side of the interface (C)."""
     out = []
     for f in sorted(glob.glob(os.path.join(port, "recompiled", "*.cpp")) + glob.glob(os.path.join(port, "recompiled", "*.c"))):
         out.append(("ppu", f))
@@ -104,6 +105,9 @@ def sources(port, tk, host, isa="v3"):
                     glob.glob(os.path.join(port, "lle_spu", "*_spu_register.c"))):
         out.append(("spu", f))
     out.append(("spu", os.path.join(tk, "runtime", "spu", "spu_dispatch_mt.c")))
+    # the game's main-thread functions written as PC code (natives/main, 2026-12-16), for the hook slots [main1] of cheats/hooks.txt
+    for f in sorted(glob.glob(os.path.join(ROOT, "natives", "main", "*.cpp"))):
+        out.append(("pc", f))
     gm = os.path.join(tk, "runtime", "game_module")
     out.append(("mod", os.path.join(gm, "ps3_module_data.c")))
     out.append(("mod", os.path.join(gm, "ps3_module_layout.c")))
@@ -149,11 +153,13 @@ def win_flags(group, port, tk, a):
         pre = ["/X", "-I" + shim, "/FI" + os.path.join(shim, "slim_prelude.h")]
     common = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-fno-strict-aliasing", "-fwrapv"]
     defs = ["-DPS3RECOMP_RSX_VULKAN", "-DSDL_MAIN_HANDLED", "-DPS3_GAME_MODULE=1"]
-    if group == "ppu" and not a.no_direct:
+    if group in ("ppu", "pc") and not a.no_direct:
         pre = pre + ["/FI" + eng("runtime", "game_module", "ps3_module_direct.h")]
-    if group == "ppu":
+    if group in ("ppu", "pc"):
         f = ["/DWIN32", "/D_WINDOWS", "/EHsc", "/O2", "/Ob2", "/DNDEBUG", "-std:c++20", "-MD"] + common
         f += quiet(a, "/w") + ["/bigobj", "/clang:-ffp-contract=off"] + [x for x in a.lift_opt.split(";") if x]
+        if group == "pc":                  # no C++ library in the module: destructors need no unwind tables
+            f.append("/EHs-c-")
     else:
         f = ["/DWIN32", "/D_WINDOWS", "/O2", "/Ob2", "/DNDEBUG", "/std:c17", "-MD"] + common
         f += ["-O2", "/clang:-ffp-contract=off"] + [x for x in a.spu_arch.split(";") if x] + quiet(a, "/w")
@@ -184,9 +190,9 @@ def linux_flags(group, port, tk, a, src=""):
     common = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-fno-strict-aliasing", "-fwrapv",
               "-fPIC", "-fvisibility=hidden", "-fno-plt"] + tls
     defs = ["-DPS3RECOMP_RSX_VULKAN", "-DSDL_MAIN_HANDLED", "-DPS3_GAME_MODULE=1"]
-    if group == "ppu":
+    if group in ("ppu", "pc"):
         f = ["-x", "c++", "-std=gnu++20", "-O2", "-DNDEBUG"] + common + quiet(a, "-w") + ["-ffp-contract=off"]
-        f += [x for x in a.lift_opt.split(";") if x]
+        f += [x for x in a.lift_opt.split(";") if x] + (["-fno-exceptions"] if group == "pc" else [])
         # the import slots, as on Windows (2026-12-07): the same IR, so the Windows-trained module profile matches
         direct = eng("runtime", "game_module", "ps3_module_direct.h")
         if not getattr(a, "no_direct", False) and os.path.isfile(os.path.join(eng("runtime", "game_module"), "ps3_module_slots_linux.c")):
@@ -379,11 +385,65 @@ def compile_one(cc, flags, src, obj, host, key, verbose):
             os.remove(obj)
         except OSError:
             pass
-        return src, dt, p.returncode, (p.stdout + p.stderr)[-6000:], cmd
+        said = p.stdout + p.stderr   # (a crash says why first, then a long list of addresses)
+        return src, dt, p.returncode, said if len(said) <= 6000 else said[:1000] + "\n ...\n" + said[-5000:], cmd
     deps = read_deps(dep) or [src]
     with open(obj + ".dep.json", "w", encoding="utf-8") as f:
         json.dump({"key": key, "deps": [[rel_root(d), stamp(d)] for d in deps if stamp(d)]}, f)
     return src, dt, 0, (p.stdout + p.stderr)[-200000:], cmd
+
+
+# What clang (or Windows about clang) says when there was no memory for it. A page file that is small or cannot grow
+# ends a compile long before the memory itself is used up: 0x5AF = Windows error 1455, 0xC0000017 / 0xC000012D the same
+# as an exit code; -9 / 137: ended by Linux for the memory it took.
+NO_MEMORY = ("out of memory", "paging file is too small", "(0x5af)", "bad_alloc", "bad allocation", "cannot allocate memory")
+NO_MEMORY_RC = (0xC0000017, 0xC000012D, -1073741801, -1073741523, -9, 137)
+
+
+def ran_out(rc, msg):
+    return rc != 0 and (rc in NO_MEMORY_RC or any(s in msg.lower() for s in NO_MEMORY))
+
+
+def crashed(rc, msg):
+    """the compiler itself fell over: mostly for memory too, though it does not always get to say so"""
+    return rc != 0 and "frontend command failed due to signal" in msg
+
+
+class Slots:
+    """How many compiles run at once. One that found no memory gives its slot back for good and starts again when
+    another has ended, so the build gets slower instead of stopping; the last try of a file runs alone. A crash of the
+    compiler gets two more tries."""
+    TRIES = 6
+
+    def __init__(self, n):
+        self.cv, self.allowed, self.running, self.stop = threading.Condition(), max(1, n), 0, False
+
+    def run(self, fn, name):
+        for left in range(self.TRIES - 1, -1, -1):
+            with self.cv:
+                self.cv.wait_for(lambda: self.stop or self.running < (self.allowed if left else 1))
+                if self.stop:
+                    return None
+                self.running += 1
+            r = None
+            try:
+                r = fn()
+            finally:
+                with self.cv:
+                    self.running -= 1
+                    again = r is not None and left > 0 and (ran_out(r[2], r[3]) or (left > self.TRIES - 3 and crashed(r[2], r[3])))
+                    if again:
+                        self.allowed = max(1, min(self.allowed, self.running + 1) - 1) if self.running else 1
+                        print(f"  not enough free memory (or a crash) at {name}: it is compiled again, {self.allowed} at once from now on", flush=True)
+                    self.cv.notify_all()
+            if not again:
+                return r
+            time.sleep(1)
+
+    def end(self):
+        with self.cv:
+            self.stop = True
+            self.cv.notify_all()
 
 
 def main():
@@ -466,10 +526,14 @@ def main():
     failed = []
     os.makedirs(out, exist_ok=True)
     clog = open(os.path.join(out, "compile.log"), "w", encoding="utf-8", errors="replace")   # every unit's output (PGO notes)
+    slots = Slots(a.jobs)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
-        futs = [ex.submit(compile_one, cc, w[3], w[1], w[2], a.host, w[4], a.verbose) for w in todo]
+        futs = [ex.submit(slots.run, lambda w=w: compile_one(cc, w[3], w[1], w[2], a.host, w[4], a.verbose),
+                          os.path.basename(w[1])) for w in todo]
         done = 0
         for fu in concurrent.futures.as_completed(futs):
+            if fu.cancelled() or fu.result() is None:   # (not started any more: another file failed)
+                continue
             src, dt, rc, msg, cmd = fu.result()
             done += 1
             clog.write(f"$ {src} ({dt:.1f}s, exit {rc})\n{msg}\n")
@@ -478,6 +542,7 @@ def main():
                 failed.append(src)
                 print(f"  FAILED {name} (exit {rc}):\n{msg}\n  command: {' '.join(cmd)}", flush=True)
                 if not a.keep_going:
+                    slots.end()
                     for f in futs:
                         f.cancel()
             elif dt > 20 or a.verbose:

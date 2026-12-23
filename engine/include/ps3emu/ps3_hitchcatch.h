@@ -26,6 +26,8 @@
  *   PS3RECOMP_HITCHCATCH_MB=<n>          sample buffer, MB (default 16 = ~6 s of 1 ms samples)
  *   PS3RECOMP_HITCHCATCH_PERIOD_US=<n>   sampling period (default 1000)
  *   PS3RECOMP_HITCHCATCH_DEPTH=<n>       frames per stack (default 24, max 32)
+ *   PS3RECOMP_HITCHCATCH_ONLY=<a,b>      only the threads of these names (main,present,rsx_exec), and the watchdog is never
+ *                                        kept waiting: a pass is ~20 times shorter, so a slow frame is seen from its start
  *   PS3RECOMP_HITCHCATCH_FILE=<path>     the output file (default: hitches.tsv beside the play log)
  *
  * Every function is a no-op when the catcher is off and away from Windows. */

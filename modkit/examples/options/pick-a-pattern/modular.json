@@ -1,0 +1,15 @@
+{
+  "groups": [
+    {
+      "id": "pattern",
+      "name": "Pattern",
+      "type": "dropdown",
+      "options": [
+        { "id": "as-it-is", "name": "As the game has it", "paths": [] },
+        { "id": "dots", "name": "Dots", "paths": ["modules/dots"] },
+        { "id": "stripes", "name": "Stripes", "paths": ["modules/stripes"] },
+        { "id": "waves", "name": "Waves", "paths": ["modules/waves"] }
+      ]
+    }
+  ]
+}

@@ -346,7 +346,8 @@ static void jfield(jbuf* b, int* first, const char* key, const char* value)
 /* The internal resolution as the menu names it (PS3RECOMP_RENDER_SCALE x the PS3's 720 lines). */
 static void resolution_line(char* out, size_t n)
 {
-    const char* e = getenv("PS3RECOMP_RENDER_SCALE");
+    char b[32];
+    const char* e = ps3_setting_read("PS3RECOMP_RENDER_SCALE", b, sizeof b);
     double k = e && *e ? atof(e) : 1.0;
     if (k <= 0.0) k = 1.0;
     const int lines = (int)(720.0 * k + 0.5);

@@ -1,7 +1,7 @@
 /* inFAMOUS 2: image 217's arc functions 0x6740 and 0x46D0 written out as plain C (included by job217_lift_native.c,
  * one TU). Game-derived: natives/spu of the port, never the engine. (j217-vec, 2026-12-08, GitHub #15)
  *
- * The lift (and job217_lift_gen.inc) runs every SPU operation of these functions: values kept "scalar in a vector"
+ * The lift runs every SPU operation of these functions: values kept "scalar in a vector"
  * (splats and word inserts through shufb), every local-store access byte-swapped, the reciprocals and square roots
  * as estimate + Newton step, the random-number generator 0x9A78 and the half-float helpers as calls. Here the same
  * computation in C on host floats: the same formulas in the same order, lane for lane where the SPU computes four

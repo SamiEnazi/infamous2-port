@@ -40,6 +40,12 @@ int g_rsx_wt_mode = -1;   /* -1 until rsx_wt_mode() has run */
  * vertex output) never counted as hot, so it was protected, faulted on and
  * protected again for ever. Resting a page only means its spans are hashed. */
 static uint32_t s_hot_gap = 16u;
+/* (hitch20) PS3RECOMP_WTRACK_ARM_MAX (default 256; 0 = no limit, as before), read at init: at most this many protect
+ * calls in one frame. The world's first two frames see every mesh and texture of the place for the first time and made
+ * 700-1,160 of them, about 6 ms (4 % of the samples in 15 recorded first frames, 2026-12-22); play makes 0-64. A span that
+ * finds no room is "not armed", like one over a page that rests: its entry is hashed at its next sighting, and armed then
+ * or a frame or two later. Pages already protected need no call and no room. */
+static uint32_t s_arm_max = 256u, s_arm_n, s_arm_f;   /* n: calls in frame f (under s_lock) */
 
 /* Per-page state (lazily committed zero pages: only pages in use cost):
  * ver   bumped after every unprotect (fault or kernel write);
@@ -77,7 +83,7 @@ static inline void wt_own_note(uint32_t P)
 {
     if (!__atomic_load_n(&g_rsx_wt_owned[P], __ATOMIC_RELAXED)) return;
     const uint32_t i = __atomic_fetch_add(&g_rsx_wt_dirty_head, 1u, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&g_rsx_wt_dirty[i & (RSX_WT_DIRTY_N - 1u)], P + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rsx_wt_dirty[i & (RSX_WT_DIRTY_N - 1u)], (P + 1u) | RSX_WT_DIRTY_LAP(i), __ATOMIC_RELEASE);
 }
 #define WT_BLK_BUMP(P) (wt_own_note((uint32_t)(P)), __atomic_fetch_add(&g_rsx_wt_blkgen[(uint32_t)(P) >> (RSX_WT_BLK_SHIFT - WT_SHIFT)], 1u, __ATOMIC_SEQ_CST))
 
@@ -265,6 +271,7 @@ int rsx_wt_mode(void)
     const char* e = getenv("PS3RECOMP_WTRACK");
     int m = e ? atoi(e) : 1;
     { const char* g = getenv("PS3RECOMP_WTRACK_HOT_GAP"); if (g && *g) { long v = atol(g); s_hot_gap = v < 1 ? 1u : v > 240 ? 240u : (uint32_t)v; } }
+    { const char* g = getenv("PS3RECOMP_WTRACK_ARM_MAX"); if (g && *g) { long v = atol(g); s_arm_max = v < 1 ? 0u : v > 65536 ? 65536u : (uint32_t)v; } }
     if (m < 0 || m > 2) m = 1;
     if (m && vm_base) {
         s_ver = (volatile LONG*)wt_zalloc((size_t)WT_PAGES * 4u);
@@ -319,9 +326,11 @@ int rsx_wt_arm(const void* p, size_t n, uint64_t* stamp)
     for (uint32_t P = p0; P <= p1; P++) if (s_rest[P] > f) return 0;
     int all = 1;
     AcquireSRWLockExclusive(&s_lock);
+    if (s_arm_f != f) { s_arm_f = f; s_arm_n = 0; }
     for (uint32_t P = p0; P <= p1; ) {
         if (s_pin[P] || s_rest[P] > f) { all = 0; P++; continue; }
         if (s_prot[P] & 1) { P++; continue; }
+        if (s_arm_max && s_arm_n >= s_arm_max) { all = 0; break; }
         /* a run of pages to protect: one call */
         uint32_t Q = P;
         while (Q + 1u <= p1 && !s_pin[Q + 1u] && s_rest[Q + 1u] <= f && !(s_prot[Q + 1u] & 1)) Q++;
@@ -329,12 +338,14 @@ int rsx_wt_arm(const void* p, size_t n, uint64_t* stamp)
         DWORD old;
         if (!VirtualProtect(vm_base + ((size_t)P << WT_SHIFT), (size_t)(Q - P + 1u) << WT_SHIFT, PAGE_READONLY, &old)) {
             /* A run over an uncommitted page (or another allocation): page by page. */
+            s_arm_n += Q - P + 1u;
             for (uint32_t k = P; k <= Q; k++)
                 if (!VirtualProtect(vm_base + ((size_t)k << WT_SHIFT), WT_PAGE, PAGE_READONLY, &old)) {
                     __atomic_fetch_and(&s_prot[k], (char)~1, __ATOMIC_SEQ_CST);
                     all = 0;
                 }
         }
+        s_arm_n++;
         InterlockedIncrement(&s_arms);
         __atomic_fetch_add(&s_tot_arms, 1u, __ATOMIC_RELAXED);
         P = Q + 1u;

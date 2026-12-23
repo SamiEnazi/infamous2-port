@@ -11,7 +11,8 @@ speculative float runs with their own fail counters per function. The rest is pr
 NSQ), calls of functions not in <INLINE> store r0..r12 and r80+ before and reload r0, r1, r3, r4 after (NFLUSH /
 NRELOAD), the return stores every register (NFLUSHALL).
 Refuses (exit 1) a callee that does anything but straight code and SPU_RET (a tail branch, a trampoline, a context
-field other than gpr / ls / image_id / host_depth). (l2-drop-15, 2026-12-08, for job 217's arc / sprite emitter)"""
+field other than gpr / ls / image_id / host_depth). (l2-drop-15, 2026-12-08, for job 217's arc / sprite emitter)
+Its output is made from the game's own code: work on it in work/, never commit it (AGENTS.md)."""
 import re
 import sys
 

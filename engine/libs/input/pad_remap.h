@@ -9,7 +9,7 @@
  *     g_pad_overlay_raw), PadInputMap's codes out (macOS key codes by US
  *     position, the mouse bits, the controller bit numbers of pad_input_map.h).
  *     Only keys cellPad's Windows reader (pad_win_keys) can see map to a code.
- *   - The keys the window and the menu keep: F1 (HUD), F2 (menu), F3 (lighting
+ *   - The keys the window and the menu keep: F1 (HUD), F2 (menu), F4 (debug tool), F3 (lighting
  *     A/B), F7 (the Cheats page's quick key: go to the saved spot), F9 (play-log
  *     mark), F11 and Alt+Enter (fullscreen), Alt (Alt+Tab, Alt+F4), the
  *     Windows keys and Print Screen. Esc cancels here, so a press cannot bind
@@ -179,6 +179,7 @@ static inline int prm_capture_key(int scancode, int alt_held, PrmInput* out, con
     case 58:  *why = "F1 shows and hides the performance HUD."; return PRM_CAP_RESERVED;
     case 59:  *why = "F2 opens and closes this menu."; return PRM_CAP_RESERVED;
     case 60:  *why = "F3 is the lighting comparison switch."; return PRM_CAP_RESERVED;
+    case 61:  *why = "F4 opens the debug tool."; return PRM_CAP_RESERVED;
     case 64:  *why = "F7 is the Cheats page's quick key (go to the saved spot)."; return PRM_CAP_RESERVED;
     case 66:  *why = "F9 marks a moment in the play log."; return PRM_CAP_RESERVED;
     case 68:  *why = "F11 switches fullscreen."; return PRM_CAP_RESERVED;

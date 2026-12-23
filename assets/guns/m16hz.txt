@@ -1,0 +1,7 @@
+# M16Hz. No numbers yet: the built-in ones.
+# The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
+#: name   = M16Hz
+#: line   = A rifle that keeps firing as long as the trigger is held.
+#: order  = 2
+#: ready  = 0
+#: locked = Coming soon.

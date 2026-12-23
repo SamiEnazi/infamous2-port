@@ -147,10 +147,24 @@ int   vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, ui
  * `color` (RGBA8, w x h, GENERAL) with the warp error. 0 on success. */
 int   vk_postfx_motion(VkCommandBuffer cmd, VkImageView depth, VkImage color, VkImageView color_view,
                        uint32_t w, uint32_t h, const float pc[28], int debug, VkImageView* out_view);
+/* (pc/skin) the characters' own vectors (vk_skin_motion.h; GENERAL, at least w x h) for the next vk_postfx_motion, 0 = none */
+void  vk_postfx_motion_own(VkImageView own);
 /* [up] FSR 2.2.1 (vk_fsr2.inc): colour, depth and vectors at rw x rh (views, GENERAL) up to
  * dw x dh. cam = (near, far, tan half-angle x, tan half-angle y, jitter x, jitter y in
  * render pixels). 1 with *out (RGBA8, GENERAL) on success, 0 when it cannot run. */
 int   vk_postfx_upscaler(void);   /* [up] the upscaler in use: 0 FSR 1, 1 FSR 2, 2 DLSS (Auto resolved) */
+/* [drs] the split is made for dynamic resolution alone: the upscaler is the spatial one (FSR 1) */
+void  vk_postfx_set_spatial_only(int on);
+/* [drs] the sizes the split will run at and each one's input view: the frame-sized targets exist once per
+ * size, made ahead (n = 0: one size again) */
+void  vk_postfx_steps(int n, const uint32_t* w, const uint32_t* h, const VkImageView* view);
+void  vk_postfx_steps_prepare(VkCommandBuffer cmd);
+void  vk_postfx_views_gone(void);    /* the frame's images are destroyed next (the GPU idle): no set is taken as still right */
+/* (hitch20) the chain made before the first frame that wants it: its programs onto rsx_glsl_ahead's list (round 0: what
+ * the settings use, 1: the rest), then one object a call: 1 = made one or waits for its program, 2 = call again with a
+ * command buffer, 0 = done. Between two frames, the recorder idle. */
+void  vk_postfx_ahead_sources(int round);
+int   vk_postfx_ahead_step(VkCommandBuffer cmd);
 int   vk_postfx_upscaler_setting(void);   /* [up] PS3RECOMP_UPSCALER as chosen: 0 FSR 1, 1 FSR 2, 2 DLSS, 3 Auto */
 void  vk_postfx_set_upscaler(int u);   /* [live] the setting (0..3), while the game runs */
 int   vk_postfx_set_named(const char* name, const char* value);   /* [live] parse + store one setting; 0 = taken */
@@ -159,6 +173,7 @@ VkImage vk_postfx_motion_image(void);   /* [up] vk_motion.inc: the RG16F vectors
  * stencil, particles from the particle layer's alpha (`particles` may be 0). 1 with *img / *view. */
 int   vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView particles, uint32_t rw, uint32_t rh,
                          VkImage* img, VkImageView* view);
+void  vk_postfx_fsr2_set_max(uint32_t w, uint32_t h);   /* [drs] */
 int   vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, VkImageView mv, VkImageView react,
                      uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, const float cam[6], int reset,
                      VkImage* out, uint32_t* ow, uint32_t* oh);
@@ -169,6 +184,7 @@ typedef struct {
     VkImageView color_view;
     VkImageView depth, stencil;        /* the scene's, read in GENERAL */
     VkImageView particles;             /* the particle layer, or 0 */
+    VkImageView own;                   /* (pc/skin) the characters' own vectors (vk_skin_motion.h), or 0 */
     uint32_t    w, h;
     float       a[3][4];               /* (px, py, depth, 1) now -> last frame's pixel (x w, y w, w), both unjittered */
     float       zc[2];                 /* distance = zc[0] / (zc[1] - depth) */

@@ -70,12 +70,28 @@ static inline uint32_t rsx_wt_blk_sum(const void* p, size_t n)
 }
 /* (M1, 2026-11-28) Renderer-owned pages: the draw engine marks the 4 KB pages of the geometry it owns
  * (g_rsx_wt_owned[page] = 1); every later version bump of such a page (a write fault, a kernel write) is pushed
- * into the dirty ring as page + 1 (any thread). The owner drains it on its own thread (index & (N - 1); a
- * slot still 0 is being written; more than N behind = overflow: drop everything owned). */
+ * into the dirty ring as page + 1 (any thread). The owner drains it on its own thread (index & (N - 1); more than N
+ * behind = overflow: drop everything owned). The top 11 bits of a slot are the lap it was written in: a slot of another
+ * lap is still being written. (Until 2026-12-23 a slot that was not 0 counted as written; after an overflow every slot
+ * still held an old page, so a writer between its two steps was passed by and its page stayed owned for good.) */
 #define RSX_WT_DIRTY_N 65536u
 extern volatile uint8_t  g_rsx_wt_owned[1u << 20];
 extern volatile uint32_t g_rsx_wt_dirty[RSX_WT_DIRTY_N];
 extern volatile uint32_t g_rsx_wt_dirty_head;
+#define RSX_WT_DIRTY_LAP(i) (((uint32_t)(i) / RSX_WT_DIRTY_N) << 21)   /* a page + 1 has 21 bits */
+/* the owner's thread: entry i, which a writer has reserved: its page + 1; 0 = the writer stalled in the middle of it */
+static inline uint32_t rsx_wt_dirty_take(uint32_t i)
+{
+    volatile uint32_t* slot = &g_rsx_wt_dirty[i & (RSX_WT_DIRTY_N - 1u)];
+    for (int spin = 0; spin < 4096; spin++) {
+        const uint32_t v = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+        if (((v ^ RSX_WT_DIRTY_LAP(i)) >> 21) == 0u && (v & 0x1FFFFFu)) { __atomic_store_n(slot, 0u, __ATOMIC_RELAXED); return v & 0x1FFFFFu; }
+#if defined(__x86_64__) || defined(_M_X64)
+        __builtin_ia32_pause();
+#endif
+    }
+    return 0;
+}
 /* Every page of [p, p+n) protected and unwritten: adds their version sum to
  * *stamp and returns 1. Otherwise returns 0. */
 int  rsx_wt_query(const void* p, size_t n, uint64_t* stamp);

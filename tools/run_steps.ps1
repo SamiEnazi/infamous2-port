@@ -5,6 +5,7 @@
 # The log's last line is "== exit <code>". An RPCS3 folder named in config.local.json is used as before.
 param([Parameter(Mandatory = $true)][ValidateSet("install", "update")][string]$Do, [string]$Game = "", [string]$Key = "")
 $root = Split-Path -Parent $PSScriptRoot
+$env:PORT_SETUP_LOG = "work\setup.log"   # (tools\setup_errors.ps1 names it when something goes wrong)
 try { $Host.UI.RawUI.WindowTitle = "inFAMOUS 2 PC port - $Do (closing this window stops it)" } catch {}
 New-Item -ItemType Directory -Force (Join-Path $root "work") | Out-Null
 $fs = [IO.File]::Open((Join-Path $root "work\setup.log"), "Create", "Write", "ReadWrite")
@@ -22,10 +23,19 @@ try {
 } catch {}
 
 [Console]::OutputEncoding = [Text.Encoding]::UTF8   # the script writes UTF-8 into the pipe
-$code = 1
+$code = 1; $said = $false; $last = ""
 try {
-    & (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass @a 2>&1 | ForEach-Object { $log.WriteLine("$_"); "$_" }
+    & (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass @a 2>&1 | ForEach-Object {
+        $log.WriteLine("$_"); "$_"
+        if ("$_" -like "== FAILED:*") { $said = $true } elseif ("$_".Trim()) { $last = "$_".Trim() }
+    }
     $code = $LASTEXITCODE
-} catch { $log.WriteLine("== FAILED: $_"); "== FAILED: $_" }
-finally { $log.WriteLine("== exit $code"); $log.Close() }
+} catch { $last = "$_" }
+finally {
+    # the script itself did not run or was ended: it had no chance to say why
+    if ($code -and -not $said) {
+        $l = "== FAILED: Setup's script ended before it could say why$(if ($last) { " (its last line: $last)" }). Press Try again: what is done so far is kept. If it stops again, ask on the port's GitHub page and add the log, work\setup.log"
+        $log.WriteLine($l); $l
+    }
+    $log.WriteLine("== exit $code"); $log.Close() }
 exit $code

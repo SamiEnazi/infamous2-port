@@ -8,7 +8,9 @@
 #include "cellSaveData.h"
 #include "ps3emu/guest_call.h"
 #include "ps3emu/ps3_savedlg.h"   /* the system's list dialog (vk_overlay_saves.cpp) */
+#include "ps3emu/pc_bench.h"           /* no save reaches the disk while the benchmark runs */
 #include "ps3emu/ps3_achievements.h"   /* a save loaded: RecompLauncher's Ranked rules */
+#include "../game/pc_guns_own.h"      /* Cole's guns: a file for each slot */
 #include "../../runtime/ppu/ppu_memory.h"
 #include "../../runtime/memory/vm.h"
 #include <stdio.h>
@@ -1487,7 +1489,9 @@ static s32 savedata_execute_run(const char* dirName, int is_save,
      * or a kill stays invisible instead of loading half-written.
      * PS3_SAVEDATA_LEGACY=1: written first, as before. */
     CellSaveDataSystemFileParam params;
-    const int sfo_pending = is_save && statSet.setParam;
+    const int dry = is_save && pc_bench_save_blocked();   /* the game is told it saved; the files stay as they are */
+    if (dry) printf("[cellSaveData] the benchmark runs: this save of '%s' is not written\n", dirName);
+    const int sfo_pending = is_save && !dry && statSet.setParam;
     if (sfo_pending) {
         ensure_dirs(save_path);
         memcpy(&params, statSet.setParam, sizeof(params));
@@ -1504,7 +1508,10 @@ static s32 savedata_execute_run(const char* dirName, int is_save,
             cbResult.result = dispatch_func_file((u32)(uintptr_t)funcFile,
                                                  &callback_userdata, exc_size, &fileSet);
             if (cbResult.result != CELL_SAVEDATA_CBRESULT_OK_NEXT) break;
-            s32 exc = process_file_op(save_path, &fileSet);
+            s32 exc = dry && fileSet.fileOperation != CELL_SAVEDATA_FILEOP_READ
+                          ? fileSet.fileOperation == CELL_SAVEDATA_FILEOP_DELETE ? 0
+                            : (s32)(fileSet.fileSize < fileSet.fileBufSize ? fileSet.fileSize : fileSet.fileBufSize)
+                          : process_file_op(save_path, &fileSet);
             printf("[cellSaveData] file op=%u type=%u name='%s' off=%u size=%u buf=%u -> %d\n",
                    fileSet.fileOperation, fileSet.fileType,
                    fileSet.fileName ? fileSet.fileName : "", fileSet.fileOffset,
@@ -1528,6 +1535,7 @@ static s32 savedata_execute_run(const char* dirName, int is_save,
     /* A save the game loaded (not a new one): unlocks right after it are not
      * Ranked on RecompLauncher (ps3_achievements.h). */
     if (!is_save && !is_new) ps3_ach_post(PS3_ACH_EV_SAVE_LOADED, 0);
+    if (!dry && (is_save || !is_new)) pc_guns_own_slot(s_save_root, dirName, is_save);   /* Cole's guns keep a file of their own for each slot */
     return CELL_OK;
 }
 

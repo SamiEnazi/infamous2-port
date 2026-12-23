@@ -66,12 +66,23 @@ uint32_t rsx_button_icons_frame(void);
 int rsx_button_icons_upload(uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
                             uint8_t* rgba, uint32_t row_bytes);
 
+/* Cole's guns (PS3_PC_GUNS, libs/game/inf2_guns_page.c): ten pictures of the port's own in the atlas, in places the title's texts never
+ * use, drawn in every mode. The page gives the font letters for them. */
+enum { RSX_GUN_TAB, /* then AMP, Glock 17kV, M16Hz, ColeRay, Bolt Action, Zap, Pinball, Tripwire */ RSX_GUN_ARROW = 9, RSX_GUN_ICONS };
+void rsx_button_icons_guns(int on);
+int  rsx_button_icons_gun_cell(int i, short out[4]);     /* where one is: x, y, w, h */
+void rsx_button_icons_guns_draw(uint8_t* rgba, uint32_t row_bytes);   /* (for tests: the pictures alone) */
+
 /* The setting (PS3_ICONS_*): the in-game menu sets it for the session; -1
  * goes back to PS3_BUTTON_ICONS / the toggle file. */
 void ps3_button_icons_set_mode(int mode);
 int  ps3_button_icons_mode_setting(void);
 /* What auto resolves to right now (PS3_ICONS_PLAYSTATION/XBOX/KEYBOARD). */
 int  ps3_button_icons_effective(void);
+
+/* Movie skip prompt for Cross (0) or Start (1). Empty text keeps the PS
+ * artwork. An Xbox face button also returns its atlas colour (RGB 0..1). */
+const float* rsx_button_icons_skip_label(int start, char text[32]);
 
 /* For tests and tools: redraw an atlas image for `mode` (an explicit mode,
  * not auto) with the given input map (NULL = the defaults' look). */

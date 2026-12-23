@@ -300,6 +300,25 @@ int rsx_vp_analyze_constants(const u8* ucode, u32 max_bytes,
     return -1;
 }
 
+/* (pc_draws) the same rows one by one: mask[c >> 6] bit (c & 63). 1 = every read is a literal row (else mask is no use) */
+int rsx_vp_const_mask(const u8* ucode, u32 max_bytes, u64 mask[8])
+{
+    memset(mask, 0, 8u * sizeof(u64));
+    if (!ucode) return 0;
+    for (u32 off = 0; off + 16u <= max_bytes; off += 16u) {
+        const u32 d1 = rd_le(ucode + off + 4), d2 = rd_le(ucode + off + 8), d3 = rd_le(ucode + off + 12);
+        const u32 c = (d1 >> 12) & 511u;
+        const u32 src[3] = { ((d2 >> 23) & 0x1FF) | ((d1 & 0xFF) << 9), (d2 >> 6) & 0x1FFFF, ((d3 >> 21) & 0x7FF) | ((d2 & 0x3F) << 11) };
+        for (int i = 0; i < 3; i++) {
+            if ((src[i] & 3u) != 3u) continue;
+            if ((d3 >> 1) & 1u) return 0;            /* indexed */
+            mask[c >> 6] |= 1ull << (c & 63u);
+        }
+        if (d3 & 1u) return 1;
+    }
+    return 0;                                        /* no end flag */
+}
+
 static int rsx_vp_decompile_impl(
     const u8* ucode, u32 max_bytes, u32 vtex_mask, int compact_inputs,
     u32 input_mask, char* out, u32 out_size);

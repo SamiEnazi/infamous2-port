@@ -1,0 +1,16 @@
+# Tripwire: sticks. Two of them = a fence between them that shocks enemies.
+damage = 0.4
+energy = 3
+speed = 20000
+life = 14           # seconds
+reach = 2500        # the longest fence, cm
+fences = 3          # at once; the oldest goes
+fence_damage = 150   # a shock
+fence_every = 0.5   # seconds between two on the same enemy
+
+# The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
+#: name   = Tripwire
+#: line   = Sticks where it lands. Two of them make a fence that shocks whoever crosses it.
+#: order  = 2
+#: ready  = 1
+#: locked = Built from scrap.

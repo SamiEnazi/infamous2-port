@@ -28,6 +28,16 @@
 #include <glslang/SPIRV/GlslangToSpv.h>
 
 #include <vector>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 namespace {
 
@@ -40,12 +50,8 @@ void put_log(char* log, u32 log_size, const char* what, const char* detail)
 
 bool glslang_ready()
 {
-    static bool inited = false;
-    if (!inited) {
-        if (!glslang::InitializeProcess()) return false;
-        inited = true;
-    }
-    return true;
+    static const bool inited = glslang::InitializeProcess();   /* once, whichever thread comes first */
+    return inited;
 }
 
 /* rsx_spirv_set_nan_preserve / rsx_spirv_set_denorm: see rsx_shader_spirv.h. */
@@ -126,6 +132,10 @@ extern "C" void rsx_spirv_set_denorm(int mode) { g_denorm = (mode == 1 || mode =
 
 extern "C" int rsx_hlsl_to_spirv_available(void) { return 1; }
 
+/* (city-ahead) every program this process has had translated, whoever asked and in whatever language */
+static std::atomic<unsigned> g_translated{0};
+extern "C" unsigned rsx_spirv_translated(void) { return g_translated.load(std::memory_order_relaxed); }
+
 extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
                                  u32* words, u32 max_words, u32* out_words,
                                  char* log, u32 log_size)
@@ -143,6 +153,7 @@ extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
         put_log(log, log_size, "glslang::InitializeProcess failed", nullptr);
         return -1;
     }
+    g_translated++;
 
     const EShLanguage lang = (stage == RSX_SHADER_STAGE_VERTEX) ? EShLangVertex
                                                                 : EShLangFragment;
@@ -215,24 +226,13 @@ extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
  * matter, so the SPIR-V goes to the driver as glslang wrote it -- which also
  * keeps every NoContraction (`precise`) decoration exactly where the source
  * put it. */
-extern "C" int rsx_glsl_to_spirv(const char* glsl, int stage,
-                                 u32* words, u32 max_words, u32* out_words,
-                                 char* log, u32 log_size)
+static int glsl_compile(const char* glsl, int stage, std::vector<unsigned int>& spirv, char* log, u32 log_size)
 {
-    if (out_words) *out_words = 0;
-    if (!glsl || !words || !out_words || max_words == 0) {
-        put_log(log, log_size, "bad arguments", nullptr);
-        return -1;
-    }
-    if (stage != RSX_SHADER_STAGE_VERTEX && stage != RSX_SHADER_STAGE_FRAGMENT &&
-        stage != RSX_SHADER_STAGE_COMPUTE) {
-        put_log(log, log_size, "unknown shader stage", nullptr);
-        return -1;
-    }
     if (!glslang_ready()) {
         put_log(log, log_size, "glslang::InitializeProcess failed", nullptr);
         return -1;
     }
+    g_translated++;
 
     const EShLanguage lang = (stage == RSX_SHADER_STAGE_VERTEX) ? EShLangVertex
                            : (stage == RSX_SHADER_STAGE_COMPUTE) ? EShLangCompute   /* [up] FSR 2's passes */
@@ -258,15 +258,180 @@ extern "C" int rsx_glsl_to_spirv(const char* glsl, int stage,
         return -1;
     }
 
-    std::vector<unsigned int> spirv;
     spv::SpvBuildLogger logger;
     glslang::SpvOptions opts;
     opts.disableOptimizer = true;
+    spirv.clear();
     glslang::GlslangToSpv(*program.getIntermediate(lang), spirv, &logger, &opts);
     if (spirv.empty()) {
         put_log(log, log_size, "SPIR-V generation", logger.getAllMessages().c_str());
         return -1;
     }
+    return 0;
+}
+
+/* (hitch20) The backend's own programs compiled ahead (rsx_shader_spirv.h). Everything here is made once and never
+ * destroyed: the thread may still be inside a compile when the process ends. */
+namespace {
+struct glsl_ahead {
+    std::string src;
+    int stage;
+    int st;                                  /* 0 waits, 1 being compiled, 2 ready, 3 failed (the caller compiles, for the log) */
+    std::vector<unsigned int> words;
+};
+struct glsl_ahead_table {
+    std::mutex mx;
+    std::condition_variable cv;
+    std::vector<glsl_ahead*> e;
+    size_t next = 0;
+    bool running = false;
+    unsigned long long hits = 0, waited = 0, own = 0;
+};
+glsl_ahead_table& glsl_ahead_tab()
+{
+    static glsl_ahead_table* const t = new glsl_ahead_table;
+    return *t;
+}
+glsl_ahead* glsl_ahead_find(glsl_ahead_table& t, const char* src, int stage)      /* t.mx held */
+{
+    const size_t n = strlen(src);
+    for (glsl_ahead* a : t.e)
+        if (a->stage == stage && a->src.size() == n && !memcmp(a->src.data(), src, n)) return a;
+    return nullptr;
+}
+void glsl_ahead_run()
+{
+    glsl_ahead_table& t = glsl_ahead_tab();
+    unsigned done = 0;
+    unsigned long long us_sum = 0;
+    std::unique_lock<std::mutex> lk(t.mx);
+    for (;;) {
+        while (t.next < t.e.size() && t.e[t.next]->st != 0) t.next++;
+        if (t.next >= t.e.size()) break;
+        glsl_ahead* const a = t.e[t.next++];
+        a->st = 1;
+        lk.unlock();
+        const auto t0 = std::chrono::steady_clock::now();
+        const int rc = glsl_compile(a->src.c_str(), a->stage, a->words, nullptr, 0);
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        lk.lock();
+        done++;
+        us_sum += (unsigned long long)us;
+        a->st = rc == 0 ? 2 : 3;
+        t.cv.notify_all();
+    }
+    t.running = false;
+    fprintf(stderr, "[ahead] %u of the port's own shader programs compiled on a background thread (%llu ms of its time), %u on the list\n",
+            done, us_sum / 1000ull, (unsigned)t.e.size());
+}
+/* a stack as the pipeline workers have: the front end recurses deeply */
+#ifdef _WIN32
+DWORD WINAPI glsl_ahead_thread(LPVOID) { glsl_ahead_run(); return 0; }
+bool glsl_ahead_spawn()
+{
+    HANDLE h = CreateThread(NULL, 4u << 20, glsl_ahead_thread, NULL, CREATE_SUSPENDED, NULL);
+    if (!h) return false;
+    SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL);
+    ResumeThread(h);
+    CloseHandle(h);
+    return true;
+}
+#else
+void* glsl_ahead_thread(void*) { glsl_ahead_run(); return nullptr; }
+bool glsl_ahead_spawn()
+{
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 4u << 20);
+    const int rc = pthread_create(&t, &at, glsl_ahead_thread, nullptr);
+    pthread_attr_destroy(&at);
+    if (rc) return false;
+    pthread_detach(t);
+    return true;
+}
+#endif
+} /* namespace */
+
+extern "C" void rsx_glsl_ahead(const char* glsl, int stage)
+{
+    if (!glsl || !*glsl) return;
+    glsl_ahead_table& t = glsl_ahead_tab();
+    std::lock_guard<std::mutex> lk(t.mx);
+    if (t.e.size() >= 512u || glsl_ahead_find(t, glsl, stage)) return;
+    glsl_ahead* a = new glsl_ahead{ std::string(glsl), stage, 0, {} };
+    t.e.push_back(a);
+}
+extern "C" int rsx_glsl_ahead_start(void)
+{
+    glsl_ahead_table& t = glsl_ahead_tab();
+    std::lock_guard<std::mutex> lk(t.mx);
+    if (t.running || t.next >= t.e.size()) return 0;
+    t.running = glsl_ahead_spawn();
+    return t.running ? 0 : -1;
+}
+extern "C" int rsx_glsl_ahead_ready(const char* glsl, int stage)
+{
+    if (!glsl) return 1;
+    glsl_ahead_table& t = glsl_ahead_tab();
+    std::lock_guard<std::mutex> lk(t.mx);
+    const glsl_ahead* const a = glsl_ahead_find(t, glsl, stage);
+    return !a || a->st >= 2 || !t.running;
+}
+extern "C" void rsx_glsl_ahead_stats(unsigned* n, unsigned* ready, unsigned long long* hits, unsigned long long* waited,
+                                     unsigned long long* own)
+{
+    glsl_ahead_table& t = glsl_ahead_tab();
+    std::lock_guard<std::mutex> lk(t.mx);
+    unsigned r = 0;
+    for (const glsl_ahead* a : t.e) r += a->st == 2;
+    if (n) *n = (unsigned)t.e.size();
+    if (ready) *ready = r;
+    if (hits) *hits = t.hits;
+    if (waited) *waited = t.waited;
+    if (own) *own = t.own;
+}
+
+extern "C" int rsx_glsl_to_spirv(const char* glsl, int stage,
+                                 u32* words, u32 max_words, u32* out_words,
+                                 char* log, u32 log_size)
+{
+    if (out_words) *out_words = 0;
+    if (!glsl || !words || !out_words || max_words == 0) {
+        put_log(log, log_size, "bad arguments", nullptr);
+        return -1;
+    }
+    if (stage != RSX_SHADER_STAGE_VERTEX && stage != RSX_SHADER_STAGE_FRAGMENT &&
+        stage != RSX_SHADER_STAGE_COMPUTE) {
+        put_log(log, log_size, "unknown shader stage", nullptr);
+        return -1;
+    }
+    /* (hitch20) compiled ahead: its words; being compiled right now: the rest of that; not begun: here, now (and kept) */
+    glsl_ahead* mine = nullptr;
+    {
+        glsl_ahead_table& t = glsl_ahead_tab();
+        std::unique_lock<std::mutex> lk(t.mx);
+        glsl_ahead* const a = t.e.empty() ? nullptr : glsl_ahead_find(t, glsl, stage);
+        if (a && a->st == 1) { t.waited++; t.cv.wait(lk, [a] { return a->st != 1; }); }
+        if (a && a->st == 2 && a->words.size() <= max_words) {
+            memcpy(words, a->words.data(), a->words.size() * sizeof(u32));
+            *out_words = (u32)a->words.size();
+            t.hits++;
+            return 0;
+        }
+        if (a && a->st == 0) { a->st = 1; mine = a; }        /* the thread leaves it out */
+        t.own++;
+    }
+    std::vector<unsigned int> spirv;
+    const int rc = glsl_compile(glsl, stage, spirv, log, log_size);
+    if (mine) {
+        glsl_ahead_table& t = glsl_ahead_tab();
+        std::lock_guard<std::mutex> lk(t.mx);
+        if (!rc) mine->words = spirv;
+        mine->st = rc ? 3 : 2;
+        t.cv.notify_all();
+    }
+    if (rc) return -1;
     if (spirv.size() > max_words) {
         char n[64];
         snprintf(n, sizeof n, "%zu words, room for %u", spirv.size(), max_words);
@@ -284,6 +449,7 @@ extern "C" void rsx_spirv_set_nan_preserve(int on) { (void)on; }
 extern "C" void rsx_spirv_set_denorm(int mode) { (void)mode; }
 
 extern "C" int rsx_hlsl_to_spirv_available(void) { return 0; }
+extern "C" unsigned rsx_spirv_translated(void) { return 0; }
 
 extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
                                  u32* words, u32 max_words, u32* out_words,
@@ -305,6 +471,19 @@ extern "C" int rsx_glsl_to_spirv(const char* glsl, int stage,
     if (log && log_size)
         snprintf(log, log_size, "GLSL -> SPIR-V compilation not built (glslang not found)");
     return -1;
+}
+
+extern "C" void rsx_glsl_ahead(const char* glsl, int stage) { (void)glsl; (void)stage; }
+extern "C" int rsx_glsl_ahead_start(void) { return 0; }
+extern "C" int rsx_glsl_ahead_ready(const char* glsl, int stage) { (void)glsl; (void)stage; return 1; }
+extern "C" void rsx_glsl_ahead_stats(unsigned* n, unsigned* ready, unsigned long long* hits, unsigned long long* waited,
+                                     unsigned long long* own)
+{
+    if (n) *n = 0;
+    if (ready) *ready = 0;
+    if (hits) *hits = 0;
+    if (waited) *waited = 0;
+    if (own) *own = 0;
 }
 
 #endif

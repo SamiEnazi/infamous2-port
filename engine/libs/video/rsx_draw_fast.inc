@@ -276,11 +276,13 @@ static void fd_draw_ex(u32 prim, rsx_topology topology, const rsx_vertex_layout_
     else
         g.be->draw_vbuf_ib(g.be->user, p.topology, p.vbuf, p.vcount, p.stride, p.ibuf, p.icount);
     DL_MARK_DRAW1();
+    ENG_CITY_DREW();
     if (!s_dl.pipe_fixed) g.guest_draws++;
     if (zslot != ENG_INVALID && s_dl.rs.depth_test && s_dl.rs.depth_write) {   /* as the tail */
         g.zdepths[zslot].had_write = 1;
         g.zdepths[zslot].stamp = ++s_surf_clock;
         g.zdepths[zslot].kq = (u8)s_dl.tkq;
+        g.zdepths[zslot].ndraw++;
         eng_shres_note_draw(s_dl.tkq, s_dl.targets[0]);   /* [shadow] the caster count of the scaled maps */
         g.zdepths[zslot].snapshot_valid = 0; g.zdepths[zslot].crop_z_valid = 0;
         g.zdepths[zslot].snapshot_rgba_valid = 0; g.zdepths[zslot].crop_valid = 0;

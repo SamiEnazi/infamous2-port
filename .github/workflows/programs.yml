@@ -1,0 +1,228 @@
+# The port's two Windows programs, built on GitHub's own machine from a clean checkout and, when asked, signed by
+# SignPath Foundation (free code signing for open source):
+#   "inFAMOUS 2.exe"   tools\installer\build.cmd (C++, Visual Studio 2022; SDL3 from its own release, SHA-256 fixed in
+#                      tools\fetch_deps.ps1)
+#   Setup.exe          tools\setup_exe\build.cmd (the C# compiler that ships with Windows)
+# No caches and no other inputs. The run's artifacts: launcher-unsigned and setup-unsigned.
+#
+# Signing happens only here: Actions > Programs > Run workflow, branch main (or release/...), "Sign" = what to sign.
+# One signing request for each program: antivirus programs flag Setup.exe, and a request with a file SignPath's malware
+# scan stops is not signed at all. Every request waits until the maintainer approves it on app.signpath.io. The signed
+# files are the run's artifacts launcher-signed and setup-signed. This workflow changes nothing in the repository or its
+# releases: tools\make_release_zip.ps1 takes the signed files from there (tools\installer\README.md, "A signed release").
+#
+# Settings (GitHub: Settings > Secrets and variables > Actions). While one is missing nothing is signed, and the run
+# still builds:
+#   secret    SIGNPATH_API_TOKEN                              token of the SignPath user that submits the requests
+#   variable  SIGNPATH_ORGANIZATION_ID
+#   variable  SIGNPATH_PROJECT_SLUG
+#   variable  SIGNPATH_SIGNING_POLICY_SLUG                    test-signing first, then release-signing
+#   variable  SIGNPATH_LAUNCHER_ARTIFACT_CONFIGURATION_SLUG   the configuration made from .github/signpath/launcher.xml
+#   variable  SIGNPATH_SETUP_ARTIFACT_CONFIGURATION_SLUG      the one made from .github/signpath/setup.xml
+name: Programs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - tools/installer/**
+      - tools/setup_exe/**
+      - tools/setup.ico
+      - tools/fetch_deps.ps1
+      - tools/setup_common.ps1
+      - tools/signature.ps1
+      - assets/fonts/**
+      - engine/third_party/imgui/**
+      - .github/workflows/programs.yml
+      - .github/signpath/**
+  pull_request:
+    paths:
+      - tools/installer/**
+      - tools/setup_exe/**
+      - tools/setup.ico
+      - tools/fetch_deps.ps1
+      - tools/setup_common.ps1
+      - tools/signature.ps1
+      - assets/fonts/**
+      - engine/third_party/imgui/**
+      - .github/workflows/programs.yml
+      - .github/signpath/**
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign
+        type: choice
+        default: nothing
+        options: [nothing, launcher, setup, launcher and setup]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    name: Build
+    # Visual Studio 2022, as on the PC the launcher is made on (windows-latest moves on to newer compilers)
+    runs-on: windows-2022
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      launcher-id: ${{ steps.launcher.outputs.artifact-id }}
+      setup-id: ${{ steps.setup.outputs.artifact-id }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get SDL3
+        shell: powershell
+        run: .\tools\fetch_deps.ps1 -Sdl3Only
+
+      - name: Build inFAMOUS 2.exe
+        shell: cmd
+        run: call tools\installer\build.cmd
+
+      - name: Build Setup.exe
+        shell: cmd
+        run: call tools\setup_exe\build.cmd
+
+      - name: Check their version information
+        id: check
+        env:
+          SIGN: ${{ github.event_name == 'workflow_dispatch' && inputs.sign || 'nothing' }}
+        run: |
+          $bad = @(); $versions = @(); $sum = @("### Programs (unsigned)", "", "| file | version | sha256 |", "|---|---|---|")
+          foreach ($p in @("work/installer/inFAMOUS 2.exe", "launcher"), @("Setup.exe", "setup")) {
+            $f = Get-Item -LiteralPath $p[0]
+            [xml]$c = Get-Content -LiteralPath ".github/signpath/$($p[1]).xml" -Raw
+            $want = $c.'artifact-configuration'.'zip-file'.'pe-file'.'product-name'
+            if ($f.VersionInfo.ProductName -cne $want) { $bad += "$($f.Name): the product name is '$($f.VersionInfo.ProductName)', .github/signpath/$($p[1]).xml says '$want'" }
+            $versions += $f.VersionInfo.ProductVersion
+            $sum += "| $($f.Name) | $($f.VersionInfo.ProductVersion) | ``$((Get-FileHash -LiteralPath $f.FullName).Hash.ToLower())`` |"
+          }
+          # "0.6.4" or "0.6.4 refresh 14" (a release refreshed in place keeps its tag)
+          if ($versions[0] -notmatch '^\d+\.\d+\.\d+( refresh \d+)?$') { $bad += "the version '$($versions[0])' is not X.Y.Z or 'X.Y.Z refresh N'" }
+          if ($versions[0] -cne $versions[1]) { $bad += "inFAMOUS 2.exe says version '$($versions[0])', Setup.exe '$($versions[1])': set both (tools/installer/version.h, tools/setup_exe/SetupWizard.cs)" }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $sum
+          $sum
+          $level = if ($env:SIGN -eq 'nothing') { 'warning' } else { 'error' }
+          $bad | ForEach-Object { "::${level}::$_" }
+          if ($bad -and $level -eq 'error') { exit 1 }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$($versions[0])"
+
+      # (GitHub keeps each as a ZIP file: the <zip-file> of the artifact configurations)
+      - name: Keep the launcher
+        id: launcher
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launcher-unsigned
+          path: |
+            work/installer/inFAMOUS 2.exe
+            work/installer/SDL3.dll
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Keep Setup.exe
+        id: setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup-unsigned
+          path: Setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  sign:
+    name: Sign (${{ matrix.program }})
+    needs: build
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.sign != 'nothing' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: windows-2022
+    # the request waits up to two hours for the maintainer's approval
+    timeout-minutes: 140
+    strategy:
+      fail-fast: false
+      matrix:
+        program: ${{ fromJSON(inputs.sign == 'launcher' && '["launcher"]' || inputs.sign == 'setup' && '["setup"]' || '["launcher", "setup"]') }}
+    permissions:
+      contents: read
+      actions: read   # SignPath's action reads this run and takes the artifact from it
+    env:
+      PROGRAM: ${{ matrix.program }}
+      VERSION: ${{ needs.build.outputs.version }}
+      FILE: ${{ matrix.program == 'launcher' && 'inFAMOUS 2.exe' || 'Setup.exe' }}
+      ORGANIZATION: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+      CONFIGURATION: ${{ matrix.program == 'launcher' && vars.SIGNPATH_LAUNCHER_ARTIFACT_CONFIGURATION_SLUG || matrix.program == 'setup' && vars.SIGNPATH_SETUP_ARTIFACT_CONFIGURATION_SLUG || '' }}
+      HAVE_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - name: Are the SignPath settings there?
+        id: ready
+        run: |
+          $missing = @()
+          if ($env:HAVE_TOKEN -ne 'true') { $missing += 'secret SIGNPATH_API_TOKEN' }
+          if (-not $env:ORGANIZATION) { $missing += 'variable SIGNPATH_ORGANIZATION_ID' }
+          if (-not $env:PROJECT) { $missing += 'variable SIGNPATH_PROJECT_SLUG' }
+          if (-not $env:POLICY) { $missing += 'variable SIGNPATH_SIGNING_POLICY_SLUG' }
+          if (-not $env:CONFIGURATION) { $missing += "variable SIGNPATH_$($env:PROGRAM.ToUpper())_ARTIFACT_CONFIGURATION_SLUG" }
+          if ($missing) { "::warning::$($env:FILE) was built but NOT signed. Not set in this repository: $($missing -join ', ')" }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "ready=$(if ($missing) { 'false' } else { 'true' })"
+
+      - name: Get tools/signature.ps1
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/signature.ps1
+          sparse-checkout-cone-mode: false
+
+      - name: Send it to SignPath (approve it on app.signpath.io)
+        id: signpath
+        if: steps.ready.outputs.ready == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.ORGANIZATION }}
+          project-slug: ${{ env.PROJECT }}
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: ${{ env.CONFIGURATION }}
+          github-artifact-id: ${{ matrix.program == 'launcher' && needs.build.outputs.launcher-id || needs.build.outputs.setup-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+
+      - name: Check the signature
+        id: check
+        if: steps.ready.outputs.ready == 'true'
+        shell: powershell
+        env:
+          REQUEST_URL: ${{ steps.signpath.outputs.signing-request-web-url }}
+        run: |
+          . .\tools\signature.ps1
+          $f = Get-Item -LiteralPath (Join-Path 'signed' $env:FILE)
+          if ($f.VersionInfo.ProductVersion -cne $env:VERSION) { "::error::the signed $($f.Name) says version $($f.VersionInfo.ProductVersion), the build was $($env:VERSION)"; exit 1 }
+          $s = Get-ReleaseSignature $f.FullName
+          if ($s.State -eq 'unsigned') { "::error::$($s.Text)"; exit 1 }
+          # (SignPath's test-signing policy signs with a certificate Windows does not trust: kept under another name)
+          $name = if ($s.State -eq 'signed') { "$($env:PROGRAM)-signed" } else { "$($env:PROGRAM)-TEST-do-not-publish" }
+          if ($s.State -ne 'signed') { "::warning::Not for a release: $($s.Text)" }
+          $sha = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "name=$name`n")
+          [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "### $($f.Name) $($env:VERSION)`n`n- $($s.Text)`n- artifact: $name`n- sha256: $sha`n- signing request: $($env:REQUEST_URL)`n")
+          "$($s.Text), sha256 $sha"
+
+      - name: Keep the signed files
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.name }}
+          path: signed/
+          if-no-files-found: error
+          retention-days: 90

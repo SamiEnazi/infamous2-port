@@ -6,9 +6,10 @@ or 11, a graphics card with a current driver, and about 16 GB of free space.
 INSTALL
   1. Unpack the whole zip into a folder of its own, for example C:\Games\inFAMOUS2. Don't start it from inside the
      zip, and don't use Program Files.
-  2. Double-click "inFAMOUS 2.exe". Windows may say it does not know this program: it is new and not signed yet.
-     If you got the zip from the port's GitHub page, click "More info", then "Run anyway".
-  3. Choose your game and press Install. It takes about 10 to 40 minutes, once.
+  2. Double-click "inFAMOUS 2.exe". Windows may say it does not know this program: it is
+     not signed. If you got the zip from the port's GitHub page, click "More info", then "Run anyway".
+  3. Choose your game and press Install. It takes about 5 to 30 minutes, once; the window says how long on your PC.
+     If it is closed or the PC goes off, start it again: it goes on from there.
   4. Press Play. Later, start the same program, or use the shortcut on your desktop.
 
   Prefer scripts only? "Install inFAMOUS 2.cmd" and "Play inFAMOUS 2.cmd" do the same without the program.

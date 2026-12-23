@@ -21,7 +21,8 @@
     {
      "heading": "Advanced",
      "rows": [
-      "capture"
+      "capture",
+      "vkthr"
      ]
     }
    ]
@@ -36,6 +37,8 @@
      "rows": [
       "preset",
       "res",
+      "drs",
+      "drsmin",
       "uptech",
       "upmode",
       "aa",
@@ -458,6 +461,25 @@
    "default": "0"
   },
   {
+   "key": "vkthr",
+   "page": "Display",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Multithreaded rendering",
+   "kind": "toggle",
+   "hint": "Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.",
+   "ini": "PS3RECOMP_VK_THREADED",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3RECOMP_VK_THREADED": "1"
+   },
+   "off": {
+    "PS3RECOMP_VK_THREADED": "0"
+   },
+   "default": "1"
+  },
+  {
    "key": "preset",
    "page": "Quality",
    "section": null,
@@ -497,6 +519,12 @@
      "label": "Custom",
      "writes": {
       "PS3_QUALITY_PRESET": "custom"
+     }
+    },
+    {
+     "label": "Auto",
+     "writes": {
+      "PS3_QUALITY_PRESET": "auto"
      }
     }
    ],
@@ -540,6 +568,43 @@
     }
    ],
    "default": "1.5"
+  },
+  {
+   "key": "drs",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Dynamic resolution",
+   "kind": "toggle",
+   "hint": "Lowers the game's resolution while the graphics card cannot keep the frame rate, and raises it again after. The HUD and menus stay sharp. Not with MSAA or a wide picture.",
+   "ini": "PS3_PC_DRS",
+   "game_only": false,
+   "preset": true,
+   "on": {
+    "PS3_PC_DRS": "1"
+   },
+   "off": {
+    "PS3_PC_DRS": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "drsmin",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Lowest resolution",
+   "kind": "slider",
+   "hint": "How far dynamic resolution may go down, as a share of the internal resolution.",
+   "ini": "PS3_PC_DRS_FLOOR",
+   "game_only": false,
+   "preset": false,
+   "min": 50,
+   "max": 90,
+   "step": 1,
+   "scale": 1,
+   "format": "%d",
+   "default": "67"
   },
   {
    "key": "uptech",
@@ -2306,6 +2371,24 @@
     "ultra": {
      "PS3RECOMP_RENDER_SCALE": "2",
      "label": "1440p"
+    }
+   },
+   "drs": {
+    "low": {
+     "PS3_PC_DRS": "1",
+     "label": "On"
+    },
+    "medium": {
+     "PS3_PC_DRS": "1",
+     "label": "On"
+    },
+    "high": {
+     "PS3_PC_DRS": "1",
+     "label": "On"
+    },
+    "ultra": {
+     "PS3_PC_DRS": "0",
+     "label": "Off"
     }
    },
    "uptech": {

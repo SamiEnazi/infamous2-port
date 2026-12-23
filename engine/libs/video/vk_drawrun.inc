@@ -22,6 +22,11 @@
  * normal way (which may start the next run). Order is kept: an appended draw executes right after the run's earlier
  * draws and before anything recorded later, the same place it had in the stream.
  * Returns 1 when drawn.
+ *
+ * (gfx2) A bindless twin's run (PS3_VK_BINDLESS, vk_bindless.inc): its sets are bound as vk_bl_bind left them, the
+ * units are the run's last draw's (the token holds: no texture bind), so the slots row is that draw's; the fragment
+ * window is the one holding this draw's bytes (s_cm), named in the draw's row 0 instead of a bound offset. One more
+ * 16-byte row 0 per draw; firstInstance names it.
  */
 static int vk_eng_draw_run_append(void* user, const void* rows, u32 first, u32 count, const void* tail, u32 tail_bytes,
                                   u32 total_bytes, u32 gen, u32 vb, u32 vertex_count, u32 stride, u32 ib, u32 index_count)
@@ -39,6 +44,18 @@ static int vk_eng_draw_run_append(void* user, const void* rows, u32 first, u32 c
     int tex = 0;
     if (vk_fd_check(RSX_TOPOLOGY_TRIANGLES, stride, &ub, &lead, &tex) || tex) { s_dmg.n_xr[1]++; return 0; }
     const u32 sc = s_dmg.set_cur;
+    const int bl = s_fdt.dm_bl != 0;   /* (gfx2) a bindless twin's run */
+    if (bl) {
+        if (!s_fdt.dm_pipe || s_ecs.pipe != s_fdt.dm_pipe || s_dmg.r_pipe != s_fdt.dm_pipe ||
+            s_bl.b_cmd != s_vk.cmd || s_bl.b_dsb != s_vk_dsb_seq || sc >= VK_DMG_SETS || s_bl.b_set1 != s_dmg.set[sc] ||
+            s_dmg.set_buf[sc] != s_batch.uarena.buf || s_dmg.set_ser[sc] != s_arena_ser ||
+            s_bl.last_set != s_fdt.set || s_bl.last_dgen != s_dset_gen || s_bl.last_buf != s_batch.uarena.buf ||
+            s_bl.last_aser != s_arena_ser)
+            { s_dmg.n_xr[1]++; return 0; }
+        if (!vk_creuse_on() || !s_cm.ps_ok || !s_e2.ps_ver || s_cm.ps_ver != s_e2.ps_ver || s_cm.epoch != s_dset_gen ||
+            s_cm.ubuf != s_batch.uarena.buf || (s_cm.ps_abs & 15u) || ub < s_g.ps_off || s_cm.ps_len != (u32)(ub - s_g.ps_off))
+            { s_dmg.n_xr[4]++; return 0; }
+    } else {
     if (!s_fdt.dm_pipe || s_ecs.pipe != s_fdt.dm_pipe || s_dmg.r_pipe != s_fdt.dm_pipe ||
         !s_dmg.b_valid || s_dmg.b_cmd != s_vk.cmd || s_dmg.b_set != s_fdt.set || s_dmg.b_dsb != s_vk_dsb_seq ||
         s_dmg.b_dgen != s_dset_gen || sc >= VK_DMG_SETS || s_dmg.b_set1 != s_dmg.set[sc] ||
@@ -50,6 +67,7 @@ static int vk_eng_draw_run_append(void* user, const void* rows, u32 first, u32 c
         s_cm.ubuf != s_batch.uarena.buf || (u32)s_cm.ps_abs != s_dmg.b_d1 || ub < s_g.ps_off ||
         s_cm.ps_len != (u32)(ub - s_g.ps_off))
         { s_dmg.n_xr[4]++; return 0; }
+    }
     /* the vertex block: the shape the token's draws bound (the same material's rows and tail) */
     if (!s_e2.vs_ranged || first != s_e2.vs_first || count != s_e2.vs_count || tail_bytes != s_e2.vs_tail_bytes ||
         tail_bytes > sizeof s_e2.vs_tail || total_bytes != s_e2.vs_bytes || total_bytes < tail_bytes ||
@@ -69,6 +87,7 @@ static int vk_eng_draw_run_append(void* user, const void* rows, u32 first, u32 c
     VkDeviceSize base = uc - lead;
     if (uc < lead) { base = uc; if (base + ub > s_batch.uarena.size) { s_dmg.n_xr[5]++; return 0; } }
     if (uc + (ub - lead) > s_batch.uarena.size || (base & 15u) || !s_batch.uarena.ptr) { s_dmg.n_xr[5]++; return 0; }
+    if (bl && ((uc + (ub - lead) + 15u) & ~(VkDeviceSize)15u) + 16u > s_batch.uarena.size) { s_dmg.n_xr[5]++; return 0; }   /* (gfx2) row 0 */
     /* -- drawn from here -- */
     s_batch.ucur = uc + (ub - lead);
     if (uc < lead && s_batch.ucur < base + ub) s_batch.ucur = base + ub;
@@ -83,9 +102,19 @@ static int vk_eng_draw_run_append(void* user, const void* rows, u32 first, u32 c
     /* vk_dmg_draw's append: VkDrawIndexedIndirectCommand { indexCount, instanceCount, firstIndex, vertexOffset,
      * firstInstance = the window's row (the twin reads its constants by instance index) } */
     u32* c = (u32*)(s_dmg.r_ptr + (size_t)s_dmg.r_n * 20u);
-    c[0] = index_count; c[1] = 1u; c[2] = (u32)(di / 4u); c[3] = (u32)(int32_t)(dv / stride); c[4] = (u32)(base >> 4);
-    s_dmg.r_n++;
-    *(volatile u32*)(s_dmg.r_ptr + VK_DMG_RUN * 20u) = s_dmg.r_n;   /* the count the GPU reads */
+    u32 inst = (u32)(base >> 4);
+    if (bl) {   /* (gfx2) the draw's row 0: this window, the fragment window holding its bytes, the run's slots */
+        VkDeviceSize r0;
+        if (!vk_bl_take(16u, &r0)) r0 = 0;   /* (checked above: cannot fail) */
+        u32* rw = (u32*)((u8*)s_batch.uarena.ptr + r0);
+        rw[0] = inst; rw[1] = (u32)(s_cm.ps_abs >> 4); rw[2] = s_bl.last_row; rw[3] = inst + 512u;   /* (pc_draws) the viewport tail's row */
+        inst = (u32)(r0 >> 4);
+        s_bl.n_draw++; s_bl.n_app++;
+        if (__builtin_expect(s_bl_nck > 0, 0)) vk_bl_nancheck(inst, rw[0], rw[1], rw[2]);
+    }
+    c[0] = index_count; c[1] = 1u; c[2] = (u32)(di / 4u); c[3] = (u32)(int32_t)(dv / stride); c[4] = inst;
+    s_dmg.r_n++; s_dmg.r_linst = inst;
+    *(volatile u32*)s_dmg.r_cnt = s_dmg.r_n;   /* the count the GPU reads */
     s_gp_verts += index_count;
     s_dmg.n_app++; s_dmg.n_draw++; s_dmg.n_xa++;
     s_dm.valid = 0;                                           /* the set-reuse memo, as the twin path leaves it */

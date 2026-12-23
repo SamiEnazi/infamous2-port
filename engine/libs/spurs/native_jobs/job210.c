@@ -35,6 +35,11 @@ extern int g_spu_edge_vp_on;
  * file (the game module) owns the setting's live applier and stores k here; 0 = not set yet: read once. */
 #if !defined(NJ_V2)
 uint32_t g_j210_shadow_lod_k = 0;
+/* (pc/gpu) {a sun cascade's view, the square of the smallest box that can change one of its map's texels (float
+ * bits)}: libs/game/pc_shadow.c sets it every frame; 0 = none left out. Jobs 210 and 208 take the larger of this and
+ * the game's own limit. */
+volatile uint32_t g_psh_cull[3][2];
+psf_view g_psf[2];                      /* (pc/shadow2) pc_shadow_filter.h */
 #else
 extern uint32_t g_j210_shadow_lod_k;
 #endif   /* float bits */
@@ -102,6 +107,8 @@ typedef struct J {
     float bdiv;                   /* (GitHub #165) > 1: this view's LOD radii divided by it (a sun-shadow view) */
     QE* q; uint32_t qn, qcap, qpeak;     /* (native/caps) the walk queue: starts at QMAX, doubles when full (PS3_J210_QGROW) */
     Slot slot[2];
+    wws_owned_fn owned; uint32_t okey;   /* the draws the renderer makes by itself (cull_core.h cull_owned_for) */
+    cull_psf psf;                        /* a kept sun-shadow map: which draws it holds already */
     cull_out out;
 } J;
 
@@ -287,6 +294,8 @@ static int pop(J* j, int k)
 static inline void emit(J* j, const uint8_t* r)
 {
     cull_out* o = &j->out;
+    if (j->owned && j->owned(j->ctx0 + (R16(r + 2) << 4), j->okey)) return;
+    if (j->psf.f && psf_draw(j->psf.f, j->psf.kind, j->ctx0 + (R16(r + 2) << 4), j->ctx1, &j->psf.n)) return;
     if (o->n + 1 > CULL_ITEMS) { cull_close_batch(o, 0, &j->fallback); if (j->fallback) return; }
     o->ib[o->n] = r[1];
     o->iw2[o->n] = j->ctx0 + (R16(r + 2) << 4);
@@ -511,14 +520,19 @@ static void lodlog_job(const J* j, const uint8_t* hdr, const cull_cursors* cc, i
     __atomic_clear(&s_lv_lock, __ATOMIC_RELEASE);
 }
 
+static int walk210(wws_njob* nj, J* j);
 static int run210(wws_njob* nj)
 {
     if (!t_j) {
         t_j = (J*)calloc(1, sizeof(J));
         if (t_j) { t_j->q = (QE*)malloc(sizeof(QE) * QMAX); t_j->qcap = QMAX; }
-        if (!t_j || !t_j->q) { free(t_j); t_j = NULL; nj->fallback = CF_MEM; return 0; }
+        if (!t_j || !t_j->q) { free(t_j); t_j = NULL; psf_job_unknown(g_psf); nj->fallback = CF_MEM; return 0; }
     }
-    J* j = t_j;
+    cull_psf_begin(&t_j->psf);
+    return cull_psf_end(&t_j->psf, walk210(nj, t_j));
+}
+static int walk210(wws_njob* nj, J* j)
+{
     {   /* (native/caps) the last job's deepest queue on this thread, for the caps counter */
         uint32_t cur = __atomic_load_n(&g_caps_q210[0], __ATOMIC_RELAXED);
         while (j->qpeak > cur && !__atomic_compare_exchange_n(&g_caps_q210[0], &cur, j->qpeak, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
@@ -541,6 +555,7 @@ static int run210(wws_njob* nj)
     if (ne != 3 || esz[0] != 0x90 || ((eea[0] | eea[1] | eea[2]) & 15)) { nj->fallback = CF_LAYOUT; return 0; }
     const uint8_t* hdr = nj->read(nj, eea[0], 0x90);
     if (!hdr) { nj->fallback = CF_EA; nj->bad_ea = eea[0]; nj->bad_size = 0x90; return 0; }
+    cull_psf_view(&j->psf, nj, R32(hdr + 0x3C), R32(hdr + 0x40));
     const uint32_t nplanes = R32(hdr + 0x30), rootlen = R32(hdr + 0x34);
     if (!nplanes || !rootlen) return 1;                  /* 0x5BC8: the wrapper skips the worker: nothing written */
     if (esz[1] != ((32u * nplanes + 15u) & ~15u) || nplanes > 0x800 || rootlen > esz[2]) { nj->fallback = CF_LAYOUT; return 0; }
@@ -562,6 +577,7 @@ static int run210(wws_njob* nj)
             if (o && R32(o) == 0x009449D0u) j->bdiv = d;
         }
     }
+    j->owned = cull_owned_for(nj, R32(hdr + 0x3C), &j->okey);
     const F4 h70 = LQ(hdr + 0x70);
     if (FBAD(j->cam, 7) || FBAD(h70, 15)) { nj->fallback = CF_FLOAT; return 0; }
     j->hscale = FLANE(h70, 0);
@@ -570,6 +586,7 @@ static int run210(wws_njob* nj)
         const float k = j210_shadow_lod();
         if (k > 1.0f) { float y; memcpy(&y, &j->V.minsize2, 4); if (y > 0.0f) { y *= k; memcpy(&j->V.minsize2, &y, 4); } }
     }
+    cull_caster_size(&j->V, R32(hdr + 0x3C));
     j->V.cliph = FLANE(h70, 3); j->V.clip = hdr[0x81] != 0;
     j->V.bsp.p = bsp; j->V.bsp.nbytes = esz[1]; j->V.bsp.n = nplanes;
     cull_bsp_prepare(&j->V.bsp);

@@ -74,17 +74,13 @@ jobmod_d0d15ec83992_ea2a0 0x7EC0
 jobmod_d0d15ec83992_ea2a0 0x5428
 jobmod_cbb4b5c85d75_e59f8 0x7470
 #
-# (j213-216 natives, 2026-11-28) natives that call lifted functions (job216_lift_native.c, job216_lift_gen*.inc): image
-# 216's triangle fans 0x55A0 and BSP input builder 0x7C40 (6.6% / 6.3% of job 216), image 213's AABB-tree walk 0x103B8
-# and its caller 0x10C88 (~11% of job 213 with 0xFC80)
-jobmod_9cb47b0cc0eb_e60c0 0x55A0 0x7C40
-jobmod_8fd02a060da4_ef430 0x103B8 0x10C88
+# (j213-216 natives, 2026-11-28) image 216's triangle fans 0x55A0 (6.6% of job 216; job216_lift_native.c)
+jobmod_9cb47b0cc0eb_e60c0 0x55A0
 # image 204: 0xA4A8, the per-object light loops (both; the second at the label 0xA628): the host side picks each
 # object's 48 nearest of the frame's lights into the job's 48-record block, then the lifted loops run
 # (engine/libs/game/inf2_lights.c, PS3_LIGHTS_NEAR48; never takes the function)
 jobmod_3af9ed8fe0d4_e14ff0 0xA4A8
 #
 # image 217 (jobmod_a8878f357356_e58a0): the arc / sprite particle job (one job per emitter; L2's drain and pulse spawn
-# many): 0x46D0 particles, 0x6740 arc segments, 0x5E58 -- the lift with its small callees inlined and the registers in
-# C locals (job217_lift_native.c, natives/spu/gen/inline_lift.py; exact: LS and all registers). GitHub #15.
-jobmod_a8878f357356_e58a0 0x46D0 0x6740 0x5E58
+# many): 0x46D0 particles, 0x6740 arc segments, written out as plain C (job217_lift_native.c). GitHub #15.
+jobmod_a8878f357356_e58a0 0x46D0 0x6740

@@ -153,12 +153,12 @@ pick_file() {   # pick_file <text> <name> <patterns>: prints the file the player
 weights() {   # weights <steps>: "w1 w2 ..."
     if [ "$1" = 10 ]; then echo "1 4 8 0 0 1 48 18 20 0"; else echo "1 7 14 0 0 1 77 0"; fi
 }
-# rebuild.py's parts inside step 7: where each starts and how much of the step it takes (percent; the translation of
-# the game's code is about half of it, the compile the other half)
+# rebuild.py's parts inside step 7: where each starts and how much of the step it takes (percent; the compile is most of
+# it since the translation of the game's code takes half a minute; tools/inf2.py has the same numbers)
 part_start() {
-    case "$1" in inputs|port|firmware) echo 0 ;; ppu) echo 1 ;; spu) echo 46 ;; jobs) echo 47 ;; compile) echo 52 ;; *) echo -1 ;; esac
+    case "$1" in inputs|port|firmware) echo 0 ;; ppu) echo 2 ;; spu) echo 12 ;; jobs) echo 13 ;; compile) echo 21 ;; *) echo -1 ;; esac
 }
-part_size() { case "$1" in firmware|spu) echo 1 ;; ppu) echo 45 ;; jobs) echo 5 ;; compile) echo 48 ;; *) echo 0 ;; esac; }
+part_size() { case "$1" in firmware) echo 2 ;; spu) echo 1 ;; ppu) echo 10 ;; jobs) echo 8 ;; compile) echo 79 ;; *) echo 0 ;; esac; }
 
 zpid=""; zfd=""; kref=""; qd=""
 ui_open() {

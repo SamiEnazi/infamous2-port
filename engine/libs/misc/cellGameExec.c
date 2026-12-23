@@ -6,6 +6,7 @@
 
 #include "cellGameExec.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_write32 -- guest addrs */
+#include "ps3emu/ps3_host_exit.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -65,7 +66,7 @@ void cellGameExitToShelf(void)
                s_exit_param.titleId, s_exit_param.type);
     }
 
-    exit(0);
+    ps3_host_end(0);
 }
 
 s32 cellGameGetBootGameInfo(u32* type, char* dirName, u32* execData)

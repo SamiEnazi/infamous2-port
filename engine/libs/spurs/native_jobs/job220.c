@@ -36,6 +36,7 @@
 #endif
 #include "../wws_njob.h"
 #include "../../../runtime/spu/spu_helpers.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
@@ -87,6 +88,11 @@ static const char* const s_reasons[] = { "LIST", "EA", "SHAPE", "PAGE", "MATRIX"
 #define PLN  1024          /* the plane list */
 #define HN   1024          /* the hit list */
 #define CN   1024          /* the candidate buffer */
+/* Damaged data can lead a tree back into itself, and then neither walk below would end. No tree of the game comes near
+ * these: 65536 pages of 4 KB are the PS3's whole 256 MB; a BSP names its nodes with 15 bits, so it has at most 32768, and
+ * the walk comes past each one once per object. */
+#define PAGES_MAX 65536u   /* tree pages of one query (job 213 has the same) */
+#define STEPS_MAX 65536u   /* BSP nodes of one object */
 #define SEGB 0x20u         /* a segment's code in fragments and hits: SEGB + 32 * index (the SPU had its LS address) */
 
 typedef struct { uint32_t size, ea; int ctx; } Req;   /* a tree page; ctx -1 = none (a nested tree's root page) */
@@ -95,6 +101,7 @@ typedef struct { uint32_t objs, flag, nmat, mat_ea; uint32_t h12, h14; int next;
 typedef struct {
     wws_njob* nj;
     uint32_t fb, bad_ea, bad_size;
+    int endless;                                        /* a walk was cut off at PAGES_MAX or STEPS_MAX */
     /* inputs */
     const uint8_t *H, *SEG, *PROG;
     uint32_t nseg, prog_avail;
@@ -124,6 +131,16 @@ static const uint8_t* G(J* j, uint32_t ea, uint32_t size)
         j->fb |= FB_EA; return zero;
     }
     return p;
+}
+/* A walk that would not end: the query is answered with "nothing hit". Not declined, and not "ran out of room": the lifted
+ * job and the game's own version of the query (0x29A6A4) would then walk the same data, without a limit. */
+static void endless(J* j, const char* what, uint32_t ea)
+{
+    static int said;
+    j->endless = 1;
+    if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "[njob] 220: %s at 0x%08X leads back into itself (damaged data): the query is answered with no hit "
+                        "(said once)\n", what, ea);
 }
 /* a record the SPU job GETs into a 16-aligned local-store slot: a 16-aligned EA (else the MFC copies nothing) */
 static const uint8_t* GA(J* j, uint32_t ea, uint32_t size)
@@ -222,7 +239,7 @@ static int32_t walk(J* j)
     j->ctx[1].h14 = j->ctx[2].h14 = 256;               /* the pool's two records (W+0x2C80, W+0x3C10) */
     j->pool_n = 0; j->pool_bump = 1; j->pool_free = 0;
     j->ns = 0; j->busy = 0;
-    uint32_t cnt = 0, done = 0;
+    uint32_t cnt = 0, done = 0, pages = 0;
     push(j, (Req){ (R32(H + 0x5C) & 0xFFFFu) << 5, R32(H + 0x6C), 0 });
     const u128 qmn = V4(j->qmin._u32[0], j->qmin._u32[1], j->qmin._u32[2], j->qmin._u32[2]);
     const u128 qmx = V4(j->qmax._u32[0], j->qmax._u32[1], j->qmax._u32[2], j->qmax._u32[2]);
@@ -233,6 +250,7 @@ static int32_t walk(J* j)
         if (!cur.size || (cur.size & 15u) || cur.size > 4096 || (cur.ea & 15u)) {
             j->fb |= FB_PAGE; j->bad_ea = cur.ea; j->bad_size = cur.size; return 0;
         }
+        if (++pages > PAGES_MAX) { endless(j, "the tree page", cur.ea); return 0; }
         const uint8_t* pg = G(j, cur.ea, cur.size);
         if (j->fb) return 0;
         /* 0x4B88: the page's record */
@@ -503,7 +521,7 @@ static void instance(J* j, uint32_t ea, const uint8_t* C, const uint8_t* T, uint
     for (int32_t jx = 0; jx < i32(M); jx++) j->frag[jx] = V4(SEGB + 32u * (uint32_t)jx, 0, ONE, idx << 22 | idx << 12);
     /* 0x8258: the root entry, the queue indices */
     j->q[0].side = 0; j->q[0].node = root; j->q[0].fb = 0; j->q[0].fe = M;
-    uint32_t qr = 0, qw = 1, fr = 0, fw = M;
+    uint32_t qr = 0, qw = 1, fr = 0, fw = M, steps = 0;
     int first = 1;
     for (;;) {
         if (!first && qw == qr) return;
@@ -511,6 +529,7 @@ static void instance(J* j, uint32_t ea, const uint8_t* C, const uint8_t* T, uint
         const uint32_t nxt = cmod(qr + 1u, QN);
         const int32_t node = i32(j->q[qr].node);
         if (node >= 0) {
+            if (++steps > STEPS_MAX) { endless(j, "the BSP tree of the object", ea); return; }
             const uint8_t* nr = G(j, nodes + 6u * (uint32_t)node, 6);
             if (j->fb) return;
             const uint32_t pidx = R16(nr), cpos = R16(nr + 2), cneg = R16(nr + 4);
@@ -618,7 +637,7 @@ static uint32_t core7470(J* j, uint32_t N)
         const int32_t root = i16(R16(C + 0x38));
         if (root < 0) { j->fb |= FB_SHAPE; j->bad_ea = ea; return 0; }   /* a box / sphere shape: 0x7470's other paths */
         instance(j, ea, C, T, (uint32_t)root);
-        if (j->fb) return 0;
+        if (j->fb || j->endless) return 0;
     }
     /* 0x7B3C: sort the hits, merge them per segment */
     qsort55C0(j->hit, j->nh, 1);
@@ -672,7 +691,7 @@ static int run220(wws_njob* nj)
 static int body220(J* j, wws_njob* nj, unsigned csr)
 {
     (void)csr;
-    j->nj = nj; j->fb = 0; j->bad_ea = j->bad_size = 0;
+    j->nj = nj; j->fb = 0; j->bad_ea = j->bad_size = 0; j->endless = 0;
     /* the inputs: set 1's list (query header 0x90, the segments, the filter program) */
     const wws_nbuf* b = &nj->buf[1];
     if (!b->used || !b->load || !b->list || b->size < 24 || (b->size & 7u) || b->size > 256) { nj->fallback = FB_LIST; return 0; }

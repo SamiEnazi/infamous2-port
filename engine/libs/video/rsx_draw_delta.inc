@@ -208,6 +208,7 @@ static void dl_map_init(void)
     dl_map(0x0338, 0x0364, DLG_RS);       /* stencil, two-sided, back stencil */
     dl_map(0x036C, 0x0370, DLG_RS);       /* MRT blend / colour mask */
     dl_map(0x0380, 0x0388, DLG_TEX);      /* depth bounds: a texture unit + a program variant */
+    dl_map(0x0380, 0x0380, DLG_RS);       /* (M3) the device's own test: its enable is render state */
     dl_map(0x08E4, 0x08E4, DLG_PROG);     /* SET_SHADER_PROGRAM */
     dl_map(0x0900, 0x097C, DLG_TEX);      /* vertex texture units */
     dl_map(0x0A00, 0x0A3C, DLG_SURF);     /* viewport */

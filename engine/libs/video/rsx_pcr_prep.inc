@@ -302,7 +302,7 @@ void rsx_pcr_prep_note(const u32* ops, u32 nwords)
     while (w < end) {
         const u32 h = *w++, op = h >> 24, n = h & 0xFFFFFFu;
         if (w + n > end || op == PCR_OP_END) break;
-        if (op == PCR_OP_SKIN || op == PCR_OP_MESH) special = 1;
+        if (op == PCR_OP_SKIN || op == PCR_OP_MESH || op == PCR_OP_POSE) special = 1;
         else if (op == PCR_OP_DRAW) {
             if (n >= 3 && !special && w[2]) { loc[k][0] = w[0]; loc[k][1] = w[1]; loc[k][2] = w[2]; k++; }
             special = 0;

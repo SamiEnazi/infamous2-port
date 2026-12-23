@@ -13,6 +13,8 @@
  * Builds and runs on Linux as well as macOS; nothing in it is Apple-specific.
  */
 #include "rsx_draw_engine.h"
+#include "pc_city_cull.h"      /* the city's mark */
+#include "ps3emu/ps3_pcr.h"
 #include "rsx_primitives.h"   /* RSX_PRIMITIVE_* */
 #include "../../../include/ps3emu/ps3_settings.h"   /* (lowend) ps3_setting_apply */
 
@@ -194,8 +196,9 @@ static void stub_bind_vtextures(void* u, const u32* tex,
                                 const rsx_be_sampler_desc* smp, u32 mask)
 { (void)u; (void)tex; (void)smp; (void)mask; }
 
+static float stub_vp[4];
 static void stub_viewport(void* u, float x, float y, float w, float h)
-{ (void)u; (void)x; (void)y; (void)w; (void)h; }
+{ (void)u; stub_vp[0] = x; stub_vp[1] = y; stub_vp[2] = w; stub_vp[3] = h; }
 
 static void stub_scissor(void* u, u32 x, u32 y, u32 w, u32 h)
 {
@@ -259,6 +262,23 @@ static void stub_readback(void* u, u32 s, u32 x, u32 y, u32 w, u32 h,
     if (w == 1 && h == 1) memcpy(out, g_stub_pixel, 4);
 }
 
+/* (city) the city's draw, and what was bound when it came */
+static struct { int n; struct city_cull_view v; u32 surface, rt_count, depth, scissor[4], stencil; float viewport[4]; int draws; } city;
+static void stub_city_draw(void* u, const struct city_cull_view* v)
+{
+    (void)u;
+    city.n++; city.v = *v; city.surface = stub.bound_surface; city.rt_count = stub.bound_rt_count; city.depth = stub.bound_depth;
+    memcpy(city.scissor, stub.scissor, sizeof city.scissor); memcpy(city.viewport, stub_vp, sizeof city.viewport);
+    city.stencil = stub.stencil_ref; city.draws = stub.n_draw;
+}
+
+/* (city) what the city was told of draws and textures */
+static struct { int n, stale; u32 material, pass, tex, held, stale_tex; int draws; } learn;
+static void stub_city_learn(void* u, u32 material, u32 pass)
+{ (void)u; learn.n++; learn.material = material; learn.pass = pass; learn.tex = stub.bound_tex[0]; learn.draws = stub.n_draw; }
+static void stub_city_stale(void* u, u32 t) { (void)u; learn.stale++; learn.stale_tex = t; }
+static int stub_city_holds(void* u, u32 t) { (void)u; return learn.held && t == learn.held; }
+
 static const rsx_draw_backend g_stub_backend = {
     .user = NULL,
     .init = stub_init,
@@ -289,6 +309,11 @@ static const rsx_draw_backend g_stub_backend = {
     .clear_depth_stencil = stub_clear_ds,
     .present = stub_present,
     .readback = stub_readback,
+    .vbuf_release = stub_release,       /* (no vbuf_create: this one only for what a test with another backend left cached) */
+    .city_draw = stub_city_draw,
+    .city_learn = stub_city_learn,
+    .city_stale = stub_city_stale,
+    .city_holds = stub_city_holds,
 };
 
 /* ---- driving the engine -------------------------------------------------- */
@@ -387,26 +412,28 @@ static void test_surface_set(void)
     CHECK(stub.n_color_create == 1,
           "the same (context, offset, size, format) is the same surface");
 
-    /* A size change reallocates and retires the old target. */
+    /* A size change is another target, and the old one keeps its picture: a pass that declares a strip or a tile over a
+     * G-buffer must not throw the G-buffer away (eng_surface_get_kq; the first rule, one target an address, lit an
+     * empty one and presented black). Back at the first size it is the first target again. */
     m(M_SURFACE_CLIP_H, 512u << 16);
     m(M_SURFACE_CLIP_V, 512u << 16);
     m(M_CLEAR_BUFFERS, 0xF0u);
-    CHECK(stub.n_color_create == 2 && stub.n_color_release == 1 &&
-          stub.alive[first] == 0,
-          "a size change reallocates and releases the old target");
+    CHECK(stub.n_color_create == 2 && stub.n_color_release == 0 &&
+          stub.alive[first] != 0,
+          "a size change makes another target and keeps the old one");
 
     /* An offset change is a different surface, and does not disturb the
      * first. */
     m(M_COLOR_A_OFFSET, 0x80000u);
     m(M_CLEAR_BUFFERS, 0xF0u);
-    CHECK(stub.n_color_create == 3 && stub.n_color_release == 1,
+    CHECK(stub.n_color_create == 3 && stub.n_color_release == 0,
           "a different offset is a different surface");
 
     /* The same offset in the OTHER context DMA is also a different surface:
      * RSX offsets are two overlapping number spaces. */
     m(M_CONTEXT_DMA_COLOR_A, DMA_MAIN);
     m(M_CLEAR_BUFFERS, 0xF0u);
-    CHECK(stub.n_color_create == 4 && stub.n_color_release == 1,
+    CHECK(stub.n_color_create == 4 && stub.n_color_release == 0,
           "the same offset in another context DMA is another surface");
 
     /* Main memory that the IO table maps is seeded from the guest's own
@@ -587,8 +614,11 @@ static void test_texture_cache(void)
     rsx_draw_engine_present();
     bind_texture_unit(RSX_LOCATION_MAIN, TEX_OFFSET);
     draw_triangle();
-    CHECK(stub.n_texture_create == creates + 1,
-          "the least recently used entry was the one evicted");
+    /* It left the table; its picture stayed in video memory by content (PS3_TEX_RESIDENT, on), so it comes back without
+     * a decode or an upload. Off: it is made again. */
+    { const char* e = getenv("PS3_TEX_RESIDENT"); const int off = e && *e == '0';
+      CHECK(stub.n_texture_create == creates + off,
+            "the least recently used entry was the one evicted (%s)", off ? "made again" : "taken back by its content"); }
 
     engine_down();
 }
@@ -878,11 +908,11 @@ static void test_indexed_draws(void)
     printf("-- indexed draws\n");
     engine_up();
 
-    /* A triangle list of distinct vertices has nothing to share, so it is
-     * drawn straight. */
+    /* A triangle list over one run of vertices is that run once: whether distinct ones are drawn straight or through the
+     * list 0, 1, 2 is the engine's choice (it no longer looks for repeats: PS3RECOMP_ENG_DEDUP, 11.6% of its thread). */
     draw_triangle();
-    CHECK(stub.draw_indices == 0 && stub.draw_vertices == 3,
-          "a triangle list of distinct vertices is not indexed (%u verts, %u indices)",
+    CHECK((stub.draw_indices == 0 || stub.draw_indices == 3) && stub.draw_vertices == 3,
+          "a triangle list of distinct vertices sends each once (%u verts, %u indices)",
           stub.draw_vertices, stub.draw_indices);
 
     /* A strip is expanded into a triangle list through an INDEX buffer: six
@@ -1268,6 +1298,111 @@ static void test_instanced_base_index(void)
     rsx_draw_engine_set_backend(NULL);
 }
 
+/* ---- the city's mark: a pass's city is drawn where the mark stands, from the registers, without a draw of the game ---- */
+static void mf(u32 method, float f) { u32 u; memcpy(&u, &f, 4); m(method, u); }
+static void poison(void)        /* whatever the next user does not bind itself shows */
+{
+    stub.bound_surface = stub.bound_depth = stub.bound_pipeline = stub.stencil_ref = 0xDEADu; stub.bound_rt_count = 99;
+    for (int i = 0; i < 4; i++) { stub.scissor[i] = 0xDEADu; stub_vp[i] = -1.0f; }
+}
+static void test_city_mark(void)
+{
+    printf("-- the city's mark\n");
+    engine_up();
+    memset(&city, 0, sizeof city);
+    struct city_cull_view v; memset(&v, 0, sizeof v);
+    v.pass = CITY_PASS_SHADOW; v.generation = 7; v.min_size = 200.0f; v.fade_zero = 15000.0f; v.offset_factor = 1.0f; v.offset_units = 2000.0f;
+    m(0x0198, DMA_LOCAL); m(M_ZETA_OFFSET, 0x80000u);
+    mf(0x0A20, 128.0f); mf(0x0A24, 96.0f); mf(0x0A28, 0.5f); mf(0x0A30, 128.0f); mf(0x0A34, -128.0f); mf(0x0A38, 0.5f);
+    m(M_SCISSOR_H, 10u | 100u << 16); m(M_SCISSOR_V, 20u | 60u << 16);
+    m(M_STENCIL_FUNC_REF, 0x40u);
+    m(M_CLEAR_BUFFERS, 0xF3u);
+    const int cleared = stub.n_clear_ds;
+    poison();
+    rsx_draw_engine_city_mark(&v);
+    CHECK(city.n == 1 && stub.n_draw == 0, "drawn at the mark, no draw of the game before or after (%d city, %d draws)", city.n, stub.n_draw);
+    CHECK(city.surface && city.surface != 0xDEADu && city.rt_count == 1 && city.depth && city.depth != 0xDEADu && !(city.v.flags & CITY_VIEW_NOTARGET), "in the pass's own targets");
+    CHECK(city.scissor[0] == 10 && city.scissor[1] == 20 && city.scissor[2] == 100 && city.scissor[3] == 60, "scissor from the registers (%u,%u %ux%u)", city.scissor[0], city.scissor[1], city.scissor[2], city.scissor[3]);
+    CHECK(city.stencil == 0x40u && city.viewport[2] == 256.0f && city.viewport[3] == 256.0f, "stencil reference 0x%02X, viewport %.0fx%.0f", city.stencil, city.viewport[2], city.viewport[3]);
+    CHECK(city.v.xf[0] == 1.0f && city.v.xf[1] == 1.0f && city.v.xf[2] == 0.5f && city.v.xf[4] == 0.0f && city.v.xf[5] == 0.25f && city.v.xf[6] == 0.5f, "the viewport's scale and offset");
+    CHECK(city.v.generation == 7 && city.v.min_size == 200.0f && city.v.fade_zero == 15000.0f && city.v.pass == CITY_PASS_SHADOW, "the view arrives whole");
+    CHECK(stub.n_clear_ds == cleared, "a cleared depth buffer is not cleared again");
+    const u32 a_surface = city.surface, a_depth = city.depth;
+
+    /* the draws around it: the same as without a mark */
+    draw_triangle();
+    CHECK(stub.n_draw == 1 && stub.bound_surface == a_surface && stub.bound_depth == a_depth && stub.scissor[0] == 10 && stub.stencil_ref == 0x40u, "a draw after the mark");
+    draw_triangle();
+    const StubState want = stub;
+    rsx_draw_engine_city_mark(&v);
+    poison();
+    draw_triangle();
+    CHECK(stub.n_draw == want.n_draw + 1 && stub.bound_surface == want.bound_surface && stub.bound_depth == want.bound_depth && stub.bound_rt_count == want.bound_rt_count &&
+          stub.bound_pipeline == want.bound_pipeline && !memcmp(stub.scissor, want.scissor, sizeof want.scissor) && stub.stencil_ref == want.stencil_ref,
+          "an unchanged draw behind a mark binds everything again");
+    CHECK(stub_vp[2] == 256.0f, "its viewport too");
+
+    /* another pass, not cleared: its own targets, its depth cleared first */
+    m(M_COLOR_A_OFFSET, 0x140000u); m(M_ZETA_OFFSET, 0x180000u); m(M_SCISSOR_H, 0); m(M_SCISSOR_V, 0);
+    const int before = stub.n_clear_ds;
+    rsx_draw_engine_city_mark(&v);
+    CHECK(city.n == 3 && city.surface != a_surface && city.depth != a_depth, "the next pass's mark goes to the next pass's targets");
+    CHECK(stub.n_clear_ds == before + 1, "a depth buffer nobody cleared starts at the far plane");
+    CHECK(city.scissor[0] == 0 && city.scissor[2] == 256u && city.scissor[3] == 256u, "no scissor: the whole surface");
+
+    /* no usable depth buffer: the backend hears of it (the pass is taken back), nothing is drawn blindly */
+    m(M_SURFACE_CLIP_H, 60000u << 16); m(M_COLOR_A_OFFSET, 0x240000u); m(M_ZETA_OFFSET, 0x280000u);
+    rsx_draw_engine_city_mark(&v);
+    CHECK(city.n == 4 && (city.v.flags & CITY_VIEW_NOTARGET), "a pass without targets is reported");
+    engine_down();
+    rsx_draw_engine_city_mark(&v);
+    CHECK(city.n == 4, "no engine: nothing");
+}
+
+/* ---- the city learns from the old path's draws, and its textures stay what the game's memory says ---- */
+extern uint32_t rsx_pcr_list_submit(const uint32_t* ops, uint32_t nwords, uint32_t ndraws);
+extern void rsx_pcr_exec_list_here(u32 id);
+static void test_city_learn(void)
+{
+    printf("-- the city learns from draws\n");
+    engine_up();
+    memset(&learn, 0, sizeof learn);
+    bind_texture_unit(RSX_LOCATION_MAIN, TEX_OFFSET);
+    memset(vm_base + TEX_OFFSET, 0x31, 4 * 4 * 4);
+    for (u32 i = 0; i < 3; i++) { vm_base[IDX_OFFSET + 2 * i] = 0; vm_base[IDX_OFFSET + 2 * i + 1] = (u8)i; }
+    draw_triangle();
+    CHECK(learn.n == 0 && stub.n_draw == 1, "a draw nobody named teaches nothing");
+    /* draw; material 41 named + draw; material 7 of a shadow map named + draw of a missing index list; draw */
+    const u32 D = (u32)PCR_OP_DRAW << 24 | 3u, C = (u32)PCR_OP_CITY << 24 | 2u, F = 0x11u;
+    const u32 a[] = { D, IDX_OFFSET, F, 3, C, 41, 0, D, IDX_OFFSET, F, 3, D, IDX_OFFSET, F, 3, (u32)PCR_OP_END << 24 };
+    u32 id = rsx_pcr_list_submit(a, sizeof a / 4u, 3);
+    CHECK(id != 0, "the list is taken");
+    rsx_pcr_exec_list_here(id);
+    CHECK(stub.n_draw == 4 && learn.n == 1 && learn.material == 41 && learn.pass == 0 && learn.draws == 3, "one of three draws, the named one, behind it (%d draws, %d learned, material %u after draw %d)", stub.n_draw, learn.n, learn.material, learn.draws);
+    CHECK(learn.tex && learn.tex == stub.last_created_texture, "with its texture bound");
+    const u32 b[] = { C, 7, 1, D, 0x7FFFFF00u, F, 3, D, IDX_OFFSET, F, 3, C, 8, 1, D, IDX_OFFSET, F, 3, (u32)PCR_OP_END << 24 };
+    const int before = stub.n_draw;
+    rsx_pcr_exec_list_here(rsx_pcr_list_submit(b, sizeof b / 4u, 3));
+    CHECK(stub.n_draw == before + 2 && learn.n == 2 && learn.material == 8 && learn.pass == 1, "a draw that was never made names nothing, the next one neither (%d draws, %d learned, material %u)", stub.n_draw - before, learn.n, learn.material);
+
+    /* a texture the city holds: nobody binds it for a long time, it stays; its memory changes, the city hears of it */
+    const u32 held = learn.tex; learn.held = held;
+    m(M_TEX_UNIT + 0x0C, 0);
+    for (int i = 0; i < 700; i++) { draw_triangle(); rsx_draw_engine_present(); }
+    CHECK(stub.alive[held] && learn.stale == 0, "kept, and not made again while nothing changes");
+    memset(vm_base + TEX_OFFSET, 0x32, 4 * 4 * 4);
+    const int up = stub.n_texture_create, rel = stub.n_texture_release;
+    for (int i = 0; i < 130; i++) { draw_triangle(); rsx_draw_engine_present(); }
+    CHECK(stub.n_texture_create == up + 1 && (learn.stale == 1 ? learn.stale_tex == held : stub.n_texture_release == rel + 1 && !stub.alive[held]),
+          "its memory changed: noticed without a bind (%d made, %d told stale, %d released)", stub.n_texture_create - up, learn.stale, stub.n_texture_release - rel);
+    learn.held = 0;
+    memset(vm_base + TEX_OFFSET, 0x33, 4 * 4 * 4);
+    const int up2 = stub.n_texture_create;
+    for (int i = 0; i < 130; i++) { draw_triangle(); rsx_draw_engine_present(); }
+    CHECK(stub.n_texture_create == up2, "one nobody holds costs nothing");
+    engine_down();
+}
+
 int main(void)
 {
     vm_base = (u8*)calloc(1, GUEST_BYTES);
@@ -1294,6 +1429,8 @@ int main(void)
     test_queued_flip_buffer();
     test_inline_array();
     test_instanced_base_index();
+    test_city_mark();
+    test_city_learn();
 
     free(vm_base);
     printf(g_failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n",

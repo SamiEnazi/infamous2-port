@@ -27,6 +27,8 @@
  * probe, and every YZ_PERF_PROFILE block.
  */
 #include "rsx_draw_engine.h"
+#include "pc_draws.h"           /* (pc_draws) PS3_PC_DRAWS: native draws collected and recorded together */
+u32 g_rsx_vb_stride;   /* (pc_draws) rsx_draw_engine.h: vbuf_create's vertex stride */
 #include "rsx_tc.h"   /* (track C) PS3_RSX_DIGEST, the track's counters */
 #include "rsx_split.h"          /* (rsx-par2) rsx_diag_wait: PS3_STALL_MS */
 
@@ -60,6 +62,7 @@ static int s_texhash_full = -1;   /* PS3RECOMP_ENG_TEXHASH_FULL */
 static void eng_texhash_full_set(int id, int on) { (void)id; __atomic_store_n(&s_texhash_full, on != 0, __ATOMIC_RELAXED); }
 static int s_skip_fp_dirty;       /* PS3RECOMP_ENG_SKIP_FP changed: re-read the list */
 static void eng_skip_fp_set(int id, int v) { (void)id; (void)v; __atomic_store_n(&s_skip_fp_dirty, 1, __ATOMIC_RELAXED); }
+static u32 s_dbounds_of[2]; static int s_dbounds_held;   /* the bounds of the collected draw being sent (pc_draws_exec.inc) */
 static int s_dbounds_on = -1;     /* PS3RECOMP_ENG_DEPTH_BOUNDS (live); -1 not read yet */
 /* (M3, 2026-11-29) 1 = the backend draws NV4097 depth bounds with the device's own test (set by the Vulkan backend
  * when it made the device: the depthBounds feature, PS3_PC_DEPTH_BOUNDS). Then the render state carries the enable
@@ -229,6 +232,11 @@ static int eng_hud_in_world(void)
 {
     const u64 t = __atomic_load_n(&s_hud_world_ns, __ATOMIC_RELAXED);
     return t && eng_ds_now() - t < 100000000ull;
+}
+/* [drs] 0 = paused (pause menu, map, pausing dialog, cutscene); 1 = running, or no hook to tell */
+int ps3_hud_world_running(void)
+{
+    return !__atomic_load_n(&s_hud_world_ns, __ATOMIC_RELAXED) || eng_hud_in_world();
 }
 /* Replace every `from` in `buf` with `to`; the count, or -1 when it would not fit. */
 static int eng_hlsl_replace(char* buf, size_t cap, const char* from, const char* to)
@@ -407,6 +415,8 @@ typedef struct {
     u32 wb_stamp;          /* stamp at the last write-back into guest memory */
     u64 writer_fp;         /* structural hash of the last depth-writing FP (RESOLVE_LOG) */
     u8  kq;                /* PS3RECOMP_FX_RES: scale of the last depth write (0 or 4: none) */
+    u32 square;            /* (city) the last pass that asked for it was a shadow map's: a square of 512 or more */
+    u32 ndraw;             /* (city) this frame's draws that write it: the log's count of shadow map draws */
 } eng_zdepth;
 
 typedef struct {
@@ -429,7 +439,11 @@ typedef struct {
     u32 acct;                   /* (lowend) the bytes it adds to s_tex_bytes (span with a texture, else 0) */
     u8 res_marked;              /* (preload) marked for a re-upload (packs / HD switched): not kept in VRAM by content */
     u32 res_made;               /* (preload) the frame this content's texture was made (taken back counts) */
+    u32 ver, own;               /* (pc_draws_mats.inc) new whenever the picture is another; == s_own_gen: its pages report writes */
 } eng_texture;
+static u32 s_tex_ver;
+static u32 s_slot_tix;                                /* the last eng_texture_slot's entry */
+static u32 s_bt_tix[RSX_BE_MAX_TEXTURES]; static int s_bt_plain;   /* sink_bind_textures: the units' entries; every unit is a plain guest texture */
 /* (rsx5) PS3RECOMP_LIMITS: textures bound this frame (the working set the
  * cache must hold), and PS3RECOMP_ENG_TEX_RETRY (default 1; 0 = never, as
  * before): an entry whose texture could not be made (handle 0 -- the backend's
@@ -665,6 +679,8 @@ static struct {
      * eng_fp_current), valid until the next draw's lookup. */
     const rsx_fp_constant_block* fp_constants;
 } g;
+/* (pc_draws) the backend for a call that reads, writes or frees content a collected draw may use: those draws first */
+static inline const rsx_draw_backend* pcd_be(void) { rsx_pcd_sync(PCD_WHY_BE); return g.be; }
 
 /* (rnd1) PS3RECOMP_ENG_DELTA (rsx_draw_delta.inc, included before sink_end):
  * what the stages below report to it. s_dl_bump_rec: eng_surface_get_kq notes
@@ -699,7 +715,25 @@ static inline void dl_note_bump(u32 slot)
 /* [shadow] PS3RECOMP_SHADOW_BIAS: the slope term x the shadow map's scale for a draw into a
  * scaled map (rsx_shadow_res.inc eng_shres_bias_k sets it before each call; 1 = as the game) */
 static float s_shres_bias_k = 1.0f;
-static void eng_apply_depth_bias(u32 zeta_offset, const rsx_be_render_state* rs)
+/* the guest's polygon offset in the host's units, by the settings below */
+static inline void eng_poly_offset_host(float* slope_p, float* constant_p, float units_k, int mode)
+{
+    float slope = *slope_p, constant = *constant_p;
+    if (slope != slope) slope = 0.0f;
+    if (constant != constant) constant = 0.0f;
+    constant *= units_k * (float)mode;   /* mode > 1: diagnostic multiple */
+    slope *= s_shres_bias_k;             /* [shadow] PS3RECOMP_SHADOW_BIAS (1 unless set) */
+    if (slope > 0.0f && constant >= 0.0f) {   /* PS3RECOMP_ENG_SOFT_BIAS */
+        int sbv = __atomic_load_n(&s_soft_bias, __ATOMIC_RELAXED);
+        if (__builtin_expect(sbv < 0, 0)) sbv = ps3_toggle_watch(PS3T_ENG_SOFT_BIAS, eng_soft_bias_set) != 0;
+        const int soft = sbv ? ps3_lightfx_get(PS3_LFX_SOFT_SHADOWS) : 0;
+        if (soft > 0) slope *= (float)(soft + 1);
+    }
+    *slope_p = slope; *constant_p = constant;
+}
+static float s_poly_units_k = -1.0f;   /* PS3RECOMP_ENG_POLY_OFFSET_UNITS */
+/* fill / sr / br: the polygon offset registers' values (a collected draw brings its own: pc_draws_exec.inc) */
+static void eng_apply_depth_bias_v(u32 zeta_offset, const rsx_be_render_state* rs, u32 fill, u32 sr, u32 br)
 {
     if (!g.be->set_depth_bias) return;
     if (__builtin_expect(__atomic_load_n(&s_poly_offset, __ATOMIC_RELAXED) < 0, 0)) {
@@ -708,26 +742,18 @@ static void eng_apply_depth_bias(u32 zeta_offset, const rsx_be_render_state* rs)
         __atomic_store_n(&s_poly_offset, v > 0 ? v : 0, __ATOMIC_RELAXED);
         ps3_toggle_watch(PS3T_ENG_POLY_OFFSET, eng_poly_offset_set);
     }
-    static float units_k = -1.0f; static int log_on = -1;
+    static int log_on = -1;
+    float units_k = s_poly_units_k;
     if (units_k < 0.0f) { const char* e = getenv("PS3RECOMP_ENG_POLY_OFFSET_UNITS");
         units_k = e ? (float)atof(e) : 1.0f; if (units_k < 0.0f) units_k = 0.0f;
+        s_poly_units_k = units_k;
         e = getenv("PS3RECOMP_ENG_POLY_OFFSET_LOG"); log_on = e && *e == '1'; }
-    const u32 en = rsx_dsp_reg(&g.rsx, M_POLY_OFFSET_FILL) & 1u;
-    const u32 sr = rsx_dsp_reg(&g.rsx, M_POLY_OFFSET_SCALE), br = rsx_dsp_reg(&g.rsx, M_POLY_OFFSET_BIAS);
+    const u32 en = fill & 1u;
     float slope = 0.0f, constant = 0.0f;
     const int mode = __atomic_load_n(&s_poly_offset, __ATOMIC_RELAXED);
     if (en && mode) {
         memcpy(&slope, &sr, 4); memcpy(&constant, &br, 4);
-        if (slope != slope) slope = 0.0f;
-        if (constant != constant) constant = 0.0f;
-        constant *= units_k * (float)mode;   /* mode > 1: diagnostic multiple */
-        slope *= s_shres_bias_k;             /* [shadow] PS3RECOMP_SHADOW_BIAS (1 unless set) */
-        if (slope > 0.0f && constant >= 0.0f) {   /* PS3RECOMP_ENG_SOFT_BIAS */
-            int sbv = __atomic_load_n(&s_soft_bias, __ATOMIC_RELAXED);
-            if (__builtin_expect(sbv < 0, 0)) sbv = ps3_toggle_watch(PS3T_ENG_SOFT_BIAS, eng_soft_bias_set) != 0;
-            const int soft = sbv ? ps3_lightfx_get(PS3_LFX_SOFT_SHADOWS) : 0;
-            if (soft > 0) slope *= (float)(soft + 1);
-        }
+        eng_poly_offset_host(&slope, &constant, units_k, mode);
     }
     /* PS3RECOMP_ENG_BACKFACE_CASTER_BIAS (diagnostic, see SHADE_BACKFACE). */
     static int sb = -1000;
@@ -751,8 +777,13 @@ static void eng_apply_depth_bias(u32 zeta_offset, const rsx_be_render_state* rs)
     }
     g.be->set_depth_bias(g.be->user, constant, slope);
 }
+static void eng_apply_depth_bias(u32 zeta_offset, const rsx_be_render_state* rs)
+{
+    eng_apply_depth_bias_v(zeta_offset, rs, rsx_dsp_reg(&g.rsx, M_POLY_OFFSET_FILL), rsx_dsp_reg(&g.rsx, M_POLY_OFFSET_SCALE),
+                           rsx_dsp_reg(&g.rsx, M_POLY_OFFSET_BIAS));
+}
 
-static void eng_apply_depth_clip(u32 zeta_offset, const rsx_be_render_state* rs, float vp_sy)
+static void eng_apply_depth_clip_v(u32 zeta_offset, const rsx_be_render_state* rs, float vp_sy, u32 v)   /* v: 0x1D78 */
 {
     if (!g.be->set_depth_clamp) return;
     if (__builtin_expect(__atomic_load_n(&s_depth_clamp, __ATOMIC_RELAXED) < 0, 0)) {
@@ -763,7 +794,6 @@ static void eng_apply_depth_clip(u32 zeta_offset, const rsx_be_render_state* rs,
         __atomic_store_n(&s_clamp_cull_flip, e && atoi(e) > 0, __ATOMIC_RELAXED);
         ps3_toggle_watch(PS3T_ENG_CLAMP_CULL_FLIP, eng_clamp_cull_flip_set);
     }
-    const u32 v = rsx_dsp_reg(&g.rsx, 0x1D78);
     const int clamp = __atomic_load_n(&s_depth_clamp, __ATOMIC_RELAXED)
                    && ((v & 0xF0u) != 0 || (v & 0xFu) == 0);
     static int log_on = -1;
@@ -778,6 +808,10 @@ static void eng_apply_depth_clip(u32 zeta_offset, const rsx_be_render_state* rs,
                     vp_sy < 0.0f ? "-" : "+"); }
     }
     g.be->set_depth_clamp(g.be->user, clamp);
+}
+static void eng_apply_depth_clip(u32 zeta_offset, const rsx_be_render_state* rs, float vp_sy)
+{
+    eng_apply_depth_clip_v(zeta_offset, rs, vp_sy, rsx_dsp_reg(&g.rsx, 0x1D78));
 }
 
 /* The decompilers' HLSL. The VP decompiler builds bodies up to 192 KB. */
@@ -1575,6 +1609,7 @@ static int eng_dofc_keep_off(u32 offset, u32 w, u32 h)
  * rsx_live_draw.c's surface_get (2605-2690). force_kq: the effects scale
  * (PS3RECOMP_FX_RES) to use, or 0 for this target's own. force_keep: (fx12)
  * PS3RECOMP_FX_GLOW's keep to use, or -1 for this target's own. */
+#define ENG_SOFT_OFF 0xF0000000u   /* (post) the soft layer's targets live at addresses no guest target has */
 static u32 eng_surface_get_kq(u32 location, u32 offset, u32 want_w, u32 want_h,
                               rsx_be_format want_fmt, u32 force_kq, int force_keep)
 {
@@ -1654,12 +1689,12 @@ static u32 eng_surface_get_kq(u32 location, u32 offset, u32 want_w, u32 want_h,
     u32 seed_row = 0;
     /* A scaled target (PS3RECOMP_FX_RES) starts cleared: the guest's bytes
      * are its own size. */
-    const void* seed = want_kq > 4u ? NULL
+    const void* seed = want_kq > 4u || offset >= ENG_SOFT_OFF ? NULL
                      : eng_surface_seed(location, offset, want_w, want_h, want_fmt, &seed_row);
     /* (fx12) PS3RECOMP_FX_GLOW: a kept target at its own size (want_kq is 4) */
     const u32 handle = (want_keep && g.be->color_target_create_guest)
-        ? g.be->color_target_create_guest(g.be->user, want_fmt, want_w, want_h, seed, seed_row)
-        : g.be->color_target_create(g.be->user, want_fmt,
+        ? pcd_be()->color_target_create_guest(g.be->user, want_fmt, want_w, want_h, seed, seed_row)
+        : pcd_be()->color_target_create(g.be->user, want_fmt,
                                     eng_fxres_px(want_w, want_kq), eng_fxres_px(want_h, want_kq),
                                     seed, seed_row);
     if (!handle) {
@@ -1668,7 +1703,7 @@ static u32 eng_surface_get_kq(u32 location, u32 offset, u32 want_w, u32 want_h,
     }
 
     eng_surface* s = &g.surfaces[slot];
-    if (s->handle) g.be->color_target_release(g.be->user, s->handle);
+    if (s->handle) pcd_be()->color_target_release(g.be->user, s->handle);
     s_surf_gen++;                            /* eng_surface_maybe's filter */
     s->location = location; s->offset = offset;
     s->w = want_w; s->h = want_h; s->fmt = want_fmt;
@@ -1708,6 +1743,13 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
  * vtable path's target_for binds by. Resolution stops at the first member
  * that cannot be created, as that path stops at the first gap. Returns how
  * many were resolved, or 0. */
+/* (post) rsx_post.inc: the draws into the effects target at (its registers') zeta fzoff go into the soft layer's
+ * target instead, with its own depth; the pictures a merged pass no longer makes, one bit a target */
+static struct { int on; u32 loc, off, zoff, fzloc, fzoff, kq; } s_prt;
+static u64 s_po_gone;
+static int s_post_on;
+static void po_gone_read(u32 slot);
+_Static_assert(ENG_MAX_SURFACES <= 64, "s_po_gone has one bit a target");
 static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
 {
     rsx_dsp_surface sf;
@@ -1716,6 +1758,10 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
      * A, and the MRT selectors add B, C and D on top of it. */
     const u32 sel = (sf.color_target == CELL_GCM_SURFACE_TARGET_1) ? 1u : 0u;
     const rsx_be_format fmt = eng_surface_format(sf.color_format);
+    if (__builtin_expect(s_prt.on, 0)) {   /* (post) */
+        slots[0] = eng_surface_get_kq(s_prt.loc, s_prt.off, sf.clip_w, sf.clip_h, fmt, s_prt.kq, 0);
+        return slots[0] != ENG_INVALID;
+    }
     eng_shres_detect(&sf, sel);   /* [shadow] a depth-only square pass: a shadow map (PS3RECOMP_SHADOW_RES) */
     const u32 first = eng_surface_get(sf.color_location[sel], sf.color_offset[sel],
                                       sf.clip_w, sf.clip_h, fmt);
@@ -1778,8 +1824,10 @@ static struct {
     u32 ev_left;
 } s_shc = { -1, -1, 0, { { 0, 0, 0, 0 } }, 0, -1, 0 };
 static u32 s_shc_nserve;   /* reads served since the last RESTORE marker */
+#include "rsx_shadow_cache.inc"   /* (pc/gpu) PS3_PC_SHADOW: the middle and the far map kept (libs/game/pc_shadow.c) */
 static int eng_shc_pinned(u32 tex)
 {
+    if (tex && psm_pinned(tex)) return 1;
     if (!tex || !s_shc.npin) return 0;
     for (u32 i = 0; i < s_shc.npin; i++) if (s_shc.pin[i].tex == tex) return 1;
     return 0;
@@ -1805,7 +1853,7 @@ static void eng_shc_unpin_all(void)
             if (z->crop_rgba == t) { z->crop_rgba = 0; z->crop_valid = 0; }
             if (z->crop_z == t) { z->crop_z = 0; z->crop_z_valid = 0; }
         }
-        if (t && g.be->texture_release) g.be->texture_release(g.be->user, t);
+        if (t && g.be->texture_release) pcd_be()->texture_release(g.be->user, t);
     }
     s_shc.npin = 0;
 }
@@ -1827,7 +1875,7 @@ static void eng_shc_made(u32 slot, u32 kind, u32 w, u32 h, u32 tex)
                     if (z->crop_rgba == old) { z->crop_rgba = 0; z->crop_valid = 0; }
                     if (z->crop_z == old) { z->crop_z = 0; z->crop_z_valid = 0; }
                 }
-                if (g.be->texture_release) g.be->texture_release(g.be->user, old);
+                if (g.be->texture_release) pcd_be()->texture_release(g.be->user, old);
             }
             eng_shc_ev("pin again", (int)slot, kind, tex);
             return;
@@ -1890,7 +1938,7 @@ static void eng_shc_composite(u32 slot, int path)
     for (u32 i = 0; i < s_shc.npin; i++)   /* the whole-buffer copy first, else a top-left crop */
         if (s_shc.pin[i].kind == SHC_FULL || (s_shc.pin[i].kind == SHC_CROPZ && kind != SHC_FULL)) { t = s_shc.pin[i].tex; kind = s_shc.pin[i].kind; }
     eng_zdepth* z = &g.zdepths[slot];
-    if (!t || !g.be->depth_restore || g.be->depth_restore(g.be->user, z->handle, t) != 0) { eng_shc_broke(slot, path); return; }
+    if (!t || !g.be->depth_restore || pcd_be()->depth_restore(g.be->user, z->handle, t) != 0) { eng_shc_broke(slot, path); return; }
     s_shc.ovr = -1;
     z->had_write = 1; z->cleared = 1;
     z->snapshot_valid = 0; z->crop_z_valid = 0; z->snapshot_rgba_valid = 0; z->crop_valid = 0;
@@ -1942,6 +1990,7 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
      * API rejects when a later, larger pass binds it. */
     u32 want_w = rt_w > g.width ? rt_w : g.width;
     u32 want_h = rt_h > g.height ? rt_h : g.height;
+    if (offset >= ENG_SOFT_OFF) { want_w = rt_w; want_h = rt_h; }   /* (post) only ever used at its own size */
     if (want_w > ENG_MAX_SURFACE_DIM || want_h > ENG_MAX_SURFACE_DIM)
         return ENG_INVALID;
 
@@ -1949,6 +1998,7 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
     for (u32 i = 0; i < g.n_zdepths; i++) {
         eng_zdepth* z = &g.zdepths[i];
         if (z->location == location && z->offset == offset) {
+            z->square = rt_w == rt_h && rt_w >= 512u;
             if (z->w >= want_w && z->h >= want_h) return i;
             slot = i;
             if (want_w < z->w) want_w = z->w;
@@ -1977,7 +2027,7 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
         } else slot = g.n_zdepths;
     }
 
-    const u32 handle = g.be->depth_target_create(g.be->user, want_w, want_h);
+    const u32 handle = pcd_be()->depth_target_create(g.be->user, want_w, want_h);
     if (!handle) {
         s_dl_surf_fail = 1;   /* (rnd1) the next lookup tries again: not one to reuse */
         return (!zevict && slot < g.n_zdepths && g.zdepths[slot].handle) ? slot : ENG_INVALID;
@@ -1986,15 +2036,16 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
     eng_zdepth* z = &g.zdepths[slot];
     if ((int)slot == s_shc.arm) s_shc.arm = -1;   /* [shcache] the slot is another buffer now */
     if ((int)slot == s_shc.ovr) s_shc.ovr = -1;
-    if (z->handle) g.be->depth_target_release(g.be->user, z->handle);
-    if (z->snapshot && g.be->texture_release && !eng_shc_pinned(z->snapshot)) g.be->texture_release(g.be->user, z->snapshot);
-    if (z->snapshot_rgba && g.be->texture_release && !eng_shc_pinned(z->snapshot_rgba)) g.be->texture_release(g.be->user, z->snapshot_rgba);
+    if ((int)slot == s_psm.slot) psm_end();
+    if (z->handle) pcd_be()->depth_target_release(g.be->user, z->handle);
+    if (z->snapshot && g.be->texture_release && !eng_shc_pinned(z->snapshot)) pcd_be()->texture_release(g.be->user, z->snapshot);
+    if (z->snapshot_rgba && g.be->texture_release && !eng_shc_pinned(z->snapshot_rgba)) pcd_be()->texture_release(g.be->user, z->snapshot_rgba);
     z->snapshot_rgba = 0;
-    if (z->crop_rgba && g.be->texture_release && !eng_shc_pinned(z->crop_rgba)) g.be->texture_release(g.be->user, z->crop_rgba);
+    if (z->crop_rgba && g.be->texture_release && !eng_shc_pinned(z->crop_rgba)) pcd_be()->texture_release(g.be->user, z->crop_rgba);
     z->crop_rgba = 0; z->crop_w = z->crop_h = 0;
-    if (z->crop_z && g.be->texture_release && !eng_shc_pinned(z->crop_z)) g.be->texture_release(g.be->user, z->crop_z);
+    if (z->crop_z && g.be->texture_release && !eng_shc_pinned(z->crop_z)) pcd_be()->texture_release(g.be->user, z->crop_z);
     z->crop_z = 0; z->crop_z_w = z->crop_z_h = 0; z->crop_z_valid = 0;
-    z->location = location; z->offset = offset;
+    z->location = location; z->offset = offset; z->square = rt_w == rt_h && rt_w >= 512u;
     z->w = want_w; z->h = want_h;
     z->handle = handle;
     s_dl_zgen++;   /* (rnd1) PS3RECOMP_ENG_DELTA: the depth table changed */
@@ -2053,12 +2104,13 @@ static u32 eng_zdepth_snapshot(u32 slot)
 {
     s_sst_zsnap |= 1ull << (slot & 63u);
     if (__builtin_expect(s_shc.ovr >= 0, 0)) { const u32 t = eng_shc_serve(slot, SHC_FULL, 0, 0); if (t) return t; }   /* [shcache] */
+    if (__builtin_expect((int)slot == s_psm.slot, 0)) { const u32 t = psm_read(slot, SHC_FULL, 0, 0); if (t) return t; }
     eng_zdepth* z = &g.zdepths[slot];
     if (!z->handle || !z->had_write) return 0;
     if (z->snapshot_valid && z->snapshot) return z->snapshot;
     if (!g.be->depth_snapshot) return 0;
     eng_resolve_note(z, 0);
-    const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, z->w, z->h);
+    const u32 tex = pcd_be()->depth_snapshot(g.be->user, z->handle, z->w, z->h);
     if (!tex) return 0;
     /* The stale copy goes: every depth write invalidates the snapshot, and the
      * sun-shadow cascades read their map after each write, so without this
@@ -2066,10 +2118,11 @@ static u32 eng_zdepth_snapshot(u32 slot)
      * and new textures sampled black. The backend keeps a released object
      * alive until no recorded draw can still name it. */
     if (z->snapshot && z->snapshot != tex && g.be->texture_release && !eng_shc_pinned(z->snapshot))
-        g.be->texture_release(g.be->user, z->snapshot);
+        pcd_be()->texture_release(g.be->user, z->snapshot);
     z->snapshot = tex;
     z->snapshot_valid = 1;
     if (__builtin_expect(s_shc.arm >= 0, 0)) eng_shc_made(slot, SHC_FULL, 0, 0, tex);   /* [shcache] */
+    if (__builtin_expect((int)slot == s_psm.slot, 0)) psm_made(SHC_FULL, 0, 0, tex);
     return tex;
 }
 
@@ -2077,18 +2130,20 @@ static u32 eng_zdepth_snapshot_rgba8(u32 slot)
 {
     s_sst_zsnap |= 1ull << (slot & 63u);
     if (__builtin_expect(s_shc.ovr >= 0, 0)) { const u32 t = eng_shc_serve(slot, SHC_RGBA, 0, 0); if (t) return t; }   /* [shcache] */
+    if (__builtin_expect((int)slot == s_psm.slot, 0)) { const u32 t = psm_read(slot, SHC_RGBA, 0, 0); if (t) return t; }
     eng_zdepth* z = &g.zdepths[slot];
     if (!z->handle || !z->had_write) return 0;
     if (z->snapshot_rgba_valid && z->snapshot_rgba) return z->snapshot_rgba;
     if (!g.be->depth_snapshot_rgba8) return 0;
     eng_resolve_note(z, 1);
-    const u32 tex = g.be->depth_snapshot_rgba8(g.be->user, z->handle, z->w, z->h);
+    const u32 tex = pcd_be()->depth_snapshot_rgba8(g.be->user, z->handle, z->w, z->h);
     if (!tex) return 0;
     if (z->snapshot_rgba && z->snapshot_rgba != tex && g.be->texture_release && !eng_shc_pinned(z->snapshot_rgba))
-        g.be->texture_release(g.be->user, z->snapshot_rgba);   /* as above */
+        pcd_be()->texture_release(g.be->user, z->snapshot_rgba);   /* as above */
     z->snapshot_rgba = tex;
     z->snapshot_rgba_valid = 1;
     if (__builtin_expect(s_shc.arm >= 0, 0)) eng_shc_made(slot, SHC_RGBA, 0, 0, tex);   /* [shcache] */
+    if (__builtin_expect((int)slot == s_psm.slot, 0)) psm_made(SHC_RGBA, 0, 0, tex);
     return tex;
 }
 
@@ -2109,15 +2164,17 @@ static u32 eng_zdepth_snapshot_rgba8_sized(u32 slot, u32 w, u32 h)
     if (w > z->w) w = z->w;
     if (h > z->h) h = z->h;
     if (__builtin_expect(s_shc.ovr >= 0, 0)) { const u32 t = eng_shc_serve(slot, SHC_CROPRGBA, w, h); if (t) return t; }   /* [shcache] */
+    if (__builtin_expect((int)slot == s_psm.slot, 0)) { const u32 t = psm_read(slot, SHC_CROPRGBA, w, h); if (t) return t; }
     if (!z->handle || !z->had_write || !g.be->depth_snapshot_rgba8) return 0;
     if (z->crop_valid && z->crop_rgba && z->crop_w == w && z->crop_h == h) return z->crop_rgba;
     eng_resolve_note(z, 1);
-    const u32 tex = g.be->depth_snapshot_rgba8(g.be->user, z->handle, w, h);
+    const u32 tex = pcd_be()->depth_snapshot_rgba8(g.be->user, z->handle, w, h);
     if (!tex) return 0;
     if (z->crop_rgba && z->crop_rgba != tex && g.be->texture_release && !eng_shc_pinned(z->crop_rgba))
-        g.be->texture_release(g.be->user, z->crop_rgba);
+        pcd_be()->texture_release(g.be->user, z->crop_rgba);
     z->crop_rgba = tex; z->crop_w = w; z->crop_h = h; z->crop_valid = 1;
     if (__builtin_expect(s_shc.arm >= 0, 0)) eng_shc_made(slot, SHC_CROPRGBA, w, h, tex);   /* [shcache] */
+    if (__builtin_expect((int)slot == s_psm.slot, 0)) psm_made(SHC_CROPRGBA, w, h, tex);
     return tex;
 }
 
@@ -2145,15 +2202,17 @@ static u32 eng_zdepth_snapshot_sized(u32 slot, u32 w, u32 h)
     if (w > z->w) w = z->w;
     if (h > z->h) h = z->h;
     if (__builtin_expect(s_shc.ovr >= 0, 0)) { const u32 t = eng_shc_serve(slot, SHC_CROPZ, w, h); if (t) return t; }   /* [shcache] */
+    if (__builtin_expect((int)slot == s_psm.slot, 0)) { const u32 t = psm_read(slot, SHC_CROPZ, w, h); if (t) return t; }
     if (!z->handle || !z->had_write || !g.be->depth_snapshot) return 0;
     if (z->crop_z_valid && z->crop_z && z->crop_z_w == w && z->crop_z_h == h) return z->crop_z;
     eng_resolve_note(z, 0);
-    const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, w, h);
+    const u32 tex = pcd_be()->depth_snapshot(g.be->user, z->handle, w, h);
     if (!tex) return 0;
     if (z->crop_z && z->crop_z != tex && g.be->texture_release && !eng_shc_pinned(z->crop_z))
-        g.be->texture_release(g.be->user, z->crop_z);   /* as eng_zdepth_snapshot */
+        pcd_be()->texture_release(g.be->user, z->crop_z);   /* as eng_zdepth_snapshot */
     z->crop_z = tex; z->crop_z_w = w; z->crop_z_h = h; z->crop_z_valid = 1;
     if (__builtin_expect(s_shc.arm >= 0, 0)) eng_shc_made(slot, SHC_CROPZ, w, h, tex);   /* [shcache] */
+    if (__builtin_expect((int)slot == s_psm.slot, 0)) psm_made(SHC_CROPZ, w, h, tex);
     return tex;
 }
 
@@ -2659,12 +2718,14 @@ static void eng_texpack_register(void)
 }
 static void eng_res_flush(const char* why);   /* (preload) the kept textures (PS3_TEX_RESIDENT, below) */
 static void eng_res_frame(void);
+int pc_city_keep(void);                      /* pc_city.h */
 static void eng_tex_mark_changed(eng_texture* e)
 {
     e->res_marked = 1;
+    if (e->handle && g.be && g.be->city_stale && pc_city_keep()) g.be->city_stale(g.be->user, e->handle | 0x80000000u);   /* (city) the same bytes show another picture now */
     e->content_hash ^= 0x5A5A5A5A5A5A5A5Aull;
     e->sparse_hash ^= 0xA5A5A5A5A5A5A5A5ull;
-    e->wt_ok = 0;
+    e->wt_ok = 0; e->own = 0;
     e->last_hash_frame = g.frames - 1u;
     e->last_full_frame = g.frames - 8u;
 }
@@ -3054,7 +3115,7 @@ static u32 eng_texmod_apply(u64 key, u32 fmt, u32 w, u32 h, u32 nlv, u32 remap)
     if (nlv > 1) { u32 big = pw > ph ? pw : ph; while (big > 1) { big >>= 1; mips++; } }
     const u32 handle = g.be->texture_create(g.be->user, RSX_BE_FMT_R8G8B8A8, pw, ph, mips, 1, remap, fmt);
     if (!handle) { free(px); return 0; }
-    g.be->texture_upload(g.be->user, handle, 0, 0, pw, ph, src, pw * 4u, ph);
+    pcd_be()->texture_upload(g.be->user, handle, 0, 0, pw, ph, src, pw * 4u, ph);
     u32 cw = pw, chh = ph;
     for (u32 lvl = 1; lvl < mips; lvl++) {
         const u32 nw = cw > 1 ? cw / 2 : 1, nh = chh > 1 ? chh / 2 : 1;
@@ -3062,7 +3123,7 @@ static u32 eng_texmod_apply(u64 key, u32 fmt, u32 w, u32 h, u32 nlv, u32 remap)
         if (!half) break;
         eng_rgba_half(src, cw, chh, half, nw, nh);
         free(px); px = half; src = half; cw = nw; chh = nh;
-        g.be->texture_upload(g.be->user, handle, 0, lvl, cw, chh, src, cw * 4u, chh);
+        pcd_be()->texture_upload(g.be->user, handle, 0, lvl, cw, chh, src, cw * 4u, chh);
     }
     free(px);
     s_mods.applied++;
@@ -3187,7 +3248,7 @@ static u32 eng_button_image_upload(int img, u32 fmt, u32 nlv, u32 remap)
     if (nlv > 1) { u32 big = pw > ph ? pw : ph; while (big > 1) { big >>= 1; mips++; } }
     const u32 handle = g.be->texture_create(g.be->user, RSX_BE_FMT_R8G8B8A8, pw, ph, mips, 1, remap, fmt);
     if (!handle) return 0;
-    g.be->texture_upload(g.be->user, handle, 0, 0, pw, ph, g.tex_staging, pw * 4u, ph);
+    pcd_be()->texture_upload(g.be->user, handle, 0, 0, pw, ph, g.tex_staging, pw * 4u, ph);
     u8* cur = NULL; const u8* src = g.tex_staging;
     u32 cw = pw, chh = ph;
     for (u32 lvl = 1; lvl < mips; lvl++) {
@@ -3196,7 +3257,7 @@ static u32 eng_button_image_upload(int img, u32 fmt, u32 nlv, u32 remap)
         if (!half) break;
         eng_rgba_half(src, cw, chh, half, nw, nh);
         free(cur); cur = half; src = half; cw = nw; chh = nh;
-        g.be->texture_upload(g.be->user, handle, 0, lvl, cw, chh, src, cw * 4u, chh);
+        pcd_be()->texture_upload(g.be->user, handle, 0, lvl, cw, chh, src, cw * 4u, chh);
     }
     free(cur);
     return handle;
@@ -3217,7 +3278,11 @@ static u32 eng_button_image_upload(int img, u32 fmt, u32 nlv, u32 remap)
  * them too (eng_tp_take). Either way the draw thread no longer de-swizzles or converts a streamed texture.
  * PS3_PC_TEXPREP=0: off. PS3_PC_TEXPREP_MB (default 256): converted bytes held at most (the thread waits past it);
  * PS3_PC_TEXPREP_FRAME_MB (default 8): converted bytes the draw thread makes into textures a frame ahead of binds.
- * Paused while texture packs, the HD pack or texture dumps are on (their own paths read the guest bytes). */
+ * Paused while texture dumps or the HD pack's maker are on (their own paths read the guest bytes).
+ * (hitch20) Texture packs and the HD pack paused it too: with any pack on, every texture the first frame of the world
+ * draws (754 of them, 67 MB in one session) was hashed, de-swizzled and uploaded in that one frame. A pack replaces a
+ * few textures; it is asked first as before (eng_texture_upload), and whatever it does not replace takes the converted
+ * levels. PS3_PC_TEXPREP_PACKS (default 1; 0 = packs pause it as before). */
 typedef struct eng_tprep {
     u32 offset, fmt, w, h, levels, pitch, cube, remap;   /* the cache key (location local, depth 1) */
     u32 span, bytes;
@@ -3246,6 +3311,21 @@ static int s_prep_hit;
 #define TP_ADD(i, n) __atomic_fetch_add(&s_tp_st[i], (u64)(n), __ATOMIC_RELAXED)
 
 static void eng_tp_free(eng_tprep* p) { if (p) { free(p->data); free(p); } }
+
+/* (hitch20) PS3_PC_TEXPREP_PACKS */
+static int eng_tp_packs(void)
+{
+    static int on = -1;
+    if (__builtin_expect(on < 0, 0)) { const char* e = getenv("PS3_PC_TEXPREP_PACKS"); on = !(e && *e == '0'); }
+    return on;
+}
+/* The draw thread: 1 = conversion ahead stands still (packs / HD / dumps). */
+static int eng_tp_paused_now(void)
+{
+    if (!eng_tp_packs()) return eng_mods_wanted() || rsx_hdtex_on() || rsx_hdtex_make() || eng_texdump_on();
+    (void)eng_mods_wanted();                                      /* reads the packs' settings once */
+    return s_mods.dump_dir[0] || rsx_hdtex_make() || eng_texdump_on();
+}
 
 static eng_tprep* eng_tp_convert(const u32* r)
 {
@@ -3402,7 +3482,7 @@ static u32 eng_tp_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h, u32 le
             for (u32 f = 0; f < faces; f++)
                 for (u32 m = 0; m < nlv; m++) {
                     const rsx_tex_layout* tl = &lv[m].tl;
-                    g.be->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h, s, tl->dst_row_bytes, tl->rows);
+                    pcd_be()->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h, s, tl->dst_row_bytes, tl->rows);
                     s += (size_t)tl->dst_row_bytes * tl->rows;
                 }
             if (own) TP_ADD(7, 1); else s_prep_hit = 1;
@@ -3438,7 +3518,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
             const rsx_tex_layout* tl = &lv[m].tl;
             const u32 lin_bytes = tl->swizzled ? tl->row_bytes * tl->rows : 0u;
             if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows + lin_bytes)) {
-                g.be->texture_release(g.be->user, handle);
+                pcd_be()->texture_release(g.be->user, handle);
                 return 0;
             }
             for (u32 z = 0; z < d; z++) {
@@ -3453,7 +3533,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                                        level_src + (size_t)z * tl->face_bytes, lv[m].w, lv[m].h,
                                        tl, rsx_texture_argb_is_rgba());
                 }
-                g.be->texture_upload_3d(g.be->user, handle, z, m, lv[m].w, lv[m].h,
+                pcd_be()->texture_upload_3d(g.be->user, handle, z, m, lv[m].w, lv[m].h,
                                         g.tex_staging, tl->dst_row_bytes);
             }
             level_src += (size_t)tl->face_bytes * d;
@@ -3549,7 +3629,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                                                     lw, lh, hl, 1, remap, fmt);
                 if (hh) {
                     for (u32 l = 0; l < hl; l++) {
-                        g.be->texture_upload(g.be->user, hh, 0, l, lw, lh, im.data + im.off[l0 + l], ((lw + 3u) / 4u) * bs, (lh + 3u) / 4u);
+                        pcd_be()->texture_upload(g.be->user, hh, 0, l, lw, lh, im.data + im.off[l0 + l], ((lw + 3u) / 4u) * bs, (lh + 3u) / 4u);
                         lw = lw > 1u ? lw / 2u : 1u; lh = lh > 1u ? lh / 2u : 1u;
                     }
                     s_upload_hd = (int)(scale > 255u ? 255u : scale);
@@ -3559,7 +3639,8 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
         }
     }
     const int hd_ask = hd_want && mod_key && !s_upload_atlas && rsx_hdtex_needs(mod_key);
-    if (!s_upload_into && !hd_ask && !mod_key && depth <= 1 && !eng_texdump_on()) {   /* (PS3_PC_TEXPREP) converted ahead */
+    if (!s_upload_into && !hd_ask && (!mod_key || (eng_tp_packs() && !s_mods.dump_dir[0])) && depth <= 1 &&
+        !eng_texdump_on()) {                                      /* (PS3_PC_TEXPREP) converted ahead; no pack replaced it above */
         const u32 ph = eng_tp_upload(location, offset, fmt, w, h, levels, pitch, cube, remap, nlv, lv);
         if (ph) return ph;
     }
@@ -3573,7 +3654,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
         for (u32 m = 0; m < nlv; m++) {
             const rsx_tex_layout* tl = &lv[m].tl;
             if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows)) {
-                if (!s_upload_into) g.be->texture_release(g.be->user, handle);
+                if (!s_upload_into) pcd_be()->texture_release(g.be->user, handle);
                 return 0;
             }
             rsx_texture_decode(g.tex_staging, tl->dst_row_bytes,
@@ -3595,7 +3676,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                 if (!cube && tl->fmt == RSX_TEXFMT_R8G8B8A8 && w == 512u && h == 256u)
                     s_upload_atlas = rsx_button_icons_upload(fmt, w, h, nlv, g.tex_staging, tl->dst_row_bytes);
             }
-            g.be->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h,
+            pcd_be()->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h,
                                  g.tex_staging, tl->dst_row_bytes, tl->rows);
         }
     }
@@ -3765,12 +3846,13 @@ static void eng_tex_drop(u32 i)
     if (i != last) {
         eng_tidx_remove(last);
         g.textures[i] = g.textures[last];
+        g.textures[i].own = 0;                /* (the page map names it by its old place) */
         eng_tidx_insert(i);
     }
     memset(&g.textures[last], 0, sizeof g.textures[last]);
     g.n_textures--;
     g.tv_n = g.tv_at = 0;                     /* (#171) an entry moved: the victim list's indices are stale */
-    if (h) g.be->texture_release(g.be->user, h);
+    if (h) pcd_be()->texture_release(g.be->user, h);
 }
 /* Make room for `need` more bytes under the limit (a miss, before its entry).
  * One pass over the cache picks up to ENG_TEX_DROP_MAX of the least recently
@@ -3903,12 +3985,35 @@ static u64 s_res_bytes;
 static volatile u64 s_res_cap = (u64)512 << 20;   /* until the backend says */
 static int s_res_on = -1;
 static u64 s_res_taken, s_res_kept, s_res_dropped;
+u64 g_eng_tex_ident[16384];                   /* (city) by backend handle: eng_res_mix of the picture an entry of this cache has there, 0 = none */
 static inline u64 eng_res_mix(u64 content, u32 fmt, u32 w, u32 h, u32 levels, u32 pitch, u32 remap, u32 cube, u32 depth)
 {
     u64 k = content ^ 0x9E3779B97F4A7C15ull;
     const u32 v[8] = { fmt, w, h, levels, pitch, remap, cube, depth };
     for (int i = 0; i < 8; i++) { k ^= v[i]; k *= 0xBF58476D1CE4E5B9ull; k ^= k >> 31; }
     return k ? k : 1u;
+}
+static inline void eng_tex_ident(const eng_texture* e)
+{
+    if (e->handle && e->handle < sizeof g_eng_tex_ident / sizeof g_eng_tex_ident[0])
+        __atomic_store_n(&g_eng_tex_ident[e->handle], e->icon_atlas ? 0u : eng_res_mix(e->content_hash, e->format, e->width, e->height, e->levels, e->pitch, e->remap, e->cubemap, e->depth), __ATOMIC_RELEASE);
+}
+/* (city, any thread) the same number from a texture's descriptor, as the game keeps it (rsx_draw_engine_texprep_note): what
+ * a bind of it now would show. 0 = its memory is not there. id NULL: only the cheap check of a few of its bytes. */
+int rsx_draw_engine_tex_identity(const uint32_t d[11], uint64_t* id, uint64_t* sparse)
+{
+    const u32 loc = (d[1] & 3u) == 2u ? RSX_LOCATION_MAIN : RSX_LOCATION_LOCAL, cube = (d[1] >> 2) & 1u, fmt = (d[1] >> 8) & 0xFFu, levels = d[1] >> 16;
+    const u32 w = d[6] >> 16, h = d[6] & 0xFFFFu, pitch = d[8] & 0xFFFFFu, vol = ((d[1] >> 4) & 0xFu) == 3u && !cube;
+    const u32 depth = vol && d[8] >> 20 ? d[8] >> 20 : 1u;
+    if (!w || !h || w > ENG_MAX_TEX_DIM || h > ENG_MAX_TEX_DIM) return 0;
+    const u32 span = depth > 1u ? eng_texture_span_3d(fmt, w, h, depth, levels, pitch) : eng_texture_span(fmt, w, h, levels, pitch, (int)cube);
+    int ok = 0;
+    if (sparse) { *sparse = eng_texture_sparse_hash(loc, d[0], span, &ok); if (!ok) return 0; }
+    if (!id) return 1;
+    const u64 c = eng_texture_content_hash(loc, d[0], span, &ok);
+    if (!ok) return 0;
+    *id = eng_res_mix(c, fmt, w, h, levels, pitch, d[4] & 0x1FFFFu, cube, depth);
+    return 1;
 }
 static int eng_res_enabled(void)
 {
@@ -3940,7 +4045,7 @@ static void eng_res_remove(u32 slot, int release)
 {
     eng_res* r = &s_res[slot];
     eng_res_unindex(slot);
-    if (release && r->handle) { g.be->texture_release(g.be->user, r->handle); s_res_dropped++; }
+    if (release && r->handle) { pcd_be()->texture_release(g.be->user, r->handle); s_res_dropped++; }
     s_res_bytes -= r->acct;
     s_res_n--;
     r->handle = 0; r->acct = 0; r->gen++; r->used = 0;
@@ -3962,6 +4067,7 @@ static void eng_res_trim(void)
 }
 static void eng_res_flush(const char* why)
 {
+    if (why && g.be && g.be->city_stale && pc_city_keep()) g.be->city_stale(g.be->user, ~0u);     /* (city) its textures were made the old way too */
     if (!s_res_n) return;
     const u32 n = s_res_n;
     for (u32 i = 0; i < ENG_RES_MAX && s_res_n; i++) if (s_res[i].used) eng_res_remove(i, 1);
@@ -4064,7 +4170,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
  * entry already there re-checks its bytes) with s_prep_cur set, so eng_texture_upload takes the converted levels. */
 static void eng_tp_drain(void)
 {
-    const int pause = eng_mods_wanted() || rsx_hdtex_on() || rsx_hdtex_make() || eng_texdump_on();
+    const int pause = eng_tp_paused_now();
     if (pause != s_tp_pause) __atomic_store_n(&s_tp_pause, pause, __ATOMIC_RELAXED);
     u64 used = 0;
     for (u32 n = 0; n < 64u && (pause || used < s_tp_frame_cap); n++) {
@@ -4084,11 +4190,12 @@ static void eng_tp_drain(void)
         if (pause || (!there && (g.n_textures >= eng_tex_cap() || (lim && s_tex_bytes + p->span > lim)))) {
             TP_ADD(9, 1); eng_tp_free(p); continue;                  /* left to its bind (never evicts for a guess) */
         }
+        const u32 n_mod = s_mods.applied, n_hd = s_hd_up_n;
         s_prep_cur = p; s_prep_hit = 0;
         (void)eng_texture_slot_impl(RSX_LOCATION_LOCAL, p->offset, p->fmt, p->w, p->h, p->levels, p->pitch,
                                     (int)p->cube, p->remap, 1u);
         s_prep_cur = NULL;
-        if (s_prep_hit) { TP_ADD(6, 1); used += p->bytes; }
+        if (s_prep_hit || s_mods.applied != n_mod || s_hd_up_n != n_hd) { TP_ADD(6, 1); used += p->bytes; }   /* (hitch20) a pack's picture is made ahead as well */
         else if (!there) TP_ADD(8, 1);                              /* bytes changed since: the normal decode ran */
         eng_tp_free(p);
     }
@@ -4183,7 +4290,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
             !(e->icon_atlas && e->icon_gen != s_icon_gen)) {
             s_dlx_ts[0]++;   /* (fastdraw) */
             e->last_use_serial = ++g.texture_use_serial;
-            s_slot_hash = e->content_hash;
+            s_slot_hash = e->content_hash; s_slot_tix = tm->index;
             return e->handle;
         }
     }
@@ -4291,8 +4398,9 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
                 if (PS3_FT_ON()) ps3_ft_span(PS3_FT_TEXUP, 0, span >> 10, 1, ft_u0, ft_u1);
                 if (fresh) {
                     eng_texwatch_note(location, offset, w, h, fmt, e->content_hash, hash);   /* (ice) */
-                    if (!eng_res_put(e)) g.be->texture_release(g.be->user, e->handle);   /* (preload) kept by content */
-                    e->handle = fresh;
+                    if (!eng_res_put(e)) pcd_be()->texture_release(g.be->user, e->handle);   /* (preload) kept by content */
+                    else if (g.be->city_stale) g.be->city_stale(g.be->user, e->handle);  /* (city) not what is here any more */
+                    e->handle = fresh; e->ver = ++s_tex_ver; e->own = 0;
                     e->content_hash = hash;
                     e->icon_atlas = took ? 0 : (u8)s_upload_atlas;
                     e->icon_gen = s_icon_gen;
@@ -4300,6 +4408,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
                     e->hd = took ? back.hd : (u8)s_upload_hd;
                     e->res_marked = 0;
                     e->res_made = g.frames;
+                    eng_tex_ident(e);                     /* (city) */
                     eng_tex_account(e);                   /* (an HD swap changes what it holds) */
                 }
             }
@@ -4318,7 +4427,8 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
         if (__builtin_expect(e->icon_atlas && e->icon_gen != s_icon_gen, 0) && e->handle) {
             const u32 old = e->handle;
             u32 fresh = eng_texture_upload(location, offset, fmt, w, h, levels, pitch, cube, remap, depth);
-            if (fresh) { g.be->texture_release(g.be->user, e->handle); e->handle = fresh; }
+            e->ver = ++s_tex_ver; e->own = 0;
+            if (fresh) { pcd_be()->texture_release(g.be->user, e->handle); e->handle = fresh; eng_tex_ident(e); }
             else {
                 /* No new texture to be had: in New Marais the backend's
                  * object table is full (4096) and creations fail until
@@ -4334,7 +4444,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
                               old, fresh, fresh == old ? " in place" : "", location, offset, s_icon_gen, s_upload_atlas); }
         }
         e->last_use_serial = ++g.texture_use_serial;
-        s_slot_hash = e->content_hash;
+        s_slot_hash = e->content_hash; s_slot_tix = s_tidx[p] - 1u;
         if (s_tmemo_on) {   /* (rsx-vtx) PS3RECOMP_ENG_TEX_MEMO */
             tm->location = location; tm->offset = offset; tm->fmt = fmt; tm->w = w; tm->h = h;
             tm->levels = levels; tm->pitch = pitch; tm->remap = remap; tm->depth = depth;
@@ -4411,7 +4521,8 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
         e.hd = (u8)s_upload_hd;
     }
     e.icon_gen = s_icon_gen;
-    s_slot_hash = e.content_hash;
+    e.ver = ++s_tex_ver;
+    s_slot_hash = e.content_hash; s_slot_tix = index;
     if (PS3_FT_ON()) ps3_ft_span(PS3_FT_TEXUP, 0, span >> 10, evicted ? 2u : 0u, ft_u0, ps3_ft_now());
     /* PS3RECOMP_ENG_TEXLOG=1: one line per texture the engine creates (guest
      * location/offset, format byte, size, levels, pitch, cube, crossbar) and
@@ -4419,12 +4530,15 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
     { static int on = -1; if (on < 0) on = getenv("PS3RECOMP_ENG_TEXLOG") ? 1 : 0;
       if (on) fprintf(stderr, "[rsx texlog] h%u <- loc %u off 0x%08X fmt 0x%02X %ux%u mips %u pitch %u cube %d remap 0x%04X span %u\n",
                       e.handle, location, offset, fmt, w, h, levels, pitch, cube, remap, span); }
-    if (e.handle && evicted && !eng_res_put(&g.textures[index]))   /* (preload) kept by content, else released */
-        g.be->texture_release(g.be->user, evicted);
+    if (e.handle && evicted) {   /* (preload) kept by content, else released */
+        if (!eng_res_put(&g.textures[index])) pcd_be()->texture_release(g.be->user, evicted);
+        else if (g.be->city_stale) g.be->city_stale(g.be->user, evicted);
+    }
     if (e.handle || !evicted) {
         if (!appended) eng_tidx_remove(index);   /* the old key, still in the slot */
         if (!appended) { g.textures[index].handle = 0; eng_tex_account(&g.textures[index]); }   /* (lowend) */
         g.textures[index] = e;
+        eng_tex_ident(&g.textures[index]);       /* (city) */
         eng_tex_account(&g.textures[index]);     /* (lowend) e.acct is 0 */
         eng_tidx_insert(index);
     }
@@ -4556,6 +4670,19 @@ static u32 eng_cube_mask(const rsx_dsp_texture tex[RSX_DSP_NUM_TEXTURES])
             mask |= 1u << u;
     }
     return mask;
+}
+
+/* (shader-once, 2026-12-22) PS3_PIPE_USED_UNITS (default 1): only units the fragment program samples say what kind of
+ * texture they hold. The game leaves its cube maps bound on units a later program does not touch, and each combination of
+ * those leftovers was another text (the kind is in the declaration: TextureCube rsx_tex9), another SPIR-V, another pipeline,
+ * at the title and in the middle of play whenever a new combination came along: one lighting program had eleven of them, equal
+ * but for declarations nobody reads. Counted: the shipped shader recipes' 1104 fragment programs are 366, a long-played
+ * cache's 2213 are 1082. 0: every bound unit counts, as before. */
+static int s_used_units = -1;
+static int eng_used_units_on(void)
+{
+    if (__builtin_expect(s_used_units < 0, 0)) { const char* e = getenv("PS3_PIPE_USED_UNITS"); s_used_units = !(e && *e == '0'); }
+    return s_used_units;
 }
 
 /* ---- program memo ------------------------------------------------------ */
@@ -5350,6 +5477,7 @@ static const rsx_dsp_texture* eng_draw_textures(void)
 
 /* The layout the active vertex program actually reads. An uncertain analysis
  * falls back to all sixteen registers (rsx_live_draw.c:3625-3643). */
+static u32 eng_fx_layout_mask(void);   /* (pc/fx) */
 static void eng_vertex_layout(rsx_vertex_layout_plan* layout)
 {
     u32 mask = 0xFFFFu;
@@ -5361,7 +5489,7 @@ static void eng_vertex_layout(rsx_vertex_layout_plan* layout)
         g.vpc_lo = vp->vpc_lo;
         g.vpc_n = vp->vpc_n;
     }
-    rsx_vertex_layout_plan_init(layout, mask);
+    rsx_vertex_layout_plan_init(layout, mask | eng_fx_layout_mask());   /* (pc/fx) an emitter's vertices always have the same five */
 }
 
 /* What a draw runs before a title has loaded programs of its own.
@@ -5526,6 +5654,10 @@ extern const float* g_pcr_skin_vtx;
 extern const u8* g_pcr_mesh_idx;
 extern u32 g_pcr_mesh_nidx;
 extern int g_pcr_skin_static;
+/* (pc/skin) the draw's character poses, in the skinning buffer (g_pcr_skin_pal is NULL then) */
+#include "../../include/ps3emu/pc_skin.h"
+#include "pc_fx.h"   /* (pc/fx) PS3_PC_FXGPU: the particle emitters on the GPU */
+extern const pcr_pose* g_pcr_pose;
 static struct { int on; u32 e0, n, key; u64 n_on, n_off, n_cpu, n_lost; u64 fail_vp[8]; u32 nfail;
                 u64 own_n, own_fast, own_ns; } s_skin;   /* (m4f) owned-mesh draws: fetches, without guest arrays, ns */
 /* (small spoons 2) the last engine draw of a GPU-skinned owned mesh, for the native executor's capture: its run of the
@@ -5545,16 +5677,26 @@ static int eng_mesh_fast(void)
  * float3 per slot; float4 layout: 16 bytes a slot) for elements e0 .. e0 + n. 0 = not possible (counted lost). */
 static void eng_skin_one(const pcr_skin* sk, u32 el, float pos[3], float sa[3], float sb[3])
 {
-    (void)sk;
     const float* vr = g_pcr_skin_vtx + (size_t)el * 16u;
     const float* pal = g_pcr_skin_pal;
+    const pcr_pose* ps = g_pcr_pose;
+    const float* const pc = ps ? pc_skin_ram(ps->cur) : NULL;
+    const float* const pp = ps ? pc_skin_ram(ps->prev) : NULL;
     u32 bi, bw; memcpy(&bi, &vr[12], 4); memcpy(&bw, &vr[13], 4);
     float m[12] = { 0 };
     for (u32 j = 0; j < 4; j++) {
         const float w = (float)((bw >> (8u * j)) & 255u) * (1.0f / 255.0f);
         const u32 i = (bi >> (8u * j)) & 255u;
         if (w == 0.0f || i >= sk->npal) continue;
-        for (u32 e = 0; e < 12; e++) m[e] += w * pal[12u * i + e];
+        if (ps) {   /* (pc/skin) the two poses' matrices of the bone, blended (vk_skin_inst_hlsl.h) */
+            u32 bg; memcpy(&bg, &vr[14u + (j >> 1)], 4);
+            const u32 b = (bg >> (16u * (j & 1u))) & 0xFFFFu;
+            if (!pc || !pp || b >= ps->bones) continue;
+            for (u32 e = 0; e < 12; e++) {
+                const float o = (e & 3u) == 3u ? ps->org[e >> 2] - ps->move[e >> 2] : 0.0f, q = pp[12u * b + e] - o;
+                m[e] += w * (q + ((pc[12u * b + e] - o) - q) * ps->w);
+            }
+        } else for (u32 e = 0; e < 12; e++) m[e] += w * pal[12u * i + e];
     }
     for (u32 r = 0; r < 3; r++) pos[r] = m[4 * r] * vr[0] + m[4 * r + 1] * vr[1] + m[4 * r + 2] * vr[2] + m[4 * r + 3];
     for (u32 sidx = 0; sidx < 2; sidx++) {
@@ -5575,6 +5717,13 @@ static void eng_skin_one(const pcr_skin* sk, u32 el, float pos[3], float sa[3], 
             if (l > 0.0f) { const float k = 1.0f / sqrtf(l); o[0] *= k; o[1] *= k; o[2] *= k; }
         }
     }
+}
+/* the skin data of the next raw draw: its run (e0, n) of the piece's vertex rows, its palette or its character's poses */
+static void eng_set_skin(u32 e0, u32 n)
+{
+    const float* const v = g_pcr_skin_vtx + (size_t)e0 * 16u;
+    if (g_pcr_pose) { if (g.be->set_skin_pose) g.be->set_skin_pose(g.be->user, g_pcr_pose, v, n * 4u); }
+    else g.be->set_skin(g.be->user, g_pcr_skin_pal, g_pcr_skin->npal * 3u, v, n * 4u);
 }
 static int eng_skin_cpu(const rsx_vertex_layout_plan* layout, u32 e0, u32 n)
 {
@@ -5880,6 +6029,11 @@ u32 rsx_eng_xlate_size(void) { return (u32)sizeof(eng_xlate); }   /* this build'
 int rsx_eng_harvest_text(const rsx_eng_harvest* hv, const void* blob, u32 blob_size, int no_fbf,
                          char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, rsx_be_render_state* out_rs)
 {
+    return rsx_eng_harvest_text_info(hv, blob, blob_size, no_fbf, vs, vs_cap, ps, ps_cap, tmp, out_rs, NULL);
+}
+int rsx_eng_harvest_text_info(const rsx_eng_harvest* hv, const void* blob, u32 blob_size, int no_fbf,
+                              char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, rsx_be_render_state* out_rs, u32 info[2])
+{
     eng_xlate x;
     if (!hv || !blob || blob_size != (u32)sizeof x) return -1;
     memcpy(&x, blob, sizeof x);
@@ -5894,6 +6048,78 @@ int rsx_eng_harvest_text(const rsx_eng_harvest* hv, const void* blob, u32 blob_s
     eng_text_unlock();
     if (vi <= 0 || fi <= 0 || skin_fail) return -1;
     if (out_rs) *out_rs = x.rs;
+    if (info) { info[0] = nconst; info[1] = fbf; }
+    return 1;
+}
+/* (shader-once) rsx_draw_engine.h: a recipe as today's draws record it. One recorded before PS3_PIPE_USED_UNITS names the
+ * leftovers on idle units too; without them many recipes are one. 1 = its programs are in the file. */
+int rsx_eng_harvest_canon(const rsx_eng_harvest* hv, void* blob, u32 blob_size)
+{
+    eng_xlate x;
+    if (!hv || !blob || blob_size != (u32)sizeof x) return 0;
+    memcpy(&x, blob, sizeof x);
+    if (x.version != RSX_ENG_XLATE_VERSION || x.size != (u32)sizeof x) return 0;
+    const u8* fp_uc = eng_hv_fp(hv, x.fp_struct, x.fp_size);
+    if (!fp_uc || !eng_hv_vp(hv, x.vp_hash, x.vp_instrs)) return 0;
+    if (eng_used_units_on() && (x.cube_mask | x.vol_mask)) {
+        const u32 m = rsx_fp_texture_units(fp_uc, x.fp_size);
+        x.cube_mask &= m; x.vol_mask &= m;
+        memcpy(blob, &x, sizeof x);
+    }
+    return 1;
+}
+/* the texture kinds a recipe names (0 = plain 2D ones only); and whether today's draws leave the idle units' out */
+u32 rsx_eng_xlate_kinds(const void* blob, u32 blob_size)
+{
+    eng_xlate x;
+    if (!blob || blob_size != (u32)sizeof x) return 0;
+    memcpy(&x, blob, sizeof x);
+    return x.cube_mask | x.vol_mask;
+}
+int rsx_eng_used_units(void) { return eng_used_units_on(); }
+/* (hitch20) rsx_draw_engine.h. Of the render state the text reads the alpha test and the backend's split
+ * (vk_eng_sblend_lanes) a signed blend; the targets' number and format are not in the text at all. */
+int (*g_rsx_eng_ready)(const void* blob, u32 blob_size, rsx_eng_ready_text* out);
+int g_rsx_eng_ready_check;
+static void eng_ready_check(const eng_xlate* x, const u8* vp_uc, const u8* fp_uc, const rsx_eng_ready_text* rt)
+{
+    static u32 n, bad;
+    char* const b = (char*)malloc(3u * sizeof s_ps_hlsl);
+    if (!b) return;
+    char* const vs = b; char* const ps = b + sizeof s_ps_hlsl;
+    int vi = 0, fi = 0, sf = 0, no_fbf = x->fbf_cand && !rt->fbf;      /* (a form the backend refuses is kept without that pass) */
+    u32 fbf = 0, nc = 0;
+    eng_text_lock(1);
+    eng_make_text(x, vp_uc, fp_uc, g.fp_constants->count, vs, (u32)sizeof s_vs_hlsl, ps, (u32)sizeof s_ps_hlsl,
+                  b + 2u * sizeof s_ps_hlsl, NULL, no_fbf, 1, &vi, &fi, &fbf, &sf, &nc);
+    eng_text_unlock();
+    const int v = strcmp(vs, rt->vs) != 0, p = strcmp(ps, rt->ps) != 0;
+    n++;
+    if (vi <= 0 || fi <= 0 || sf || v || p || fbf != rt->fbf) {
+        if (++bad <= 16u) fprintf(stderr, "[ahead] CHECK: vp %016llx fp %016llx: the title's text differs (vertex %d, fragment %d, made %d %d)\n",
+                                  (unsigned long long)x->vp_hash, (unsigned long long)x->fp_struct, v, p, vi, fi);
+    }
+    if (!(n & (n - 1u)) || !(n % 256u)) fprintf(stderr, "[ahead] CHECK: %u texts compared, %u differ\n", n, bad);
+    free(b);
+}
+int rsx_eng_text_key(const void* blob, u32 blob_size, u64 key[2])
+{
+    eng_xlate x;
+    if (!blob || blob_size != (u32)sizeof x) return 0;
+    memcpy(&x, blob, sizeof x);
+    if (x.version != RSX_ENG_XLATE_VERSION || x.size != (u32)sizeof x) return 0;
+    const rsx_be_render_state r = x.rs;
+    memset(&x.rs, 0, sizeof x.rs);
+    x.rt_count = x.rt_fmt = x.pad = 0;
+    if (r.alpha_test_enable) { x.rs.alpha_test_enable = 1; x.rs.alpha_func = r.alpha_func; }
+    if (r.blend_enable && (r.eq_rgb == 0xF006u || r.eq_a == 0xF006u)) {
+        x.rs.blend_enable = 1;
+        x.rs.sf_rgb = r.sf_rgb; x.rs.df_rgb = r.df_rgb; x.rs.eq_rgb = r.eq_rgb;
+        x.rs.sf_a = r.sf_a; x.rs.df_a = r.df_a; x.rs.eq_a = r.eq_a;
+    }
+    const u64 s = rsx_fp_text_settings() ^ (u64)(rsx_vp_precise() != 0);
+    key[0] = eng_khash(&x, (u32)sizeof x, s);
+    key[1] = eng_fnv1a(&x, (u32)sizeof x, 0xBB67AE8584CAA73Bull ^ s);
     return 1;
 }
 
@@ -5958,6 +6184,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     const u32 dm_epoch = __atomic_load_n(&s_shadow_epoch, __ATOMIC_RELAXED);
     cube_mask = eng_cube_mask(tex);
     vol_mask = eng_volume_mask(tex);
+    if (!fixed && eng_used_units_on()) { cube_mask &= fp->sampled_units; vol_mask &= fp->sampled_units; }
     /* Texture input gamma (upstream PR #305, ported): TEXTURE_ADDRESS bits
      * 20..23 ask for sRGB-to-linear on the sampled lanes. Only units the
      * program actually fetches through count, so an idle unit's state does
@@ -6231,6 +6458,12 @@ key_done:;
      * pipeline_create, on this thread): the VP hash and the FP's structural hash (inline constants out) */
     g_rsx_eng_prog_vp = in_vp; g_rsx_eng_prog_fp = in_fp;
     g_rsx_eng_xlate = NULL; g_rsx_eng_xlate_size = 0;
+    int ready = 0, ready_no = 0;                    /* (hitch20) */
+    const char* vs_t; const char* ps_t;
+    rsx_eng_ready_text rt;
+make_text:
+    vi = fi = 1;
+    vs_t = s_vs_hlsl; ps_t = s_ps_hlsl;
     if (fixed) {
         snprintf(s_vs_hlsl, sizeof s_vs_hlsl, "%s", kEngFixedVS);
         snprintf(s_ps_hlsl, sizeof s_ps_hlsl, "%s", kEngFixedPS);
@@ -6255,6 +6488,14 @@ key_done:;
         if (expand_units) memcpy(x->expand_masks, expand_masks, sizeof x->expand_masks);
         if (shadow_mask) memcpy(x->shadow, shadow, sizeof x->shadow);
         x->rs = *rs;
+        g_rsx_eng_xlate = x; g_rsx_eng_xlate_size = (u32)sizeof *x;
+        /* (hitch20) the title made this text already: no decompiler here */
+        if (!ready_no && g_rsx_eng_ready && g_rsx_eng_ready(x, (u32)sizeof *x, &rt) && rt.nconst == g.fp_constants->count) {
+            ready = 1; nconst = rt.nconst; fbf_applied = rt.fbf;
+            vs_t = rt.vs; ps_t = rt.ps;
+            if (__builtin_expect(g_rsx_eng_ready_check, 0)) eng_ready_check(x, vp_uc, fp_uc, &rt);
+            goto text_made;
+        }
         static char text_tmp[sizeof s_ps_hlsl];
         int skin_fail = 0;
         eng_text_lock(1);
@@ -6265,15 +6506,16 @@ key_done:;
             if (s_skin.nfail < 8) s_skin.fail_vp[s_skin.nfail++] = in_vp;
             s_skin.on = 0; x->skin_key = 0;
         }
-        g_rsx_eng_xlate = x; g_rsx_eng_xlate_size = (u32)sizeof *x;
+    text_made:;
     }
     if (!fixed) {   /* (shader064) PS3RECOMP_ENG_PROG_BYTES, off by default */
         eng_prog_bytes_dump('f', in_fp, fp->bytes, fp->size, fp->loc, fp->off);
         eng_prog_bytes_dump('v', in_vp, vp->bytes, vp->instrs * 16u, 0, vp->start);
     }
     if (vi > 0 && fi > 0)
-        handle = g.be->pipeline_create(g.be->user, s_vs_hlsl, s_ps_hlsl, rs,
+        handle = g.be->pipeline_create(g.be->user, vs_t, ps_t, rs,
                                        layout, layout->stride, rt_fmt, rt_count);
+    if (!handle && ready) { ready = 0; ready_no = 1; nconst = fbf_applied = 0; goto make_text; }   /* (hitch20) the whole old way */
     if (!handle && fbf_applied && vi > 0 && fi > 0) {
         /* The framebuffer-fetch variant did not build: the copies instead. */
         static u32 said;
@@ -6296,9 +6538,9 @@ key_done:;
         if (dir == (const char*)-1) dir = getenv("PS3RECOMP_ENG_SHADER_DUMP");
         if (dir) { char path[512];
             snprintf(path, sizeof path, "%s/p%u_vs.hlsl", dir, handle);
-            FILE* f = fopen(path, "w"); if (f) { fputs(s_vs_hlsl, f); fclose(f); }
+            FILE* f = fopen(path, "w"); if (f) { fputs(vs_t, f); fclose(f); }
             snprintf(path, sizeof path, "%s/p%u_ps.hlsl", dir, handle);
-            f = fopen(path, "w"); if (f) { fputs(s_ps_hlsl, f); fclose(f); }
+            f = fopen(path, "w"); if (f) { fputs(ps_t, f); fclose(f); }
             /* manifest.txt: p= to the programs' hashes, so a pass found in one
              * run can be skipped by PS3RECOMP_ENG_SKIP_FP in the next. */
             snprintf(path, sizeof path, "%s/manifest.txt", dir);
@@ -6787,6 +7029,8 @@ static u64 eng_hash_span(const u8* src, u64 n, u64 seed)
     return r;
 }
 #include "rsx_pcr_prep.inc"   /* (prep-ahead) PS3_PC_PREP_AHEAD: list draws' index lists made at submit, cache buffers kept */
+#include "rsx_arrive.inc"     /* (city-keep) PS3_PC_ARRIVE_AHEAD: a loaded block's meshes made before their first draw */
+static const u8* s_ar_run; static u32 s_ar_count;   /* the draw's one index run while that is on, else NULL */
 
 /* Word-at-a-time mix for the cache key (the byte-wise FNV of ~200 bytes of
  * attribute description per draw was most of the probe's cost). */
@@ -6800,7 +7044,7 @@ static inline u64 eng_vc_mix(u64 h, u64 v)
 static void eng_vc_drop(eng_vc_entry* e)
 {
     if (e->bref) np_bref_fire(&e->bref);   /* (M1 step 2) */
-    if (e->vbuf) { g.be->vbuf_release(g.be->user, e->vbuf); s_vc_bytes -= e->bytes; s_vc_nb--; }
+    if (e->vbuf) { pcd_be()->vbuf_release(g.be->user, e->vbuf); s_vc_bytes -= e->bytes; s_vc_nb--; }
     e->vbuf = 0; e->bytes = 0;
     e->wbox_ok = 0;   /* (dofov) */
 }
@@ -6930,6 +7174,30 @@ static int s_vcp_geo;   /* (pcr) the last eng_vc_probe keyed by content */
 static u32 s_vcp_nm;
 static const u8* s_vcp_ms[RSX_DSP_NUM_VERTEX_ATTR];
 static u64 s_vcp_mn[RSX_DSP_NUM_VERTEX_ATTR];
+/* (city-keep) an entry's first sighting, or its pages were written since (the block left and is back, or another came): the
+ * vertices made when the block arrived go into its buffer, as eng_vc_after_fetch would keep them at the third sighting
+ * (rsx_arrive.inc); a buffer that already holds these bytes stays, without hashing them. 0 = none for exactly this draw: the old way */
+static void eng_vc_after_fetch(eng_vc_entry* e, u64 content, u32 stride);
+static int ar_take_vc(eng_vc_entry* e, const rsx_vertex_layout_plan* layout, u64* content)
+{
+    u64 st = 0;
+    const ar_vert* v = ar_find_vc(s_ar_run, s_ar_count, dc.n_refs, layout, &dc.fetch_plan, &st);
+    s_ar_run = NULL;
+    if (!v) return 0;
+    s_vcp_nm = v->nm;
+    for (u32 k = 0; k < v->nm; k++) { s_vcp_ms[k] = v->ms[k]; s_vcp_mn[k] = v->mn[k]; }
+    if (e->bref) np_bref_fire(&e->bref);   /* (M1 step 2) as before a hash: its meshes let go */
+    if (e->vbuf && (e->content != v->content || e->n != v->n || e->stride != layout->stride)) eng_vc_drop(e);
+    e->wt_ok = 1; e->wt_stamp = st; e->wt_content = v->content; e->unhashed = 0;
+    e->seen = 1; e->seen_frame = g.frames - 1u; e->content = v->content;
+    u8* const keep = dc.verts;
+    dc.verts = v->verts;
+    eng_vc_after_fetch(e, v->content, layout->stride);
+    dc.verts = keep;
+    *content = v->content;
+    AR_COUNT(1);
+    return 1;
+}
 static eng_vc_entry* eng_vc_probe(const rsx_vertex_layout_plan* layout, u64* content)
 {
     const rsx_vertex_fetch_plan* pl = &dc.fetch_plan;
@@ -7029,6 +7297,7 @@ static eng_vc_entry* eng_vc_probe(const rsx_vertex_layout_plan* layout, u64* con
         if (e->vbuf && e->content == gcont) g_pcr_eng.vc_geo_hit++;
         return e;
     }
+    if (__builtin_expect(s_ar_run != NULL, 0) && !e->seen && ar_take_vc(e, layout, content)) return e;   /* (city-keep) */
     if (!e->seen && eng_lazyhash_on()) { e->unhashed = 1; *content = 0; ds_vc_lazy++; return e; }
     /* Hash the union of the attribute spans: interleaved attributes share one. */
     for (u32 i = 1; i < nr; i++)            /* insertion sort by start */
@@ -7053,6 +7322,7 @@ static eng_vc_entry* eng_vc_probe(const rsx_vertex_layout_plan* layout, u64* con
         wt_clean = wt_clean && st == e->wt_stamp;
         if (wt_clean && wt == 1) { *content = e->wt_content; ds_vc_wt_clean++; return e; }
     }
+    if (__builtin_expect(s_ar_run != NULL, 0) && !wt_clean && ar_take_vc(e, layout, content)) return e;   /* (city-keep) */
     /* (rsx5) PS3RECOMP_WTRACK_ARM_SEEN (default 1; 0 = arm at every unclean
      * probe, as before): a span is protected only once its entry has been seen
      * before. Most first sightings never come back -- vertices the SPUs (Edge)
@@ -7099,7 +7369,9 @@ static void eng_vc_after_fetch(eng_vc_entry* e, u64 content, u32 stride)
                 eng_vc_drop(&s_vc[s_vc_cursor]);
             }
             if (s_vc_bytes + bytes <= ENG_VC_BUDGET) {
+                g_rsx_vb_stride = stride;            /* (pc_draws) */
                 e->vbuf = g.be->vbuf_create(g.be->user, dc.verts, bytes);
+                g_rsx_vb_stride = 0;
                 if (e->vbuf && s_vcp_geo) g_pcr_eng.vc_geo_new++;   /* (pcr) */
                 if (e->vbuf) { e->bytes = bytes; e->n = dc.n_refs; e->stride = stride; s_vc_bytes += bytes; ds_vc_new++; s_vc_nb++;
                                e->wbox_ok = eng_hs_block() ? eng_hs_cache_box(dc.verts, &dc.layout, dc.n_refs, e->wbox)   /* (GitHub #174) */
@@ -7260,7 +7532,7 @@ static void eng_ic_set(int id, int on) { (void)id; __atomic_store_n(&s_ic_want, 
 static void eng_ic_drop(eng_ic_entry* e)
 {
     if (e->bref) np_bref_fire(&e->bref);   /* (M1 step 2) */
-    if (e->ibuf) { g.be->vbuf_release(g.be->user, e->ibuf); s_ic_bytes -= (u64)e->n_draw * 4u; s_ic_nb--; }
+    if (e->ibuf) { pcd_be()->vbuf_release(g.be->user, e->ibuf); s_ic_bytes -= (u64)e->n_draw * 4u; s_ic_nb--; }
     e->ibuf = 0;
 }
 static void eng_ic_clear(void)
@@ -7447,6 +7719,27 @@ static void eng_cache_report(void)
 }
 /* The current indexed draw's entry, NULL when it does not qualify. *content
  * is the hash of its raw guest indices. */
+/* (city-keep) as ar_take_vc: the index list made when the block arrived */
+static int ar_take_ic(eng_ic_entry* e, int restart_en, u32 restart_val, u64* content)
+{
+    u64 st = 0;
+    const ar_mesh* m = ar_find_ic(s_ar_run, s_ar_count, &st);
+    if (!m || (restart_en && restart_val >= m->lo && restart_val <= m->hi) || s_ic_bytes + (u64)m->count * 4u > ENG_IC_BUDGET) return 0;
+    if (e->bref) np_bref_fire(&e->bref);
+    if (e->ibuf && (e->content != m->content || e->n_draw != m->count || e->lo != m->lo)) eng_ic_drop(e);
+    if (!e->ibuf) {
+        e->ibuf = g.be->vbuf_create(g.be->user, m->map, m->count * 4u);
+        if (!e->ibuf) return 0;
+        e->n_draw = e->n_src = m->count; e->lo = m->lo; e->span = m->hi - m->lo + 1u;
+        s_ic_bytes += (u64)m->count * 4u; ds_ic_new++; s_ic_nb++;
+    }
+    e->changes = 0;
+    e->wt_ok = 1; e->wt_stamp = st; e->wt_content = e->content = m->content; e->wt_bg = 0; e->unhashed = 0;
+    e->seen = 1; e->seen_frame = e->last_frame = g.frames;
+    *content = m->content;
+    AR_COUNT(0);
+    return 1;
+}
 static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int restart_en,
                                   u32 restart_val, u32 base_index, u64* content)
 {
@@ -7520,6 +7813,12 @@ static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int
         return e;
     }
     /* (rsx-vtx) PS3RECOMP_ENG_LAZY_HASH: not hashed at its first sighting */
+    if (__builtin_expect(ar_on(), 0)) {   /* (city-keep) PS3_PC_ARRIVE_AHEAD: one run of 16-bit indices, a triangle list */
+        ar_start();
+        s_ar_run = dc.n_idx == 1u && !ia->is_u32 && g.rsx.current_primitive == 5u && !s_guest_reader ? runs[0] : NULL;
+        s_ar_count = dc.idx[0].count;
+        if (s_ar_run && !e->seen && ar_take_ic(e, restart_en, restart_val, content)) return e;
+    }
     if (!e->seen && eng_lazyhash_on()) { e->unhashed = 1; *content = 0; ds_ic_lazy++; return e; }
     /* The raw indices' hash -- or, rsx_wtrack, the one they had when their
      * pages were armed, while those stay unwritten. */
@@ -7538,6 +7837,7 @@ static eng_ic_entry* eng_ic_probe(const rsx_dsp_index_array* ia, u32 ia_loc, int
         wt_clean = wt_clean && st == e->wt_stamp;
         if (wt_clean && wt == 1) { if (bg) { e->wt_bg = bg; e->wt_bgp = runs[0]; } *content = e->wt_content; ds_ic_wt_clean++; return e; }
     }
+    if (__builtin_expect(s_ar_run != NULL, 0) && !wt_clean && ar_take_ic(e, restart_en, restart_val, content)) return e;   /* (city-keep) */
     if (e->bref) np_bref_fire(&e->bref);   /* (M1 step 2) hashed again, as eng_vc_probe */
     u64 st = 0; int armed = wt && !wt_clean && (e->seen || !eng_wt_arm_seen());   /* (rsx5) as eng_vc_probe */
     u64 c = 0x2B992DDFA23249D6ull;
@@ -8049,8 +8349,13 @@ static inline void pp_note_kept(const eng_ic_entry* e)
         s_pp_st[4]++;
 }
 
+/* (pc/fx) PS3_PC_FXGPU, PCR_OP_FX: the draw being made is a particle emitter's, its vertices and counts are on the GPU */
+static struct { int on; u32 handle, start, end; u64 draws, late, shape; } s_fxdraw;
+static pc_fx_box s_fxbox[PC_FX_SLOTS];   /* (pc/fx) per slot, of the last packet run: the packet's memory is not ours any more then */
+static void fx_fetch(const rsx_vertex_layout_plan* layout);
 static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
 {
+    if (__builtin_expect(s_fxdraw.on, 0)) { fx_fetch(layout); return; }
     if (__builtin_expect(gv_on(), 0) && dc.fetch_ok) gv_dry(layout);   /* (gpuvtx) bench only: then as always */
     s_ic_cur = NULL; s_ic_hit = 0; s_ic_ranged = 0; dc.refs_lazy = 0;
     dc.consecutive = 0; dc.plan_stale = 0;
@@ -8645,7 +8950,7 @@ static int eng_gpu_light_blit(u32 location, u32 offset, u32 pitch, int dst_local
             if (newest ? sf->stamp > bs->stamp : (a > ba || (a == ba && sf->stamp > bs->stamp))) best = i;
         }
         if (best == ENG_INVALID) return 0;
-        const u32 snap = g.be->color_snapshot(g.be->user, g.surfaces[best].handle);
+        const u32 snap = pcd_be()->color_snapshot(g.be->user, g.surfaces[best].handle);
         if (!snap) return 0;
         s_gl.n_tex = snap; s_gl.w = g.surfaces[best].w; s_gl.h = g.surfaces[best].h;
         s_gl.have |= 1u;
@@ -8656,9 +8961,9 @@ static int eng_gpu_light_blit(u32 location, u32 offset, u32 pitch, int dst_local
             if (!z->handle || z->location != location) continue;
             const u32 row = pitch ? pitch : z->w * 4u;
             if (offset < z->offset || offset >= z->offset + row) continue;
-            const u32 snap = g.be->depth_snapshot(g.be->user, z->handle, z->w, z->h);
+            const u32 snap = pcd_be()->depth_snapshot(g.be->user, z->handle, z->w, z->h);
             if (!snap) return 0;
-            if (s_gl.z_tex && g.be->texture_release) g.be->texture_release(g.be->user, s_gl.z_tex);
+            if (s_gl.z_tex && g.be->texture_release) pcd_be()->texture_release(g.be->user, s_gl.z_tex);
             s_gl.z_tex = snap;
             s_gl.have |= 2u;
             break;
@@ -8748,7 +9053,7 @@ static int eng_gpu_ssao_run(void)
         fw = s_gs.fw; fh = s_gs.fh; hw = s_gs.hw; hh = s_gs.hh;
         pthread_mutex_unlock(&s_gl_lock);
         if (!have) return 0;
-        const u32 out = g.be->ssao_pass(g.be->user, s_gl.z_tex, s_gl.n_tex, c, bytes, fw, fh, hw, hh);
+        const u32 out = pcd_be()->ssao_pass(g.be->user, s_gl.z_tex, s_gl.n_tex, c, bytes, fw, fh, hw, hh);
         if (!out) return 0;
         s_gs.out = out; s_gs.out_seq = s_gl.in_seq;
     }
@@ -8789,7 +9094,7 @@ static u32 eng_gpu_ssao_half_depth(const rsx_dsp_texture* t)
 {
     if (!eng_gpu_ssao_hd_match(t) || !eng_gpu_ssao_run()) return 0;
     if (s_gs.hd_seq != s_gs.out_seq || !s_gs.hd) {
-        s_gs.hd = g.be->ssao_half_depth(g.be->user);
+        s_gs.hd = pcd_be()->ssao_half_depth(g.be->user);
         s_gs.hd_seq = s_gs.out_seq;
     }
     if (s_gs.hd) {   /* once per (program, address): which effects read it */
@@ -8839,6 +9144,7 @@ static void eng_light_stats(const rsx_gpu_light_params* p)
 }
 
 /* The texture a composite unit gets instead of the guest buffer, or 0. */
+static void (*g_pc_gfx_lights)(rsx_gpu_light_params* p);      /* (guns) set by rsx_guns_fx.inc */
 static u32 eng_gpu_light_texture(const rsx_dsp_texture* t)
 {
     if (t->location != RSX_LOCATION_MAIN || !eng_gpu_light_on()) return 0;
@@ -8857,8 +9163,9 @@ static u32 eng_gpu_light_texture(const rsx_dsp_texture* t)
         eng_light_stats(&p);
         { static int z = -1; if (z < 0) { const char* e = getenv("PS3RECOMP_LIGHT_ZERO"); z = e && e[0] == '1'; }
           if (z) p.count = 0.0f; }   /* (2026-11-29 G2 diagnostic) the pass with no lights: its fixed cost */
+        if (__builtin_expect(g_pc_gfx_lights != 0, 0)) g_pc_gfx_lights(&p);   /* (guns) rsx_guns_fx.inc: its few behind the game's */
         u32 spec = 0;
-        const u32 diff = g.be->light_pass(g.be->user, s_gl.n_tex, s_gl.z_tex, s_gl.w, s_gl.h,
+        const u32 diff = pcd_be()->light_pass(g.be->user, s_gl.n_tex, s_gl.z_tex, s_gl.w, s_gl.h,
                                           &p, (u32)sizeof p, &spec);
         if (!diff || !spec) { eng_fs_light(d, 0, 1); return 0; }
         s_gl.out_diff = diff; s_gl.out_spec = spec; s_gl.out_seq = s_gl.in_seq;
@@ -8931,7 +9238,7 @@ static void eng_fbf_fallback(u32 textures[RSX_BE_MAX_TEXTURES])
     if (!left) return;
     for (u32 u = 0; u < 16; u++) {
         if (!((left >> u) & 1u)) continue;
-        const u32 snap = g.be->color_snapshot(g.be->user, g.surfaces[s_fbf.slot[u]].handle);
+        const u32 snap = pcd_be()->color_snapshot(g.be->user, g.surfaces[s_fbf.slot[u]].handle);
         if (!snap) continue;
         const u32 view = g.be->surface_view(g.be->user, snap, s_fbf.remap[u], s_fbf.fmt[u]);
         textures[u] = view ? view : snap;
@@ -8967,7 +9274,8 @@ static int eng_zsnap_check(const eng_zsnap_notes* zn)
 void rsx_draw_engine_depth_bounds(float out[2])
 {
     float mn, mx;
-    { const u32 a = rsx_dsp_reg(&g.rsx, M_DEPTH_BOUNDS_MIN), b = rsx_dsp_reg(&g.rsx, M_DEPTH_BOUNDS_MAX);
+    { const u32 a = s_dbounds_held ? s_dbounds_of[0] : rsx_dsp_reg(&g.rsx, M_DEPTH_BOUNDS_MIN),
+                b = s_dbounds_held ? s_dbounds_of[1] : rsx_dsp_reg(&g.rsx, M_DEPTH_BOUNDS_MAX);
       memcpy(&mn, &a, 4); memcpy(&mx, &b, 4); }
     mn = mn > 0.0f ? (mn < 1.0f ? mn : 1.0f) : 0.0f;
     mx = mx > 0.0f ? (mx < 1.0f ? mx : 1.0f) : 0.0f;
@@ -9032,7 +9340,7 @@ static u32 eng_depth_bounds_prepare(u32 zslot, const rsx_be_render_state* rs, u3
      * volume (rsx_fp_apply_depth_bounds reads it as a Texture2D). */
     rsx_dsp_texture tex[RSX_DSP_NUM_TEXTURES];
     for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u) rsx_dsp_get_texture(&g.rsx, u, &tex[u]);
-    const u32 busy = fpm->sampled_units | eng_cube_mask(tex) | eng_volume_mask(tex);
+    const u32 busy = fpm->sampled_units | (eng_used_units_on() ? 0u : eng_cube_mask(tex) | eng_volume_mask(tex));
     int unit = -1;
     for (int u = RSX_BE_MAX_TEXTURES - 1; u >= 0 && unit < 0; u--) if (!((busy >> u) & 1u)) unit = u;
     /* The copy of what the passes so far stored; a depth-bounded draw that
@@ -9190,7 +9498,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
                               u32 textures[RSX_BE_MAX_TEXTURES],
                               rsx_be_sampler_desc samplers[RSX_BE_MAX_TEXTURES])
 {
-    u32 mask = 0;
+    u32 mask = 0, plain = 0;
     s_fbf.cand = 0; s_fbf.applied = 0;
     s_tex_volatile = 0;   /* (rnd1) PS3RECOMP_ENG_DELTA: set below by every state-dependent path */
     s_tex_vol_other = 0; s_zsn.n = 0;   /* (M3) */
@@ -9219,6 +9527,8 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
          * draw to look at two fields of each was ~1% of the RSX thread */
         if (!units[u].enabled || !(fp_reads >> u & 1u)) continue;
         rsx_dsp_texture t = units[u];
+        /* (post) drawing into the soft layer, the effects depth is the layer's own (not a note: it goes with the route) */
+        if (__builtin_expect(s_prt.on, 0) && t.offset == s_prt.fzoff && t.location == s_prt.fzloc) { t.offset = s_prt.zoff; s_tex_vol_other = 1; }
         /* A unit left enabled by an earlier draw but not sampled by this
          * program is skipped (as upstream's sink_bind_textures does): binding
          * it costs a cache check and a hash, and a unit left on the depth
@@ -9275,6 +9585,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
             textures[u] = eng_texture_slot(t.location, t.offset, t.format, t.width, t.height,
                                            t.mipmaps, t.pitch, 1, t.remap & 0x1FFFFu, 1u);
             if (!textures[u]) s_tex_volatile = 1, s_tex_vol_other = 1, s_texvol_site = 7673;   /* (rnd1) a failed texture may be made at the next bind */
+            else { plain |= 1u << u; s_bt_tix[u] = s_slot_tix; }
             continue;
         }
         /* A depth-format texture over a depth buffer reads that depth buffer,
@@ -9383,7 +9694,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
              * program allows (decided with the pipeline; the copy is taken
              * after eng_pipeline_get otherwise -- eng_fbf_fallback). */
             if (eng_fbf_candidate(u, &t, target_slots, n_targets, (u32)own_slot)) continue;
-            const u32 snap = g.be->color_snapshot(g.be->user, g.surfaces[own_slot].handle);
+            const u32 snap = pcd_be()->color_snapshot(g.be->user, g.surfaces[own_slot].handle);
             /* PS3RECOMP_ENG_CSNAP_LOG=1: which programs copy their own target
              * (first 400 such binds in world frames), with scissor and mask. */
             { static int on = -1, n; if (on < 0) on = getenv("PS3RECOMP_ENG_CSNAP_LOG") ? 1 : 0;
@@ -9402,6 +9713,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
             }
         }
         if (sampled >= 0) {
+            if (__builtin_expect((s_po_gone >> sampled & 1u) != 0, 0)) po_gone_read((u32)sampled);   /* (post) */
             u32 src = g.surfaces[sampled].handle;
             if (__builtin_expect(dof_blend | dof_into, 0)) {   /* (dofres) */
                 const eng_surface* ss = &g.surfaces[sampled];
@@ -9422,7 +9734,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
             if (n_targets && g.surfaces[target_slots[0]].keep && !g.surfaces[sampled].keep && g.be->color_reduce) {
                 s_tex_volatile = 1, s_tex_vol_other = 1, s_texvol_site = 7805;
                 if (__atomic_load_n(&s_glow_mode, __ATOMIC_RELAXED) == 1) {
-                    const u32 r = g.be->color_reduce(g.be->user, src, g.surfaces[sampled].w, g.surfaces[sampled].h);
+                    const u32 r = pcd_be()->color_reduce(g.be->user, src, g.surfaces[sampled].w, g.surfaces[sampled].h);
                     if (r) src = r;
                 }
             }
@@ -9504,6 +9816,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
                  (s_gs.on > 0 && t.location == RSX_LOCATION_LOCAL && t.offset == s_gs.off) ||
                  eng_gpu_ssao_hd_match(&t))
             s_tex_volatile = 1, s_tex_vol_other = 1, s_texvol_site = 7888;
+        else { plain |= 1u << u; s_bt_tix[u] = s_slot_tix; }   /* (pc_draws_mats.inc) */
         /* PS3_MODS_DUMP: the effects draws' textures (fx_textures.txt). */
         if (__builtin_expect(s_mods.dump_dir[0] != 0, 0) && textures[u] && n_targets &&
             eng_fxres_listed(g.surfaces[target_slots[0]].offset, g.surfaces[target_slots[0]].w,
@@ -9541,6 +9854,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
           rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, 2, &t); n++;
           fprintf(stderr, "[rsx texlog2] unit 2 loc %u off 0x%08X fmt 0x%02X %ux%u -> h%u\n",
                   t.location, t.offset, t.format, t.width, t.height, textures[2]); } }
+    s_bt_plain = plain == mask && !s_tex_volatile;
     return mask;
 }
 
@@ -9873,7 +10187,7 @@ static __attribute__((noinline)) void eng_composite_note(void)
         const u64 fk = eng_guest_programs(&vm, &fm) && fm ? fm->structural : 0;
         for (int k = 0; k < s_comp_n && fk; k++) if (fk == s_comp_fp[k]) comp = 1;
     }
-    if (comp != s_comp_last) { s_comp_last = comp; g.be->set_composite(g.be->user, comp); }
+    if (comp != s_comp_last) { s_comp_last = comp; pcd_be()->set_composite(g.be->user, comp); }
 }
 /* [up] PS3RECOMP_UP_JLOG=<sec>[,<frames>] (diagnostic, upscale.md section 8): from <sec> seconds after
  * the first draw, every draw of <frames> frames (default 3) on one line -- its target (offset, size,
@@ -10038,7 +10352,7 @@ static void eng_camera_send(const float* xf_unjit)
       if (lg && nlg++ < 6000u) fprintf(stderr, "[upcam] f %u idx %u ctr %u/%u pos %.2f %.2f %.2f fwd %.4f %.4f %.4f cut %d\n",
                                        g.frames, idx, eng_jlog_be32(s_cam_addr + 0x29Cu), eng_jlog_be32(s_cam_addr + 0x2A0u),
                                        M[12], M[13], M[14], M[0], M[1], M[2], (int)d[26]); }
-    g.be->set_camera(g.be->user, d);
+    pcd_be()->set_camera(g.be->user, d);
 }
 /* The rule for a draw that does not go through the whole tail (rsx_pcr_native.inc): a scene draw takes the jitter,
  * nothing else does. eng_jitter_xf has the reasons. */
@@ -10313,6 +10627,7 @@ static __attribute__((noinline)) void eng_hud_next_frame_log(void)
 static int s_dl_skin_left;   /* (small spoons 2) s_dl holds a skinned draw's record: never reused, dropped at the next draw */
 static int eng_nps_rec_on(void);   /* rsx_pcr_native.inc: PS3_PC_NP_SKIN */
 static void eng_nps_sweep(void);   /* (skin-store) */
+#include "rsx_city_tex.inc"     /* (city) PS3_PC_CITY: what the city learns from draws, and its textures' upkeep */
 #include "rsx_draw_fast.inc"    /* (fastdraw) PS3RECOMP_ENG_FASTDRAW */
 #include "rsx_draw_merge.inc"   /* (draw-merge) PS3RECOMP_ENG_MERGE_STATS */
 #include "rsx_draw_sortstat.inc"   /* (sortstat) PS3RECOMP_ENG_SORT_STATS: what sorting / re-using draws could save */
@@ -10465,6 +10780,30 @@ static void eng_fs_frame_end(u32 buffer_id, u32 target, int src)   /* at the pre
 }
 /* (pcr) the HUD flag the backend holds (the last set_hud), for a native list's first draw on a kept pass */
 static int s_pcr_hud_v = -1; static u32 s_pcr_hud_w;
+#include "rsx_draw_arcs.inc"   /* (pc/arcs) a draw whose vertices are an arc record */
+#include "rsx_post_table.h"
+#include "rsx_post.inc"            /* (post) PS3_PC_POST: soft effects at a smaller size, unseen draws, merged post passes */
+#include "rsx_guns_fx.inc"         /* (guns) PS3_PC_GUNS: the lightning of Cole's guns */
+/* (hitch20) see rsx_draw_engine.h */
+void rsx_draw_engine_target_facts(rsx_eng_target_facts* f)
+{
+    memset(f, 0, sizeof *f);
+    const int sq = __atomic_load_n(&s_shres_q, __ATOMIC_RELAXED);
+    f->shadow_kq = (u32)(sq < 0 ? eng_shres_parse(getenv("PS3RECOMP_SHADOW_RES")) : sq);
+    while (f->shadow_kq > 4u && 1024u * f->shadow_kq / 4u > ENG_SHRES_MAX_SIDE) f->shadow_kq--;
+    /* an address no guest target has: the list's sizes count, not a target put back for good */
+    f->fx_kq = getenv("PS3RECOMP_FX_RES_TARGETS") ? 0u : eng_fxres_kq(RSX_LOCATION_LOCAL, 0xEFFFFF00u, 512u, 288u);
+    if (f->fx_kq > 4u && s_po.have && rsx_post_knob(RSX_PK_LAYER) > 0) {        /* po_prepare */
+        const u32 q = (f->fx_kq * (u32)rsx_post_knob(RSX_PK_LAYER_RES) + 50u) / 100u, l = q < 4u ? 4u : q;
+        if (l < f->fx_kq) f->layer_kq = l;
+    }
+    const int gm = __atomic_load_n(&s_glow_mode, __ATOMIC_RELAXED);
+    f->glow = gm == 0 ? 0 : getenv("PS3RECOMP_FX_GLOW_TARGETS") || gm < 0 ? -1 : gm;
+    f->dof = eng_dofres_on() > 0;
+    const char *l = getenv("PS3RECOMP_ENG_GPU_LIGHT"), *a = getenv("PS3RECOMP_ENG_GPU_SSAO");
+    f->light = l && *l;
+    f->ssao = f->light && a && *a;
+}
 static void sink_end_body(void* user, const rsx_dispatch* r)
 {
     if (__builtin_expect(s_fs_on != 0, 0) && g.ready && eng_fs_enabled()) eng_fs_draw();   /* (flicker064) */
@@ -10479,6 +10818,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     if (!g.ready) return;
     if (++s_draw_serial == 0) s_draw_serial = 1;
     const u32 prim = g.rsx.current_primitive;
+    if (__builtin_expect(s_gfx.phase, 0)) gfx_pre();   /* (guns) */
+    if (__builtin_expect(s_post_on, 1) && post_pre()) return;   /* (post) nothing of it is needed, or a merged pass did it */
     /* (rnd1) PS3RECOMP_ENG_DELTA: the parts of the previous draw's work that
      * still hold for this one (dl_use), or, verifying, which to compare (dl_chk) */
     u32 dl_chk = 0;
@@ -10490,8 +10831,10 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
      * skinning twin, never a plain draw's */
     if (s_dl_skin_left) { s_dl.valid = 0; s_dl_skin_left = 0; }
     const int dl_skin = g_pcr_skin && g_pcr_skin_static && g_pcr_mesh_idx && s_dl_on > 0 && !s_dl_verify && eng_nps_rec_on();
-    if (g_pcr_skin && s_dl_on > 0) s_dl.valid = 0;   /* (m4) its pipeline may be the skinning twin: no reuse either way */
-    const int dl = s_dl_on > 0 && (!g_pcr_skin || dl_skin);
+    if ((g_pcr_skin || s_fxdraw.on) && s_dl_on > 0) s_dl.valid = 0;   /* (m4) its pipeline may be the skinning twin: no reuse either way; (pc/fx) nor an emitter's */
+    const int arcs = __builtin_expect(!s_fxdraw.on && (s_arcd.id = eng_arc_id()) != 0, 0);   /* (pc/arcs) takes and leaves nothing, as a skinned draw */
+    if (arcs) { s_dl.valid = 0; s_mo_key = 0; s_mo_hit = 0; }
+    const int dl = s_dl_on > 0 && !arcs && (!g_pcr_skin || dl_skin) && !s_fxdraw.on;
     u32 dl_use = dl ? dl_begin(prim, &dl_chk) : 0u;
     if (dl_skin) { dl_use = 0; dl_chk = 0; s_mo_key = 0; s_mo_hit = 0; }
     DL_MARK(0);
@@ -10509,6 +10852,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     rsx_topology topology = RSX_TOPOLOGY_TRIANGLES;
     int scratch = 0;
     const int rebuild = eng_topology_rebuild(prim, 0, &scratch) != 0;
+    if (arcs && !rebuild) { eng_drop("arcs", prim); return; }   /* (sent as triangles) */
     if (!rebuild) {
         if (rsx_primitive_needs_expansion(prim)) { eng_drop("needs_expansion", prim); return; }
         topology = rsx_primitive_topology(prim);
@@ -10530,7 +10874,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     else {
         dl_cpred dl_pred;
         if (dl_chk & DL_CONSTS) dl_consts_predict(&dl_pred);
-        if (g_pcr_skin_static) {   /* (m4f) an owned mesh's fetch, timed ([gpuskin] line) */
+        if (arcs) { if (!eng_arc_fetch(&layout)) return; }   /* (pc/arcs) */
+        else if (g_pcr_skin_static) {   /* (m4f) an owned mesh's fetch, timed ([gpuskin] line) */
             const u64 ow0 = ps3_ft_now();
             dc_fetch(&layout, rebuild);
             s_skin.own_ns += ps3_ft_now() - ow0; s_skin.own_n++;
@@ -10618,6 +10963,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     if (dl_use & DL_SURF) { sf = s_dl.sf; vp = s_dl.vpt; tkq = s_dl.tkq; zslot = s_dl.zslot; }
     else {
         rsx_dsp_get_surface(&g.rsx, &sf);
+        if (__builtin_expect(s_prt.on, 0)) sf.zeta_offset = s_prt.zoff;   /* (post) */
         rsx_dsp_get_viewport(&g.rsx, &vp);
         /* PS3RECOMP_FX_RES: a scaled target's depth attachment is that much larger. */
         tkq = g.surfaces[target].kq > 4u ? g.surfaces[target].kq : 4u;
@@ -10900,7 +11246,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                   const u32 tw = t.width, th = t.height;
                   u8* px = (u8*)malloc((size_t)tw * th * 4);
                   if (px) {
-                      g.be->readback(g.be->user, textures[dunit], 0, 0, tw, th, px, tw * 4);
+                      pcd_be()->readback(g.be->user, textures[dunit], 0, 0, tw, th, px, tw * 4);
                       char name[600]; snprintf(name, sizeof name, "%s.ppm", dpath);
                       FILE* f = fopen(name, "wb");
                       snprintf(name, sizeof name, "%s.a.ppm", dpath);
@@ -10968,7 +11314,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         if (s_ic_cur) eng_ic_drop(s_ic_cur);
         eng_drop("icache", prim); return;
     }
-    if (indexed && !ic_buf) {
+    if (indexed && !ic_buf && !(arcs && g.be->draw_arcs)) {
         if (!dc_reserve_indices(n_draw)) { eng_drop("reserve_indices", prim); return; }
         rsx_draw_engine_write_topology_indices(
             prim, dc.n_source_refs, dc.cuts, dc.n_cuts,
@@ -11133,8 +11479,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
           if (ospan < 0) { const char* e = getenv("PS3RECOMP_ENG_OCCDUMP_SPAN"); ospan = e ? atoi(e) : 0; }
           if (ospan && ostate == 1 && !vol && olastvol && g.frames == oframe && olast_h) {
               u8* px = (u8*)malloc((size_t)olast_w * olast_hh * 4);
-              if (px) { g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
-                  g.be->readback(g.be->user, olast_h, 0, 0, olast_w, olast_hh, px, olast_w * 4);
+              if (px) { pcd_be()->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+                  pcd_be()->readback(g.be->user, olast_h, 0, 0, olast_w, olast_hh, px, olast_w * 4);
                   snprintf(path, sizeof path, "%s/rt_%03u_after.rgba", ocur, on_draw - 1u);
                   FILE* f = fopen(path, "wb"); if (f) { fwrite(px, 1, (size_t)olast_w * olast_hh * 4, f); fclose(f); }
                   free(px); }
@@ -11143,8 +11489,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
           /* the frame ended, or a non-volume draw follows the volumes: final dump */
           if (ostate == 1 && ((!vol && !ospan) || g.frames != oframe) && olast_h) {
               u8* px = (u8*)malloc((size_t)olast_w * olast_hh * 4);
-              if (px) { g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
-                  g.be->readback(g.be->user, olast_h, 0, 0, olast_w, olast_hh, px, olast_w * 4);
+              if (px) { pcd_be()->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+                  pcd_be()->readback(g.be->user, olast_h, 0, 0, olast_w, olast_hh, px, olast_w * 4);
                   snprintf(path, sizeof path, "%s/rt_%03u.rgba", ocur, on_draw);
                   FILE* f = fopen(path, "wb"); if (f) { fwrite(px, 1, (size_t)olast_w * olast_hh * 4, f); fclose(f); }
                   free(px); }
@@ -11161,9 +11507,9 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
           if (vol && ostate == 3) { ostate = 1; oframe = g.frames; }
           if (vol && ostate == 1 && g.frames == oframe && n_targets) {
               const eng_surface* es = &g.surfaces[targets[0]];
-              g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+              pcd_be()->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
               u8* px = (u8*)malloc((size_t)es->w * es->h * 4);
-              if (px) { g.be->readback(g.be->user, es->handle, 0, 0, es->w, es->h, px, es->w * 4);
+              if (px) { pcd_be()->readback(g.be->user, es->handle, 0, 0, es->w, es->h, px, es->w * 4);
                   snprintf(path, sizeof path, "%s/rt_%03u.rgba", ocur, on_draw);
                   FILE* f = fopen(path, "wb"); if (f) { fwrite(px, 1, (size_t)es->w * es->h * 4, f); fclose(f); }
                   free(px); }
@@ -11184,7 +11530,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                                       (unsigned long long)fk, t.location, t.offset, t.format, t.width, t.height, t.remap, t.wrap); fclose(fi); } }
                   u8* tp = (u8*)malloc((size_t)t.width * t.height * 4);
                   if (!tp) continue;
-                  g.be->readback(g.be->user, textures[u], 0, 0, t.width, t.height, tp, t.width * obpp);
+                  pcd_be()->readback(g.be->user, textures[u], 0, 0, t.width, t.height, tp, t.width * obpp);
                   FILE* f = fopen(path, "wb"); if (f) { fwrite(tp, 1, (size_t)t.width * t.height * obpp, f); fclose(f); }
                   free(tp);
               }
@@ -11232,7 +11578,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
      * that never clears its shadow zeta still tests against something. */
     const u32 depth_handle = (zslot != ENG_INVALID) ? g.zdepths[zslot].handle : 0;
     if (zslot != ENG_INVALID && !g.zdepths[zslot].cleared) {
-        g.be->clear_depth_stencil(g.be->user, depth_handle,
+        pcd_be()->clear_depth_stencil(g.be->user, depth_handle,
                                   RSX_BE_CLEAR_DEPTH | RSX_BE_CLEAR_STENCIL,
                                   1.0f, 0);
         g.zdepths[zslot].cleared = 1;
@@ -11693,7 +12039,13 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     DS_MARK(ns_bind);
     DL_MARK_DRAW0();
     if (!dc.raw && g_pcr_skin && (g_pcr_skin->pad & 1u)) s_skin.n_lost++;   /* (m4) =3 and not raw: unskinned */
-    if (ic_buf)
+    if (__builtin_expect(s_fxdraw.on, 0)) {   /* (pc/fx) */
+        if (layout.stride == FXG_VTX_ROWS * 16u && topology == RSX_TOPOLOGY_TRIANGLES) {
+            g.be->fx_draw(g.be->user, s_fxdraw.handle, s_fxdraw.start, s_fxdraw.end, layout.stride);
+            s_fxdraw.draws++;
+        } else if (!s_fxdraw.shape++) fprintf(stderr, "[fxgpu] a vertex program that reads other attributes (mask 0x%04X): its particles are not drawn\n", layout.mask);
+    } else if (arcs && g.be->draw_arcs) g.be->draw_arcs(g.be->user, s_arcd.id, s_arcd.slot, layout.stride / 16u);   /* (pc/arcs) */
+    else if (ic_buf)
         g.be->draw_vbuf_ib(g.be->user, topology, dc.vbuf, uploaded, layout.stride,
                            ic_buf, n_draw);
     else if (dc.vbuf && indexed)
@@ -11705,8 +12057,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
             if (eng_skin_cpu(&layout, s_skin.e0, s_skin.n)) s_skin.n_cpu++; else s_skin.n_lost++;
         }
         if (s_skin.on) {   /* (m4) */
-            const pcr_skin* sk = g_pcr_skin;
-            g.be->set_skin(g.be->user, g_pcr_skin_pal, sk->npal * 3u, g_pcr_skin_vtx + (size_t)s_skin.e0 * 16u, s_skin.n * 4u);
+            eng_set_skin(s_skin.e0, s_skin.n);
             s_skin.n_on++;
             if (indexed && topology == RSX_TOPOLOGY_TRIANGLES && g_pcr_skin_static && g_pcr_mesh_idx) {   /* (small spoons 2) */
                 s_npsk.ok = 1; s_npsk.e0 = s_skin.e0; s_npsk.n = s_skin.n; s_npsk.n_draw = n_draw; s_npsk.frame = g.frames;
@@ -11718,6 +12069,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         g.be->draw(g.be->user, topology, dc.verts, uploaded, layout.stride,
                    indexed ? g.indices : NULL, indexed ? n_draw : 0);
     DL_MARK_DRAW1();
+    ENG_CITY_DREW();
     DS_MARK(ns_draw);
 #undef DS_MARK
     /* Counted only when the draw ran the guest's OWN programs, which is what
@@ -11737,6 +12089,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         g.zdepths[zslot].had_write = 1;
         g.zdepths[zslot].stamp = ++s_surf_clock;
         g.zdepths[zslot].kq = (u8)tkq;   /* PS3RECOMP_FX_RES: readers crop at this scale */
+        g.zdepths[zslot].ndraw++;
         eng_shres_note_draw(tkq, target);   /* [shadow] the caster count of the scaled maps */
         /* A published depth image is only good until the next depth write:
          * a reader later in the stream resolves again. Kept across writes,
@@ -11757,6 +12110,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
  * PS3_LIVEAB's PS3_DBG_DRAW_DELAY_NS overrides; every delay counts in g_ps3_liveab_ev. Off: this call, a load, a compare. */
 #include "../../include/ps3emu/ps3_dbgdelay.h"
 #include "../../include/ps3emu/ps3_liveab.h"
+#include "../../include/ps3emu/pc_stats.h"
 static __attribute__((noinline)) void eng_dbg_draw_delay(void)
 {
     static int ns = -1, spin;
@@ -11826,6 +12180,7 @@ static void prs_report(void)
 
 static void sink_end(void* user, const rsx_dispatch* r)
 {
+    rsx_pcd_sync(PCD_WHY_DRAW);   /* (pc_draws) an engine draw: the collected ones before it */
     eng_dbg_draw_delay();   /* (sz1) bench only, default off (a call, no branch here: sink_end keeps its PGO profile) */
     /* (track C) PS3_RSX_DIGEST: the draw's state + packets as the engine starts it;
      * =check: against the split walker's hash of the same draw (g_rsx_tc_ref) */
@@ -11872,9 +12227,51 @@ static void sink_end(void* user, const rsx_dispatch* r)
  * list's draw goes through the engine's sinks. rsx_pcr_list_done: after a list the delta engine starts over (the
  * list's state came through this thread's own dispatcher, not as the walker's blocks). */
 #include "rsx_pcr_native.inc"
+#include "rsx_city_mark.inc"     /* (city) PS3_PC_CITY: the static city, drawn at its mark in the command stream */
+
+/* ---- (pc/fx) the particle emitters on the GPU (pc_fx.h) ---- */
+static u32 eng_fx_layout_mask(void) { return __builtin_expect(s_fxdraw.on, 0) ? 1u << 0 | 1u << 3 | 1u << 8 | 1u << 9 | 1u << 10 : 0u; }
+/* four corners of nothing: what the passes on the way read of a draw's vertices (HUD boxes); the real ones are the GPU's */
+static void fx_fetch(const rsx_vertex_layout_plan* layout)
+{
+    s_ic_cur = NULL; s_ic_hit = 0; s_ic_ranged = 0; dc.refs_lazy = 0;
+    dc.consecutive = 1; dc.plan_stale = 0;
+    s_dl_pv = NULL; s_dl_psig = 0; s_icp_n = 0;
+    dc.layout = *layout;
+    dc.vbuf = 0; dc.vbuf_hit = 0; dc.raw = 0; dc.vce = NULL; dc.pre_map = NULL;
+    dc.n_refs = dc.n_cuts = 0; dc.refs_remapped = 0;
+    if (!dc_reserve_refs(4) || !dc_reserve_verts(4ull * layout->stride)) { dc.fetch_ok = 0; return; }
+    for (u32 k = 0; k < 4; k++) { dc.refs[k].vertex_id = k; dc.refs[k].base_index = 0; }
+    memset(dc.verts, 0, (size_t)4u * layout->stride);
+    dc.n_refs = dc.n_source_refs = dc.n_verts = 4;
+}
+/* the packets up to this draw's (0: the frame is over), in order */
+static void eng_fx_packets(u32 handle)
+{
+    const pc_fx_packet* p;
+    while ((p = pc_fx_next(handle)) != NULL) {
+        if (g.be->fx_run && p->n_em) pcd_be()->fx_run(g.be->user, p);
+        for (u32 k = 0; k < p->n_em; k++) s_fxbox[p->em[k].a[0] & (PC_FX_SLOTS - 1u)] = p->box[k];
+        pc_fx_packet_done(p->serial);
+    }
+}
+/* rsx_pcr_lists.c, PCR_OP_FX: 1 = the draw that follows is parts start .. end - 1 of this emitter */
+int rsx_draw_engine_fx_begin(u32 handle, u32 span)
+{
+    s_fxdraw.on = 0;
+    if (!g.ready || !g.be->fx_run || !g.be->fx_draw) return 0;
+    eng_fx_packets(handle);
+    s_fxdraw.handle = handle; s_fxdraw.start = span & 0xFFFFu; s_fxdraw.end = span >> 16;
+    if (s_fxdraw.start >= s_fxdraw.end || s_fxdraw.end > PC_FX_WHOLE) return 0;
+    if (!pc_fx_current(handle)) { s_fxdraw.late++; return 0; }
+    return s_fxdraw.on = 1;
+}
+void rsx_draw_engine_fx_end(void) { s_fxdraw.on = 0; if (s_dl_on > 0) s_dl.valid = 0; }
+
 void rsx_pcr_list_done(rsx_dispatch* e, u32 ndraws)
 {
     (void)e; (void)ndraws;
+    if (!g_pcd_hold) rsx_pcd_sync(PCD_WHY_LIST);   /* (pc_draws) no split: nothing else ends the batch in time */
     if (s_dl_on > 0) s_dl.valid = 0;
 }
 
@@ -11882,7 +12279,10 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
 {
     (void)user; (void)r;
     if (!g.ready) return;
+    rsx_pcd_sync(PCD_WHY_CLEAR);   /* (pc_draws) */
     s_dl_ev++;   /* (rnd1) PS3RECOMP_ENG_DELTA: the next draw goes the whole way */
+    if (s_post_on) post_clear(mask);   /* (post) */
+    if (__builtin_expect(s_gfx.on, 0)) gfx_clear(mask);   /* (guns) */
     u32 targets[RSX_BE_MAX_COLOR_TARGETS];
     const u32 n_targets = eng_current_target_set(targets);
     if (!n_targets) return;
@@ -11915,7 +12315,7 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
          * whole G-buffer in one CLEAR_SURFACE, and B, C and D would otherwise
          * keep whatever the last frame left in them. */
         for (u32 i = 0; i < n_targets; i++)
-            g.be->clear_color(g.be->user, g.surfaces[targets[i]].handle, rgba);
+            pcd_be()->clear_color(g.be->user, g.surfaces[targets[i]].handle, rgba);
     }
     if (mask & (RSX_CLEAR_DEPTH | RSX_CLEAR_STENCIL)) {
         rsx_dsp_surface sf;
@@ -11935,12 +12335,13 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
          * nv40 reset 0xFFFFFF00 seeded by rsx_dispatch_init, so a stream that
          * never writes it still clears to 1.0 / 0. */
         const u32 zs = rsx_dsp_reg(&g.rsx, M_ZSTENCIL_CLEAR);
-        g.be->clear_depth_stencil(g.be->user, g.zdepths[zslot].handle, flags,
+        pcd_be()->clear_depth_stencil(g.be->user, g.zdepths[zslot].handle, flags,
                                   zs ? (float)(zs >> 8) / 16777215.0f : 1.0f,
                                   (u8)(zs & 0xFFu));
         g.zdepths[zslot].cleared = 1;
         if (mask & RSX_CLEAR_DEPTH) {
             eng_shc_slot_cleared(zslot);   /* [shcache] */
+            if ((int)zslot == s_psm.slot) psm_end();
             /* A clear invalidates the older published depth image; the next
              * texture consumer resolves the newly written pass exactly once. */
             g.zdepths[zslot].had_write = 0;
@@ -12004,6 +12405,17 @@ static void eng_constlog_draw(u32 rt, u32 cw, u32 ch, u32 n, int indexed)
     }
     s_cl_buf[s_cl_len++] = '\n';
 }
+/* a test's marker file, made beside the drawing: on a busy hard disk opening it took 860 ms, and the test showed a freeze no player has */
+#ifdef _WIN32
+static DWORD WINAPI eng_mark_thread(void* path) { FILE* f = fopen((const char*)path, "w"); if (f) fclose(f); return 0; }
+static void eng_mark_file(const char* path)
+{
+    HANDLE t = CreateThread(NULL, 0, eng_mark_thread, (void*)(uintptr_t)path, 0, NULL);
+    if (t) CloseHandle(t); else eng_mark_thread((void*)(uintptr_t)path);
+}
+#else
+static void eng_mark_file(const char* path) { FILE* f = fopen(path, "w"); if (f) fclose(f); }
+#endif
 static void eng_constlog_frame_end(void)
 {
     static u32 big, dumped;
@@ -12069,7 +12481,9 @@ static void eng_present(u32 buffer_id)
 {
     g_eng_present_n++;
     if (!g.ready) return;
+    rsx_pcd_sync(PCD_WHY_PRESENT);   /* (pc_draws) */
     s_dl_ev++;   /* (rnd1) PS3RECOMP_ENG_DELTA */
+    if (s_post_on) post_sync();   /* (post) */
     dl_frame_report();
     /* (rsx5) PS3RECOMP_LIMITS: this frame's uses */
     rsx_lim_use(RSX_LIM_DROPS, s_drops_frame); s_drops_frame = 0;
@@ -12106,6 +12520,8 @@ static void eng_present(u32 buffer_id)
                     g.surfaces[i].w, g.surfaces[i].h, g.surfaces[i].handle);
     }
     g.last_present_surface = target;
+    if (s_post_on) post_present(target);   /* (post) */
+    if (__builtin_expect(s_gfx.on, 0)) gfx_present();   /* (guns) */
     /* PS3RECOMP_ENG_PRESENT_OFFSET=<hex>: present the registered surface at
      * that offset instead (as it stands at the end of the frame), to look
      * at an intermediate render target. */
@@ -12113,7 +12529,7 @@ static void eng_present(u32 buffer_id)
       if (on < 0) { const char* e = getenv("PS3RECOMP_ENG_PRESENT_OFFSET");
                     on = e ? 1 : 0; if (e) off = (u32)strtoul(e, NULL, 16); }
       if (on) for (u32 i = 0; i < g.n_surfaces; ++i)
-          if (g.surfaces[i].offset == off) { g.be->present(g.be->user, g.surfaces[i].handle); goto presented; } }
+          if (g.surfaces[i].offset == off) { pcd_be()->present(g.be->user, g.surfaces[i].handle); goto presented; } }
     /* PS3_ASPECT_HUD_AFTER: a frame of overlay alone (no composite in it or
      * the one before) is presented with black bars beside its 16:9. */
     if (g.be->set_hud && s_hud_n > 0 && g.guest_draws && s_hud_frame == g.frames) {
@@ -12138,7 +12554,7 @@ static void eng_present(u32 buffer_id)
         s_pcr_hud_v = bars ? 3 : 4; s_pcr_hud_w = 0;   /* (pcr) */
     }
     { const u64 t = eng_ds_now();
-      g.be->present(g.be->user, g.surfaces[target].handle);
+      pcd_be()->present(g.be->user, g.surfaces[target].handle);
       const int src = s_present_src;
       s_pres_n[src]++; s_pres_drew[src] += g.guest_draws != 0;
       s_pres_ns[src] += eng_ds_now() - t; }
@@ -12252,7 +12668,7 @@ presented:;
                   const u32 w = g.surfaces[best].w, h = g.surfaces[best].h;
                   u8* px = (u8*)malloc((size_t)w * h * 4);
                   if (px) {
-                      g.be->readback(g.be->user, g.surfaces[best].handle, 0, 0, w, h, px, w * 4);
+                      pcd_be()->readback(g.be->user, g.surfaces[best].handle, 0, 0, w, h, px, w * 4);
                       unsigned long long sum = 0;
                       for (u32 k = 0; k < w * h; k++) sum += px[k * 4] + px[k * 4 + 1] + px[k * 4 + 2];
                       fprintf(stderr, "[rsx probe] world frame %u: 0x%08X %ux%u fmt %d mean rgb %.2f\n",
@@ -12276,10 +12692,11 @@ presented:;
       if (mark && !done) {
           extern unsigned long long ps3_ms_now(void);
           if (!t0) t0 = ps3_ms_now();
-          if (g.guest_draws > 2500 && ps3_ms_now() - t0 >= (unsigned long long)after * 1000ull) {
-              done = 1; FILE* f = fopen(mark, "w"); if (f) fclose(f);
+          if (g.guest_draws + s_city_objects > 2500 && ps3_ms_now() - t0 >= (unsigned long long)after * 1000ull) {
+              done = 1; eng_mark_file(mark);
               fprintf(stderr, "[rsx engine] world mark: frame %u, %u draws -> %s\n", g.frames, g.guest_draws, mark); } } }
     if (__builtin_expect(s_fs_on > 0, 0)) eng_fs_frame_end(buffer_id, target, s_present_src);   /* (flicker064) PS3RECOMP_ENG_FRAMESIG */
+    eng_fx_packets(0);   /* (pc/fx) packets nobody drew from: their births must not be lost */
     g.frames++;
     eng_tp_report();              /* (native/gfx) the [texprep] line every 600 frames */
     rsx_georeg_frame(g.frames);   /* (pcr) PS3_PC_RENDER: the registry's ages and its [pcr] line every 600 frames */
@@ -12287,7 +12704,9 @@ presented:;
     prs_report();                 /* (pcr) PS3_PC_RING_STATS */
     { extern void rsx_pcr_lists_report(u32 frame); rsx_pcr_lists_report(g.frames); eng_raw_report(); }   /* (pcr) native lists */
     eng_wtblk_report();   /* (wtblk) PS3RECOMP_WTBLK_STATS=1 */
+    np_ahead();           /* (hitch20) the native executor's tables, while the title runs */
     eng_cache_sweep();    /* (render spoons 1) PS3_PC_CACHE_SPOON: the caches' dead keys, a slice a frame */
+    eng_city_ahead(); eng_city_tex_sweep(); /* (city) the textures its materials draw with, a slice a frame */
     eng_nps_sweep();      /* (skin-store) the native skinned meshes nobody draws any more, a slice a frame */
     eng_cache_report();   /* (render spoons) the [spoonfix] cache line every 600 frames */
     eng_hs_frame();      /* (GitHub #174) PS3RECOMP_HUD_SCALE: the next frame's */
@@ -12297,6 +12716,11 @@ presented:;
     if (rsx_wt_mode_fast()) rsx_wt_frame(g.frames);
     s_icon_gen = rsx_button_icons_frame();
     eng_ds_frame_end(g.guest_draws);
+    {   static uint64_t* n;
+        if (!n) n = pc_stat_slot("Drawing", "game draws", "draws the game asked for in this frame", PC_STAT_COUNT);
+        pc_stat_add(n, g.guest_draws); }
+    pc_stats_frame();     /* every system's counters: the debug tool (F4), the benchmark */
+    eng_city_frame();     /* (city) */
     g.last_guest_draws = g.guest_draws;
     g.guest_draws = 0;
 }
@@ -12388,6 +12812,8 @@ int rsx_draw_engine_init(u32 width, u32 height)
     { const char* e = getenv("PS3_RSX_STATS"); s_tc_stats = (e && *e && *e != '0') || s_tc_dg == 2; }
     rsx_tc_banner();
     s_vpgen_memo = NULL;   /* PS3RECOMP_ENG_VP_GEN: vp_gen starts over */
+    post_install();   /* (post) rsx_post.inc */
+    gfx_install();    /* (guns) rsx_guns_fx.inc */
     /* The game's post effects the PC menu turns off (ENG_DOF_BLEND_FP). */
     ps3_setting_register("PS3RECOMP_DOF", eng_fx_dof_apply);
     { const char* e = getenv("PS3RECOMP_HUD_SCALE"); if (e && *e) eng_hs_apply(e); }   /* (GitHub #174) */
@@ -12433,19 +12859,20 @@ int rsx_draw_engine_init(u32 width, u32 height)
 void rsx_draw_engine_shutdown(void)
 {
     if (!g.be) return;
+    if (s_ar_on > 0) __atomic_store_n(&s_ar_on, 0, __ATOMIC_RELEASE);   /* (city-keep) its thread ends */
     dl_frame_report_ex(1);   /* (rnd1) PS3RECOMP_ENG_DELTA: the last counters */
     if (g.ready && g.be->submit_and_wait)
-        g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_SHUTDOWN);
+        pcd_be()->submit_and_wait(g.be->user, RSX_BE_FLUSH_SHUTDOWN);
     eng_res_flush(NULL);   /* (preload) the kept textures */
     for (u32 i = 0; i < g.n_textures; i++)
-        if (g.textures[i].handle) g.be->texture_release(g.be->user, g.textures[i].handle);
+        if (g.textures[i].handle) pcd_be()->texture_release(g.be->user, g.textures[i].handle);
     for (u32 i = 0; i < g.n_pipelines; i++)
-        if (g.pipelines[i].handle) g.be->pipeline_release(g.be->user, g.pipelines[i].handle);
+        if (g.pipelines[i].handle) pcd_be()->pipeline_release(g.be->user, g.pipelines[i].handle);
     for (u32 i = 0; i < g.n_surfaces; i++)
-        if (g.surfaces[i].handle) g.be->color_target_release(g.be->user, g.surfaces[i].handle);
+        if (g.surfaces[i].handle) pcd_be()->color_target_release(g.be->user, g.surfaces[i].handle);
     for (u32 i = 0; i < g.n_zdepths; i++)
-        if (g.zdepths[i].handle) g.be->depth_target_release(g.be->user, g.zdepths[i].handle);
-    if (g.ready && g.be->shutdown) g.be->shutdown(g.be->user);
+        if (g.zdepths[i].handle) pcd_be()->depth_target_release(g.be->user, g.zdepths[i].handle);
+    if (g.ready && g.be->shutdown) pcd_be()->shutdown(g.be->user);
 
     rsx_draw_engine_set_guest_memory(NULL, NULL);
     free(dc.refs); free(dc.cuts); free(dc.verts); free(dc.raw_buf); dc.raw_buf = NULL; dc.raw_cap = 0;
@@ -12526,6 +12953,7 @@ int rsx_draw_engine_write_back_to(int local, u32 offset, u32 pitch, int dst_loca
     s_gl_wb_skipped = 0;
     s_dl_ev++;   /* (rnd1) PS3RECOMP_ENG_DELTA: targets put back, light copies taken */
     if (!g.ready || !g.be->readback || !g.be->submit_and_wait) return 0;
+    if (s_post_on) post_sync();   /* (post) */
     if (eng_gpu_light_blit(local ? RSX_LOCATION_LOCAL : RSX_LOCATION_MAIN, offset, pitch,
                            dst_local, dst_offset)) { s_gl_wb_skipped = 1; return 0; }
     /* PS3RECOMP_ENG_WRITEBACK=0 turns the write-back off, 1 writes colour
@@ -12563,8 +12991,8 @@ int rsx_draw_engine_write_back_to(int local, u32 offset, u32 pitch, int dst_loca
         const u32 row = pitch ? pitch : sf->w * 4u;
         u8* dst = (u8*)eng_guest_ptr(NULL, location, sf->offset, row * sf->h);
         if (dst && eng_staging_reserve(sf->w * sf->h * 4u)) {
-            g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
-            g.be->readback(g.be->user, sf->handle, 0, 0, sf->w, sf->h, g.tex_staging, sf->w * 4u);
+            pcd_be()->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+            pcd_be()->readback(g.be->user, sf->handle, 0, 0, sf->w, sf->h, g.tex_staging, sf->w * 4u);
             eng_rgba_to_guest_argb(dst, row, g.tex_staging, sf->w, sf->h);
             sf->wb_stamp = sf->stamp;
             wrote = 1;
@@ -12593,8 +13021,8 @@ int rsx_draw_engine_write_back_to(int local, u32 offset, u32 pitch, int dst_loca
         const u32 snap = eng_zdepth_snapshot_rgba8(i);   /* queues the decode */
         u8* dst = (u8*)eng_guest_ptr(NULL, location, z->offset, row * z->h);
         if (!snap || !dst || !eng_staging_reserve(z->w * z->h * 4u)) break;
-        g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
-        g.be->readback(g.be->user, snap, 0, 0, z->w, z->h, g.tex_staging, z->w * 4u);
+        pcd_be()->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+        pcd_be()->readback(g.be->user, snap, 0, 0, z->w, z->h, g.tex_staging, z->w * 4u);
         eng_rgba_to_guest_argb(dst, row, g.tex_staging, z->w, z->h);
         /* This decode served the write-back only: a texture consumer later in
          * the frame must resolve at its own point in the stream, after the
@@ -12613,7 +13041,7 @@ int rsx_draw_engine_write_back_to(int local, u32 offset, u32 pitch, int dst_loca
 void rsx_draw_engine_flush(void)
 {
     if (g.ready && g.be->submit_and_wait)
-        g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+        pcd_be()->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
 }
 
 void rsx_draw_engine_present(void)
@@ -12652,6 +13080,7 @@ u32 rsx_draw_engine_guest_draws(void)
 {
     return g.last_guest_draws;
 }
+u32 rsx_draw_engine_draws_now(void) { return g.guest_draws; }
 
 u32 rsx_draw_engine_readback_center(void)
 {
@@ -12661,7 +13090,7 @@ u32 rsx_draw_engine_readback_center(void)
     const eng_surface* s = &g.surfaces[slot];
     if (!s->handle || s->fmt != RSX_BE_FMT_R8G8B8A8 || !s->w || !s->h) return 0;
     u8 px[4] = { 0, 0, 0, 0 };
-    g.be->readback(g.be->user, s->handle, s->w / 2u, s->h / 2u, 1, 1, px, 4);
+    pcd_be()->readback(g.be->user, s->handle, s->w / 2u, s->h / 2u, 1, 1, px, 4);
     /* Decoded rows are R,G,B,A; the guest's own clear colour is A8R8G8B8, and
      * a host comparing the two wants them in the same order. */
     return ((u32)px[3] << 24) | ((u32)px[0] << 16) |

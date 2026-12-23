@@ -28,7 +28,7 @@ def build(tk, out_dir, name):
     objs = []
     for s in srcs:
         o = os.path.join(obj, os.path.basename(s) + ".obj")
-        p = subprocess.run([dw.CLANG] + flags + ["/Fo" + o, "-c", "--", s], env=dw.ENV, capture_output=True, text=True)
+        p = subprocess.run([dw.CLANG] + dw.lang(flags, s) + ["/Fo" + o, "-c", "--", s], env=dw.ENV, capture_output=True, text=True)
         if p.returncode:
             sys.exit("compile failed: %s\n%s" % (s, (p.stdout + p.stderr)[-3000:]))
         objs.append(o)
@@ -43,7 +43,7 @@ def build(tk, out_dir, name):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join(os.environ.get("TEMP", "."), "rsx_engine_test"))
+    ap.add_argument("--out", default=os.path.join(os.path.dirname(dw.TK), "work", "tmp", "rsx_engine_test"))
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     exe = build(dw.TK, a.out, "test_rsx_draw_engine")
@@ -51,14 +51,18 @@ def main():
     for k in ("PS3RECOMP_ENG_TEXCACHE_MB", "PS3RECOMP_ENG_TEXCACHE", "PS3RECOMP_ENG_FBFETCH"):
         env.pop(k, None)
     env["PS3RECOMP_WTRACK"] = "0"   # the guest memory is a calloc'd buffer: no page protection
-    p = subprocess.run([exe], env=env, capture_output=True, text=True, timeout=600)
-    out = p.stdout + p.stderr
-    fails = [l for l in out.splitlines() if l.startswith("[FAIL]")]
-    passes = sum(1 for l in out.splitlines() if l.startswith("[PASS]"))
-    print("test_rsx_draw_engine: exit %d, %d passed, %d failed" % (p.returncode, passes, len(fails)))
-    for l in fails:
-        print("  " + l)
-    sys.exit(1 if p.returncode or fails else 0)
+    bad = 0
+    for kept in ("1", "0"):         # textures kept in video memory by content (the default), and not
+        env["PS3_TEX_RESIDENT"] = kept
+        p = subprocess.run([exe], env=env, capture_output=True, text=True, timeout=600)
+        out = p.stdout + p.stderr
+        fails = [l for l in out.splitlines() if l.startswith("[FAIL]")]
+        passes = sum(1 for l in out.splitlines() if l.startswith("[PASS]"))
+        print("test_rsx_draw_engine (PS3_TEX_RESIDENT=%s): exit %d, %d passed, %d failed" % (kept, p.returncode, passes, len(fails)))
+        for l in fails:
+            print("  " + l)
+        bad |= p.returncode != 0 or bool(fails)
+    sys.exit(1 if bad else 0)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,22 @@
+# Glock 17kV. Saved while the game runs = used within a second. A line that is missing or wrong keeps the built-in number.
+rate = 4.5          # shots a second while the trigger is held
+tap_rate = 9        # ... and at most when it is pulled again and again
+autofire = 1        # 0: one pull, one shot
+damage = 75         # health points before the game's own scaling (Cole's bolt: 75, a militia man loses 56 of his 300)
+energy = 1.2        # taken from Cole's meter for each shot
+spread = 0          # degrees off the reticle, standing
+spread_move = 0.5   # ... at full run, in the air, on a rail
+range = 10000       # cm
+push = 8000         # the blow, cm/s (his bolt: 8000)
+head = 2.5           # a head hit counts so many times
+kick = 1            # 0..1: how hard it kicks in his hand
+kick_body = 2.5     # degrees his shoulders and head go with a kick of 1 (0: only the arm, as before)
+kick_series = 0.5   # a shot right after another (less than about 0.3 s) kicks so much of `kick`; 1: as hard as the first
+kick_back = 0.1     # seconds until such a kick is over and the barrel is on the ring again (0.05..0.19)
+
+# The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
+#: name   = Glock 17kV
+#: line   = A quick pistol. Tap for fast shots or hold to keep firing. Uses little energy.
+#: order  = 1
+#: ready  = 1
+#: locked = Lying somewhere near the start.

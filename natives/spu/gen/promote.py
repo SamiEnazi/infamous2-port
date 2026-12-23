@@ -10,7 +10,8 @@ callee's frame saves the same r80+ values) and reloads r0, r1, r3, r4 after (NRE
 the others dead across a call), the return stores every register (NFLUSHALL). The result is the lift's
 LS and its caller-visible registers (r0, r1, r3, r80..r127) exactly; job216_lift_native.c's CHECK
 compares those. Call sites of functions with natives of their own are then edited by hand (J216L_DIRECT).
-(j213-216 natives, 2026-11-28)"""
+(j213-216 natives, 2026-11-28)
+Its output is made from the game's own code: work on it in work/, never commit it (AGENTS.md)."""
 import re, sys
 
 path, mod, addr, cname = sys.argv[1], sys.argv[2], int(sys.argv[3], 16), sys.argv[4]

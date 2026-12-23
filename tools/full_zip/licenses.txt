@@ -8,7 +8,7 @@ inFAMOUS 2.exe (when this zip has it)
                           assets\fonts). SDL3.dll beside it: SDL 3, unchanged: SDL3.txt
 setup-files\Infamous2-engine-win-x64.zip
   Infamous2Recomp.exe     the port's engine, built from engine\ and base\ in this zip. Built into it:
-                          SDL_GameControllerDB, Dear ImGui, SMAA, FXAA, FidelityFX CAS / FSR 1 / FSR 2, Recomp
+                          SDL_GameControllerDB, Dear ImGui, Lua, SMAA, FXAA, FidelityFX CAS / FSR 1 / FSR 2, Recomp
                           Achievements with rcheevos and cJSON, at3_standalone (LGPL 2.1; its source is here too):
                           license texts in engine\third_party\<name>\;
                           SIMDe: natives\spu\simde-0.8.2\COPYING; glslang: glslang.txt; Vulkan headers: Vulkan-Headers.txt

@@ -1,7 +1,8 @@
 # Setup.exe, built on GitHub's own Windows machine exactly as on a PC: this runs tools\setup_exe\build.cmd
 # (the C# compiler that ships with Windows, the same flags, the same Setup.exe). No caches, no other inputs.
 # A change to Setup's files, a pull request, or "Run workflow": the exe is the run's artifact "Setup.exe"
-# (Actions > the run > Artifacts). Setup.exe is not code-signed, and nothing is attached to a release here.
+# (Actions > the run > Artifacts). It is not code-signed, and nothing is attached to a release here: the Setup.exe of a
+# release is built and signed by programs.yml.
 name: Setup.exe
 
 on:

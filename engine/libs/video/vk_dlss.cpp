@@ -323,30 +323,66 @@ static void dlss_layouts(VkCommandBuffer cmd, PFN_vkCmdPipelineBarrier bar, cons
     bar(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, (uint32_t)n, b);
 }
 
+/* [drs] a feature per ladder step, all made at the first evaluate (never at a step change); D.feature /
+ * D.rw / D.rh are the one in use */
+#define DLSS_STEPS 4
+static struct { int n; uint32_t w[DLSS_STEPS], h[DLSS_STEPS]; NVSDK_NGX_Handle* f[DLSS_STEPS]; unsigned dw, dh; } g_st;
+static void dlss_release_all(void)
+{
+    for (int k = 0; k < DLSS_STEPS; k++) if (g_st.f[k]) { NVSDK_NGX_VULKAN_ReleaseFeature(g_st.f[k]); g_st.f[k] = NULL; }
+    if (D.feature && !g_st.dw) NVSDK_NGX_VULKAN_ReleaseFeature(D.feature);
+    D.feature = NULL; g_st.dw = g_st.dh = 0;
+}
+extern "C" void vk_dlss_set_steps(int n, const uint32_t* w, const uint32_t* h)
+{
+    if (n > DLSS_STEPS) n = DLSS_STEPS;
+    int same = n == g_st.n;
+    for (int k = 0; k < n && same; k++) same = g_st.w[k] == w[k] && g_st.h[k] == h[k];
+    if (same) return;
+    if (D.ok) dlss_release_all();          /* (the setting changed: the GPU was idled for it) */
+    g_st.n = n;
+    for (int k = 0; k < n; k++) { g_st.w[k] = w[k]; g_st.h[k] = h[k]; }
+}
+static int dlss_make(VkCommandBuffer cmd, unsigned iw, unsigned ih, unsigned ow, unsigned oh, NVSDK_NGX_Handle** f)
+{
+    NVSDK_NGX_DLSS_Create_Params cp;
+    memset(&cp, 0, sizeof cp);
+    cp.Feature.InWidth = iw; cp.Feature.InHeight = ih;
+    cp.Feature.InTargetWidth = ow; cp.Feature.InTargetHeight = oh;
+    /* the quality preset from the scale (DLSS uses it for its tuning; the size is ours) */
+    const float k = (float)iw / (float)ow;
+    cp.Feature.InPerfQualityValue = k >= 0.99f ? NVSDK_NGX_PerfQuality_Value_DLAA
+                                  : k >= 0.64f ? NVSDK_NGX_PerfQuality_Value_MaxQuality
+                                  : k >= 0.56f ? NVSDK_NGX_PerfQuality_Value_Balanced
+                                  : k >= 0.45f ? NVSDK_NGX_PerfQuality_Value_MaxPerf
+                                               : NVSDK_NGX_PerfQuality_Value_UltraPerformance;
+    cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;   /* not HDR, not jittered MVs, depth not inverted */
+    const NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT1(D.dev, cmd, 1, 1, f, D.params, &cp);
+    if (NVSDK_NGX_FAILED(r) || !*f) { DLSS_LOG("feature creation failed (0x%08X)\n", (unsigned)r); *f = NULL; return 0; }
+    DLSS_LOG("feature %ux%u -> %ux%u (preset value %d)\n", iw, ih, ow, oh, (int)cp.Feature.InPerfQualityValue);
+    return 1;
+}
+
 extern "C" int vk_dlss_evaluate(VkCommandBuffer cmd, PFN_vkCmdPipelineBarrier bar,
                                 const vk_dlss_image* color, const vk_dlss_image* depth, const vk_dlss_image* mv,
                                 const vk_dlss_image* mask, const vk_dlss_image* out,
                                 float jx, float jy, int reset, float frame_ms)
 {
     if (!D.ok || !color || !depth || !mv || !out) return 0;
-    if (!D.feature || D.rw != color->w || D.rh != color->h || D.dw != out->w || D.dh != out->h) {
-        if (D.feature) { NVSDK_NGX_VULKAN_ReleaseFeature(D.feature); D.feature = NULL; }
-        NVSDK_NGX_DLSS_Create_Params cp;
-        memset(&cp, 0, sizeof cp);
-        cp.Feature.InWidth = color->w; cp.Feature.InHeight = color->h;
-        cp.Feature.InTargetWidth = out->w; cp.Feature.InTargetHeight = out->h;
-        /* the quality preset from the scale (DLSS uses it for its tuning; the size is ours) */
-        const float k = (float)color->w / (float)out->w;
-        cp.Feature.InPerfQualityValue = k >= 0.99f ? NVSDK_NGX_PerfQuality_Value_DLAA
-                                      : k >= 0.64f ? NVSDK_NGX_PerfQuality_Value_MaxQuality
-                                      : k >= 0.56f ? NVSDK_NGX_PerfQuality_Value_Balanced
-                                      : k >= 0.45f ? NVSDK_NGX_PerfQuality_Value_MaxPerf
-                                                   : NVSDK_NGX_PerfQuality_Value_UltraPerformance;
-        cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;   /* not HDR, not jittered MVs, depth not inverted */
-        const NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT1(D.dev, cmd, 1, 1, &D.feature, D.params, &cp);
-        if (NVSDK_NGX_FAILED(r) || !D.feature) { DLSS_LOG("feature creation failed (0x%08X)\n", (unsigned)r); D.ok = 0; return 0; }
+    int at = -1;                                     /* [drs] the step this input is */
+    for (int k = 0; k < g_st.n; k++) if (g_st.w[k] == color->w && g_st.h[k] == color->h) at = k;
+    if (at >= 0) {
+        if (g_st.dw != out->w || g_st.dh != out->h) {
+            dlss_release_all();
+            g_st.dw = out->w; g_st.dh = out->h;
+            for (int k = 0; k < g_st.n; k++) if (!dlss_make(cmd, g_st.w[k], g_st.h[k], out->w, out->h, &g_st.f[k])) { D.ok = 0; return 0; }
+        }
+        if (D.feature != g_st.f[at]) reset = 1;
+        D.feature = g_st.f[at]; D.rw = color->w; D.rh = color->h; D.dw = out->w; D.dh = out->h;
+    } else if (!D.feature || g_st.dw || D.rw != color->w || D.rh != color->h || D.dw != out->w || D.dh != out->h) {
+        dlss_release_all();
+        if (!dlss_make(cmd, color->w, color->h, out->w, out->h, &D.feature)) { D.ok = 0; return 0; }
         D.rw = color->w; D.rh = color->h; D.dw = out->w; D.dh = out->h;
-        DLSS_LOG("feature %ux%u -> %ux%u (preset value %d)\n", D.rw, D.rh, D.dw, D.dh, (int)cp.Feature.InPerfQualityValue);
         reset = 1;
     }
     const vk_dlss_image* ins[4] = { color, depth, mv, mask };
@@ -380,7 +416,7 @@ extern "C" int vk_dlss_state(void) { return vk_postfx_upscaler() != 2 ? 1 : D.ok
 
 extern "C" void vk_dlss_shutdown(void)
 {
-    if (D.feature) NVSDK_NGX_VULKAN_ReleaseFeature(D.feature);
+    dlss_release_all();
     if (D.params) NVSDK_NGX_VULKAN_DestroyParameters(D.params);
     if (D.ok || D.caps) NVSDK_NGX_VULKAN_Shutdown1(D.dev);
     memset(&D, 0, sizeof D);
@@ -389,6 +425,7 @@ extern "C" void vk_dlss_shutdown(void)
 #else   /* built without the SDK */
 extern "C" int vk_dlss_wanted(void) { return 0; }
 extern "C" int vk_dlss_active(void) { return 0; }
+extern "C" void vk_dlss_set_steps(int n, const uint32_t* w, const uint32_t* h) { (void)n; (void)w; (void)h; }
 extern "C" int vk_dlss_ready(void) { return 0; }
 extern "C" int vk_dlss_instance_exts(const char** out, int max) { (void)out; (void)max; return 0; }
 extern "C" int vk_dlss_device_exts(VkInstance i, VkPhysicalDevice p, const char** out, int max) { (void)i; (void)p; (void)out; (void)max; return 0; }

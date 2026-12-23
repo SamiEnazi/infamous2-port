@@ -842,6 +842,31 @@ static int pcr_reg(PcrConv* c, uint32_t reg, uint32_t v)
     }
     return 1;
 }
+/* (gfx2, 2026-12-19) PS3_PC_LIST_FINAL_HOST (default 1; 0 = as before; the same switch as the engine's job 204):
+ * the state the job leaves behind goes with the list as ops (rsx_pcr_list_submit_fin, applied where the walker meets
+ * the token), so the block is the token and RETURN only -- no register and constant words after it for the walker to
+ * read. The same methods in the same order as the words were. */
+static int s_m2fin = -1;
+static _Thread_local uint32_t* t_m2fin;
+static uint32_t m2_fin_ops(const PcrConv* c)
+{
+    if (__builtin_expect(s_m2fin < 0, 0)) { const char* e = getenv("PS3_PC_LIST_FINAL_HOST"); s_m2fin = !(e && *e == '0'); }
+    if (!s_m2fin) return 0;
+    if (!t_m2fin) { t_m2fin = (uint32_t*)malloc(PCR_FIN_MAX * 4u); if (!t_m2fin) return 0; }
+    const uint32_t need = (c->nreg ? 2u + 2u * c->nreg : 0u) + 7u * c->nc;
+    if (!need || need > PCR_FIN_MAX) return 0;
+    uint32_t n = 0;
+    if (c->nreg) {
+        t_m2fin[n++] = ((uint32_t)PCR_OP_REGS << 24) | (1u + 2u * c->nreg); t_m2fin[n++] = c->nreg;
+        for (uint32_t r = 0; r < c->nreg; r++) { const uint32_t i = c->regi[r]; t_m2fin[n++] = i << 2; t_m2fin[n++] = c->regv[i]; }
+    }
+    for (uint32_t q = 0; q < c->nc; q++) {
+        const uint32_t sl = c->ci[q];
+        t_m2fin[n++] = ((uint32_t)PCR_OP_CONST << 24) | 6u; t_m2fin[n++] = sl; t_m2fin[n++] = 1u;
+        for (int x = 0; x < 4; x++) t_m2fin[n++] = c->cv[sl][x];
+    }
+    return n;
+}
 /* 1: the job's blocks are now one block (token + final state + RETURN) and its draws a submitted list */
 static uint32_t t_cv_why, t_cv_w;   /* (m2) why the converter stopped: 1 header, 2 const, 3 begin_end, 4 batch, 5 in-draw word, 6 end; the word */
 static int pcr_convert(J* j)
@@ -910,16 +935,18 @@ static int pcr_convert(J* j)
     /* the one block: token, final registers, final constant rows, RETURN */
     const uint32_t words = 3 + 2 * c->nreg + 6 * c->nc + 1;
     if (words * 4 > 4092) return 0;
-    const uint32_t id = rsx_pcr_list_submit(c->ops, c->nops, ndraws);
+    const uint32_t nfin = m2_fin_ops(c);
+    const uint32_t id = nfin ? rsx_pcr_list_submit_fin(c->ops, c->nops, ndraws, NULL, t_m2fin, nfin)
+                             : rsx_pcr_list_submit(c->ops, c->nops, ndraws);
     if (!id) return 0;
     uint8_t* b = j->blocks[0].data;
     uint32_t q = 0;
     P32(b + q, 0x00080100u); q += 4; P32(b + q, PCR_TOKEN_MAGIC); q += 4; P32(b + q, id); q += 4;
-    for (uint32_t r = 0; r < c->nreg; r++) {
+    if (!nfin) for (uint32_t r = 0; r < c->nreg; r++) {
         const uint32_t i = c->regi[r];
         P32(b + q, 0x00040000u | (i << 2)); q += 4; P32(b + q, c->regv[i]); q += 4;
     }
-    for (uint32_t s = 0; s < c->nc; s++) {
+    if (!nfin) for (uint32_t s = 0; s < c->nc; s++) {
         const uint32_t sl = c->ci[s];
         P32(b + q, (5u << 18) | 0x1EFCu); q += 4; P32(b + q, sl); q += 4;
         for (int x = 0; x < 4; x++) { P32(b + q, c->cv[sl][x]); q += 4; }

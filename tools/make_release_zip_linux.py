@@ -163,14 +163,16 @@ if bad:
     sys.exit("game files or PGO profiles in the commit: nothing made")
 with zipfile.ZipFile(tmp) as z:
     top = {n.split("/")[0] for n in z.namelist()}
-    for need in ("setup.sh", "port-version.txt", "tools/setup.sh", "tools/play.sh", "tools/install_gui.sh", *LAUNCHERS):
+    for need in ("setup.sh", "port-version.txt", "tools/setup.sh", "tools/play.sh", "tools/install_gui.sh", "inf2.sh", "tools/inf2.py", "tools/inf2_cli.json",
+                 "tools/saves_backup.sh", "recomplauncher.json", "AGENTS.md", "docs/CLI.md", "docs/cli-output.schema.json", *LAUNCHERS):
         if need not in z.namelist():
             os.remove(tmp)
             sys.exit(f"{need} is not in the zip")
     mode = (z.getinfo("setup.sh").external_attr >> 16) & 0o777
-    if not mode & 0o100:
-        os.remove(tmp)
-        sys.exit("setup.sh is not executable in the zip (git update-index --chmod=+x setup.sh)")
+    for s in ("setup.sh", "inf2.sh"):
+        if not (z.getinfo(s).external_attr >> 16) & 0o100:
+            os.remove(tmp)
+            sys.exit(f"{s} is not executable in the zip (git update-index --chmod=+x {s})")
     for lname in LAUNCHERS:
         if not (z.getinfo(lname).external_attr >> 16) & 0o100:
             os.remove(tmp)

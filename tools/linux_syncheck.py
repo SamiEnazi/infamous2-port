@@ -326,7 +326,7 @@ def main():
             if group == "ppu" and under(f, os.path.join(src, "recompiled")):
                 ppu.append((f, e))
             else:
-                jobs.append(({"ppu": "lle", "spu": "spu", "mod": "module"}[group], f, e))
+                jobs.append(({"ppu": "lle", "spu": "spu", "mod": "module", "pc": "module"}[group], f, e))
     ppu.sort(key=lambda x: x[0])
     if a.ppu == "all":
         pick = ppu

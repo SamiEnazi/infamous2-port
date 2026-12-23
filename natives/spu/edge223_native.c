@@ -80,6 +80,7 @@
 
 #include "spu_context.h"
 #include "ps3emu/ps3_pcr.h"   /* (m4) pcr_skin */
+#include "ps3emu/ps3_edge223.h"
 #include "spu_helpers.h"
 #include "native_float.h"   /* spu_fm, spu_fma ... = the *_lean forms (PS3_NATIVE_FLOAT_LEAN=0: the reference forms) */
 /* trim (2026-11-10): the toolkit's run-time SPU instruction alternatives (runtime/spu/spu_patch.h,
@@ -3112,6 +3113,198 @@ static int edge_entry(spu_context* ctx, EdgeKernel* k)
     else if (k->core != edge_cull_core) __atomic_fetch_add(&k->fallback, 1, __ATOMIC_RELAXED);
     return 0;
 }
+/* ================================================================== the whole job's geometry (native_jobs/job223.c)
+ *
+ * The same kernels without a job around them: the segment's data go into this thread's work memory (256 KB, the places
+ * below; a table per stream, nothing ever lies on anything else), and through unpack, skin, cull and pack in one call. */
+enum { W_SP = 0x1800, W_SEG = 0x2000, W_IN = 0x2200, W_FMT = 0x2280, W_FMT2 = 0x22A0, W_ORG = 0x22C0, W_DESC = 0x2300,
+       W_MAT = 0x10000, W_BONE = 0x14000, W_POS = 0x16800, W_TAN = 0x18E00, W_TAB = 0x1A000, W_OUT = 0x2A800, W_IDX = 0x30000 };
+_Static_assert(W_BONE - W_MAT >= 48 * 256 + 64 && W_POS - W_BONE >= 8 * (EDGE_VERTS + 8) && W_TAN - W_POS >= 9 * (EDGE_VERTS + 8) &&
+               W_TAB - W_TAN >= 3 * (EDGE_VERTS + 8) + 64 && W_OUT - W_TAB >= 64 * EDGE_VERTS + 64 &&
+               W_IDX - W_OUT >= 20 * EDGE_VERTS + 64 && W_IDX + 6 * EDGE_TRIS + 0x100 <= SPU_LS_SIZE, "the work memory's places");
+static _Thread_local uint8_t* t_work;
+/* n bytes, then zeros (the kernels read a little past a stream's end) */
+static inline void w_copy(uint8_t* d, const uint8_t* s, uint32_t n, uint32_t room)
+{
+    if (n > room) n = room;
+    memcpy(d, s, n);
+    memset(d + n, 0, room - n < 64 ? room - n : 64);
+}
+/* the matrices' places relative to the camera's origin (view + 0x74) */
+static NOINL void geo_origin(uint8_t* m, uint32_t n, const uint8_t* org)
+{
+    float o[3];
+    for (int r = 0; r < 3; r++) { const uint32_t u = be32(org + 4 * r); memcpy(&o[r], &u, 4); }
+    for (uint32_t i = 0; i < 3 * n; i++, m += 16) {
+        uint32_t u = be32(m + 12);
+        float f;
+        memcpy(&f, &u, 4); f -= o[i % 3]; memcpy(&u, &f, 4);
+        u = __builtin_bswap32(u); memcpy(m + 12, &u, 4);
+    }
+}
+/* every position moved back along its normal by a half-precision amount */
+static NOINL void geo_shrink(uint8_t* ls, uint32_t pos, uint32_t nrm, uint32_t n, uint32_t half)
+{
+    const Y k = Y1(((half << 13) + 0x38000000u) ^ 0x80000000u);
+    for (uint32_t i = 0; i < n; i += 2)
+        yst(ls, pos + 16 * i, yFMA(ybswap(_mm256_loadu_si256((const __m256i*)(ls + nrm + 16 * i))), k,
+                                   ybswap(_mm256_loadu_si256((const __m256i*)(ls + pos + 16 * i)))));
+}
+/* the vertices as the GPU takes them (k->n2 is even); stride 12 | 16 | 20. MXCSR is CSR_FAST, csr the caller's */
+static NOINL void geo_pack(uint8_t* ls, const Enc* k, uint32_t stride, uint32_t csr)
+{
+    const Z scale = bcast4(k->scale), bias = bcast4(k->bias), e = simde_mm512_set1_epi32(0x7F800000);
+    for (uint32_t v = 0; v < k->n2; v += 4) {
+        if (stride == 20) {
+            if (likely(enc_fast4(ls, k, v, k->n2 - v))) continue;
+            _mm_setcsr(csr);
+            enc_exact(ls, k, v, v + 4 < k->n2 ? v + 4 : k->n2);
+            _mm_setcsr(CSR_FAST);
+            continue;
+        }
+        uint32_t nw[16] = { 0 };
+        if (stride == 16) {
+            const Z N = ld16(ls, k->U2 + 16 * v);
+            if (unlikely(simde_mm512_cmpeq_epi32_mask(simde_mm512_and_si512(N, e), e) & 0x7777)) {
+                _mm_setcsr(csr);
+                for (uint32_t i = 0; i < 4; i++) nw[4 * i] = enc_pack_q(lq(ls, k->U2 + 16 * (v + i)), k->scale, k->bias);
+                _mm_setcsr(CSR_FAST);
+            } else simde_mm512_storeu_si512(nw, enc_pack4(N, scale, bias));
+        }
+        for (uint32_t i = 0; i < 4 && v + i < k->n2; i++) {
+            uint8_t* o = ls + k->O + stride * (v + i);
+            memcpy(o, ls + k->U1 + 16 * (v + i), 12);
+            if (stride == 16) { const uint32_t w = __builtin_bswap32(nw[4 * i]); memcpy(o + 12, &w, 4); }
+        }
+    }
+}
+/* the packed indexes (edge_index_ok's data; the layout is at edge_idx_core) as a triangle list of big-endian u16, whole
+ * groups of eight triangles: 48 bytes each at out */
+typedef struct { uint8_t in[0x10000 + 64]; uint16_t val[EDGE_VALS + 8 * EDGE_FLAGS + 64], cor[8 * EDGE_FLAGS + 24 * (EDGE_TRIS / 8) + 64]; } GeoIdx;
+static int geo_indexes(const uint8_t* src, uint32_t n, uint32_t count, uint8_t* out)
+{
+    static _Thread_local GeoIdx* t;
+    if (unlikely(!t) && !(t = (GeoIdx*)_aligned_malloc(sizeof(GeoIdx), 64))) return 0;
+    if (n > 0x10000u) return 0;
+    w_copy(t->in, src, n, sizeof t->in);
+    if (!edge_index_ok(t->in, n, count)) return 0;
+    const uint8_t* p = t->in;
+    const uint32_t tris = count / 3u, vals = ls_rd16(p, 0), flags = ls_rd16(p, 4), bits = p[6], groups = (tris + 7) >> 3;
+    const uint8_t *flag = p + 8, *code = flag + flags, *packed = code + ((2 * tris + 7) >> 3);
+    const __m128i bsw = _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    /* the numbers, each the difference from the one eight before it, less the bias */
+    const uint32_t nv = (vals + 7) & ~7u;
+    if (bits) for (uint32_t i = 0; i < vals; i++) {
+        uint64_t w; memcpy(&w, packed + (i * bits >> 3), 8);
+        t->val[i] = (uint16_t)((__builtin_bswap64(w) << (i * bits & 7)) >> (64 - bits));
+    } else memset(t->val, 0, 2 * vals);
+    memset(t->val + vals, 0, 2 * (8 * flags + 16 + nv - vals));
+    const __m128i bv = _mm_set1_epi16((short)ls_rd16(p, 2));
+    __m128i prev = _mm_setzero_si128();
+    for (uint32_t i = 0; i < nv; i += 8) {
+        prev = _mm_add_epi16(_mm_sub_epi16(_mm_loadu_si128((const __m128i*)(t->val + i)), bv), prev);
+        _mm_storeu_si128((__m128i*)(t->val + i), prev);
+    }
+    /* the corners: a set flag takes the next number, a clear one the next vertex not used yet */
+    uint32_t k = 0, next = 0;
+    for (uint32_t i = 0; i < flags; i++) {
+        const uint32_t m = flag[i], set = (uint32_t)__builtin_popcount(m);
+        const __m128i vv = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(t->val + k)), _mm_load_si128((const __m128i*)k_idx_shuf[m]));
+        const __m128i cc = _mm_add_epi16(_mm_set1_epi16((short)next), _mm_load_si128((const __m128i*)k_idx_cofs[m]));
+        _mm_storeu_si128((__m128i*)(t->cor + 8 * i), _mm_blendv_epi8(cc, vv, _mm_load_si128((const __m128i*)k_idx_selv[m])));
+        k += set; next += 8 - set;
+    }
+    memset(t->cor + 8 * flags, 0, 2 * (24 * groups + 16));
+    /* the triangles, two at a time (the tables at edge_idx_core) */
+    const uint32_t pairs = 4 * groups, left = (2 * tris + 7) >> 3;
+    uint32_t pos = 0;
+    prev = _mm_setzero_si128();
+    for (uint32_t i = 0; i < pairs; i++, out += 12) {
+        const uint32_t nib = i / 2 < left ? (code[i / 2] >> (i & 1 ? 0 : 4)) & 15 : 0;
+        const __m128i en = _mm_loadu_si128((const __m128i*)(t->cor + pos));
+        prev = _mm_or_si128(_mm_shuffle_epi8(prev, _mm_load_si128((const __m128i*)k_idx_cp[nib])),
+                            _mm_shuffle_epi8(en, _mm_load_si128((const __m128i*)k_idx_ce[nib])));
+        const __m128i w = _mm_shuffle_epi8(prev, bsw);
+        _mm_storel_epi64((__m128i*)out, w);
+        const uint32_t hi = (uint32_t)_mm_extract_epi32(w, 2); memcpy(out + 8, &hi, 4);
+        pos += k_idx_take[nib];
+    }
+    return 1;
+}
+static inline u128 w_reg(uint32_t v) { u128 r; r._u32[0] = r._u32[1] = r._u32[2] = r._u32[3] = v; return r; }
+static int geo_run(const edge_seg* s, edge_geo* out, uint8_t* w, uint32_t csr)
+{
+    const uint32_t n = s->verts, n2 = (n + 1) & ~1u, n8 = (n + 7) & ~7u, nm = s->mats[0] + s->mats[1];
+    out->kept = 0; out->idx = w + W_IDX; out->vtx = w + W_OUT;
+    if (!n || n > EDGE_VERTS || s->mats[0] > EDGE_BONES || s->mats[1] > EDGE_BONES || nm > EDGE_BONES) return 0;
+    /* what the kernels look up */
+    uint8_t* S = w + W_SEG;
+    memset(S, 0, 0x1B0);
+    memcpy(S, s->info, 16);
+    for (uint32_t i = 0; i < 4; i++) ls_w32(w, W_SEG + 16 + 4 * i, W_TAB + 16 * n8 * i);
+    if (s->extra) memcpy(S + 0xB0, s->extra, 48);
+    else for (uint32_t i = 0; i < 3; i++) ls_w32(w, W_SEG + 0xB0 + 20 * i, F1);
+    memcpy(S + 0xE0, s->view, 0x80);
+    memcpy(S + 0x1A0, s->info + 10, 2);
+    memcpy(w + W_DESC, s->desc, 0x20);
+    memset(w + W_IN, 0, W_DESC - W_IN);
+    ls_w32(w, W_IN + 20, W_POS); ls_w32(w, W_IN + 24, W_TAN); ls_w32(w, W_IN + 40, W_ORG); ls_w32(w, W_IN + 44, W_FMT);
+    ls_w32(w, W_IN + 48, s->tan ? W_FMT2 : 0);
+    w[W_FMT] = 2; w[W_FMT + 11] = 1; w[W_FMT + 19] = 2; w[W_FMT2] = 1; w[W_FMT2 + 11] = 3;
+    memcpy(w + W_ORG, s->origin, 16);
+    w_copy(w + W_POS, s->pos, s->pos_n, W_TAN - W_POS);
+    if (s->tan) w_copy(w + W_TAN, s->tan, s->tan_n, W_TAB - W_TAN);
+    u128 g[128];
+    memset(g, 0, sizeof g);
+    g[1] = w_reg(W_SP); g[3] = w_reg(W_SEG); g[4] = w_reg(W_DESC); g[5] = w_reg(W_IN);
+    edge_gskin_forget(); t_gk_seg_gpu = 0;
+    if (!edge_dec_core(g, w)) return 0;
+    if (nm) {
+        memcpy(w + W_MAT, s->mat[0], 48 * s->mats[0]);
+        if (s->mats[1]) memcpy(w + W_MAT + 48 * s->mats[0], s->mat[1], 48 * s->mats[1]);
+        memset(w + W_MAT + 48 * nm, 0, W_BONE - W_MAT - 48 * nm);   /* (a vertex may name a matrix that is not there) */
+        w_copy(w + W_BONE, s->bones, s->bones_n, W_POS - W_BONE);
+        geo_origin(w + W_MAT, nm, s->view + 0x74);
+        g[3] = w_reg(W_SEG); g[4] = w_reg(W_MAT); g[5] = w_reg(nm); g[6] = w_reg(W_BONE);
+        if (!edge_skin_core(g, w)) return 0;
+    }
+    const uint32_t half = (uint32_t)s->desc[24] << 8 | s->desc[25];
+    if (half - 1u < 0x7FFFu) geo_shrink(w, W_TAB, W_TAB + 16 * n8, (n + 3) & ~3u, half);
+    if (!geo_indexes(s->index, s->index_n, (uint32_t)s->info[10] << 8 | s->info[11], w + W_IDX)) return 0;
+    ls_w32(w, W_SEG + 0x50, W_IDX);
+    uint32_t mode = s->desc[26];
+    if (t_gk_seg_gpu) {                      /* (GitHub #178) the GPU skins it: what is here is the rest pose, nothing to cull by */
+        t_gk_seg_gpu = 0;
+        if (mode && !g_skin_trim_old) { mode = 0; CSADD(g_cs_skin_untrim, 1); }
+    }
+    g[1] = w_reg(W_SP); g[3] = w_reg(W_SEG); g[4] = w_reg(mode); g[5] = w_reg(0);
+    if (!edge_cull_core(g, w)) return 0;
+    out->kept = g[3]._u32[0];
+    if (!out->kept) return 1;
+    Enc k;
+    k.O = W_OUT; k.n2 = n2; k.U1 = W_TAB; k.U2 = W_TAB + 16 * n8; k.U3 = W_TAB + 32 * n8;
+    k.scale = V4(k_enc_scale[0], k_enc_scale[1], k_enc_scale[2], k_enc_scale[3]);
+    k.bias = V4(k_enc_bias[0], k_enc_bias[1], k_enc_bias[2], k_enc_bias[3]);
+    _mm_setcsr(CSR_FAST);
+    geo_pack(w, &k, s->stride, csr);
+    _mm_setcsr(csr);
+    return 1;
+}
+int edge223_geometry(const edge_seg* s, edge_geo* out)
+{
+    if (unlikely(__atomic_load_n(&s_init, __ATOMIC_ACQUIRE) < 0)) edge_init();
+    if (unlikely(!t_work)) {
+        if (!(t_work = (uint8_t*)_aligned_malloc(SPU_LS_SIZE + 64, 64))) return 0;
+        memset(t_work, 0, SPU_LS_SIZE + 64);
+        memcpy(t_work + DEC_TAB, k_dec_tab_be, sizeof k_dec_tab_be);
+    }
+    const uint32_t host = _mm_getcsr(), csr = host | SPU_MXCSR_RZFZ;
+    _mm_setcsr(csr);
+    const int ok = geo_run(s, out, t_work, csr);
+    _mm_setcsr(host);
+    return ok;
+}
+
 #define EDGE_HOOK(i) static int edge_hook_##i(spu_context* ctx) { return edge_entry(ctx, &g_kern[i]); }
 EDGE_HOOK(0)
 EDGE_HOOK(1)

@@ -9,7 +9,11 @@
  *  - the clash plan with priorities, "Use this one instead" and its text,
  *    restart-needed, the build-failure memory;
  *  - mods.ini, old and new format, read and written back;
- *  - the preview picture's path rules and decoding.
+ *  - the preview picture's path rules and decoding;
+ *  - models (ppu_fs_mods_place.h): a drop-down of packed-file patches switched at its place, on
+ *    guest memory made here: pointers, the game's copies of a texture's descriptor, all or nothing;
+ *  - scripts (mod.json "scripts"), what a refusal tells the player to do, and the
+ *    live reload of a "dev": true mod, with the real worker on memory made here.
  * With a downloads folder (argv[1]) the real community zips are checked and
  * installed too, and with the game (argv[2] = the port's game folder) the
  * texture version check of Sasha's Black Tar runs on the real archives
@@ -19,6 +23,7 @@
  *   clang-cl /EHsc /std:c++20 /O1 /FIruntime/platform/win32_posix_min.h -Iinclude -Iruntime/ppu
  *     runtime/ppu/tests/test_game_mods.cpp shell32.lib user32.lib comdlg32.lib /Fe:test_game_mods.exe
  *   test_game_mods.exe <work folder> [<downloads> [<game folder>]]
+ *   test_game_mods.exe --check <mod folder or zip> [<game folder>]   the game's word on one mod
  */
 #include "../../platform/win32_dirent.h"
 #include <stdint.h>
@@ -48,13 +53,22 @@
 extern "C" const char* ppu_vfs_root = ".";
 static int g_restarts;
 extern "C" void ps3_host_restart(const char*) { g_restarts++; }
+extern "C" void amp_aim_set_pose_file(const char*) {}     /* (libs/spurs/native_jobs/amp_aim.c in the port) */
 
 #include "../ppu_fs_lang.h"
 #include "../ppu_fs_mods.h"
 #include "../../../libs/video/mod_preview.h"
 
 /* the live mods' guest memory and write tracker (the engine's; none here: live_pass does nothing) */
-extern "C" { uint8_t* vm_base = nullptr; void (*g_vm_host_io_hook)(uint32_t, uint32_t, int) = nullptr; }
+extern "C" {
+uint8_t* vm_base = nullptr; void (*g_vm_host_io_hook)(uint32_t, uint32_t, int) = nullptr;
+void (*g_ps3_frame_point)(void) = nullptr; volatile uint32_t g_rsx_pcr_mesh_gen = 0;
+static std::vector<std::pair<uint32_t, uint32_t>> g_city_new, g_city_told;    /* what the city's meshes hear: named, and told to look */
+void pc_city_src_bytes(uint32_t ea, uint32_t n) { if (n) g_city_new.push_back({ ea, n }); else { g_city_told = g_city_new; g_city_new.clear(); } }
+static std::function<void()> g_on_sleep;
+void cellGcm_ref_on_sleep(void) { if (g_on_sleep) g_on_sleep(); }
+uint32_t cellGcm_ea_to_io(uint32_t ea) { return ea >= 0x40500000u && ea < 0x50000000u ? ea - 0x40500000u : 0xFFFFFFFFu; }
+}
 
 using namespace gmods;
 
@@ -1046,8 +1060,480 @@ static void test_loose()
     ppu_vfs_root = ".";
 }
 
+/* ---- scripts (mod.json "scripts") ------------------------------------------------ */
+
+static std::string folder_err(const char* folder)   /* what the list says about <mods>/<folder> */
+{
+    rescan_now();
+    const int i = idx(folder);
+    return i < 0 ? std::string("<not listed>") : g.list[(size_t)i].err;
+}
+
+static void test_scripts()
+{
+    const std::string mods = join(W, "smods");
+    wipe(mods); mkdirs(mods);
+    g.dir = mods; g.state_path = join(W, "sstate.ini"); g.cache = join(mods, ".port_cache");
+    remove(g.state_path.c_str());
+    g.start.clear(); g.start_sig.clear();
+
+    const std::string lua = "print('hi')\n", bc = std::string("\x1BLua\x54") + std::string(20, 'x');
+    auto mj = [](const char* scripts) { return std::string("{\"game\": \"inf2\", \"name\": \"S\", \"scripts\": ") + scripts + "}"; };
+    /* in a zip */
+    auto z = [&](const std::string& json, std::vector<std::pair<std::string, std::string>> files) {
+        std::vector<ZE> es;
+        ZE a; a.name = "S/mod.json"; a.data = json; es.push_back(a);
+        for (auto& f : files) { ZE e; e.name = f.first; e.data = f.second; es.push_back(e); }
+        return check_err(es);
+    };
+    CHECK(z(mj("[\"scripts/main.lua\"]"), { { "S/scripts/main.lua", lua } }).empty());
+    CHECK_HAS(z(mj("[\"scripts/main.lua\"]"), { { "S/scripts/main.lua", bc } }), "compiled Lua");
+    CHECK_HAS(z(mj("[]"), { { "S/scripts/other.lua", bc } }), "compiled Lua");   /* named or not */
+    CHECK_HAS(z(mj("[\"scripts/main.lua\"]"), { { "S/scripts/main.lua", std::string(kMaxScript + 1, ' ') } }), "bigger than 1 MB");
+    CHECK(z(mj("[\"scripts/main.lua\"]"), { { "S/scripts/main.lua", std::string(kMaxScript, ' ') } }).empty());
+    CHECK_HAS(z(mj("[\"scripts/main.lua\"]"), { { "S/scripts/main.lua", std::string("\xFF\xFEp\0r\0", 6) } }), "UTF-8");
+    CHECK_HAS(z(mj("[\"scripts/main.lua\"]"), {}), "the zip has no such file");
+    CHECK_HAS(z(mj("[\"../main.lua\"]"), {}), "\"..\"");
+    CHECK_HAS(z(mj("[\"C:/x.lua\"]"), {}), "drive letter");
+    CHECK_HAS(z(mj("[\"scripts/run.txt\"]"), {}), "not a .lua file");
+    CHECK_HAS(z(mj("\"scripts/main.lua\""), {}), "must be a list");
+    CHECK_HAS(z(mj("[1]"), {}), "in quotes");
+
+    /* in a folder: the same rules */
+    const std::string d = join(mods, "S");
+    auto f = [&](const std::string& json, const std::string& text) { put_file(join(d, "mod.json"), json); put_file(join(d, "scripts/main.lua"), text); return folder_err("S"); };
+    CHECK_HAS(f(mj("[\"scripts/main.lua\"]"), bc), "compiled Lua");
+    CHECK_HAS(f(mj("[\"scripts/main.lua\"]"), std::string(kMaxScript + 1, ' ')), "bigger than 1 MB");
+    CHECK_HAS(f(mj("[\"scripts/none.lua\"]"), lua), "no such file");
+    CHECK_HAS(f(mj("[\"scripts/../../x.lua\"]"), lua), "\"..\"");
+    const char *mod = nullptr, *path = nullptr;
+    CHECK(!ps3_game_mods_scripts(0, &mod, &path));   /* a refused mod runs nothing */
+    const unsigned g0 = ps3_game_mods_scripts_gen();
+    CHECK(f(mj("[\"scripts/main.lua\", \"Scripts\\\\MAIN.lua\", \"b.lua\"]"), lua).find("b.lua") != std::string::npos);   /* one missing: the mod is refused */
+    put_file(join(d, "b.lua"), lua);
+    CHECK(folder_err("S").empty());
+    /* on: both scripts, no restart; the same file twice counts once */
+    CHECK(ps3_game_mods_scripts_gen() != g0);
+    CHECK(ps3_game_mods_scripts(0, &mod, &path) && !strcmp(mod, "S") && has(path, "/S/scripts/main.lua"));
+    const char* keep = path;
+    CHECK(ps3_game_mods_scripts(1, &mod, &path) && has(path, "/S/b.lua"));
+    CHECK(!ps3_game_mods_scripts(2, &mod, &path));
+    CHECK(!ps3_game_mods_restart_needed());
+    ps3_game_mod m;
+    CHECK(ps3_game_mods_get(idx("S"), &m) && m.live && m.n_scripts == 2 && !m.n_tex);
+    CHECK_HAS(std::string(m.status), "On now: 2 scripts");
+    /* nothing changed: the number stays; a script saved again and the folder read: it changes */
+    unsigned g1 = ps3_game_mods_scripts_gen();
+    rescan_now();
+    CHECK(ps3_game_mods_scripts_gen() == g1);
+    put_file(join(d, "b.lua"), lua + "-- more\n");
+    rescan_now();
+    CHECK(ps3_game_mods_scripts_gen() != g1);
+    /* the host's note is the status line */
+    ps3_game_mods_script_note("S", "Not used: scripts/main.lua:3: unexpected symbol");
+    CHECK_HAS(status_of("S"), "main.lua:3");
+    ps3_game_mods_script_note("S", "");
+    CHECK_HAS(status_of("S"), "On now");
+    /* off, "Use mods" off, and on again */
+    g1 = ps3_game_mods_scripts_gen();
+    ps3_game_mods_set_on(idx("S"), 0);
+    CHECK(!ps3_game_mods_scripts(0, &mod, &path) && ps3_game_mods_scripts_gen() != g1);
+    CHECK(!ps3_game_mods_restart_needed());
+    ps3_game_mods_set_on(idx("S"), 1);
+    g1 = ps3_game_mods_scripts_gen();
+    _putenv_s("PS3_GAME_MODS", "0");
+    CHECK(ps3_game_mods_scripts_gen() != g1 && !ps3_game_mods_scripts(0, &mod, &path));
+    _putenv_s("PS3_GAME_MODS", "");
+    CHECK(ps3_game_mods_scripts_gen() != g1 && ps3_game_mods_scripts(0, &mod, &path));
+    CHECK(path == keep);   /* the same pointer all session */
+    {   /* its options are the script's settings: no restart, no paths needed, all of them can be off */
+        put_file(join(d, "modular.json"), "{\"modules\": [{\"id\": \"wind\", \"name\": \"Wind\", \"paths\": []}]}");
+        rescan_now();
+        ps3_game_mod_option o;
+        CHECK(status_of("S").find("On now") == 0 && ps3_game_mods_option(idx("S"), 0, &o) && o.picked);
+        g1 = ps3_game_mods_scripts_gen();
+        ps3_game_mods_pick(idx("S"), 0, 0);
+        CHECK(ps3_game_mods_option(idx("S"), 0, &o) && !o.picked && ps3_game_mods_scripts_gen() != g1);
+        CHECK(!ps3_game_mods_restart_needed() && ps3_game_mods_scripts(0, &mod, &path));
+        rescan_now();   /* saved: "pick = -" */
+        CHECK(ps3_game_mods_option(idx("S"), 0, &o) && !o.picked);
+        ps3_game_mods_pick(idx("S"), 0, 1);
+        CHECK(ps3_game_mods_option(idx("S"), 0, &o) && o.picked);
+        remove(join(d, "modular.json").c_str());
+    }
+    /* a script mod that also replaces a game file runs only when the session uses its files */
+    put_file(join(d, "files/zeke.xpps"), "PACK");
+    rescan_now();
+    CHECK(!ps3_game_mods_scripts(0, &mod, &path));
+    CHECK(ps3_game_mods_restart_needed());
+    g.start["s"].active = true;
+    CHECK(ps3_game_mods_scripts(0, &mod, &path));
+    g.start.clear();
+    wipe(d);
+    rescan_now();
+    CHECK(!ps3_game_mods_scripts(0, nullptr, nullptr));
+}
+
+/* ---- what a refusal tells the player to do --------------------------------------- */
+
+static void test_words()
+{
+    const std::string mods = join(W, "wmods"), d = join(mods, "M"), t = join(d, "files/texture_patches/a.xpps");
+    wipe(mods); mkdirs(mods);
+    g.dir = mods;
+    const std::string mj = "{\"game\": \"inf2\", \"name\": \"M\"}";
+    auto tex = [&](const char* name, const std::string& data) { wipe(d); put_file(join(d, "mod.json"), mj); put_file(join(t, name), data); return folder_err("M"); };
+    CHECK(tex("00000000_4x4_DXT1_m1.dds", tiny_dds()).empty());
+    CHECK_HAS(tex("shirt.dds", tiny_dds()), "keep the name the export gave it");
+    CHECK_HAS(tex("00000000_4x4_DXT1_m1.dds", "\x89PNG"), "save it as DDS");
+    CHECK_HAS(tex("00000000_8x8_DXT5_m4.dds", tiny_dds()), "Save it as its name says: 8x8 DXT5, mipmaps: 4");
+    CHECK_HAS(tex("00000000_4x4_DXT1_m1.dds", tiny_dds().substr(0, 130)), "cut short: save it again as DXT1");
+    wipe(d); put_file(join(d, "mod.json"), mj);
+    CHECK_HAS(folder_err("M"), "texture_patches folder");
+    put_file(join(d, "mod.json"), "{\n  \"game\": \"inf2\"\n  \"name\": \"M\"\n}");
+    CHECK_HAS(folder_err("M"), "not valid JSON: look near line 3");
+    put_file(join(d, "mod.json"), "{\"game\": \"inf2\", \"live\": true}");
+    put_file(join(d, "files/zeke.xpps"), "PACK");
+    CHECK_HAS(folder_err("M"), "take \"live\" out");
+    wipe(d);
+}
+
+/* ---- live reload ("live" + "dev"), with the real worker on guest memory made here ---- */
+
+#ifdef _WIN32
+static std::string noise(size_t n, uint32_t seed)
+{
+    std::string s(n, '\0');
+    for (char& c : s) { seed = seed * 1664525u + 1013904223u; c = (char)(seed >> 24); }
+    return s;
+}
+static std::string dds64(const std::string& payload)   /* 64x64 DXT1, 1 mip */
+{
+    std::string h(128, '\0');
+    memcpy(&h[0], "DDS ", 4);
+    h[12] = 64; h[16] = 64; h[28] = 1;
+    memcpy(&h[84], "DXT1", 4);
+    return h + payload;
+}
+static double wait_for(const std::function<bool()>& f, double secs)   /* the seconds it took, or -1 */
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    for (;;) {
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (f()) return t;
+        if (t > secs) return -1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+static std::atomic<int> g_io_calls{0};
+
+static void test_dev()
+{
+    const size_t kTex = 2048, kAt = 4096;   /* the texture, 4096 bytes into the bank */
+    const std::string bank = noise(70000, 7);
+    std::string head(100, '\0');
+    be32_put(head, 32, (uint32_t)kAt); head[57] = 64; head[59] = 64; head[80] = 1; head[81] = 3;
+    const std::string pack = mk_xpps({ bank, head });
+    const uint32_t data = (uint32_t)(pack.size() - bank.size() - head.size());
+    const std::string hdd = join(W, "dev_hdd");
+    put_file(join(hdd, "game/BCES01143_INSTALL/USRDIR/infamous2.psarc_s"), mk_psarc({ { "a.xpps", pack } }));
+    _putenv_s("PS3_HDD0_ROOT", hdd.c_str());
+    CHECK(xp_textures(Bytes(pack.begin(), pack.end())).count(TexKey((uint32_t)kAt, 64, 64, "DXT1", 1)));
+
+    /* guest memory: the file as the game loaded it (main memory) and its textures (RSX memory) */
+    uint8_t* vm = (uint8_t*)VirtualAlloc(nullptr, 1ull << 32, MEM_RESERVE, PAGE_NOACCESS);
+    const uint32_t eaA = 0x30100000u, eaB = 0xC0200000u;
+    CHECK(vm && VirtualAlloc(vm + eaA, 1 << 20, MEM_COMMIT, PAGE_READWRITE) && VirtualAlloc(vm + eaB, 1 << 20, MEM_COMMIT, PAGE_READWRITE));
+    memcpy(vm + eaA + 0x40, pack.data(), pack.size());
+    memcpy(vm + eaB + 0x1000, bank.data(), bank.size());
+    uint8_t* const ta = vm + eaA + 0x40 + data + kAt;
+    uint8_t* const tb = vm + eaB + 0x1000 + kAt;
+    vm_base = vm;
+    g_vm_host_io_hook = [](uint32_t, uint32_t, int) { g_io_calls++; };
+
+    const std::string mods = join(W, "dmods"), d = join(mods, "Dev"), tp = join(d, "files/texture_patches/a.xpps/00001000_64x64_DXT1_m1.dds");
+    wipe(mods); mkdirs(mods);
+    g.dir = mods; g.state_path = join(W, "dstate.ini"); g.cache = join(mods, ".port_cache");
+    remove(g.state_path.c_str());
+    const std::string mj = "{\"game\": \"inf2\", \"name\": \"Dev\", \"live\": true, \"dev\": true, \"scripts\": [\"s.lua\"]}";
+    auto raw = [&](std::string p) { flip_payload((uint8_t*)&p[0], 64, 64, "DXT1", 1); return p; };   /* as it is in the game's memory */
+    auto shows = [&](const std::string& p) { return !memcmp(ta, p.data(), kTex) && !memcmp(tb, p.data(), kTex); };
+    const std::string orig = bank.substr(kAt, kTex), v1 = noise(kTex, 21), v2 = noise(kTex, 22);
+    std::string red, blue(kTex, '\0');   /* plain colours: every block the same */
+    for (size_t i = 0; i < kTex / 8; i++) red += std::string("\x00\xF8\x00\xF8\0\0\0\0", 8);
+
+    put_file(join(d, "mod.json"), mj); put_file(join(d, "s.lua"), "x=1\n"); put_file(tp, dds64(v1));
+    rescan_now();
+    double t = wait_for([&] { return shows(raw(v1)); }, 10);
+    CHECK(t >= 0);
+    fprintf(stderr, "  dev: first version in after %.2f s\n", t);
+    const unsigned sg = ps3_game_mods_scripts_gen();
+
+    auto step = [&](const char* what, const std::string& want, const std::function<void()>& edit) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        edit();
+        bool flicker = false;
+        const double s = wait_for([&] { if (want != orig && !memcmp(ta, orig.data(), kTex)) flicker = true; return shows(want); }, 12);
+        fprintf(stderr, "  dev: %s: %.2f s%s\n", what, s, flicker ? " (the game's own showed in between)" : "");
+        CHECK(s >= 0);
+        CHECK(s < 4);
+        return flicker;
+    };
+    CHECK(!step("a changed texture", raw(v2), [&] { put_file(tp, dds64(v2)); }));
+    CHECK(ps3_game_mods_scripts_gen() == sg);   /* the script did not change */
+    CHECK(!step("one plain colour", raw(red), [&] { put_file(tp, dds64(red)); }));
+    CHECK(!step("all zeros", raw(blue), [&] { put_file(tp, dds64(blue)); }));
+    CHECK(!step("back to a picture", raw(v1), [&] { put_file(tp, dds64(v1)); }));
+    step("a broken file: the game's own comes back", orig, [&] { put_file(tp, dds64(v1).substr(0, 1000)); });
+    CHECK_HAS(status_of("Dev"), "cut short");
+    step("mended", raw(v2), [&] { put_file(tp, dds64(v2)); });
+    step("a name that fits no texture", orig, [&] { put_file(dir_of(tp) + "/00002000_64x64_DXT1_m1.dds", dds64(v1)); });
+    CHECK_HAS(status_of("Dev"), "export it again");
+    step("that file gone", raw(v2), [&] { remove((dir_of(tp) + "/00002000_64x64_DXT1_m1.dds").c_str()); });
+    step("a broken mod.json", orig, [&] { put_file(join(d, "mod.json"), mj.substr(0, 40)); });
+    CHECK_HAS(status_of("Dev"), "not valid JSON");
+    step("mod.json mended", raw(v2), [&] { put_file(join(d, "mod.json"), mj); });
+    step("the plain colour again", raw(red), [&] { put_file(tp, dds64(red)); });
+    step("switched off", orig, [&] { ps3_game_mods_set_on(idx("Dev"), 0); });
+    step("switched on", raw(red), [&] { ps3_game_mods_set_on(idx("Dev"), 1); });
+    {   /* a saved script: the host is told, no texture is touched */
+        const unsigned s0 = ps3_game_mods_scripts_gen();
+        put_file(join(d, "s.lua"), "x=2\n");
+        CHECK(wait_for([&] { return ps3_game_mods_scripts_gen() != s0; }, 4) >= 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(shows(raw(red)));
+    }
+    /* everything around the texture is still the game's */
+    CHECK(!memcmp(vm + eaB + 0x1000, bank.data(), kAt) && !memcmp(tb + kTex, bank.data() + kAt + kTex, bank.size() - kAt - kTex));
+    /* a live mod without "dev" is not watched */
+    put_file(join(d, "mod.json"), "{\"game\": \"inf2\", \"name\": \"Dev\", \"live\": true}");
+    CHECK(wait_for([&] { std::lock_guard<std::mutex> lk(g.mx); return g_dev_on.load() == 0; }, 4) >= 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));   /* built again from the files as they are */
+    CHECK(shows(raw(red)));
+    put_file(tp, dds64(v1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK(shows(raw(red)));
+    CHECK(g_io_calls.load() > 0 && g_io_calls.load() % 2 == 0);
+    /* the folder goes away: the game's own comes back */
+    wipe(d);
+    rescan_now();
+    CHECK(wait_for([&] { return shows(orig); }, 12) >= 0);
+    _putenv_s("PS3_HDD0_ROOT", "");
+}
+#endif
+
+#ifdef _WIN32
+/* Models: a PACK with a kept main chunk (a texture object, pointers), a kept video memory chunk and a chunk of links, loaded by
+ * hand as the game does it (its table of loaded files, addresses in place of pointers), a mod with the choices None / One / Two. */
+static void test_place()
+{
+    const uint32_t nM = 0x400, nG = 0x200, kTx = 0x100;
+    std::string M = noise(nM, 31), G = noise(nG, 32), K;
+    be32_put(M, kTx + 0x10, 0x1E02); be32_put(M, kTx + 0x20, nM + 0x40); be32_put(M, kTx + 0x24, 0x00088629); be32_put(M, kTx + 0x38, 0x00800080);
+    be32_put(M, 0x200, 0x20); be32_put(M, 0x300, nM + 0x80);             /* an address each: into the main chunk, into the other */
+    const uint32_t mat[3] = { 0x180, 0x1C0, 0x240 }, rec = 0x340;        /* three materials, a part that has the first */
+    for (uint32_t x : mat) be32_put(M, x, 0x1E06);
+    be32_put(M, rec + 8, mat[0]);
+    for (uint32_t a = 0x380; a < 0x380 + 36; a++) M[a] = 0;              /* a material slot the game fills */
+    auto w16 = [&](uint32_t v) { K += (char)(v >> 8); K += (char)v; };
+    auto w32 = [&](uint32_t v) { w16(v >> 16); w16(v & 0xFFFF); };
+    be32_put(M, 0x310, nM + 0x20);                                       /* what the RSX reads: in video memory, with One in the main chunk */
+    K = "ILNK"; w32(4 + 16 + 2 * 5 + 2); w32(2); w32(0); w32(3); w32(1); w32(2);
+    w16(0x200 / 4); w16(0x300 / 4); w16((rec + 8) / 4); w16((kTx + 0x20) / 4); w16(0x310 / 4); w16(0);
+    K += "END "; w32(0);
+    const uint32_t tab = 48, dof = tab + 24 + 3 * 28 + 3 * 16;
+    std::string d(dof, '\0');
+    memcpy(&d[0], "PACK", 4);
+    be32_put(d, 24, tab); be32_put(d, 40, dof); be32_put(d, 44, (uint32_t)(M.size() + G.size() + K.size())); be32_put(d, tab + 4, 3); be32_put(d, tab + 12, 3);
+    const uint32_t sz[3] = { nM, nG, (uint32_t)K.size() }, off[3] = { 0, nM, nM + nG }, ty[3] = { 0xFF00, 0xFF01, 0xFF02 };
+    for (uint32_t i = 0; i < 3; i++) {
+        const uint32_t c = tab + 24 + 28 * i, f = tab + 24 + 84 + 16 * i;
+        be32_put(d, c, ty[i]); be32_put(d, c + 4, sz[i]); be32_put(d, c + 8, off[i]); be32_put(d, c + 20, i); be32_put(d, c + 24, 1);
+        be32_put(d, f + 4, sz[i]); be32_put(d, f + 8, off[i]);
+    }
+    d += M + G + K;
+    const std::string hdd = join(W, "pl_hdd");
+    put_file(join(hdd, "game/BCES01143_INSTALL/USRDIR/infamous2.psarc_s"), mk_psarc({ { "hero.xpps", d } }));
+    _putenv_s("PS3_HDD0_ROOT", hdd.c_str());
+
+    /* the mod: One moves pointers, changes bytes in both chunks and the texture object; Two only other bytes */
+    const std::string mods = join(W, "plmods"), m = join(mods, "Hero"), o1 = m + "/one/xpps_patches/hero.xpps/", o2 = m + "/two/xpps_patches/hero.xpps/";
+    wipe(mods); mkdirs(mods);
+    auto b32 = [](uint32_t v) { std::string s(4, '\0'); be32_put(s, 0, v); return s; };
+    char nm[80];
+    auto pn = [&](int fi, uint32_t choff) { snprintf(nm, sizeof nm, "file_%d_%08x_offset_%08x.bin", fi, dof + off[fi], choff); return std::string(nm); };
+    put_file(o1 + pn(0, 0x200), b32(0x60)); put_file(o1 + pn(0, 0x300), b32(nM + 0xC0)); put_file(o1 + pn(0, 0x10), "model one");
+    put_file(o1 + pn(0, kTx + 0x20), b32(nM + 0x100) + b32(0x000A8629)); put_file(o1 + pn(0, kTx + 0x38), b32(0x02000200)); put_file(o1 + pn(1, 0x100), noise(128, 41));
+    put_file(o1 + pn(0, rec + 8), b32(mat[1])); put_file(o1 + pn(0, 0x310), b32(0x50));
+    put_file(o2 + pn(0, 0x10), "model TWO"); put_file(o2 + pn(1, 0x100), noise(64, 42));
+    put_file(m + "/mod.json", "{\"game\": \"inf2\", \"name\": \"Hero\", \"live\": true}");
+    put_file(m + "/modular.json", "{\"groups\": [{\"id\": \"c\", \"name\": \"Character\", \"type\": \"dropdown\", \"options\": ["
+             "{\"id\": \"none\", \"name\": \"Cole\", \"paths\": []}, {\"id\": \"one\", \"name\": \"One\", \"paths\": [\"one\"]}, {\"id\": \"two\", \"name\": \"Two\", \"paths\": [\"two\"]}]}]}");
+
+    /* the game's side */
+    uint8_t* vm = (uint8_t*)VirtualAlloc(nullptr, 1ull << 32, MEM_RESERVE, PAGE_NOACCESS);
+    const uint32_t bM = 0x47300000u, bG = 0xCED00000u, pool = 0x40390000u, tb = 0x48300000u;
+    CHECK(vm && VirtualAlloc(vm + 0x990000, 0x100000, MEM_COMMIT, PAGE_READWRITE) && VirtualAlloc(vm + bM, 1 << 16, MEM_COMMIT, PAGE_READWRITE) &&
+          VirtualAlloc(vm + bG, 1 << 16, MEM_COMMIT, PAGE_READWRITE) && VirtualAlloc(vm + pool, 1 << 20, MEM_COMMIT, PAGE_READWRITE) && VirtualAlloc(vm + tb, 1 << 16, MEM_COMMIT, PAGE_READWRITE));
+    auto W32 = [&](uint32_t ea, uint32_t v) { put_be32(vm + ea, v); };
+    auto R = [&](uint32_t ea) { return be32(vm + ea); };
+    auto load = [&](const std::string& mm, const std::string& gg) {   /* as the game's loader: pointers -> addresses */
+        memcpy(vm + bM, mm.data(), nM); memcpy(vm + bG, gg.data(), nG);
+        auto rel = [&](uint32_t a) { const uint32_t v = R(bM + a); W32(bM + a, v < nM ? bM + v : bG + v - nM); };
+        rel(0x200); rel(0x300); rel(rec + 8);
+        { const uint32_t v = R(bM + 0x310); W32(bM + 0x310, v < nM ? 0x80000000u | (bM + v - 0x40500000u) : v - nM + bG - 0xC0000000u); }
+        for (uint32_t i = 0; i < 3; i++) {                        /* id, shader (the second material has another one), what a row points at */
+            W32(bM + mat[i] + 0x10, 0x7A00 + i); W32(bM + mat[i] + 0x18, tb + 0x600 + (i == 1 ? 0x20 : 0)); W32(bM + mat[i] + 0x1C, 1);
+            W32(bM + mat[i] + 0x20, bM + mat[i] + 0x30); W32(bM + mat[i] + 0x34, bM + mat[i]);
+        }
+        W32(bM + kTx + 0x20, R(bM + kTx + 0x20) - nM + bG - 0xC0000000u);
+        for (uint32_t k = 0; k < 9; k++) W32(bM + 0x380 + 4 * k, R(bM + kTx + 0x20 + 4 * k));
+        W32(bM + 0x380 + 8, 0x77);   /* the slot's own sampler bits */
+        W32(pool + 0x10, 0x5041434B); W32(pool + 0x90, 3); W32(pool + 0x94, tb + 0x200); W32(pool + 0x98, tb);
+    };
+    W32(0xA780C8, 8); W32(0xA780DC, 0x98); W32(0xA780E8, pool); W32(pool, pool + 0x10);
+    W32(tb + 0x18, tb + 0x40); W32(tb + 0x1C, 3);
+    const uint32_t base[3] = { bM, bG, 0 };
+    for (uint32_t i = 0; i < 3; i++) { W32(tb + 0x40 + 28 * i + 4, sz[i]); W32(tb + 0x40 + 28 * i + 8, off[i]); W32(tb + 0x40 + 28 * i + 12, base[i]); }
+    memcpy(vm + tb + 0x202, "hero.xpp", 9);
+    W32(0x9A1EB0, tb + 0x300); W32(tb + 0x340, 7); W32(0x9A35F4, tb + 0x400); W32(tb + 0x400, tb + 0x500); W32(tb + 0x508, 7);   /* the frame, the RSX's reference */
+    load(M, G);
+    /* the player: a render object with two rows, the second one the part's; the karma look gives material 0 -> 2 */
+    const uint32_t ro = tb + 0x800, own = tb + 0x1000, ks = own + 9808, row = ro + 0xB0;
+    W32(tb + 0x610, 0x5FC6); W32(tb + 0x630, 0x606B);
+    W32(tb + 0x784, 2); W32(ro + 0x30, tb + 0x780); W32(ro + 0x50, own); W32(ro + 0x54, ro + 0xA0); vm[ro + 0x59] = 0x0C;
+    W32(row + 4, bM + rec + 5); W32(row + 12, bM + mat[2] + 0x30);
+    W32(ks + 168, own); W32(ks + 340, 2); W32(ks + 368, tb + 0x700);
+    W32(tb + 0x704, 0x7A00); W32(tb + 0x708, 0x7A01); W32(tb + 0x710, 0x7A00); W32(tb + 0x714, 0x7A02);
+    W32(own + 20, tb + 0x740); W32(tb + 0x764, tb + 0x768); W32(tb + 0x768, tb + 0x900); W32(tb + 0x92C, tb + 0x940); W32(tb + 0x944, tb + 0x950); W32(tb + 0x948, 3);
+    for (uint32_t i = 0; i < 3; i++) { W32(tb + 0x950 + 8 * i, 0x7A00 + i); W32(tb + 0x954 + 8 * i, bM + mat[i]); }
+    auto drawn = [&](int i) { return R(row + 12) == bM + mat[i] + 0x30 && R(ro + 0xAC) == 0; };
+    const std::string m0((char*)vm + bM, nM), g0((char*)vm + bG, nG);
+    vm_base = vm;
+    g_vm_host_io_hook = [](uint32_t, uint32_t, int) { g_io_calls++; };
+    g.dir = mods; g.state_path = join(W, "pl_state.ini"); g.cache = join(mods, ".port_cache");
+    remove(g.state_path.c_str());
+    rescan_now();
+    auto ready = [&] { std::lock_guard<std::mutex> lk(pl.mx); for (auto& p : pl.mods) if (p->built && !p->dying) return true; return false; };
+    CHECK(wait_for(ready, 10) >= 0);
+    CHECK(g_ps3_frame_point != nullptr);
+    auto busy = [&] { std::lock_guard<std::mutex> lk(pl.mx); for (auto& p : pl.mods) if (p->scan == 1) return true; return false; };
+    auto frames = [&](int n) {                           /* the frames while it looks for the rows are not counted */
+        for (int i = 0; i < n; i++) g_ps3_frame_point();
+        while (busy()) { while (busy()) std::this_thread::sleep_for(std::chrono::milliseconds(1)); g_ps3_frame_point(); }
+    };
+    auto pick = [&](const char* id, int variant) {
+        ps3_game_mod o;
+        ps3_game_mods_get(idx("Hero"), &o);
+        for (int k = 0; k < o.n_modules; k++) { ps3_game_mod_option p; ps3_game_mods_option(idx("Hero"), k, &p); if (!strcmp(p.id, id)) ps3_game_mods_pick(idx("Hero"), k, 1); }
+        return wait_for([&] { std::lock_guard<std::mutex> lk(pl.mx); for (auto& p : pl.mods) if (!p->dying && p->want == variant) return true; return false; }, 5) >= 0;
+    };
+    auto is = [&](const std::string& a, const std::string& b) { return !memcmp(vm + bM, a.data(), nM) && !memcmp(vm + bG, b.data(), nG); };
+    frames(40);
+    CHECK(is(m0, g0));                                   /* "Cole": nothing changes */
+    CHECK_HAS(status_of("Hero"), "On now: Cole");
+
+    /* what the game would have with each choice loaded as a file */
+    std::string mo = M, go = G, mt = M, gt = G;
+    memcpy(&mo[0x10], "model one", 9); be32_put(mo, 0x200, 0x60); be32_put(mo, 0x300, nM + 0xC0); be32_put(mo, kTx + 0x20, nM + 0x100);
+    be32_put(mo, rec + 8, mat[1]); be32_put(mo, 0x310, 0x50);
+    be32_put(mo, kTx + 0x24, 0x000A8629); be32_put(mo, kTx + 0x38, 0x02000200); go.replace(0x100, 128, noise(128, 41));
+    memcpy(&mt[0x10], "model TWO", 9); gt.replace(0x100, 64, noise(64, 42));
+    load(mo, go); const std::string m1((char*)vm + bM, nM), g1((char*)vm + bG, nG);
+    load(mt, gt); const std::string m2((char*)vm + bM, nM), g2((char*)vm + bG, nG);
+    load(M, G);
+
+    const uint32_t gen = g_rsx_pcr_mesh_gen;
+    CHECK(pick("one", 2)); CHECK(is(m0, g0)); frames(1); CHECK(is(m1, g1));
+    CHECK(g_rsx_pcr_mesh_gen == gen + 1);
+    {   /* every vertex and index byte that is another one was named, after it was written, and nothing outside the model */
+        size_t missed = 0, changed = 0, outside = 0;
+        auto named = [&](uint32_t ea) { for (auto& r : g_city_told) if (ea - r.first < r.second) return true; return false; };
+        for (uint32_t i = 0; i < nG; i++) if (g0[i] != g1[i]) { changed++; missed += !named(bG + i); }
+        for (auto& r : g_city_told) outside += !((r.first >= bM && r.first + r.second <= bM + nM) || (r.first >= bG && r.first + r.second <= bG + nG));
+        CHECK(changed > 100 && missed == 0 && outside == 0 && g_city_new.empty());
+    }
+    CHECK(drawn(1)); CHECK(vm[ro + 0x59] == 0x04);       /* the part's row too */
+    CHECK_HAS(status_of("Hero"), "On now: One");
+    CHECK(pick("two", 3)); frames(1); CHECK(is(m2, g2)); CHECK(drawn(2));   /* its own again, with the karma look */
+    CHECK(pick("none", 1)); frames(1); CHECK(is(m0, g0)); CHECK(drawn(2));
+    CHECK(pick("two", 3)); frames(1); CHECK(pick("one", 2)); frames(1); CHECK(is(m1, g1));
+    ps3_game_mods_set_on(idx("Hero"), 0);
+    CHECK(wait_for([&] { frames(1); return is(m0, g0); }, 5) >= 0);
+    ps3_game_mods_set_on(idx("Hero"), 1);
+    CHECK(wait_for([&] { frames(1); return is(m1, g1); }, 5) >= 0);
+
+    load(M, G); frames(1); CHECK(is(m1, g1));            /* loaded again at the same place (a respawn) */
+    W32(pool + 0x90, 1); load(M, G); W32(pool + 0x90, 1); frames(3); CHECK(is(m0, g0));   /* still loading: left alone */
+    W32(pool + 0x90, 3); frames(40); CHECK(is(m1, g1));
+
+    /* another file takes the slot, the name buffer and the place (an outfit change): not this one's bytes, left alone; then back */
+    memcpy(vm + tb + 0x202, "zero.xpp", 9); memset(vm + bM, 0x5A, nM); frames(40);
+    CHECK(R(bM) == 0x5A5A5A5Au && R(bM + nM - 4) == 0x5A5A5A5Au);
+    memcpy(vm + tb + 0x202, "Hero.xpp", 9); load(M, G); memcpy(vm + tb + 0x202, "hero.xpp", 9); frames(10); CHECK(is(m1, g1));
+    CHECK(status_of("Hero").find("Restart") == std::string::npos);
+
+    /* the drawing is behind: waits for the reference; never through: nothing is written, and the menu offers the restart */
+    W32(tb + 0x340, 9);
+    int naps = 0;
+    g_on_sleep = [&] { if (++naps == 3) W32(tb + 0x508, 9); };
+    CHECK(pick("two", 3)); frames(1); CHECK(is(m2, g2)); CHECK(naps == 3);
+    g_on_sleep = nullptr;
+    W32(tb + 0x340, 10);
+    CHECK(pick("one", 2)); frames(1); frames(6); CHECK(is(m2, g2));
+    CHECK_HAS(status_of("Hero"), "Restart to apply"); CHECK(ps3_game_mods_restart_needed() == 1);
+    W32(tb + 0x508, 10);
+    CHECK(pick("none", 1)); frames(1); CHECK(is(m0, g0)); CHECK(ps3_game_mods_restart_needed() == 0);
+
+    /* one byte is not the game's: nothing at all is written */
+    vm[bG + 0x130] ^= 1;
+    const std::string gx((char*)vm + bG, nG);
+    CHECK(pick("one", 2)); frames(2); CHECK(is(m0, gx));
+    CHECK_HAS(status_of("Hero"), "Restart to apply");
+    vm[bG + 0x130] ^= 1; frames(70); CHECK(is(m1, g1));   /* right again: the choice goes in */
+    CHECK(g_io_calls.load() % 2 == 0);
+    /* the folder goes away: the game's own comes back */
+    wipe(m); rescan_now();
+    CHECK(wait_for([&] { frames(1); return is(m0, g0); }, 10) >= 0);
+    frames(2);
+    { std::lock_guard<std::mutex> lk(pl.mx); CHECK(pl.mods.empty()); }
+    vm_base = nullptr;
+    _putenv_s("PS3_HDD0_ROOT", "");
+}
+#endif
+
+/* --check <mod folder or zip> [<game folder>]: what the game says about it, for modkit/tests
+ * (the Python checker must agree). One line: "ok" or the reason. */
+static int check_one(const std::string& p, const char* game)
+{
+    g.state_path.clear();
+    if (game) {
+        static std::string vfs, hdd;
+        vfs = join(slashes(game), "disc"); hdd = join(slashes(game), "dev_hdd0");
+        ppu_vfs_root = vfs.c_str();
+        _putenv_s("PS3_HDD0_ROOT", hdd.c_str());
+    }
+    if (!is_dir(p)) {
+        ZipPlan z;
+        printf("%s\n", zip_check(p, z) ? "ok" : z.err.c_str());
+        return 0;
+    }
+    g.dir = dir_of(p);
+    for (const Mod& m : scan()) {
+        if (!ieq(m.folder, base_of(p))) continue;
+        std::string r = !m.err.empty() ? m.err : m.game.empty() ? "does not name the game" : !m.for_game ? "another game" : "";
+        Arcs arcs;
+        if (r.empty() && game) for (const std::string& s : check_alone(m, arcs)) r += (r.empty() ? "" : "; ") + s;
+        printf("%s\n", r.empty() ? "ok" : r.c_str());
+        return 0;
+    }
+    printf("not a mod folder: no mod.json in it\n");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc >= 3 && !strcmp(argv[1], "--check")) { init(); return check_one(slashes(argv[2]), argc >= 4 ? argv[3] : nullptr); }
     if (argc < 2) { fprintf(stderr, "usage: test_game_mods <work folder> [<downloads> [<game folder>] [<png> <jpg>]]\n"); return 2; }
     W = slashes(argv[1]);
     mkdirs(W);
@@ -1066,6 +1552,16 @@ int main(int argc, char** argv)
     fprintf(stderr, "+hostile files: %d ok, %d failed\n", g_pass, g_fail);
     test_loose();
     fprintf(stderr, "+loose files: %d ok, %d failed\n", g_pass, g_fail);
+    test_scripts();
+    fprintf(stderr, "+scripts: %d ok, %d failed\n", g_pass, g_fail);
+    test_words();
+    fprintf(stderr, "+what to do: %d ok, %d failed\n", g_pass, g_fail);
+#ifdef _WIN32
+    test_dev();
+    fprintf(stderr, "+live reload: %d ok, %d failed\n", g_pass, g_fail);
+    test_place();
+    fprintf(stderr, "+models: %d ok, %d failed\n", g_pass, g_fail);
+#endif
     if (argc >= 6) test_images(slashes(argv[4]), slashes(argv[5]));
     fprintf(stderr, "+images: %d ok, %d failed\n", g_pass, g_fail);
     if (argc >= 3) test_real(slashes(argv[2]), argc >= 4 ? slashes(argv[3]) : std::string());

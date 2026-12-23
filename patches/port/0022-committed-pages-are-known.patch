@@ -1,0 +1,37 @@
+Subject: [PATCH] Say which guest pages are there when they are committed
+
+A job's first access to a 64 KB page asked the system about it (VirtualQuery),
+which walks the whole region: milliseconds a page in a big one, in the middle
+of a frame. The page handler has just committed the page: it says so.
+
+diff --git a/main.cpp b/main.cpp
+--- a/main.cpp
++++ b/main.cpp
+@@ -88,6 +88,7 @@ int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
+ /* toolkit ppu_loader.cpp (ppu-mem): the guest window's reservation, the hot ranges in large pages
+  * with PS3_LARGE_PAGES; a toolkit without it links ppu_vm_reserve_plain below (the old one). */
+ uint8_t* ppu_vm_reserve(uint64_t size);
++void     spu_vm_pages_committed(uint32_t ea, uint32_t size);   /* runtime/spu/spu_vm_pagemap.c: no job asks the system about these pages */
+ 
+ /* This project's own: load whatever real system PRX modules the title needs
+  * into guest RAM and register their exports. stubs.cpp has the empty version
+@@ -424,8 +425,10 @@ static LONG WINAPI vm_commit_veh(EXCEPTION_POINTERS* ep)
+         uintptr_t base  = (uintptr_t)vm_base;
+         if (vm_base && fault >= base && fault < base + VM_SIZE) {
+             void* page = (void*)(fault & ~(uintptr_t)0xFFFF);
+-            if (VirtualAlloc(page, 0x10000, MEM_COMMIT, PAGE_READWRITE))
++            if (VirtualAlloc(page, 0x10000, MEM_COMMIT, PAGE_READWRITE)) {
++                spu_vm_pages_committed((uint32_t)((uintptr_t)page - base), 0x10000);
+                 return EXCEPTION_CONTINUE_EXECUTION;
++            }
+         }
+     }
+     return EXCEPTION_CONTINUE_SEARCH;
+@@ -482,6 +485,7 @@ static bool alloc_guest_vm(void)
+      * and backed lazily by the OS (guest_vm_map_flat above), so every guest
+      * offset is valid and no OOB guard is needed. */
+     vm_base = guest_vm_map_flat((size_t)VM_SIZE);
++    if (vm_base) spu_vm_pages_committed(0xC0000000u, 0x10000000u);   /* video memory: readable and writable from the start */
+     ppu_vm_size = 0;
+ #endif
+     ps3_module_sync();   /* the game module's copy of vm_base */

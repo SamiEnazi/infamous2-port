@@ -65,6 +65,15 @@ typedef struct sys_event_queue_info {
      * arrive; later receives fail the same way rather than re-blocking. */
     int          cancelled;
 
+    /* sys_event_queue_destroy. The lock and the condition variable are made
+     * once per slot and never deleted: a thread still waiting on a queue that
+     * is destroyed takes the lock again when it wakes. waiters = the threads
+     * waiting now; gen goes up with every destroy, so a waiter sees that its
+     * queue is gone even when the slot already holds a new one. */
+    int          lock_made;
+    int          waiters;
+    uint32_t     gen;
+
 #ifdef _WIN32
     CRITICAL_SECTION lock;
     CONDITION_VARIABLE not_empty;

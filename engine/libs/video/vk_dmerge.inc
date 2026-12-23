@@ -34,6 +34,7 @@
  * PS3_PC_DMERGE=0: everything as before 2026-12-04 (plain draws, one set bind each).
  */
 #include <ctype.h>
+#include "vk_bindless_hlsl.h"   /* (gfx2) the bindless twins' texts */
 #define VK_DMG_SETS 32u
 static struct {
     int on;                               /* -1 unread; bits as above */
@@ -48,7 +49,7 @@ static struct {
     VkDeviceSize set_size[VK_DMG_SETS], max_range;
     u32 set_ser[VK_DMG_SETS], set_used[VK_DMG_SETS], set_cur;
     u64 n_setw, n_noset;                  /* sets written, draws with no free set */
-    volatile u64 n_asked, n_bg_built, n_bg_fail, n_bg_ns;   /* twins asked of the workers; built / failed there (workers) */
+    volatile u64 n_asked, n_bg_built, n_bg_fail, n_bg_ns, n_bg_pw;   /* twins asked of the workers; built / failed there (workers) */
     u64 n_noworker;
     u32 builds, budget, build_frame;
     /* what the fast record bound last into this command buffer */
@@ -57,10 +58,12 @@ static struct {
     u64 n_draw, n_skip, n_bind, n_built, n_fail, n_nostate, n_range, frames;
     /* bit 2: the open indirect-count run (its commands and count live in the uniform arena) */
     VkCommandBuffer r_cmd; VkPipeline r_pipe; VkBuffer r_buf; u64 r_ep; u32 r_n, r_max; u8* r_ptr; int r_open;
+    u8* r_cnt; u32 r_linst;               /* (pc_draws) where the run's count is; its last command's firstInstance */
     u64 n_runs, n_app, n_noroom;
     /* (drawpath) PS3_PC_DRAWRUN: the native executor's draws appended to the open run (vk_drawrun.inc), and why not */
     u64 n_xa, n_xr[8];
 } s_dmg = { .on = -1 };
+static VkDescriptorSetLayout vk_dmg_sl(void) { return s_dmg.sl; }   /* (pc_draws) vk_bindless.inc */
 /* (drawpath) a pipeline that writes no colour: a depth / shadow pass's (PS3_PC_DMERGE bit 4) */
 static inline int vk_dmg_depth_only(const vk_eng_pipe* P)
 {
@@ -89,8 +92,8 @@ static void vk_dmg_draw(VkPipeline tw, u32 icount, u32 ifirst, int32_t vofs, u32
         s_dmg.r_n < s_dmg.r_max && s_dmg.r_ep == vk_dmg_epoch()) {
         dmg_cmd* c = (dmg_cmd*)(s_dmg.r_ptr + (size_t)s_dmg.r_n * sizeof(dmg_cmd));
         c->n = icount; c->inst_n = 1; c->first = ifirst; c->vofs = (u32)vofs; c->first_inst = inst;
-        s_dmg.r_n++;
-        *(volatile u32*)(s_dmg.r_ptr + VK_DMG_RUN * sizeof(dmg_cmd)) = s_dmg.r_n;   /* the count the GPU reads */
+        s_dmg.r_n++; s_dmg.r_linst = inst;
+        *(volatile u32*)s_dmg.r_cnt = s_dmg.r_n;   /* the count the GPU reads */
         s_gp_verts += icount;
         s_dmg.n_app++;
         return;
@@ -114,7 +117,27 @@ static void vk_dmg_draw(VkPipeline tw, u32 icount, u32 ifirst, int32_t vofs, u32
                 (u32)sizeof(dmg_cmd));
     s_dmg.r_open = 1; s_dmg.r_cmd = s_vk.cmd; s_dmg.r_pipe = tw; s_dmg.r_buf = s_batch.uarena.buf;
     s_dmg.r_n = 1; s_dmg.r_max = VK_DMG_RUN; s_dmg.r_ptr = ptr; s_dmg.r_ep = vk_dmg_epoch();
+    s_dmg.r_cnt = ptr + VK_DMG_RUN * sizeof(dmg_cmd); s_dmg.r_linst = inst;
     s_dmg.n_runs++;
+}
+/* (pc_draws) An empty run of up to `max` commands with what is bound now (vk_draws.inc fills it): its room in the uniform
+ * arena is taken; 0 = no room, nothing recorded. */
+static int vk_dmg_open_run(VkPipeline tw, u32 max)
+{
+    const VkDeviceSize bytes = (VkDeviceSize)max * 20u + 16u;
+    const VkDeviceSize u = s_batch.ualign ? (s_batch.ucur + s_batch.ualign - 1u) / s_batch.ualign * s_batch.ualign : s_batch.ucur;
+    s_dmg.r_open = 0;
+    if (!max || !s_batch.uarena.buf || !s_batch.uarena.ptr || u + bytes > s_batch.uarena.size) { s_dmg.n_noroom++; return 0; }
+    s_batch.ucur = u + bytes;
+    u8* ptr = (u8*)s_batch.uarena.ptr + u;
+    *(volatile u32*)(ptr + (size_t)max * 20u) = 0u;
+    t_vk_cmd_seq++; s_gp_ops[7]++;
+    vk_cmd_diic(s_vk.cmd, s_batch.uarena.buf, u, s_batch.uarena.buf, u + (VkDeviceSize)max * 20u, max, 20u);
+    s_dmg.r_open = 1; s_dmg.r_cmd = s_vk.cmd; s_dmg.r_pipe = tw; s_dmg.r_buf = s_batch.uarena.buf;
+    s_dmg.r_n = 0; s_dmg.r_max = max; s_dmg.r_ptr = ptr; s_dmg.r_cnt = ptr + (size_t)max * 20u; s_dmg.r_linst = ~0u;
+    s_dmg.r_ep = vk_dmg_epoch();
+    s_dmg.n_runs++;
+    return 1;
 }
 
 static int vk_dmg_on(void)
@@ -139,7 +162,9 @@ static int vk_dmg_init(void)
     VkPhysicalDeviceProperties p;
     pvkGetPhysicalDeviceProperties(s_vk.phys, &p);
     s_dmg.max_range = p.limits.maxStorageBufferRange;
-    VkDescriptorSetLayoutBinding b = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL };
+    /* (gfx2) the fragment stage too when bindless twins may be made (they read their constants and slots here) */
+    VkDescriptorSetLayoutBinding b = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
+                                       VK_SHADER_STAGE_VERTEX_BIT | (vk_bl_want() ? VK_SHADER_STAGE_FRAGMENT_BIT : 0u), NULL };
     VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                             .bindingCount = 1, .pBindings = &b };
     if (pvkCreateDescriptorSetLayout(s_vk.device, &lci, NULL, &s_dmg.sl) != VK_SUCCESS) return 0;
@@ -158,6 +183,7 @@ static int vk_dmg_init(void)
         if (pvkAllocateDescriptorSets(s_vk.device, &dai, &s_dmg.set[i]) != VK_SUCCESS) return 0;
     }
     s_dmg.ready = 1;
+    (void)vk_bl_init(s_dmg.sl);   /* (gfx2) PS3_VK_BINDLESS: set 2 and the bindless layout, when the device has them */
     VK_LOG("[dmerge] draw twins ready: set 1 = the uniform arena as a storage buffer (max range %llu MB)\n",
            (unsigned long long)(s_dmg.max_range >> 20));
     return 1;
@@ -260,13 +286,90 @@ fail:
  * pipeline of (P, t, k). The draw thread meanwhile draws P's draws the plain way. P stays alive while its job runs
  * (vk_eng_pipeline_release waits for it, vk_pa_forget); dm_text is written before P is used and freed only after. */
 static int vk_pa_dm_async(vk_eng_pipe* P, u32 t, u32 k);   /* vk_pipe_async.inc */
+/* (pc_draws) PS3_VK_TWIN_AHEAD: a twin's program to a module, on a worker: the SPIR-V from the shader cache (the table
+ * read at the start, else its file), else from glslang and into the cache (the backend's thread writes it). */
+static int vk_dm_key(const char* text, int stage, vk_sc_key* key)
+{
+    if (!vk_twin_ahead() || !s_sc.on || !s_sc.fp_done) return 0;
+    *key = vk_sc_spv_key(VK_SC_VERSION, s_sc.fp, s_sc.frag_rcp, stage, text);
+    return 1;
+}
+static volatile u64 s_dm_spv[2];                 /* twin programs: from the cache, translated (workers) */
+static VkShaderModule vk_dm_module(const char* text, int stage, const vk_sc_key* key, u32* spv, char* log, u32 log_size)
+{
+    u32 n = 0;
+    if (key) {
+        const vk_scp_ent* e = vk_scp_get(*key);
+        char path[VK_SC_PATH];
+        size_t got = 0;
+        if (e && e->n <= VK_SPV_WORDS) { memcpy(spv, e->w, (size_t)e->n * 4u); n = e->n; }
+        else if (vk_pw_spv_copy(*key, spv, VK_SPV_WORDS, &n, 0)) { }   /* (shader-once) made at the title */
+        else if (vk_sc_spv_path(path, sizeof path, s_sc.dir, *key) == 0 && vk_sc_read_into(path, spv, (size_t)VK_SPV_WORDS * 4u, &got) == 0 &&
+                 vk_sc_spirv_ok(spv, got)) n = (u32)(got / 4u);
+    }
+    __atomic_add_fetch(&s_dm_spv[n ? 0 : 1], 1ull, __ATOMIC_RELAXED);
+    if (!n) {
+        if (rsx_hlsl_to_spirv(text, stage, spv, VK_SPV_WORDS, &n, log, log_size) != 0 || !n) return VK_NULL_HANDLE;
+        if (key) vk_pa_commit_push(*key, spv, n);
+    }
+    VkShaderModuleCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)n * 4u, .pCode = spv };
+    VkShaderModule m = VK_NULL_HANDLE;
+    return pvkCreateShaderModule(s_vk.device, &ci, NULL, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
+}
 static void vk_dmg_build_bg(vk_eng_pipe* P, u32 t, u32 k, u32* spv, char* log, u32 log_size)
 {
     VkPipeline* slotp = &P->variant_dm[t][k];
     if (__atomic_load_n(slotp, __ATOMIC_ACQUIRE) || __atomic_load_n(&P->dm_state, __ATOMIC_ACQUIRE) < 0 || !P->dm_text) return;
     const u64 t0 = ps3_ft_now();
     VkShaderModule vs = __atomic_load_n(&P->dm_vs, __ATOMIC_ACQUIRE);
+    const s8 bl0 = __atomic_load_n(&P->dm_bl, __ATOMIC_ACQUIRE);
+    if (bl0 >= 0 && vk_bl_usable() && P->dm_fs_text) {
+        /* (gfx2) PS3_VK_BINDLESS: both programs read through the instance index; refused or failed: the plain twin.
+         * (pc_draws) the prewarm's twin when it has it: no module is needed then (dm_vs stays empty) */
+        char *tv = NULL, *tf = NULL;
+        const char* why = NULL;             /* the [bindless] line's count of the refused ones, by reason */
+        int ok = 1;
+        if (!vs) {
+            tv = vk_bl_vs_hlsl_why(P->dm_text, &why);
+            tf = tv ? vk_bl_fs_hlsl_why(P->dm_fs_text, s_bl.nt, s_bl.ns, &why) : NULL;
+            ok = tf != NULL;
+            if (ok && !P->dm_kok) P->dm_kok = (u8)(vk_dm_key(tv, RSX_SHADER_STAGE_VERTEX, &P->dm_key[0]) &&
+                                                   vk_dm_key(tf, RSX_SHADER_STAGE_FRAGMENT, &P->dm_key[1]));
+        }
+        VkPipeline pw = VK_NULL_HANDLE;
+        if (ok && vk_pw_take_dm(P, t, k, &pw)) {
+            free(tv); free(tf);
+            __atomic_store_n(&P->dm_bl, (s8)1, __ATOMIC_RELEASE);
+            __atomic_store_n(slotp, pw, __ATOMIC_RELEASE);          /* last: who sees the twin sees dm_bl */
+            __atomic_add_fetch(&s_dmg.n_bg_pw, 1ull, __ATOMIC_RELAXED);
+            return;
+        }
+        if (!vs) {
+            VkShaderModule bv = ok ? vk_dm_module(tv, RSX_SHADER_STAGE_VERTEX, P->dm_kok ? &P->dm_key[0] : NULL, spv, log, log_size) : VK_NULL_HANDLE;
+            VkShaderModule bf = bv ? vk_dm_module(tf, RSX_SHADER_STAGE_FRAGMENT, P->dm_kok ? &P->dm_key[1] : NULL, spv, log, log_size) : VK_NULL_HANDLE;
+            free(tv); free(tf);
+            if (bv && bf) {
+                __atomic_store_n(&P->dm_fs, bf, __ATOMIC_RELEASE);
+                __atomic_store_n(&P->dm_bl, (s8)1, __ATOMIC_RELEASE);
+                __atomic_store_n(&P->dm_vs, bv, __ATOMIC_RELEASE);   /* last: who sees dm_vs sees dm_bl and dm_fs */
+                vs = bv;
+                __atomic_add_fetch(&s_bl.n_built, 1ull, __ATOMIC_RELAXED);
+            } else {
+                if (bv) pvkDestroyShaderModule(s_vk.device, bv, NULL);
+                if (bf) pvkDestroyShaderModule(s_vk.device, bf, NULL);
+                __atomic_add_fetch(&s_bl.n_fail, 1ull, __ATOMIC_RELAXED);
+                if (bl0 == 1) {                                      /* its other twins are bindless ones: none for this variant */
+                    __atomic_fetch_or(&P->dm_fail[t], (u8)(1u << k), __ATOMIC_ACQ_REL);
+                    __atomic_add_fetch(&s_dmg.n_bg_fail, 1ull, __ATOMIC_RELAXED);
+                    return;
+                }
+                __atomic_store_n(&P->dm_bl, (s8)-1, __ATOMIC_RELEASE);
+                vk_bl_refused(ok ? "glslang or the module" : why);
+            }
+        }
+    }
     if (!vs) {
+        __atomic_store_n(&P->dm_bl, (s8)-1, __ATOMIC_RELEASE);
         char* tw = vk_dmg_twin_hlsl(P->dm_text);
         char* un = tw ? vk_hlsl_unarray(tw) : NULL;   /* as vk_eng_translate hands a program to glslang */
         u32 n = 0;
@@ -290,9 +393,11 @@ static void vk_dmg_build_bg(vk_eng_pipe* P, u32 t, u32 k, u32* spv, char* log, u
     if (in.fs) {
         in.vs = vs;
         in.dm = 1;
+        if (__atomic_load_n(&P->dm_bl, __ATOMIC_ACQUIRE) == 1) { in.fs = __atomic_load_n(&P->dm_fs, __ATOMIC_ACQUIRE); in.dm = 2; }
         if (vk_eng_variant_build(&in, &p, 1) != VK_SUCCESS) p = VK_NULL_HANDLE;
     }
-    if (p) { __atomic_store_n(slotp, p, __ATOMIC_RELEASE); __atomic_add_fetch(&s_dmg.n_bg_built, 1ull, __ATOMIC_RELAXED); }
+    if (p) { __atomic_store_n(slotp, p, __ATOMIC_RELEASE); __atomic_add_fetch(&s_dmg.n_bg_built, 1ull, __ATOMIC_RELAXED);
+             if (in.dm == 2u) vk_pw_note_dm(P, t, k); }   /* (pc_draws) prewarmed from the next start on */
     else { __atomic_fetch_or(&P->dm_fail[t], (u8)(1u << k), __ATOMIC_ACQ_REL); __atomic_add_fetch(&s_dmg.n_bg_fail, 1ull, __ATOMIC_RELAXED); }
     __atomic_add_fetch(&s_dmg.n_bg_ns, ps3_ft_now() - t0, __ATOMIC_RELAXED);
 }
@@ -306,10 +411,12 @@ static VkPipeline vk_dmg_twin(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
     const VkPipeline have = __atomic_load_n(slotp, __ATOMIC_ACQUIRE);
     if (have) return have;
     if (__atomic_load_n(&P->dm_fail[topo_idx], __ATOMIC_ACQUIRE) & (1u << vk_idx)) return VK_NULL_HANDLE;
-    if (P->skin || P->sblend || P->fbf_in || P->fbf_mask || (P->rs.depth_bounds && s_vk_dbounds_ok) || !P->dm_text ||
+    if (P->sblend || P->fbf_in || P->fbf_mask || (P->rs.depth_bounds && s_vk_dbounds_ok) || !P->dm_text ||
         ((s_dmg.on & 4) && !vk_dmg_depth_only(P)))
         { __atomic_store_n(&P->dm_state, (s8)-1, __ATOMIC_RELEASE); return VK_NULL_HANDLE; }
     if (!vk_dmg_init()) return VK_NULL_HANDLE;
+    if (P->skin && ((s_dmg.on & 8) || !P->dm_fs_text || !vk_bls_init()))   /* (pc_draws) a skinned piece: only as a bindless twin */
+        { __atomic_store_n(&P->dm_state, (s8)-1, __ATOMIC_RELEASE); return VK_NULL_HANDLE; }
     if (!(s_dmg.on & 8)) {   /* (drawpath) prepared ahead: a worker makes it; never here */
         const int a = vk_pa_dm_async(P, topo_idx, vk_idx);   /* 2 asked now, 1 asked before, 0 no workers */
         if (!a) s_dmg.n_noworker++; else if (a == 2) s_dmg.n_asked++;
@@ -318,6 +425,8 @@ static VkPipeline vk_dmg_twin(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
     if (s_dmg.build_frame != g_vk_frame_serial) { s_dmg.build_frame = g_vk_frame_serial; s_dmg.builds = 0; }
     if (s_dmg.builds >= s_dmg.budget) return VK_NULL_HANDLE;
     s_dmg.builds++;
+    if (!P->dm_vs) P->dm_bl = -1;   /* (gfx2) built here (bit 8): plain twins */
+    if (P->dm_bl == 1) return VK_NULL_HANDLE;   /* (a worker made bindless ones; this pipeline's other variants wait for it) */
     if (!P->dm_vs) {
         char* t = vk_dmg_twin_hlsl(P->dm_text);
         vk_sc_key key; u8 kok = 0;
@@ -340,13 +449,24 @@ static VkPipeline vk_dmg_twin(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
     return p;
 }
 
+/* (pc_draws) PS3_VK_TWIN_AHEAD: P's plain variant was just asked for the first time: its twin is asked for with it. Not
+ * for passes without a depth test (one triangle over the screen: nothing to merge). Backend thread. */
+static void vk_dmg_want(vk_eng_pipe* P, u32 t, u32 k)
+{
+    if (!vk_twin_ahead() || (vk_dmg_on() & 3) != 3 || (vk_dmg_on() & 8) || !P->rs.depth_test || P->skin || P->sblend || P->fbf_in || P->fbf_mask) return;
+    (void)vk_dmg_twin(P, t, k);
+}
+
 static void vk_dmg_release(vk_eng_pipe* P)
 {
     for (u32 t = 0; t < VK_ENG_TOPOLOGIES; t++)
         for (u32 k = 0; k < 8; k++)
-            if (P->variant_dm[t][k]) pvkDestroyPipeline(s_vk.device, P->variant_dm[t][k], NULL);
+            if (P->variant_dm[t][k] && !(P->pw_shared4 & (1ull << (t * 8u + k))))   /* (pc_draws) the prewarm's are its own */
+                pvkDestroyPipeline(s_vk.device, P->variant_dm[t][k], NULL);
     if (P->dm_vs) pvkDestroyShaderModule(s_vk.device, P->dm_vs, NULL);
+    if (P->dm_fs) pvkDestroyShaderModule(s_vk.device, P->dm_fs, NULL);   /* (gfx2) */
     free(P->dm_text);
+    free(P->dm_fs_text);
 }
 
 static void vk_dmg_frame(void)
@@ -362,6 +482,7 @@ static void vk_dmg_frame(void)
         }
     }
     if (s_dmg.on <= 0) return;
+    vk_bl_frame(s_dmg.frames + 1u);   /* (gfx2) [bindless] */
     if (++s_dmg.frames % 600u) return;
     if (s_dmg.on & 2)
         VK_LOG("[dmerge] 600 frames: indirect runs %.0f/frame holding %.0f appended draws/frame (%.2f draws a run),"
@@ -370,9 +491,12 @@ static void vk_dmg_frame(void)
                (unsigned long long)s_dmg.n_noroom);
     s_dmg.n_runs = s_dmg.n_app = 0;
     VK_LOG("[dmerge] 600 frames: twin draws %.0f/frame, set binds left out %.0f/frame (bound %.0f), twins built %llu,"
-           " failed %llu, arena over a storage buffer's range %llu\n",
+           " failed %llu, arena over a storage buffer's range %llu | prepared ahead (PS3_VK_TWIN_AHEAD): %llu from the prewarm,"
+           " twin programs %llu from the shader cache, %llu translated\n",
            (double)s_dmg.n_draw / 600.0, (double)s_dmg.n_skip / 600.0, (double)s_dmg.n_bind / 600.0,
-           (unsigned long long)s_dmg.n_built, (unsigned long long)s_dmg.n_fail, (unsigned long long)s_dmg.n_range);
+           (unsigned long long)s_dmg.n_built, (unsigned long long)s_dmg.n_fail, (unsigned long long)s_dmg.n_range,
+           (unsigned long long)__atomic_load_n(&s_dmg.n_bg_pw, __ATOMIC_RELAXED), (unsigned long long)__atomic_load_n(&s_dm_spv[0], __ATOMIC_RELAXED),
+           (unsigned long long)__atomic_load_n(&s_dm_spv[1], __ATOMIC_RELAXED));
     {   /* (drawpath) twins prepared ahead, set 1's ring, the executor's appends */
         const unsigned long long bn = __atomic_load_n(&s_dmg.n_bg_built, __ATOMIC_RELAXED),
                                  bf = __atomic_load_n(&s_dmg.n_bg_fail, __ATOMIC_RELAXED),

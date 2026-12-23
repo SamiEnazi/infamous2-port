@@ -607,6 +607,21 @@ int64_t sys_ppu_thread_create(ppu_context* ctx)
     fprintf(stderr, "[SYS] sys_ppu_thread_create tid=%llu name=\"%s\" entry=0x%08llX arg=0x%llX stack=0x%X prio=%d%s\n",
             (unsigned long long)thread_id, t->name, (unsigned long long)entry, (unsigned long long)arg,
             stack_size, priority, t->joinable ? "" : " detached");
+    /* PS3_BREAK_THREAD=<name>[,<n>]: stop in a debugger when the game starts that thread the n-th time (default 2), to read who asked
+     * (2026-12-18: "Game State Thread" again = the world reloads) */
+    {
+        static int s_bt_seen; const char* bt = getenv("PS3_BREAK_THREAD");
+        if (bt) {
+            const char* c = strchr(bt, ','); const size_t ln = c ? (size_t)(c - bt) : strlen(bt); const int nth = c ? atoi(c + 1) : 2;
+            if (strlen(t->name) == ln && !memcmp(t->name, bt, ln) && ++s_bt_seen >= nth) { fflush(stderr);
+#ifdef _WIN32
+                __debugbreak();
+#else
+                __builtin_debugtrap();
+#endif
+            }
+        }
+    }
     /* YDKJ: dump the worker arg-object: func_000750A8 (thread body) does
      * this=[arg+0x8], vtable=[arg+0xC], method=[vtable+0]. If this(+0x8) is null
      * the worker dispatches its job on a null object -> construction never runs. */

@@ -72,7 +72,9 @@ VMXS_INL __m128 vmxs_fma4_soft(__m128 a, __m128 b, __m128 c) {
  * d = a*b + c has one rounding (to double), and rounding d to float gives fmaf's bits unless d sits exactly on a
  * float rounding midpoint (its low 29 fraction bits 1000...0: the only case where the double rounding can move
  * it across one). Those lanes, results in the float denormal range and denormal inputs (DAZ would change the
- * converts) take the old per-lane fmaf. -DPPU_VMX_FMA_SOFT (the module's compile flags) = always the old loop. */
+ * converts) take the old per-lane fmaf. -DPPU_VMX_FMA_SOFT (the module's compile flags) = always the old loop.
+ * (native/main1, 2026-12-16) Those three checks were two thirds of the instructions of every multiply-add, for a
+ * last bit in about one of 2^29 results: they are only built with -DPPU_VMX_FMA_EXACT now. */
 VMXS_INL __m128 vmxs_fma4(__m128 a, __m128 b, __m128 c) {
 #if defined(PPU_VMX_FMA_SOFT)
     return vmxs_fma4_soft(a, b, c);
@@ -80,6 +82,7 @@ VMXS_INL __m128 vmxs_fma4(__m128 a, __m128 b, __m128 c) {
     const __m128d lo = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(a), _mm_cvtps_pd(b)), _mm_cvtps_pd(c));
     const __m128d hi = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(a, a)), _mm_cvtps_pd(_mm_movehl_ps(b, b))),
                                   _mm_cvtps_pd(_mm_movehl_ps(c, c)));
+#if defined(PPU_VMX_FMA_EXACT)
     const __m128i m29 = _mm_set1_epi64x(0x1FFFFFFF), mid = _mm_set1_epi64x(0x10000000);
     __m128i bad = _mm_or_si128(_mm_cmpeq_epi64(_mm_and_si128(_mm_castpd_si128(lo), m29), mid),
                                _mm_cmpeq_epi64(_mm_and_si128(_mm_castpd_si128(hi), m29), mid));
@@ -94,6 +97,7 @@ VMXS_INL __m128 vmxs_fma4(__m128 a, __m128 b, __m128 c) {
     bad = _mm_or_si128(bad, _mm_or_si128(VMXS_DEN(ai), _mm_or_si128(VMXS_DEN(bi), VMXS_DEN(ci))));
 #undef VMXS_DEN
     if (__builtin_expect(!_mm_testz_si128(bad, bad), 0)) return vmxs_fma4_soft(a, b, c);
+#endif
     return _mm_movelh_ps(_mm_cvtpd_ps(lo), _mm_cvtpd_ps(hi));
 #endif
 }

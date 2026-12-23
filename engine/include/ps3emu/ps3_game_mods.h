@@ -40,6 +40,8 @@ typedef struct {
     int  conflicts;       /* parts it and other mods that are on both change, not resolved (ps3_game_mods_conflicts) */
     char conflicts_with[200]; /* ... with whom ("Climbing Gloves and Karmic Logo Tshirt") */
     char merged_with[200];    /* the mods it is merged with: every part both change merges or was resolved */
+    int  n_scripts;       /* mod.json "scripts"; a mod with scripts and no game files has live = 1 (on and off at once) */
+    int  dev;             /* mod.json "dev": true -- its files are watched and read again when they change */
 } ps3_game_mod;
 
 /* A part of a game file that a mod and another mod that is on both change. */
@@ -95,6 +97,26 @@ int  ps3_game_mods_conflicts(int i, ps3_game_mod_conflict* out, int cap);
 int  ps3_game_mods_resolve(int i, const int* winners, int n);
 int  ps3_game_mods_image(int i, char* out, size_t cap); /* the preview picture's path; 1 = one to show */
 unsigned ps3_game_mods_generation(void);     /* changes whenever the list or a choice changes */
+
+/* Scripts (mod.json "scripts": ["scripts/main.lua"]), for the script host
+ * (libs/game/inf2_script*). The i-th script that should run now: 1 and *mod = the
+ * mod's folder (as ps3_game_mod.folder), *path = the file's full path (UTF-8), or
+ * 0 = no more. In the mods' order, a mod's scripts in the order mod.json names
+ * them. Both strings stay valid for the whole session. Each file was checked when
+ * the list was read: .lua, at most 1 MB, no compiled Lua (first byte 0x1B), no NUL
+ * byte; it may have changed on disk since, so the host checks what it loads again.
+ * A mod that also replaces game files runs its scripts only in a session that uses
+ * those files; any other script mod is on and off at once. Takes a lock: call it
+ * when ps3_game_mods_scripts_gen() changed, not every frame. */
+int  ps3_game_mods_scripts(int i, const char** mod, const char** path);
+/* Changes (never 0) when the scripts that should run, or the content of one, change:
+ * a mod switched on or off, "Use mods", the folder read again, a script of a
+ * "dev": true mod saved, an option of a script mod picked. No lock: cheap enough for every frame. */
+unsigned ps3_game_mods_scripts_gen(void);
+/* The line F2 > Mods shows under a script mod that is on (an error with the file and
+ * line, or what it does); it shows red when it begins with "Not used". "" or NULL
+ * clears it. mod: the folder ps3_game_mods_scripts gave. Copied. Any thread. */
+void ps3_game_mods_script_note(const char* mod, const char* text);
 void ps3_game_mods_rescan(void);             /* re-read the folder for the menu */
 int  ps3_game_mods_in_use(void);             /* files served from mods this session */
 void ps3_game_mods_open_folder(void);        /* the mods folder in Explorer (Windows) */

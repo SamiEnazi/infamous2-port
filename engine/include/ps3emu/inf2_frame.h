@@ -17,6 +17,8 @@ double inf2_frame_target_ms(void);   /* 1000 / (cap or refresh); 16.67 until kno
 double inf2_frame_work_ms(void);     /* the game's own work last frame (the max of the last 8), 0 = not measured yet */
 double inf2_frame_last_ms(double* slice_ms);   /* (#171) the last frame alone: its work, and its loader slice into *slice_ms */
 int    inf2_frame_over_target(void); /* 1 = the frame is over its target (smoothed); 0 also when not measured */
+int    inf2_frame_loader_busy(void); /* 1 = the world loader still has requests queued */
+int    inf2_frame_slice_free(void);  /* 1 = a frame cap is set and leaves room for the loader's whole slice */
 int    inf2_frame_loading(void);     /* 1 = no camera ran for 250 ms: a loading screen (or a movie), no world drawn */
 void   inf2_frame_install(void);     /* engine/libs/game/inf2_frame.c; called from inf2_dlogic_install */
 #ifdef __cplusplus

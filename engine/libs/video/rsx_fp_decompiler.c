@@ -2239,6 +2239,18 @@ static int s_aa_mip, s_aa_cov;
 void rsx_fp_alpha_aa_set(int mip, int cov) { s_aa_mip = mip != 0; s_aa_cov = cov != 0; }
 int  rsx_fp_alpha_aa_mip(void) { return s_aa_mip; }
 int  rsx_fp_alpha_aa_cov(void) { return s_aa_cov; }
+/* (hitch20) Every setting a program's text depends on that can change while the game runs, as a number: a text made
+ * ahead is only the draw's under the same one (vk_text_ahead.inc). The rest is read once, at the first program. */
+u64 rsx_fp_text_settings(void)
+{
+    const float ratio = s_fp_wpos_sx / s_fp_wpos_sy;
+    const float s[2] = { s_fp_wpos_live ? ratio : s_fp_wpos_sx, s_fp_wpos_live ? 1.0f : s_fp_wpos_sy };
+    u32 b[2];
+    memcpy(b, s, sizeof b);
+    const u64 f = (u64)(s_aa_mip != 0) | (u64)(s_aa_cov != 0) << 1 | (u64)(fp_shadow_rsx_order() != 0) << 2 |
+                  (u64)(s_fp_wpos_live != 0) << 3 | (u64)(fp_shadow_soft() & 15) << 4 | (u64)(fp_shadow_d24() & 255) << 8;
+    return (f + 1u) * 0x9E3779B97F4A7C15ull ^ ((u64)b[0] << 32 | b[1]);
+}
 
 /* Insert `text` at `at` (inside hlsl), if it fits. */
 static int fp_aa_insert(char* hlsl, u32 out_size, char* at, const char* text)

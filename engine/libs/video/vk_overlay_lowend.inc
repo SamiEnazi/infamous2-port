@@ -51,6 +51,56 @@ static void le_lightfx_store(const char* var, const char* v)
         if (!strcmp(var, ps3_lightfx_name(id))) { ps3_lightfx_seed(); ps3_lightfx_store(id, ps3_lightfx_parse(id, v)); }
 }
 
+/* [preset] Auto: the level for this machine. No benchmark: memory, GPU type, cores, the screen. */
+static int s_auto_level = -1;
+static int auto_level(void)
+{
+    if (s_auto_level < 0) {
+        const SDL_DisplayMode* dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+        s_auto_level = pc_auto_level(s_le_mb, s_le_integrated, ps3_host_cores(), dm ? dm->h : 0);
+    }
+    return s_auto_level;
+}
+/* is `row` in PS3_QUALITY_HAND (a comma list)? */
+static bool auto_hand(const char* row)
+{
+    const char* h = getenv("PS3_QUALITY_HAND");
+    const size_t n = strlen(row);
+    for (const char* p = h; p && n && *p; ) {
+        const char* c = strchr(p, ',');
+        const size_t len = c ? (size_t)(c - p) : strlen(p);
+        if (len == n && !strncmp(p, row, n)) return true;
+        p = c ? c + 1 : NULL;
+    }
+    return false;
+}
+static int auto_apply_at_start(const char* gpu)
+{
+    const int l = auto_level();
+    static const char* const kName[4] = { "Low", "Medium", "High", "Ultra" };
+    char list[900];
+    int k = 0, n = 0;
+    list[0] = 0;
+    for (int i = 0; i < AUTO_N; i++) {
+        const char* var = kAuto[i].var;
+        const char* v = kAuto[i].v[l];
+        if (!v) continue;
+        /* a variable set for this run, or a row the player changed by hand, wins */
+        if (s_au_src[i] == LE_ENV || (s_au_src[i] == LE_FILE && auto_hand(kAuto[i].row))) continue;
+        ps3_setting_apply(var, v);
+        le_lightfx_store(var, v);
+        if (!strcmp(var, "PS3RECOMP_RENDER_SCALE")) vk_postfx_set_render_scale((float)atof(v));
+        const int x = var_index(var);
+        if (x >= 0) snprintf(s_start[x], sizeof s_start[x], "%s", v);
+        if (k < (int)sizeof list - 80) k += snprintf(list + k, sizeof list - (size_t)k, " %s=%s", var, v);
+        n++;
+    }
+    pc_ls_preset(l);
+    fprintf(stderr, "[preset] Auto: %s, %u MB%s, %d cores -> %s (%d setting(s):%s)\n", gpu ? gpu : "GPU", s_le_mb,
+            s_le_integrated ? " (integrated)" : "", ps3_host_cores(), kName[l], n, list);
+    return n;
+}
+
 extern "C" int vk_overlay_lowend_auto(unsigned vram_mb, int integrated, const char* gpu)
 {
     const char* f = getenv("PS3RECOMP_LOWEND");
@@ -60,6 +110,13 @@ extern "C" int vk_overlay_lowend_auto(unsigned vram_mb, int integrated, const ch
     else low = integrated || (vram_mb && vram_mb <= LOWEND_VRAM_MB);
     s_le_mb = vram_mb; s_le_integrated = integrated; s_le_auto = low;
     rsx_hdtex_set_vram(vram_mb, integrated);   /* (hdtex) the pack's size limit for this card */
+    { const char* q = getenv(kVar[V_QUALITY]);                                        /* [preset] */
+      if (q && !SDL_strcasecmp(q, "auto")) { auto_apply_at_start(gpu); return 0; }
+      /* the level picked in an earlier game: its rows are in the settings file, the lights' and shadows' knobs are not */
+      static const char* const kLevel[PC_LS_LEVELS] = { "low", "medium", "high", "ultra" };
+      int level = low ? PC_LS_LOW : -1;
+      for (int l = 0; l < PC_LS_LEVELS; l++) if (q && !SDL_strcasecmp(q, kLevel[l])) level = l;
+      if (level >= 0) pc_ls_preset(level); }
     if (!low) {
         fprintf(stderr, "[lowend] %s, %u MB of video memory: the standard settings%s\n", gpu ? gpu : "GPU", vram_mb,
                 f && f[0] == '0' && !f[1] ? " (PS3RECOMP_LOWEND=0)" : "");

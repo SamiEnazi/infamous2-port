@@ -12,6 +12,11 @@ struct Steps
     int step = 0, count = 10;         // of the script ("== [8/10] ..."); 0: before its first numbered step
     double part = 0;                  // of the whole work, 0 .. 1
     std::string name, what;           // the step, and what its last "progress:" line was about
+    int copy = -1;                    // the game's files going into the folder beside the steps, in percent; -1: not yet
+    std::string copyWhat;             // "copying your game (5.6 GB of 9.0 GB)"
+    int shaders = -1;                 // the last thing: the game's shaders, in percent; -1: not yet, or over
+    std::string shaderWhat;           // "1,204 of 9,000"
+    std::string time;                 // "about 5 to 12 minutes on this PC (10 cores, a hard disk)": the script's own estimate
     std::string why;                  // "== FAILED: <why>"
     std::string needs, needId;        // "disc-key", or "rap" and the content id: a file the player has to choose
     std::vector<std::string> tail;    // the log's last lines
@@ -20,6 +25,7 @@ struct Steps
     bool Install(const std::string& root, const std::string& game, const std::string& key);
     bool Update(const std::string& root);
     bool Poll();                      // reads the log; true when something changed
+    void SkipShaders();               // the install is complete then, the game makes the rest of them
     void Stop();                      // the script and what it started (Python, the compiler)
     ~Steps() { Stop(); }
 

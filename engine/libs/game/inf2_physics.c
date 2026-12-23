@@ -47,7 +47,14 @@ static inline void note(int k, uint32_t who, uint32_t lr, uint64_t t0, uint64_t 
         ppu_hook_call(c, body);                                                     \
         note(k, who, lr, t0, ps3_ft_now());                                         \
     }
-TIMED_HOOK(hook_4BB2D0_t, 2)
+static ppu_hook_fn s_prev_4BB2D0;
+static void hook_4BB2D0_t(ppu_context* c, ppu_hook_body body)
+{
+    const uint32_t lr = (uint32_t)c->lr, who = (uint32_t)c->thread_id;
+    const uint64_t t0 = ps3_ft_now();
+    if (s_prev_4BB2D0) s_prev_4BB2D0(c, body); else ppu_hook_call(c, body);
+    note(2, who, lr, t0, ps3_ft_now());
+}
 
 /* PS3_PHYS_HELP=<bits> (wws_runner.c wws_phys_scope): 1 = in 0x4B902C the main thread runs any queued job of the
  * physics manager while it waits (it waits for all of them before it leaves); 2 = the same in 0x29C23C's query
@@ -56,13 +63,14 @@ TIMED_HOOK(hook_4BB2D0_t, 2)
 void wws_phys_scope(int help, int n);
 uint64_t wws_phys_deferred(void);
 static int s_help_bits, s_flushn;
+static ppu_hook_fn s_prev_4B902C;     /* hooks set before these (natives/main: PS3_PC_PHYSSTEP and its check) */
 static void hook_4B902C_t(ppu_context* c, ppu_hook_body body)
 {
     const uint32_t lr = (uint32_t)c->lr, who = (uint32_t)c->thread_id;
     const int scope = who == 1 && ((s_help_bits & 1) || s_flushn > 1);
     if (scope) wws_phys_scope(s_help_bits & 1, s_flushn);
     const uint64_t t0 = ps3_ft_now();
-    ppu_hook_call(c, body);
+    if (s_prev_4B902C) s_prev_4B902C(c, body); else ppu_hook_call(c, body);
     note(0, who, lr, t0, ps3_ft_now());
     if (scope) wws_phys_scope(0, 0);
 }
@@ -74,7 +82,14 @@ static void hook_4B7AC4_t(ppu_context* c, ppu_hook_body body)
     ppu_hook_call(c, body);
     note(1, who, lr, t0, ps3_ft_now());
 }
-TIMED_HOOK(hook_298FF4_t, 4)
+static ppu_hook_fn s_prev_298FF4;     /* natives/main's PC kick (PS3_PC_QUERIES, native/sys6) when it was set first */
+static void hook_298FF4_t(ppu_context* c, ppu_hook_body body)
+{
+    const uint32_t lr = (uint32_t)c->lr, who = (uint32_t)c->thread_id;
+    const uint64_t t0 = ps3_ft_now();
+    if (s_prev_298FF4) s_prev_298FF4(c, body); else ppu_hook_call(c, body);
+    note(4, who, lr, t0, ps3_ft_now());
+}
 
 /* PS3_PHYS_BPDIFF=1 (diagnostic, default off): how much the broadphase's input changes between rebuilds.
  * 0x29C23C's body list: [phys+208] = array of object pointers, [phys+212] = count. Per object o, the shapes at
@@ -124,6 +139,7 @@ static void bp_diff(uint32_t phys)
     s_bp_prev_n = n;
     s_bp_obj += n; s_bp_calls++; s_bp_order_same += order_same;
 }
+static ppu_hook_fn s_prev_29C23C;     /* a hook set before this one (natives/main's PC version, PS3_PC_BROADPHASE) */
 static void hook_29C23C_t(ppu_context* c, ppu_hook_body body)
 {
     const uint32_t lr = (uint32_t)c->lr, who = (uint32_t)c->thread_id;
@@ -131,7 +147,7 @@ static void hook_29C23C_t(ppu_context* c, ppu_hook_body body)
     const int scope = who == 1 && (s_help_bits & 2);
     if (scope) wws_phys_scope(1, 0);
     const uint64_t t0 = ps3_ft_now();
-    ppu_hook_call(c, body);
+    if (s_prev_29C23C) s_prev_29C23C(c, body); else ppu_hook_call(c, body);
     note(3, who, lr, t0, ps3_ft_now());
     if (scope) wws_phys_scope(0, 0);
 }
@@ -190,10 +206,18 @@ void inf2_physics_install(void)
     e = getenv("PS3_PHYS_FLUSHN");
     s_flushn = e && *e ? atoi(e) : 0;
     if (s_spans || s_stats_s || s_bpdiff || s_help_bits || s_flushn > 1) {
+        s_prev_4B902C = ppu_hook_get(0x004B902Cu);
+        if (s_prev_4B902C == hook_4B902C_t) s_prev_4B902C = 0;
         ppu_hook_set(0x004B902Cu, hook_4B902C_t);
         ppu_hook_set(0x004B7AC4u, hook_4B7AC4_t);
+        s_prev_4BB2D0 = ppu_hook_get(0x004BB2D0u);
+        if (s_prev_4BB2D0 == hook_4BB2D0_t) s_prev_4BB2D0 = 0;
         ppu_hook_set(0x004BB2D0u, hook_4BB2D0_t);
+        s_prev_29C23C = ppu_hook_get(0x0029C23Cu);
+        if (s_prev_29C23C == hook_29C23C_t) s_prev_29C23C = 0;
         ppu_hook_set(0x0029C23Cu, hook_29C23C_t);
+        s_prev_298FF4 = ppu_hook_get(0x00298FF4u);
+        if (s_prev_298FF4 == hook_298FF4_t) s_prev_298FF4 = 0;
         ppu_hook_set(0x00298FF4u, hook_298FF4_t);
     }
 #ifdef _WIN32

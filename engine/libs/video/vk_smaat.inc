@@ -34,7 +34,9 @@
  *     Not while the view moves, and not where a character is or was a frame ago
  *     within a pixel: what its edge leaves in the history would be kept as
  *     well, one thin outline a frame behind everyone who walks;
- *   - characters (stencil bit 7): two guesses, "stands in the world" and
+ *   - characters drawn from their poses (pc_skin.h): their own motion
+ *     (vk_skin_motion.h), limb by limb;
+ *   - the other characters (stencil bit 7): two guesses, "stands in the world" and
  *     "stands on the screen" (Cole, whom the camera follows); the one whose
  *     history looks like this frame wins; then a shorter history;
  *   - the particle layer (smoke, fire, lightning): this frame, by how much the
@@ -80,6 +82,7 @@ static const char kTaaFS[] =
     "layout(location = 1) out vec4 oCol;\n"
     "layout(location = 2) out vec4 oBox;\n"
     "layout(set = 0, binding = 5) uniform sampler2D boxTex;\n"
+    "layout(set = 0, binding = 6) uniform sampler2D ownTex;\n"   /* (pc/skin) */
     "vec3 toY(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), 0.5 * (c.r - c.b), dot(c, vec3(-0.25, 0.5, -0.25))); }\n"
     "vec3 toRGB(vec3 y) { float t = y.x - y.z; return vec3(t + y.y, y.x + y.z, t - y.y); }\n"
     "float dist(float d) { return log2(pc.zc.x / max(pc.zc.y - d, 1e-9)); }\n"
@@ -116,6 +119,11 @@ static const char kTaaFS[] =
     "    if (max(abs(mv.x), abs(mv.y)) < 0.02) mv = vec2(0.0);\n"
     "    float zn = dist(dn), zf = dist(df), zk = W > 1e-6 ? log2(W) : 0.0;\n"   /* (W: last distance / this one) */
     "    bool chr = (texelFetch(stTex, ivec2(q), 0).r & pc.f.x) != 0u;\n"
+    "    bool own = false;\n"                                    /* (pc/skin) */
+    "    if ((pc.f.x & 0x80000000u) != 0u) {\n"
+    "        vec4 m = texelFetch(ownTex, clamp(ivec2(q), ivec2(0), ivec2(pc.sz.xy) - 1), 0);\n"
+    "        if (m.w > 0.5) { own = true; mv = m.xy; zk = m.z; if (max(abs(mv.x), abs(mv.y)) < 0.02) mv = vec2(0.0); }\n"
+    "    }\n"
     "    uvec4 s0 = textureGather(stTex, (px - 0.5) * pc.sz.zw) | textureGather(stTex, (px + 0.5) * pc.sz.zw);\n"
     "    bool beside = ((s0.x | s0.y | s0.z | s0.w) & pc.f.x) != 0u;\n"
     "    float fx = 0.0;\n"
@@ -130,7 +138,7 @@ static const char kTaaFS[] =
     "    }\n"
     "    m1 /= 9.0; vec3 sd = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0)));\n"
     /* a character: the world's motion or the screen's? */
-    "    if (chr && mv != vec2(0.0)) {\n"
+    "    if (chr && !own && mv != vec2(0.0)) {\n"
     "        float eW = 0.0, eS = 0.0;\n"
     "        for (int i = 1; i < 9; i += 2) {\n"
     "            vec2 o = vec2(float(i % 3 - 1), float(i / 3 - 1));\n"
@@ -336,16 +344,16 @@ static int taa_init(VkCommandBuffer cmd)
     VkRenderPassCreateInfo rci = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 3, .pAttachments = att,
                                    .subpassCount = 1, .pSubpasses = &sub };
     if (qvkCreateRenderPass(P.dev, &rci, NULL, &T.rp) != VK_SUCCESS) return 0;
-    VkDescriptorSetLayoutBinding b[6];
-    for (uint32_t k = 0; k < 6; k++)
+    VkDescriptorSetLayoutBinding b[7];
+    for (uint32_t k = 0; k < 7; k++)
         b[k] = (VkDescriptorSetLayoutBinding){ k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
-    VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 6, .pBindings = b };
+    VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 7, .pBindings = b };
     if (qvkCreateDescriptorSetLayout(P.dev, &lci, NULL, &T.dsl) != VK_SUCCESS) return 0;
     VkPushConstantRange pcr = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(taa_pc) };
     VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                         .pSetLayouts = &T.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
     if (qvkCreatePipelineLayout(P.dev, &plci, NULL, &T.pl) != VK_SUCCESS) return 0;
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, TAA_SETS * (6u + 9u) };
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, TAA_SETS * (7u + 9u) };
     VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = TAA_SETS * 4u,
                                         .poolSizeCount = 1, .pPoolSizes = &ps };
     if (qvkCreateDescriptorPool(P.dev, &dpci, NULL, &T.pool) != VK_SUCCESS) return 0;
@@ -369,9 +377,57 @@ static int taa_init(VkCommandBuffer cmd)
     return 1;
 }
 
+/* [drs] the targets per step (vk_postfx_steps) and one slot for any other size; the history starts again at
+ * a change */
+#define TAA_OTHER PFX_STEPS
+static struct { uint32_t w, h; pfx_image hist[2], box[2], edges, weights, aa, out; VkFramebuffer fb[2]; }
+    s_taa_step[PFX_STEPS + 1];
+static int s_taa_at = TAA_OTHER;                  /* the slot T holds */
+static int taa_images_make(VkCommandBuffer cmd, uint32_t w, uint32_t h);
+static void taa_slot(int k)
+{
+    if (s_taa_at == k) return;
+    const int a = s_taa_at;
+    for (int i = 0; i < 2; i++) {
+        s_taa_step[a].hist[i] = T.hist[i]; s_taa_step[a].box[i] = T.box[i]; s_taa_step[a].fb[i] = T.fb[i];
+        T.hist[i] = s_taa_step[k].hist[i]; T.box[i] = s_taa_step[k].box[i]; T.fb[i] = s_taa_step[k].fb[i];
+    }
+    s_taa_step[a].edges = T.edges; s_taa_step[a].weights = T.weights; s_taa_step[a].aa = T.aa; s_taa_step[a].out = T.out;
+    s_taa_step[a].w = T.w; s_taa_step[a].h = T.h;
+    T.edges = s_taa_step[k].edges; T.weights = s_taa_step[k].weights; T.aa = s_taa_step[k].aa; T.out = s_taa_step[k].out;
+    T.w = s_taa_step[k].w; T.h = s_taa_step[k].h;
+    T.hist_ok = 0;
+    s_taa_at = k;
+}
+static void taa_steps_make(VkCommandBuffer cmd)
+{
+    const int was = s_taa_at;
+    for (int k = 0; k < s_steps.n; k++) {
+        if (s_taa_step[k].w && s_taa_at != k) continue;
+        taa_slot(k);
+        if (!T.w && taa_images_make(cmd, s_steps.w[k], s_steps.h[k])) break;
+    }
+    taa_slot(was);
+}
+static void taa_steps_free(void)
+{
+    for (int k = 0; k < PFX_STEPS; k++) {
+        taa_slot(k);
+        if (T.w) taa_free_images();
+        T.w = T.h = 0;
+    }
+    taa_slot(TAA_OTHER);
+}
 static int taa_images(VkCommandBuffer cmd, uint32_t w, uint32_t h)
 {
+    int at = TAA_OTHER;
+    for (int k = 0; k < s_steps.n; k++) if (s_steps.w[k] == w && s_steps.h[k] == h) at = k;
+    if (s_steps.n) { taa_steps_make(cmd); taa_slot(at); }
     if (T.w == w && T.h == h) return 0;
+    return at == TAA_OTHER ? taa_images_make(cmd, w, h) : -1;
+}
+static int taa_images_make(VkCommandBuffer cmd, uint32_t w, uint32_t h)
+{
     if (T.w) qvkDeviceWaitIdle(P.dev);
     taa_free_images();
     const VkImageUsageFlags u = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -505,18 +561,18 @@ static void taa_smaa(VkCommandBuffer cmd, uint32_t q, VkImageView src)
 static void taa_resolve(VkCommandBuffer cmd, uint32_t q, const vk_smaat_in* in, VkImageView src, int reset)
 {
     const uint32_t cur = T.n & 1u;
-    const VkImageView v[6] = { src, in->depth, in->stencil, in->particles ? in->particles : src, T.hist[cur ^ 1u].view,
-                               T.box[cur ^ 1u].view };
-    const VkSampler sm[6] = { P.linear, P.point, P.point, P.linear, P.linear, P.linear };
-    VkDescriptorImageInfo ii[6];
-    VkWriteDescriptorSet w[6];
-    for (uint32_t k = 0; k < 6; k++) {
+    const VkImageView v[7] = { src, in->depth, in->stencil, in->particles ? in->particles : src, T.hist[cur ^ 1u].view,
+                               T.box[cur ^ 1u].view, in->own ? in->own : src };
+    const VkSampler sm[7] = { P.linear, P.point, P.point, P.linear, P.linear, P.linear, P.point };
+    VkDescriptorImageInfo ii[7];
+    VkWriteDescriptorSet w[7];
+    for (uint32_t k = 0; k < 7; k++) {
         ii[k] = (VkDescriptorImageInfo){ sm[k], v[k], VK_IMAGE_LAYOUT_GENERAL };
         w[k] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = T.ds[q], .dstBinding = k,
                                        .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                        .pImageInfo = &ii[k] };
     }
-    qvkUpdateDescriptorSets(P.dev, 6, w, 0, NULL);
+    qvkUpdateDescriptorSets(P.dev, 7, w, 0, NULL);
     taa_pc pc;
     memset(&pc, 0, sizeof pc);
     memcpy(pc.a, in->a, sizeof pc.a);
@@ -524,7 +580,7 @@ static void taa_resolve(VkCommandBuffer cmd, uint32_t q, const vk_smaat_in* in, 
     pc.zc[0] = in->zc[0]; pc.zc[1] = in->zc[1]; pc.zc[2] = in->jitter[0]; pc.zc[3] = in->jitter[1];
     pc.k[0] = T.knob[TK_ALPHA]; pc.k[1] = T.knob[TK_GSTILL]; pc.k[2] = T.knob[TK_GMOVE]; pc.k[3] = T.knob[TK_KEEP];
     pc.k2[0] = T.knob[TK_CHR]; pc.k2[1] = T.knob[TK_FX]; pc.k2[2] = T.knob[TK_ZTOL]; pc.k2[3] = T.knob[TK_BOX];
-    pc.f[0] = T.chr_bits; pc.f[1] = in->particles && T.knob[TK_FX] > 0.0f; pc.f[2] = (reset ? 1u : 0u) | (uint32_t)(T.knob[TK_SHARP] * 1024.0f) << 1 | (uint32_t)(T.knob[TK_AMOVE] * 1024.0f) << 16; pc.f[3] = (uint32_t)T.debug;
+    pc.f[0] = (T.chr_bits & 0xFFu) | (in->own ? 0x80000000u : 0u); pc.f[1] = in->particles && T.knob[TK_FX] > 0.0f; pc.f[2] = (reset ? 1u : 0u) | (uint32_t)(T.knob[TK_SHARP] * 1024.0f) << 1 | (uint32_t)(T.knob[TK_AMOVE] * 1024.0f) << 16; pc.f[3] = (uint32_t)T.debug;
     pfx_barrier(cmd);
     VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = T.rp,
                                   .framebuffer = T.fb[cur], .renderArea = { { 0, 0 }, { T.w, T.h } } };

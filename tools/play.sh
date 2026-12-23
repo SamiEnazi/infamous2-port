@@ -2,6 +2,8 @@
 # Play the native Linux build of inFAMOUS 2 (tools/play.ps1's Linux counterpart).
 #   tools/play.sh [--fullscreen] [--volume 0-100] [--fps N] [--spu-lighting] [--no-log] [--no-hud]
 #                 [--no-kbm] [--trace] [--exe <path>] [--wayland]
+#   tools/play.sh --prepare   no game: every shader made once, into the game's shader cache (the installer's last step).
+#                 stdout: "SHADERS <done> <total>", on failure one sentence; the log is work/prepare-shaders.log
 # In the game: F1 FPS counter, F2 (or hold L3+R3) the PC settings menu, Alt+Enter / F11 fullscreen,
 # F9 marks a slow moment in the session log. The menu saves to settings.ini in the port's folder (v0.6.0: with
 # mods.ini, spots.ini and the shader cache in work/shader_cache, so the folder can be moved or copied and plays the
@@ -17,7 +19,7 @@
 set -u
 root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 exe="$root/work/port/build/Infamous2Recomp"
-fullscreen=0; volume=""; fps=""; spulight=0; nolog=0; nohud=0; nokbm=0; trace=0; wayland=0
+fullscreen=0; volume=""; fps=""; spulight=0; nolog=0; nohud=0; nokbm=0; trace=0; wayland=0; prepare=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --fullscreen) fullscreen=1 ;;
@@ -29,18 +31,24 @@ while [ $# -gt 0 ]; do
         --no-hud) nohud=1 ;;
         --no-kbm) nokbm=1 ;;
         --trace) trace=1 ;;
+        --prepare) prepare=1 ;;
         --exe) exe="$2"; shift ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "unknown option $1 (--help)"; exit 2 ;;
     esac
     shift
 done
 game="$root/game"
+# (--prepare: the caller hears the program's lines and a failure's sentence, nothing else this script says)
+if [ $prepare = 1 ]; then mkdir -p "$root/work"; exec 3>&1 >"$root/work/prepare-shaders.log"; fi
 
-# tell <text>: said on the terminal, and in a message box when there is none (the Play launcher, the menu entry)
+# tell <text>: said on the terminal, and in a message box when there is none (the Play launcher, the menu entry);
+# PORT_SETUP_NO_BOX=1: no box, the caller shows its own message (inf2.sh)
 tell() {
     printf '%s\n' "$1"
+    if [ $prepare = 1 ]; then printf '%s\n' "$1" | tr -s '\n' ' ' >&3; echo >&3; return 0; fi
     [ -t 1 ] && return 0
+    [ -z "${PORT_SETUP_NO_BOX:-}" ] || return 0
     [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 0
     if command -v zenity >/dev/null 2>&1; then
         zenity --error --title="inFAMOUS 2" --width=560 --text="$(printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')" 2>/dev/null
@@ -128,20 +136,11 @@ the same kind RPCS3 uses for a disc game."
     done
 fi
 out="$root/play/$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$out" "$game/gamedata"
+[ $prepare = 1 ] || mkdir -p "$out" "$game/gamedata"
 
 # --- saves: a copy before every session in which they changed ---------------------------------
-saves="$game/gamedata/dev_hdd0/home/00000001/savedata"
-bk="$root/saves-backup"
-if [ -d "$saves" ] && [ -n "$(ls -A "$saves" 2>/dev/null)" ]; then
-    sig="$(cd "$saves" && find . -type f -printf '%p|%s|%T@\n' | sort)"
-    last="$(ls -1d "$bk"/*/ 2>/dev/null | sort | tail -1)"
-    if [ -z "$last" ] || [ "$sig" != "$(cat "${last}files.txt" 2>/dev/null)" ]; then
-        dst="$bk/$(date +%Y%m%d-%H%M%S)"
-        mkdir -p "$dst" && cp -a "$saves/." "$dst/" && printf '%s' "$sig" > "$dst/files.txt" && echo "Saves backed up to $dst"
-        ls -1d "$bk"/*/ | sort -r | tail -n +21 | while read -r d; do rm -rf -- "$d"; done
-    fi
-fi
+. "$root/tools/saves_backup.sh"
+[ $prepare = 1 ] || backup_saves "$root" 20 || echo "save backup failed (the game still starts)"
 
 # --- controls file and mods folder --------------------------------------------------------------
 toml="$root/input.toml"
@@ -316,6 +315,12 @@ esac
 if [ -z "${MESA_VK_WSI_DEBUG+x}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v xdpyinfo >/dev/null &&
    xdpyinfo -queryExtensions 2>/dev/null | grep -q '^name of display' && ! xdpyinfo -queryExtensions 2>/dev/null | grep -q DRI3; then
     export MESA_VK_WSI_DEBUG=sw
+fi
+
+# (shader-once) --prepare: the same variables, no session and no game (work/port/main.cpp, --prepare-shaders)
+if [ $prepare = 1 ]; then
+    unset PS3RECOMP_PLAYLOG
+    cd "$root/work" && exec "$exe" --prepare-shaders "$root/work/EBOOT.elf" >&3 3>&- 2>>"$root/work/prepare-shaders.log"
 fi
 
 # Built inside a Distrobox container (tools/setup.sh notes it) and started outside: the program may not find the

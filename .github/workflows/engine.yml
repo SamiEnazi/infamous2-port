@@ -1,0 +1,69 @@
+# The game engine, Infamous2Recomp.exe, built on GitHub's own machine from a clean checkout. By hand only (Actions >
+# Engine > Run workflow), and a check: NOT the engine of a release, and not signed. It needs no game file.
+#
+# How it differs from the released engine (made on the maintainer's PC, tools\pgo_release.ps1):
+#   - no NVIDIA DLSS and no AMD FSR 3.1 / 4. Their SDKs are not in this repository and not open source, and SignPath
+#     Foundation signs open-source code only; NVIDIA's has a library that is linked into the exe.
+#   - the speed profile only if this repository has it, as tools\engine_profile.proftext.gz. To make it from a release's:
+#       llvm-profdata merge -text <Out>-eng.profdata -o engine_profile.proftext    (then gzip -9n)
+#   - Visual Studio 2022's libraries as they are on GitHub's machine. The compiler is the same: LLVM 22.1.8.
+name: Engine
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (a check, not for a release)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get CMake, Ninja and LLVM (SHA-256 fixed in tools\fetch_tools.py)
+        shell: powershell
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $env:PORT_VCVARS = "$vs\VC\Auxiliary\Build\vcvars64.bat"
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PORT_VCVARS=$($env:PORT_VCVARS)`n")
+          python -I tools\fetch_tools.py
+          exit $LASTEXITCODE
+
+      - name: Get and build the open-source libraries
+        shell: powershell
+        run: |
+          .\tools\fetch_deps.ps1
+          python -I tools\build_deps.py
+          exit $LASTEXITCODE
+
+      - name: Build the engine
+        shell: powershell
+        run: |
+          if (Test-Path tools\engine_profile.proftext.gz) {
+            New-Item -ItemType Directory -Force work | Out-Null
+            python -I -c "import gzip; open('work/engine.proftext', 'wb').write(gzip.open('tools/engine_profile.proftext.gz').read())"
+            & (Join-Path (python -I tools\port_paths.py llvm) "bin\llvm-profdata.exe") merge work\engine.proftext -o work\engine.profdata
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $env:PORT_ENGINE_PGO = "use:" + (Resolve-Path work\engine.profdata).Path
+          } else { "::warning::no tools\engine_profile.proftext.gz: built without the speed profile" }
+          python -I tools\rebuild_win.py --only port,engine
+          if ($LASTEXITCODE) { Get-Content work\logs\compile.log -Tail 80; exit 1 }
+          $f = Get-Item work\port\build\Infamous2Recomp.exe
+          $sha = (Get-FileHash $f.FullName).Hash.ToLower()
+          [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "Infamous2Recomp.exe, $($f.Length) bytes, sha256 $sha. A check build: no DLSS, no FSR 3.1 / 4, not signed, not for a release.`n")
+
+      - name: Keep it
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-CHECK-not-for-release
+          path: |
+            work/port/build/Infamous2Recomp.exe
+            work/port/build/SDL3.dll
+          if-no-files-found: error
+          retention-days: 14

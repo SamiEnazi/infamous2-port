@@ -57,17 +57,21 @@ CASES = [
 ]
 NAMES = {PASS: "pass", FAIL: "FAIL", HANG: "HANG"}
 
+# (pc/phys) a runner whose pool also does pc_batch.c's tickets needs that file
+with open(args.runner, encoding="utf-8", errors="replace") as f:
+    MORE = [os.path.join(ROOT, "engine", "libs", "spurs", "pc_batch.c")] if "pc_batch_help" in f.read() else []
+
 with tempfile.TemporaryDirectory() as d:
     exe = os.path.join(d, "jobrunner_harness.exe" if os.name == "nt" else "jobrunner_harness")
     if os.name == "nt":
         from vsenv import vs_env
         cmd = [r"C:\Program Files\LLVM\bin\clang-cl.exe", "-nologo", "-O2", "-MT", "-W3", "-D_CRT_SECURE_NO_WARNINGS", "-Fe" + exe, "-Fo" + d + os.sep,
-               os.path.join(HERE, "jobrunner_harness.c"), os.path.abspath(args.runner)]
+               os.path.join(HERE, "jobrunner_harness.c"), os.path.abspath(args.runner)] + MORE
         subprocess.run(cmd, check=True, env=vs_env())
     else:
         subprocess.run(["clang", "-O2", "-pthread", "-o", exe, os.path.join(HERE, "jobrunner_harness.c"),
                         os.path.abspath(args.runner),
-                        os.path.join(ROOT, "engine", "runtime", "platform", "win32_compat.c")], check=True)
+                        os.path.join(ROOT, "engine", "runtime", "platform", "win32_compat.c")] + MORE, check=True)
     bad = 0
     for sc, env, want_fixed, want_old, what in CASES:
         want = want_old if args.expect_broken else want_fixed

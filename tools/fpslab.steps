@@ -1,0 +1,12 @@
+# The frame-rate lab (engine/include/ps3emu/pc_fpslab.h): PS3_FPSLAB=<fps> begins by itself and quits by itself; nothing is pressed
+# here. It runs in real time and keeps the beat itself (no PS3RECOMP_FPS_CAP): about 70 s after the save has loaded at any rate
+# up to 300, and the file is written after every scene. The time allowed is for 1000 fps, about 52000 frames as fast as the PC draws them.
+#   tools\fast.ps1 -Tag lab60 -Steps tools\fpslab.steps -Extra "PS3_FPSLAB=60" -NoPictureCheck
+#   the noise file, a second run of the same rate:            -Extra "PS3_FPSLAB=60;PS3_FPSLAB_TAG=b"
+#   then: python tools\fpslab_compare.py fpslab-60.tsv fpslab-60-b.tsv fpslab-30.tsv fpslab-120.tsv   (in work\benchmarks)
+#! seconds 900
+#! savefrom work\saves\m07-bertrand\gamedata
+#! worldmark 30
+anchorfile 250
+at 760
+close

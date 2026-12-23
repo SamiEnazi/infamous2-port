@@ -6,6 +6,8 @@
 # Only what Windows has: GitHub's ZIP archives of the two tags (no git), .NET for the download and
 # the unpacking. "Already there" = the folder's .source file names the same tag (or an older
 # Setup's git checkout).
+# -Sdl3Only: just SDL3, all that "inFAMOUS 2.exe" (tools\installer) needs; its SHA-256 is fixed below.
+param([switch]$Sdl3Only)
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "setup_common.ps1")      # Save-Url
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -31,8 +33,10 @@ function Get-RepoZip([string]$Repo, [string]$Tag, [string]$Dir) {
     Set-Content -LiteralPath $marker -Value "$Repo $Tag"
     "  $(Split-Path $Dir -Leaf): $Repo $Tag"
 }
-Get-RepoZip "KhronosGroup/Vulkan-Headers" "v1.3.296" (Join-Path $deps "Vulkan-Headers")
-Get-RepoZip "KhronosGroup/glslang" "15.1.0" (Join-Path $deps "glslang-src")
+if (-not $Sdl3Only) {
+    Get-RepoZip "KhronosGroup/Vulkan-Headers" "v1.3.296" (Join-Path $deps "Vulkan-Headers")
+    Get-RepoZip "KhronosGroup/glslang" "15.1.0" (Join-Path $deps "glslang-src")
+}
 
 $sdl = Join-Path $deps "SDL3-3.4.22"
 $sdlSha = "8E2ABF2C6A0D91593B1CC9AF6DA5368F916DA7FC8DEFAE1BB1921247BA30954B"

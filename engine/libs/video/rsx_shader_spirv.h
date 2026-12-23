@@ -77,6 +77,10 @@ int rsx_hlsl_to_spirv(const char* hlsl, int stage,
                       u32* words, u32 max_words, u32* out_words,
                       char* log, u32 log_size);
 
+/* (city-ahead) How many programs of either language were translated in this process, whoever asked: what the summary of a
+ * session checks the shader lists with. Any thread. */
+unsigned rsx_spirv_translated(void);
+
 /* Compile one GLSL shader (`#version 450`, entry point `main`) into SPIR-V
  * 1.0 for a Vulkan 1.0 client: the backend's own full-screen passes (the GPU
  * light pass, SSAO, depth decode), which are written in GLSL rather than run
@@ -88,6 +92,19 @@ int rsx_hlsl_to_spirv(const char* hlsl, int stage,
 int rsx_glsl_to_spirv(const char* glsl, int stage,
                       u32* words, u32 max_words, u32* out_words,
                       char* log, u32 log_size);
+
+/* (hitch20) The backend's own programs compiled ahead. Each used to be compiled by the draw call that first needed it:
+ * the anti-aliasing, the sharpening and the ambient shading alone held the first picture of the world for 30-45 ms.
+ *   rsx_glsl_ahead        puts one source (copied) on the list; the same source again: nothing
+ *   rsx_glsl_ahead_start  compiles the list on one background thread, in the order it was made
+ *   rsx_glsl_ahead_ready  1 = rsx_glsl_to_spirv of it does not wait or compile now (or nobody will: not on the list)
+ * rsx_glsl_to_spirv takes what is ready, waits for the rest of what is being compiled, and compiles itself what the
+ * thread has not begun or could not do. Any thread. */
+void rsx_glsl_ahead(const char* glsl, int stage);
+int  rsx_glsl_ahead_start(void);
+int  rsx_glsl_ahead_ready(const char* glsl, int stage);
+void rsx_glsl_ahead_stats(unsigned* n, unsigned* ready, unsigned long long* hits, unsigned long long* waited,
+                          unsigned long long* own);
 
 #ifdef __cplusplus
 }

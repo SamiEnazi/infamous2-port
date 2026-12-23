@@ -9,8 +9,10 @@
  * objects (rsx_draw_engine.c, rsx_pcr_native.inc) takes the draws it can.
  */
 #include "rsx_georeg.h"
+#include "../game/inf2_ab.h"
 #include "rsx_dispatch.h"
 #include "rsx_split.h"
+#include "pc_draws.h"
 #include "../../include/ps3emu/ps3_pcr.h"
 #include "../../include/ps3emu/log_first.h"
 #include <stdio.h>
@@ -29,6 +31,12 @@ const u8* g_pcr_mesh_idx;
 u32 g_pcr_mesh_nidx;
 int g_pcr_skin_static;
 u64 g_pcr_mesh_uid, g_pcr_mesh_guid;   /* (skin-store) that mesh, its content (pcr_mesh); read only with g_pcr_skin_static */
+/* (pc/skin) the draw's character poses (PCR_OP_POSE; then g_pcr_skin_pal is NULL: the matrices are in the skinning buffer) */
+const pcr_pose* g_pcr_pose;
+/* (models) counts the moments when guest mesh bytes were replaced in place (a live mod's switch, ppu_fs_mods_place.h):
+ * an owned mesh learned before the last one compares its streams' bytes before it is used again (edge223_lists_native.c) */
+volatile u32 g_rsx_pcr_mesh_gen;
+const volatile u32* rsx_pcr_mesh_gen_ptr(void) { return &g_rsx_pcr_mesh_gen; }
 static pcr_skin s_mesh_sk;   /* an owned mesh seen as a skin block: what the draw engine checks (numv, npal, pad) */
 
 rsx_dispatch* rsx_draw_engine_dsp(void);
@@ -94,7 +102,9 @@ uint64_t rsx_pcr_mesh_budget(uint64_t old)
 }
 
 /* ---- storage: one slot per id (mod LS_N); the draw thread takes a list once ------------------------------------ */
-typedef struct { u32 id, nwords, ndraws, pad, flags, pad2; u32 w[]; } pcr_list;   /* flags 1: an inline native block (PPU) */
+typedef struct { u32 id, nwords, ndraws, pad, flags, pad2, pcl, pad3; u32 w[]; } pcr_list;   /* pcl: where in w[] its compiled form is, 0 = none */
+                                                                                        /* flags 1: an inline native block (PPU);
+                                                                                      * 2: pad2 words of final state after the ops */
 #define LS_N 65536u
 static pcr_list* s_ls[LS_N];
 static u32 s_next = 1;
@@ -168,7 +178,7 @@ static pcr_list* pool_get(size_t bytes, u32* cls)
 static void list_mesh_release(const pcr_list* l)
 {
     const u32 h = l->nwords ? l->w[0] : 0, n = h & 0xFFFFFFu;
-    if (h >> 24 != PCR_OP_REGS || (u64)n + 5u > l->nwords || l->w[1u + n] >> 24 != PCR_OP_MESH) return;
+    if (h >> 24 != PCR_OP_REGS || (u64)n + 5u > l->nwords || (l->w[1u + n] >> 24 != PCR_OP_MESH && l->w[1u + n] >> 24 != PCR_OP_POSE)) return;
     const u32* w = l->w + n + 2u;
     pcr_mesh* m = (pcr_mesh*)(uintptr_t)((u64)w[0] | (u64)w[1] << 32);
     if (m) __atomic_fetch_sub(&m->refs, 1u, __ATOMIC_ACQ_REL);
@@ -187,16 +197,25 @@ static void pool_put(pcr_list* l)
 }
 
 void rsx_pcr_prep_draws(const u32 (*loc)[3], u32 n);
-static uint32_t pcr_submit(const uint32_t* ops, uint32_t nwords, uint32_t ndraws, u32 flags, const uint32_t (*loc)[3])
+static u32 pcl_compile(const u32* ops, u32 nwords, const u32** out);   /* (pc_draws) pc_draws_lists.inc */
+static uint32_t pcr_submit_f(const uint32_t* ops, uint32_t nwords, uint32_t ndraws, u32 flags, const uint32_t (*loc)[3],
+                             const uint32_t* fin, uint32_t nfin)
 {
-    if (!rsx_pcr_lists_on() || !ops || !nwords || nwords > (1u << 22)) { __atomic_fetch_add(&s_st[1], 1, __ATOMIC_RELAXED); return 0; }
+    if (!rsx_pcr_lists_on() || !ops || !nwords || nwords > (1u << 22) || nfin > PCR_FIN_MAX || (nfin && !fin)) {
+        __atomic_fetch_add(&s_st[1], 1, __ATOMIC_RELAXED); return 0;
+    }
     u32 cls;
-    pcr_list* l = pool_get(sizeof(pcr_list) + (size_t)nwords * 4u, &cls);
+    const u32* cp = NULL;
+    const u32 cn = flags & 1u ? 0u : pcl_compile(ops, nwords, &cp), ca = (nwords + nfin + 1u) & ~1u;
+    pcr_list* l = pool_get(sizeof(pcr_list) + ((size_t)ca + cn) * 4u, &cls);
     if (!l) { __atomic_fetch_add(&s_st[1], 1, __ATOMIC_RELAXED); return 0; }
     u32 id = __atomic_fetch_add(&s_next, 1u, __ATOMIC_RELAXED);
     if (!id) id = __atomic_fetch_add(&s_next, 1u, __ATOMIC_RELAXED);
-    l->id = id; l->nwords = nwords; l->ndraws = ndraws; l->pad = cls; l->flags = flags;
+    l->id = id; l->nwords = nwords; l->ndraws = ndraws; l->pad = cls; l->flags = flags | (nfin ? 2u : 0u); l->pad2 = nfin;
+    l->pcl = cn ? ca : 0u; l->pad3 = 0;
     memcpy(l->w, ops, (size_t)nwords * 4u);
+    if (cn) memcpy(l->w + ca, cp, (size_t)cn * 4u);
+    if (nfin) memcpy(l->w + nwords, fin, (size_t)nfin * 4u);
     pcr_list* old = __atomic_exchange_n(&s_ls[id & (LS_N - 1u)], l, __ATOMIC_ACQ_REL);
     if (old) { pool_put(old); __atomic_fetch_add(&s_st[4], 1, __ATOMIC_RELAXED); }   /* never run: its block was not executed */
     __atomic_fetch_add(&s_st[0], 1, __ATOMIC_RELAXED);
@@ -204,8 +223,17 @@ static uint32_t pcr_submit(const uint32_t* ops, uint32_t nwords, uint32_t ndraws
     else rsx_pcr_prep_note(ops, nwords);   /* (prep-ahead) PS3_PC_PREP_AHEAD: index lists made before the draw thread runs it */
     return id;
 }
+static uint32_t pcr_submit(const uint32_t* ops, uint32_t nwords, uint32_t ndraws, u32 flags, const uint32_t (*loc)[3])
+{
+    return pcr_submit_f(ops, nwords, ndraws, flags, loc, NULL, 0u);
+}
 uint32_t rsx_pcr_list_submit(const uint32_t* ops, uint32_t nwords, uint32_t ndraws) { return pcr_submit(ops, nwords, ndraws, 0u, NULL); }
 uint32_t rsx_pcr_list_submit_prep(const uint32_t* ops, uint32_t nwords, uint32_t ndraws, const uint32_t (*loc)[3]) { return pcr_submit(ops, nwords, ndraws, 0u, loc); }
+uint32_t rsx_pcr_list_submit_fin(const uint32_t* ops, uint32_t nwords, uint32_t ndraws, const uint32_t (*loc)[3],
+                                 const uint32_t* fin, uint32_t nfin)
+{
+    return pcr_submit_f(ops, nwords, ndraws, 0u, loc, fin, nfin);
+}
 
 static pcr_list* pcr_take(u32 id)
 {
@@ -272,6 +300,7 @@ static u64 s_ist[16];      /* blocks, op words, replayed as PS3 methods (lists o
                               draws native, draws by the engine, walker waits for put, sealed blocks met again, draws,
                               (stage B) prepared programs, of them changing the program memory, other draws (PCR_OP_DRAWX),
                               (stage C) immediate-mode draws (PCR_OP_IMM), of them stale / bad records */
+extern u32 g_eng_city_due;               /* rsx_draw_engine.c: the city material (+ 1, | pass << 31) of the next draw, 0 none */
 void rsx_pcr_native_engine_drew(void);   /* rsx_pcr_native.inc: the backend holds an engine draw's state now */
 static void pcr_draw(rsx_dispatch* e, u32 ix_off, u32 ix_fmt, u32 nidx)
 {
@@ -349,6 +378,8 @@ void rsx_pcr_npk_reset(const u32* R)
         npk_range(0x1A00, 0x1BFC); npk_range(0x1840, 0x187C); npk_range(0x0900, 0x097C);
         if (g_rsx_dbounds_native) { npk_range(0x0380, 0x0380); npk_range(0x038C, 0x038C); }   /* (M3) the bounds: per draw */
         else npk_range(0x0380, 0x038C);
+        npk_range(0x0328, 0x032C); npk_range(0x1830, 0x1830);   /* stencil test, its write mask, the drawn side: job 204 sets them per lamp, inside a list
+                                                                 * (they were the pass key's, which a list looks up once: 2026-12-22) */
         npk_range(0x0330, 0x034C); npk_range(0x0350, 0x0364);   /* (M3) + front zfail/zpass, two-sided, back mask / zfail / zpass: light-volume lists write them */ npk_range(0x0A68, 0x0A7C);
         for (u32 i = 0; i < 2048u; i++) if (npk_has(i)) s_npk_idx[s_npk_n++] = (u16)i;
         fprintf(stderr, "[pcr-native] material key kept as registers change (PS3_PC_NPK): %s, %u registers\n", g_npk_on ? "on" : "off (hashed per draw)",
@@ -390,6 +421,22 @@ static inline int pcr_imm_reg(u32 m)
     return (m >= 0x0A80u && m < 0x0B00u) || (m >= 0x1500u && m < 0x15C0u) || (m >= 0x1880u && m < 0x1A00u) ||
            (m >= 0x1C00u && m < 0x1D00u) || (m >= 0x1E40u && m < 0x1E80u);
 }
+/* (gfx2, 2026-12-19) PS3_PC_GFX2_NANCHECK=1: an immediate attribute's float word in a list (job 216's light volumes,
+ * the PPU's immediate draws) that is NaN / infinity is logged (the first 16). Read once, here and in rsx_pcr_token. */
+static int s_fin_nck = -1;
+static u64 s_imm_nan;
+static inline int nck_on(void)
+{
+    if (__builtin_expect(s_fin_nck < 0, 0)) { const char* e = getenv("PS3_PC_GFX2_NANCHECK"); s_fin_nck = e && *e == '1'; }
+    return s_fin_nck;
+}
+static void imm_nck(u32 m, u32 v)
+{
+    const int fl = (m >= 0x1500u && m < 0x15C0u) || (m >= 0x1880u && m < 0x1900u) || (m >= 0x1C00u && m < 0x1D00u) ||
+                   (m >= 0x1E40u && m < 0x1E80u);
+    if (fl && (v & 0x7F800000u) == 0x7F800000u && s_imm_nan++ < 16u)
+        fprintf(stderr, "[nancheck] list immediate attribute method 0x%04X = 0x%08X (NaN / infinity)\n", m, v);
+}
 static void pcr_reg_inl(rsx_dispatch* e, u32 m, u32 v)
 {
     if (m >= 0x1FFCu || (m >= 0x0B80u && m < 0x0C00u) || (m >= 0x1EFCu && m < 0x1F80u) || m == 0x1808u || m == 0x1814u ||
@@ -398,7 +445,7 @@ static void pcr_reg_inl(rsx_dispatch* e, u32 m, u32 v)
         s_inl_force = 1; rsx_pcr_native_engine_drew();   /* an upload / draw / clear of the block's own */
         return;
     }
-    if (pcr_imm_reg(m)) { rsx_dispatch_method(e, m, v); s_inl_force = 1; return; }
+    if (pcr_imm_reg(m)) { if (__builtin_expect(s_fin_nck > 0, 0)) imm_nck(m, v); rsx_dispatch_method(e, m, v); s_inl_force = 1; return; }
     const u32 idx = m >> 2;
     u32* r = &e->regs[idx];
     if (*r == v) return;
@@ -438,15 +485,28 @@ int rsx_pcr_vprog_apply(rsx_dispatch* e, const u32* w, u32 n)
     t_vpl.e = e; t_vpl.p = p; t_vpl.gen = e->vp_gen;
     return ch;
 }
+static int s_list_imm = -1;
 static inline void pcr_reg(rsx_dispatch* e, u32 m, u32 v)
 {
     if (s_inl) { pcr_reg_inl(e, m, v); return; }
     if (m >= 0x1FFCu || (m >= 0x0B80u && m < 0x0C00u) || (m >= 0x1EFCu && m < 0x1F80u) || m == 0x1808u || m == 0x1814u ||
-        m == 0x1818u || m == 0x1824u || m == 0x1D94u || (m & 3u)) { rsx_dispatch_method(e, m, v); return; }
+        m == 0x1818u || m == 0x1824u || m == 0x1D94u || (m & 3u)) {
+        rsx_dispatch_method(e, m, v); g_pcd_higen++;
+        if (m == 0x1808u && !v) rsx_pcr_native_engine_drew();   /* (gfx2) an END of the list's own (DRAWX, an immediate
+                                                                  * draw): the engine drew, as an inline block's does */
+        return;
+    }
+    /* (gfx2, 2026-12-19) PS3_PC_LIST_IMM (default 1; 0 = stored as before): an immediate vertex attribute word is the
+     * dispatcher's (imm_method: the attribute's current value, and inside BEGIN .. END a vertex of the draw), not a
+     * register to store: lists now carry immediate-mode draws (job 216's light volumes; PCR_OP_IMM outside inline
+     * blocks). Before, a list never held one. */
+    if (pcr_imm_reg(m) && s_list_imm) { if (__builtin_expect(s_fin_nck > 0, 0)) imm_nck(m, v); rsx_dispatch_method(e, m, v); return; }
     const u32 idx = m >> 2;
     u32* r = &e->regs[idx];
     if (*r == v) return;
     if (g_npk_on > 0 && npk_has(idx)) g_npk_h += npk_term(idx, v) - npk_term(idx, *r);
+    else if (pcr_pass_reg(m) && m != 0x08E4u && m != 0x1D78u) rsx_pcr_native_pass_moved();   /* (2026-12-22) in the middle of a list too: the next draw looks its
+                                                                              * pass up again (0x08E4: its place, not its program; 0x1D78: sent per draw) */
     if ((idx - (0x1840u >> 2)) < 16u || (idx - (0x1A00u >> 2)) < 128u) ++*(e->tgen ? e->tgen : &g_rsx_dsp_tex_gen);
     else if ((idx - (0x0900u >> 2)) < 32u || idx == (0x1478u >> 2)) ++*(e->mgen ? e->mgen : &g_rsx_dsp_misc_gen);
     *r = v;
@@ -460,7 +520,7 @@ static inline void pcr_const(rsx_dispatch* e, u32 slot, const u32* w, u32 nvec)
         u32* c = e->constants[s];
         if (c[0] != w[0] || c[1] != w[1] || c[2] != w[2] || c[3] != w[3]) {
             c[0] = w[0]; c[1] = w[1]; c[2] = w[2]; c[3] = w[3];
-            e->const_gen++;
+            e->const_gen++; if (s >= RSX_BE_VSC_HI) g_pcd_higen++;
             pcr_dirty(e, RSX_DSP_BLK_CONST0 + s / 4u);
         }
     }
@@ -471,6 +531,8 @@ static u32 s_epoch;
 /* (native/gfx stage B) PCR_OP_DRAWX: a draw the executor does not take (another primitive, a first element, no index
  * array): the methods the game's setter wrote (cellGcmSetDrawArrays 0x54A220 / SetDrawIndexArray 0x54A340), through
  * the block's register path (BEGIN / batches: the dispatcher, the engine draws; the block's next draw is the engine's) */
+int rsx_draw_engine_fx_begin(u32 handle, u32 span);   /* (pc/fx) rsx_draw_engine.c */
+void rsx_draw_engine_fx_end(void);
 static void pcr_drawx(rsx_dispatch* e, const u32* w)
 {
     const u32 prim = w[0], first = w[1], count = w[2], off = w[3], fmt = w[4];
@@ -487,6 +549,9 @@ static void pcr_drawx(rsx_dispatch* e, const u32* w)
     pcr_reg(e, 0x1808u, 0u);
 }
 
+#include "pc_gun_draw.inc"       /* (guns) Cole's gun, drawn as one more piece of his */
+#include "pc_draws_lists.inc"   /* (pc_draws) PS3_PC_DRAWS_LISTS: compiled lists */
+
 void rsx_pcr_exec_list(rsx_dispatch* e, u32 id)
 {
     if (!e || !rsx_draw_engine_ready()) return;
@@ -502,6 +567,7 @@ void rsx_pcr_exec_list(rsx_dispatch* e, u32 id)
     }
     s_st[2]++;
     s_inl = (l->flags & 1u) != 0; s_inl_force = 0; s_inl_pass = 0;   /* (native/gfx) a block starts as a list does */
+    if (__builtin_expect(s_list_imm < 0, 0)) { const char* ev = getenv("PS3_PC_LIST_IMM"); s_list_imm = !(ev && *ev == '0'); (void)nck_on(); }
     rsx_pcr_native_list_begin();
     extern int g_pcr_in_list; g_pcr_in_list = 1;   /* (pcr) PS3_PC_RING_STATS: these draws are the list's */
     /* generations of the draw thread's own (high bit): never equal to a value the walker's instance hands over
@@ -516,6 +582,8 @@ void rsx_pcr_exec_list(rsx_dispatch* e, u32 id)
     const u32* end = w + l->nwords;
     u32 draws = 0;
     if (tl) tp = __builtin_ia32_rdtsc();
+    if (__builtin_expect(s_pcl < 0, 0)) pcl_init();
+    if (l->pcl && s_pcl > 0 && s_ld <= 0) { draws = pcl_run(e, l); w = end; }
     while (w < end) {
         const u32 h = *w++, op = h >> 24, n = h & 0xFFFFFFu;
         if (w + n > end) break;
@@ -527,34 +595,57 @@ void rsx_pcr_exec_list(rsx_dispatch* e, u32 id)
             if (n >= 2 && 2u + 4u * w[1] <= n) pcr_const(e, w[0], w + 2, w[1]);
         } else if (op == PCR_OP_DRAW) {
             if (n >= 3) { pcr_draw(e, w[0], w[1], w[2]); draws++; }
+            g_eng_city_due = 0;
             if (g_pcr_mesh_idx) s_st[9]++;
-            g_pcr_skin = NULL; g_pcr_skin_key = 0; g_pcr_mesh_idx = NULL; g_pcr_mesh_nidx = 0; g_pcr_skin_static = 0;
+            if (__builtin_expect(g_pcr_skin_static, 0) && s_gun_piece && n >= 3) { gun_piece_log(e, g_pcr_pose, s_gun_piece, w[2]); gun_draw(e, w[0], w[1], w[2]); }   /* (guns) */
+            g_pcr_skin = NULL; g_pcr_skin_key = 0; g_pcr_mesh_idx = NULL; g_pcr_mesh_nidx = 0; g_pcr_skin_static = 0; g_pcr_pose = NULL;
         } else if (op == PCR_OP_SKIN) {   /* (m4) PS3_PC_GPUSKIN: the next draw's skin block, if it is still that block */
             const pcr_skin* sk = n >= 4 ? (const pcr_skin*)(uintptr_t)((u64)w[0] | (u64)w[1] << 32) : NULL;
             g_pcr_skin = (sk && __atomic_load_n(&sk->magic, __ATOMIC_ACQUIRE) == PCR_SKIN_MAGIC && sk->seq == w[2]) ? sk : NULL;
             g_pcr_skin_key = g_pcr_skin ? w[3] : 0;
             g_pcr_skin_pal = g_pcr_skin ? (const float*)((const u8*)sk + sk->pal_off) : NULL;
             g_pcr_skin_vtx = g_pcr_skin ? (const float*)((const u8*)sk + sk->vtx_off) : NULL;
-            g_pcr_mesh_idx = NULL; g_pcr_mesh_nidx = 0; g_pcr_skin_static = 0;
+            g_pcr_mesh_idx = NULL; g_pcr_mesh_nidx = 0; g_pcr_skin_static = 0; g_pcr_pose = NULL;
+        } else if (op == PCR_OP_SKPAL) {   /* (pc/skin) that block's palette, blended */
+            if (n && g_pcr_skin && !g_pcr_skin_static && w[0] == g_pcr_skin->npal && 1u + 12u * w[0] <= n) g_pcr_skin_pal = (const float*)(w + 1);
+        } else if (op == PCR_OP_POSE) {   /* (pc/skin) the next draw is an owned mesh with its character's poses */
+            const pcr_pose* ps = (const pcr_pose*)w;
+            const pcr_mesh* m = n >= PCR_POSE_WORDS ? (const pcr_mesh*)(uintptr_t)((u64)ps->mesh_lo | (u64)ps->mesh_hi << 32) : NULL;
+            if (m && m->magic == PCR_MESH_MAGIC && m->idx && m->vtx && ps->npal && ps->cur) {
+                s_mesh_sk.magic = PCR_SKIN_MAGIC; s_mesh_sk.numv = m->numv; s_mesh_sk.npal = ps->npal; s_mesh_sk.key = m->key; s_mesh_sk.pad = 1u;
+                g_pcr_skin = &s_mesh_sk; g_pcr_skin_key = ps->key;
+                g_pcr_skin_pal = NULL; g_pcr_skin_vtx = m->vtx; g_pcr_pose = ps;
+                g_pcr_mesh_idx = m->idx; g_pcr_mesh_nidx = m->nidx; g_pcr_skin_static = 1;
+                g_pcr_mesh_uid = m->uid; g_pcr_mesh_guid = m->guid;
+                skl = 1; s_gun_piece = m;   /* (guns) */
+            } else {
+                g_pcr_skin = NULL; g_pcr_skin_key = 0; g_pcr_mesh_idx = NULL; g_pcr_mesh_nidx = 0; g_pcr_skin_static = 0; g_pcr_pose = NULL;
+                s_st[10]++;
+            }
         } else if (op == PCR_OP_MESH) {   /* (m4c) PS3_PC_GPUSKIN=4: the next draw is an owned mesh with this palette */
             const pcr_mesh* m = n >= 4 ? (const pcr_mesh*)(uintptr_t)((u64)w[0] | (u64)w[1] << 32) : NULL;
             if (m && m->magic == PCR_MESH_MAGIC && m->idx && m->vtx && w[3] && 4u + 12u * w[3] <= n) {
                 s_mesh_sk.magic = PCR_SKIN_MAGIC; s_mesh_sk.numv = m->numv; s_mesh_sk.npal = w[3]; s_mesh_sk.key = m->key;
                 s_mesh_sk.pad = 1u;   /* no CPU-skinned vertices exist: not skinned on the GPU = skinned on the CPU or lost */
                 g_pcr_skin = &s_mesh_sk; g_pcr_skin_key = w[2];
-                g_pcr_skin_pal = (const float*)(w + 4); g_pcr_skin_vtx = m->vtx;
+                g_pcr_skin_pal = (const float*)(w + 4); g_pcr_skin_vtx = m->vtx; g_pcr_pose = NULL;
                 g_pcr_mesh_idx = m->idx; g_pcr_mesh_nidx = m->nidx; g_pcr_skin_static = 1;
-                skl = 1;
+                skl = 1; s_gun_piece = m;   /* (guns) */
                 g_pcr_mesh_uid = m->uid; g_pcr_mesh_guid = m->guid;
             } else {
-                g_pcr_skin = NULL; g_pcr_skin_key = 0; g_pcr_mesh_idx = NULL; g_pcr_mesh_nidx = 0; g_pcr_skin_static = 0;
+                g_pcr_skin = NULL; g_pcr_skin_key = 0; g_pcr_mesh_idx = NULL; g_pcr_mesh_nidx = 0; g_pcr_skin_static = 0; g_pcr_pose = NULL;
                 s_st[10]++;
             }
+        } else if (op == PCR_OP_CITY) {   /* (city) the next draw, once it is sent, tells what its material is */
+            if (n >= 2) g_eng_city_due = (w[0] + 1u) | w[1] << 31;
         } else if (op == PCR_OP_VPROG) {   /* (native/gfx stage B) a prepared program; changed: the next draw's pass looked up again */
             const int r = rsx_pcr_vprog_apply(e, w, n);
             if (s_inl) { s_ist[9]++; if (r > 0) { s_ist[10]++; s_inl_pass = 1; } else if (r < 0) s_inl_force = 1; }
         } else if (op == PCR_OP_DRAWX) {
             if (n >= 5) pcr_drawx(e, w);
+        } else if (op == PCR_OP_FX) {   /* (pc/fx) a particle emitter: a quad's way through the engine, the GPU's own vertices */
+            static const u32 quad[5] = { 8u, 0u, 4u, 0u, ~0u };
+            if (n >= 2 && rsx_draw_engine_fx_begin(w[0], w[1])) { pcr_drawx(e, quad); rsx_draw_engine_fx_end(); }
         } else if (op == PCR_OP_IMM) {   /* (native/gfx stage C) a whole immediate draw: its words through the block's path */
             const pcr_imm* p = imm_at(w, n);
             if (s_inl) { s_ist[12]++; if (!p) s_ist[13]++; else { s_ist[8]++; s_ist[5]++; } }
@@ -743,6 +834,9 @@ pcr_hblk* rsx_pcr_hblk_get(uint32_t* id)
         if (__atomic_load_n(&hb[i].done, __ATOMIC_ACQUIRE)) b = &hb[i];
     }
     if (!b) { s_hbst[1]++; return NULL; }
+    /* (native/main1) ~600 blocks a frame, each cold here: the walker's core had it last. The next one's head and first
+     * words are asked for now, ~1 us before they are needed (the miss was ~60 us of the main thread's frame) */
+    if (INF2_AB_ON("rec", 31)) { const char* q = (const char*)&hb[s_hb_next & (PCR_HBLK_N - 1u)]; for (int l = 0; l < 6; l++) __builtin_prefetch(q + 64 * l, 1, 3); }
     u32 g = (b->gen + 1u) & 0x1FFFFFu; if (!g) g = 1u;
     b->gen = g; b->done = 0;
     __atomic_store_n(&b->S, 0u, __ATOMIC_RELEASE);
@@ -767,6 +861,78 @@ void rsx_pcr_inline_note(int what) { s_ist[what == 1 ? 6 : 7]++; }   /* the walk
 
 /* The walker without the split: the engine's instance is the walker's own. */
 void rsx_pcr_exec_list_here(u32 id) { rsx_pcr_exec_list(rsx_draw_engine_dsp(), id); }
+
+/* ---- (gfx2, 2026-12-19) a list's final state, from the list, not from PS3 words after its token ----------------------
+ * Job 204 used to leave, after each list's token, the value of every register and constant row the list wrote (~285
+ * lists and ~9,000 register words a frame the walker read, byte-swapped and dispatched). Now the list carries them as ops
+ * (rsx_pcr_list_submit_fin) and the walker applies them where the words stood: on its own instance after the list's
+ * record (split: rsx_split_apply_ops, as an inline native block's state), or on the engine's after the list ran. The
+ * same methods in the same order: registers in first-touch order, then each constant row with its load slot.
+ * The walker takes the list for the copy and puts it straight back (nothing else reads the slot before the list's
+ * record, which is committed after). PS3_PC_GFX2_NANCHECK=1: the final constant rows are checked for NaN / infinity. */
+void rsx_split_apply_ops(const u32* w, u32 n);   /* rsx_split.c */
+void rsx_split_native(u32 id);                   /* rsx_split.c */
+static _Thread_local u32 t_fin[PCR_FIN_MAX];
+static u64 s_fin_st[3];   /* lists with a final state, its words, NaN / infinity words */
+static void fin_apply_engine(const u32* w, u32 n)
+{
+    const u32* end = w + n;
+    while (w < end) {
+        const u32 h = *w++, op = h >> 24, k = h & 0xFFFFFFu;
+        if (w + k > end) break;
+        if (op == PCR_OP_REGS) {
+            const u32 c = k ? w[0] : 0u;
+            for (u32 i = 0; i < c && 2u + 2u * i < k; i++) rsx_draw_engine_method(w[1 + 2 * i] & 0x1FFCu, w[2 + 2 * i]);
+        } else if (op == PCR_OP_CONST) {
+            if (k >= 2u && 2u + 4u * w[1] <= k) {
+                const u32 nw = 4u * w[1];
+                for (u32 i = 0; i < nw; i++) {
+                    if (!(i & 31u)) rsx_draw_engine_method(0x1EFCu, w[0] + i / 4u);
+                    rsx_draw_engine_method(0x1F00u + 4u * (i & 31u), w[2 + i]);
+                }
+                rsx_draw_engine_method(0x1EFCu, w[0]);
+            }
+        } else if (op == PCR_OP_END) break;
+        w += k;
+    }
+}
+static void fin_nancheck(u32 id, const u32* w, u32 n)
+{
+    const u32* end = w + n;
+    while (w < end) {
+        const u32 h = *w++, op = h >> 24, k = h & 0xFFFFFFu;
+        if (w + k > end) break;
+        if (op == PCR_OP_CONST && k >= 2u && 2u + 4u * w[1] <= k)
+            for (u32 i = 0; i < 4u * w[1]; i++)
+                if ((w[2 + i] & 0x7F800000u) == 0x7F800000u && s_fin_st[2]++ < 16u)
+                    fprintf(stderr, "[nancheck] list %u final constant row %u word %u = 0x%08X (NaN / infinity)\n",
+                            id, w[0] + i / 4u, i & 3u, w[2 + i]);
+        w += k;
+    }
+}
+void rsx_pcr_token(u32 id, int split)
+{
+    u32 nf = 0;
+    pcr_list* l = pcr_take(id);
+    if (l) {
+        if ((l->flags & 2u) && l->pad2 <= PCR_FIN_MAX) { nf = l->pad2; memcpy(t_fin, l->w + l->nwords, (size_t)nf * 4u); }
+        pcr_list* back = __atomic_exchange_n(&s_ls[id & (LS_N - 1u)], l, __ATOMIC_ACQ_REL);
+        if (back) { pool_put(back); __atomic_fetch_add(&s_st[4], 1, __ATOMIC_RELAXED); }   /* (a newer list on a wrapped id) */
+    }
+    if (split) rsx_split_native(id);
+    else rsx_pcr_exec_list_here(id);
+    if (!nf) return;
+    s_fin_st[0]++; s_fin_st[1] += nf;
+    static int said;
+    if (__builtin_expect(!said, 0)) {
+        said = 1; (void)nck_on();
+        fprintf(stderr, "[pcr-native] lists' final state from the lists, not PS3 words (jobs 203, 204, 216, Edge)%s\n",
+                s_fin_nck ? "; final constant rows checked for NaN / infinity" : "");
+    }
+    if (s_fin_nck) fin_nancheck(id, t_fin, nf);
+    if (split) rsx_split_apply_ops(t_fin, nf);
+    else fin_apply_engine(t_fin, nf);
+}
 
 /* The [pcr-native] line (rsx_draw_engine.c, every 600 frames). */
 void rsx_pcr_lists_report(u32 frame)
@@ -805,5 +971,6 @@ void rsx_pcr_lists_report(u32 frame)
           fprintf(stderr, "[pcr-ppu] host op blocks per frame: handed out %.1f, run %.1f | none free %.2f, stale markers %.2f\n",
                   (double)(s_hbst[0] - q[0]) / f, (double)(s_hbst[2] - q[2]) / f, (double)(s_hbst[1] - q[1]) / f, (double)(s_hbst[3] - q[3]) / f);
       memcpy(q, s_hbst, sizeof q); }
+    pcl_report(f);
     rsx_pcr_native_report(frame);
 }

@@ -3,6 +3,7 @@
   "format": 1,
   "name": "inFAMOUS 2: native Windows port",
   "repo": "SamiEnazi/infamous2-port",
+  "handles_discord_presence": true,
   "inputs": [
     {
       "id": "game",
@@ -29,13 +30,13 @@
     }
   ],
   "prepare": {
-    "program": ["Setup.exe", "setup.sh"],
+    "program": ["RecompLauncher.cmd", "setup.sh"],
     "args": ["--prepare", "--game={input:game}", "--rap={input:rap}", "--disc-key={input:disckey}"],
     "label": "Building the game from your copy: about 15 minutes, with about 110 MB of the port's tools downloaded from GitHub and the game's update and the PS3 firmware files from Sony's servers. Nothing is installed",
     "done": ["{install}/work/launcher-built-with.txt"],
     "keeps_copy": true
   },
-  "start": {"program": ["Setup.exe", "setup.sh"], "args": ["--play"]},
+  "start": {"program": ["RecompLauncher.cmd", "setup.sh"], "args": ["--play"]},
   "system": {
     "windows": {"version": "10", "graphics": {"vulkan": "1.0"}},
     "linux": {"glibc": "2.35", "graphics": {"vulkan": "1.0"}}
@@ -105,7 +106,7 @@
     "79": "The build stopped. Open Logs, attach setup.log to an issue at github.com/SamiEnazi/infamous2-port, then pick your copy again to retry.",
     "80": "The game isn't built yet. Pick your copy on the game's page to set it up.",
     "82": "The game couldn't be started. Open Logs and attach launcher.log to an issue at github.com/SamiEnazi/infamous2-port.",
-    "83": "Windows marked the port's files as downloaded from the internet, so its setup scripts won't run. Please open Logs and attach setup.log to an issue at github.com/SamiEnazi/infamous2-port.",
+    "83": "Windows or an antivirus program didn't let the port's setup script run (tools/recomplauncher.ps1): the last lines say why. On a work or school PC, ask whoever manages it. Otherwise please open an issue at github.com/SamiEnazi/infamous2-port with those lines.",
     "84": "The disc image is encrypted and needs its disc key: choose its .dkey or .ird file in the disc key row (or put it next to the .iso with the same name), or pick the game's decrypted folder, then set up again.",
     "85": "The digital (PSN) version needs your license: choose your <CONTENT_ID>.rap file in the license row (or put it next to the game folder), then set up again."
   },
@@ -199,6 +200,18 @@
       "defaults": {"PS3RECOMP_VK_CAPTURE_FRIENDLY": "0"}
     },
     {
+      "id": "vkthr",
+      "label": "Multithreaded rendering",
+      "group": "Display",
+      "advanced": true,
+      "help": "Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.",
+      "choices": [
+        {"label": "On", "set": {"PS3RECOMP_VK_THREADED": "1"}},
+        {"label": "Off", "set": {"PS3RECOMP_VK_THREADED": "0"}}
+      ],
+      "defaults": {"PS3RECOMP_VK_THREADED": "1"}
+    },
+    {
       "id": "preset",
       "label": "Quality preset",
       "group": "Quality",
@@ -208,6 +221,7 @@
           "label": "Low",
           "set": {
             "PS3RECOMP_RENDER_SCALE": "1",
+            "PS3_PC_DRS": "1",
             "PS3RECOMP_UPSCALER": "auto",
             "PS3RECOMP_UPSCALE_MODE": "off",
             "PS3RECOMP_AA": "fxaa",
@@ -226,6 +240,7 @@
           "label": "Medium",
           "set": {
             "PS3RECOMP_RENDER_SCALE": "1.5",
+            "PS3_PC_DRS": "1",
             "PS3RECOMP_UPSCALER": "auto",
             "PS3RECOMP_UPSCALE_MODE": "off",
             "PS3RECOMP_AA": "smaa",
@@ -244,6 +259,7 @@
           "label": "High",
           "set": {
             "PS3RECOMP_RENDER_SCALE": "1.5",
+            "PS3_PC_DRS": "1",
             "PS3RECOMP_UPSCALER": "auto",
             "PS3RECOMP_UPSCALE_MODE": "off",
             "PS3RECOMP_AA": "smaa",
@@ -262,6 +278,7 @@
           "label": "Ultra",
           "set": {
             "PS3RECOMP_RENDER_SCALE": "2",
+            "PS3_PC_DRS": "0",
             "PS3RECOMP_UPSCALER": "auto",
             "PS3RECOMP_UPSCALE_MODE": "off",
             "PS3RECOMP_AA": "smaa",
@@ -276,10 +293,12 @@
             "PS3_QUALITY_PRESET": "ultra"
           }
         },
-        {"label": "Custom", "set": {"PS3_QUALITY_PRESET": "custom"}}
+        {"label": "Custom", "set": {"PS3_QUALITY_PRESET": "custom"}},
+        {"label": "Auto", "set": {"PS3_QUALITY_PRESET": "auto"}}
       ],
       "defaults": {
         "PS3RECOMP_RENDER_SCALE": "1.5",
+        "PS3_PC_DRS": "1",
         "PS3RECOMP_UPSCALER": "auto",
         "PS3RECOMP_UPSCALE_MODE": "off",
         "PS3RECOMP_AA": "smaa",
@@ -306,6 +325,22 @@
         {"label": "4K", "set": {"PS3RECOMP_RENDER_SCALE": "3"}}
       ],
       "defaults": {"PS3RECOMP_RENDER_SCALE": "1.5"}
+    },
+    {
+      "id": "drs",
+      "label": "Dynamic resolution",
+      "group": "Quality",
+      "help": "Lowers the game's resolution while the graphics card cannot keep the frame rate, and raises it again after. The HUD and menus stay sharp. Not with MSAA or a wide picture.",
+      "choices": [{"label": "On", "set": {"PS3_PC_DRS": "1"}}, {"label": "Off", "set": {"PS3_PC_DRS": "0"}}],
+      "defaults": {"PS3_PC_DRS": "0"}
+    },
+    {
+      "id": "drsmin",
+      "label": "Lowest resolution",
+      "group": "Quality",
+      "help": "How far dynamic resolution may go down, as a share of the internal resolution.",
+      "slider": {"key": "PS3_PC_DRS_FLOOR", "min": 50, "max": 90, "step": 1, "format": "%d"},
+      "defaults": {"PS3_PC_DRS_FLOOR": "67"}
     },
     {
       "id": "uptech",

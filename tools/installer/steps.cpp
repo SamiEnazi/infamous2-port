@@ -82,8 +82,8 @@ bool Steps::Update(const std::string& r) { root = r; update = true; return Start
 bool Steps::Start(const std::string& args)
 {
     Stop();
-    ok = false; step = 0; part = 0;
-    name = what = why = needs = needId = log = "";
+    ok = false; step = 0; part = 0; copy = shaders = -1;
+    name = what = why = needs = needId = log = copyWhat = shaderWhat = time = "";
     tail.clear();
     std::error_code e;
     std::filesystem::remove(std::filesystem::u8path(root + "/work/setup.log"), e);   // not the last run's
@@ -120,8 +120,14 @@ void Steps::Stop()
     running = false;
 }
 
-// how much of the whole each of the build's steps is, in percent (as tools/setup.ps1)
-static const int Weight[] = { 0, 1, 7, 22, 3, 0, 0, 1, 60, 1, 5 };
+void Steps::SkipShaders() { std::ofstream(std::filesystem::u8path(root + "/work/skip-shaders")) << ""; }
+
+// how much of the whole each of the build's steps is, in percent, and the copy that goes on beside them (as tools/setup.ps1)
+static const int Weight[] = { 0, 1, 8, 17, 1, 0, 0, 0, 69, 2, 2 };
+static const double CopyShare = 0.25, ShaderShare = 0.05;   // (the shaders: the last twentieth)
+// where in the long step 8 each of its parts begins, and how much of it that part is, in percent
+static const struct { const char* line; int from, size; } Parts[] = { { "[inputs]", 0, 1 }, { "[port]", 1, 1 }, { "[firmware]", 2, 5 },
+    { "[ppu]", 7, 13 }, { "[spu]", 20, 2 }, { "[jobs]", 22, 14 }, { "[compile]", 36, 64 } };
 
 static bool Begins(const std::string& s, const char* what) { return s.rfind(what, 0) == 0; }
 
@@ -137,7 +143,7 @@ void Steps::Read()
     if (add.empty()) return;
     log += add;
 
-    int pct = 0, n = 0;
+    int pct = 0, n = 0, from = 0, size = 100;
     std::string nm, wh;
     tail.clear();
     needs.clear();
@@ -158,7 +164,7 @@ void Steps::Read()
             int a = std::atoi(l.c_str() + 4), b = slash == std::string::npos ? 0 : std::atoi(l.c_str() + slash + 1);
             if (a > 0 && b > 0)
             {
-                n = a; count = b; pct = 0; wh = "";
+                n = a; count = b; pct = 0; wh = ""; from = 0; size = 100;
                 size_t p = l.find(']');
                 nm = p + 2 < l.size() ? l.substr(p + 2) : "";
                 if (size_t m = nm.rfind("   ("); m != std::string::npos) nm.resize(m);   // "(3 min so far)"
@@ -171,6 +177,24 @@ void Steps::Read()
             size_t p = t.find("% ");
             wh = p != std::string::npos ? t.substr(p + 2) : "";
         }
+        else if (n == 8 && t[0] == '[')
+        {
+            for (const auto& p : Parts) if (t == p.line) { from = p.from; size = p.size; pct = 0; wh = ""; }
+        }
+        else if (Begins(t, "copy: "))
+        {
+            copy = std::atoi(t.c_str() + 6);
+            size_t p = t.find("% ");
+            copyWhat = p != std::string::npos ? t.substr(p + 2) : "";
+        }
+        else if (Begins(t, "shaders: "))
+        {
+            size_t p = t.find("% ");
+            bool now = t[9] >= '0' && t[9] <= '9' && p != std::string::npos;
+            shaders = now ? std::atoi(t.c_str() + 9) : -1;
+            shaderWhat = now ? t.substr(p + 2) : "";
+        }
+        else if (Begins(t, "time: ")) time = t.substr(6);
         else if (Begins(t, "needs: disc-key")) needs = "disc-key";
         else if (Begins(t, "needs: rap")) { needs = "rap"; needId = t.size() > 11 ? t.substr(11) : ""; }
     }
@@ -181,8 +205,10 @@ void Steps::Read()
     {
         double done = 0;
         for (int i = 1; i < n && i < 11; i++) done += Weight[i];
-        x = first + (100 - first) * (done + (n < 11 ? Weight[n] * pct / 100.0 : 0)) / 100;
+        x = first + (100 - first) * (done + (n < 11 ? Weight[n] * (from + size * pct / 100.0) / 100.0 : 0)) / 100;
     }
+    if (copy >= 0) x = (1 - CopyShare) * x + CopyShare * copy;
+    x = shaders >= 0 ? 100 - ShaderShare * (100 - shaders) : (1 - ShaderShare) * x;
     part = std::max(part, std::min(1.0, x / 100));
 }
 
@@ -201,7 +227,8 @@ bool Steps::Poll()
         ok = code == 0;
         running = false;
         Stop();
-        if (!ok && why.empty()) why = log.empty() ? "The install script did not start." : "It was stopped before it was done.";
+        if (!ok && why.empty()) why = log.empty() ? "Windows PowerShell did not run the install script (tools\\run_steps.ps1). On a PC of a school or a company its "
+                                                      "rules may forbid scripts. Otherwise unpack the zip again into a new folder and press Try again there." : "The script was closed before it was done. Press Try again: it goes on from there.";
     }
     return over || log.size() != before;
 }

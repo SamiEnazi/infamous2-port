@@ -338,6 +338,28 @@ static void bt_clear_color(void* u, u32 surface, const float rgba[4])
     if (!a) { s_bt_real.clear_color(s_bt_real.user, surface, rgba); return; }
     a->surface = surface; memcpy(a->rgba, rgba, sizeof a->rgba); bt_commit(a);
 }
+/* (post) the pass is copied into the ring: it runs in order, nothing waits */
+static void bt_x_post_run(const u8* p) { BT_A(rsx_be_post, p); s_bt_real.post_run(s_bt_real.user, a); }
+static void bt_post_run(void* u, const rsx_be_post* pass)
+{
+    (void)u;
+    bt_forget();
+    rsx_be_post* a = (rsx_be_post*)bt_rec(bt_x_post_run, sizeof *a);
+    if (!a) { s_bt_real.post_run(s_bt_real.user, pass); return; }
+    *a = *pass; bt_commit(a);
+}
+/* (guns) the same; its triangles are read later, where they are */
+static void bt_x_gfx_run(const u8* p) { BT_A(rsx_be_gfx, p); s_bt_real.gfx_run(s_bt_real.user, a); }
+static void bt_gfx_run(void* u, const rsx_be_gfx* pass)
+{
+    (void)u;
+    bt_forget();
+    rsx_be_gfx* a = (rsx_be_gfx*)bt_rec(bt_x_gfx_run, sizeof *a);
+    if (!a) { s_bt_real.gfx_run(s_bt_real.user, pass); return; }
+    *a = *pass; bt_commit(a);
+}
+static int bt_gfx_caps(void* u) { (void)u; bt_forget(); vk_tq_sync(); return s_bt_real.gfx_caps(s_bt_real.user); }
+static int bt_post_caps(void* u, rsx_be_post_caps* c) { (void)u; bt_forget(); vk_tq_sync(); return s_bt_real.post_caps(s_bt_real.user, c); }
 typedef struct { u32 depth, flags; float value; u32 stencil; } bt_a_clearz;
 static void bt_x_clear_depth_stencil(const u8* p)
 { BT_A(bt_a_clearz, p); s_bt_real.clear_depth_stencil(s_bt_real.user, a->depth, a->flags, a->value, (u8)a->stencil); }
@@ -526,6 +548,179 @@ static void bt_draw_vbuf_ib(void* u, rsx_topology topology, u32 vbuf, u32 vertex
     bt_commit(a);
 }
 
+/* (pc/fx) the particle emitters: a packet once a frame (drains), its draws through the ring */
+static int bt_fx_run(void* u, const void* packet) { (void)u; bt_forget(); vk_tq_sync(); return s_bt_real.fx_run(s_bt_real.user, packet); }
+typedef struct { u32 handle, start, end, stride; } bt_a_fx;
+static void bt_x_fx_draw(const u8* p) { BT_A(bt_a_fx, p); s_bt_real.fx_draw(s_bt_real.user, a->handle, a->start, a->end, a->stride); }
+static void bt_fx_draw(void* u, u32 handle, u32 start, u32 end, u32 stride)
+{
+    (void)u;
+    bt_a_fx* a = (bt_a_fx*)bt_rec(bt_x_fx_draw, sizeof *a);
+    if (!a) { bt_forget(); s_bt_real.fx_draw(s_bt_real.user, handle, start, end, stride); return; }
+    a->handle = handle; a->start = start; a->end = end; a->stride = stride;
+    bt_commit(a);
+}
+/* (pc/arcs) */
+typedef struct { u32 id, nslots; s8 slot[4]; } bt_a_arcs;
+static void bt_x_draw_arcs(const u8* p) { BT_A(bt_a_arcs, p); s_bt_real.draw_arcs(s_bt_real.user, a->id, a->slot, a->nslots); }
+static void bt_draw_arcs(void* u, u32 id, const s8 slot[4], u32 nslots)
+{
+    (void)u;
+    bt_a_arcs* a = (bt_a_arcs*)bt_rec(bt_x_draw_arcs, sizeof *a);
+    if (!a) { bt_forget(); s_bt_real.draw_arcs(s_bt_real.user, id, slot, nslots); return; }
+    a->id = id; a->nslots = nslots; memcpy(a->slot, slot, 4);
+    bt_commit(a);
+}
+
+/* (gfx2, 2026-12-19) PS3_VK_BT_AGAIN (default 1; 0 = as before): draw_vbuf_ib_again through the ring too. It was left
+ * out ("the fast record reads the worker's backend state"), so with the backend on the worker (opt-in: PS3_RSX_BT=1 /
+ * PS3RECOMP_VK_BT=1; off by default, rsx_tc.c -- where it is off, both entries already run on the draw thread) every draw ran the
+ * backend's whole body there (~2,300 a frame) and the fast record (vk_fd_record: checks, the window, the twin's run)
+ * never ran. Queued in ring order, the backend's own entry runs on the worker against the worker's state, as
+ * draw_vbuf_ib's thunk does: it checks its token itself (vk_fd_check) and draws through the whole body when it does
+ * not hold, so it draws exactly what draw_vbuf_ib would. */
+static int s_bt_again = -1, s_bt_drun = -1;
+static u64 s_bt_drun_n[3];   /* appended on the worker, drawn the normal way there, records */
+static int bt_again_on(void)
+{
+    if (s_bt_again < 0) { const char* e = getenv("PS3_VK_BT_AGAIN"); s_bt_again = !(e && *e == '0'); }
+    return s_bt_again;
+}
+static void bt_x_draw_vbuf_ib_again(const u8* p)
+{
+    BT_A(bt_a_draw, p);
+    s_bt_real.draw_vbuf_ib_again(s_bt_real.user, (rsx_topology)a->topology, a->vbuf, a->vertex_count, a->stride, a->ibuf, a->index_count);
+}
+static void bt_draw_vbuf_ib_again(void* u, rsx_topology topology, u32 vbuf, u32 vertex_count, u32 stride, u32 ibuf, u32 index_count)
+{
+    (void)u;
+    bt_a_draw* a = (bt_a_draw*)bt_rec(bt_x_draw_vbuf_ib_again, sizeof *a);
+    if (!a) { bt_forget(); s_bt_real.draw_vbuf_ib_again(s_bt_real.user, topology, vbuf, vertex_count, stride, ibuf, index_count); return; }
+    a->topology = (u32)topology; a->vbuf = vbuf; a->vertex_count = vertex_count; a->stride = stride;
+    a->index_count = index_count; a->ibuf = ibuf; a->has_v = 0; a->has_i = 0;
+    bt_commit(a);
+}
+/* (gfx2) PS3_VK_BT_DRAWRUN (default 1, needs PS3_VK_BT_AGAIN; 0 = as before): the native executor's same-material draws
+ * (PS3_PC_DRAWRUN) through the ring as ONE record: its rows, tail, generation and buffers. On the worker the backend's
+ * draw_run_append appends it to the open merged run; when that refuses (its token or run moved), the worker draws it
+ * the normal way the executor would have: vs_constants_gen + bind_vs_constants_range + draw_vbuf_ib_again (the
+ * executor calls draw_run_append only when pipeline, textures, fragment block, scissor, stencil reference, depth bias
+ * and clamp are the previous draw's, so that is all the normal way sends). The executor sees 1 (taken) either way.
+ * The draw thread then sends one record instead of three. The rows go into the worker's row buffer at their offsets,
+ * as bind_vs_constants_range's thunk puts them (the backend keeps the pointer until the next bind). */
+typedef struct { u32 first, count, tail_bytes, total_bytes, gen, vb, vcount, stride, ib, icount; u8 tail[64]; } bt_a_drun;   /* then count rows */
+static void bt_x_draw_run_append(const u8* p)
+{
+    BT_A(bt_a_drun, p);
+    if (a->count) memcpy(s_bt_vsrows + (size_t)a->first * 16u, a + 1, (size_t)a->count * 16u);
+    const void* tail = a->tail_bytes ? (const void*)a->tail : NULL;
+    if (s_bt_real.draw_run_append(s_bt_real.user, s_bt_vsrows, a->first, a->count, tail, a->tail_bytes, a->total_bytes, a->gen,
+                                  a->vb, a->vcount, a->stride, a->ib, a->icount)) { s_bt_drun_n[0]++; return; }
+    s_bt_drun_n[1]++;
+    if (s_bt_real.vs_constants_gen) s_bt_real.vs_constants_gen(s_bt_real.user, a->gen);
+    s_bt_real.bind_vs_constants_range(s_bt_real.user, s_bt_vsrows, a->first, a->count, tail, a->tail_bytes, a->total_bytes);
+    s_bt_real.draw_vbuf_ib_again(s_bt_real.user, RSX_TOPOLOGY_TRIANGLES, a->vb, a->vcount, a->stride, a->ib, a->icount);
+}
+static int bt_draw_run_append(void* u, const void* rows, u32 first, u32 count, const void* tail, u32 tail_bytes,
+                              u32 total_bytes, u32 gen, u32 vb, u32 vcount, u32 stride, u32 ib, u32 icount)
+{
+    (void)u;
+    if (!rows || first > BT_VS_ROWS || count > BT_VS_ROWS - first || tail_bytes > sizeof(((bt_a_drun*)0)->tail) || (tail_bytes && !tail))
+        return 0;                                                       /* the executor draws it the normal way */
+    bt_a_drun* a = (bt_a_drun*)bt_rec(bt_x_draw_run_append, (u32)sizeof *a + count * 16u);
+    if (!a) return 0;
+    a->first = first; a->count = count; a->tail_bytes = tail_bytes; a->total_bytes = total_bytes; a->gen = gen;
+    a->vb = vb; a->vcount = vcount; a->stride = stride; a->ib = ib; a->icount = icount;
+    if (tail_bytes) memcpy(a->tail, tail, tail_bytes);
+    if (count) memcpy(a + 1, (const u8*)rows + (size_t)first * 16u, (size_t)count * 16u);
+    bt_commit(a);
+    s_bt_drun_n[2]++;
+    return 1;
+}
+
+/* (city) the pass's city, in ring order, behind the binds of its mark */
+typedef struct { struct city_cull_view v; } bt_a_city;
+static void bt_x_city_draw(const u8* p) { BT_A(bt_a_city, p); s_bt_real.city_draw(s_bt_real.user, &a->v); }
+static void bt_city_draw(void* u, const struct city_cull_view* v)
+{
+    (void)u;
+    bt_a_city* a = (bt_a_city*)bt_rec(bt_x_city_draw, sizeof *a);
+    if (!a) { bt_forget(); s_bt_real.city_draw(s_bt_real.user, v); return; }
+    a->v = *v; bt_commit(a);
+}
+/* (city) what the draw in front of it bound is a material's; a texture's picture changed: both in the draws' order */
+typedef struct { u32 m, pass; } bt_a_cityl;
+static void bt_x_city_learn(const u8* p) { BT_A(bt_a_cityl, p); s_bt_real.city_learn(s_bt_real.user, a->m, a->pass); }
+static void bt_city_learn(void* u, u32 m, u32 pass)
+{
+    (void)u;
+    bt_a_cityl* a = (bt_a_cityl*)bt_rec(bt_x_city_learn, sizeof *a);
+    if (!a) { bt_forget(); s_bt_real.city_learn(s_bt_real.user, m, pass); return; }
+    a->m = m; a->pass = pass; bt_commit(a);
+}
+static void bt_x_city_stale(const u8* p) { BT_A(bt_a_cityl, p); s_bt_real.city_stale(s_bt_real.user, a->m); }
+static void bt_city_stale(void* u, u32 texture)
+{
+    (void)u;
+    bt_a_cityl* a = (bt_a_cityl*)bt_rec(bt_x_city_stale, sizeof *a);
+    if (!a) { bt_forget(); s_bt_real.city_stale(s_bt_real.user, texture); return; }
+    a->m = texture; a->pass = 0; bt_commit(a);
+}
+typedef struct { struct pc_city_ahead a; u32 tex[RSX_BE_MAX_TEXTURES]; rsx_be_sampler_desc samp[RSX_BE_MAX_TEXTURES]; } bt_a_citya;
+static void bt_x_city_ahead(const u8* p) { BT_A(bt_a_citya, p); s_bt_real.city_ahead(s_bt_real.user, &a->a, a->tex, a->samp); }
+static void bt_city_ahead(void* u, const struct pc_city_ahead* v, const u32 tex[RSX_BE_MAX_TEXTURES], const rsx_be_sampler_desc samp[RSX_BE_MAX_TEXTURES])
+{
+    (void)u;
+    bt_a_citya* a = (bt_a_citya*)bt_rec(bt_x_city_ahead, sizeof *a);
+    if (!a) { bt_forget(); s_bt_real.city_ahead(s_bt_real.user, v, tex, samp); return; }
+    a->a = *v; memcpy(a->tex, tex, sizeof a->tex); memcpy(a->samp, samp, sizeof a->samp); bt_commit(a);
+}
+
+/* (pc_draws) PS3_PC_DRAWS: a whole batch as one record: its commands, then every instance's rows packed one after the
+ * other (row index = instance * count). The worker's backend reads them in place. */
+typedef struct { u32 ncmd, ninst, first, count, hi_first, hi_count, tail_bytes, total_bytes; u64 tex_sig; u32 same_pipe, pad; u8 tail[64]; } bt_a_batch;   /* then cmds, row[], pad, rows, the shared rows */
+#define BT_BATCH_POOL(ncmd, ninst) ((sizeof(bt_a_batch) + (size_t)(ncmd) * sizeof(rsx_be_batch_cmd) + (size_t)(ninst) * 4u + 15u) & ~(size_t)15u)
+static void bt_x_draw_batch(const u8* p)
+{
+    BT_A(bt_a_batch, p);
+    rsx_be_batch b;
+    b.cmd = (const rsx_be_batch_cmd*)(const void*)(a + 1); b.ncmd = a->ncmd;
+    b.row = (const u32*)(const void*)(b.cmd + a->ncmd);
+    b.pool = p + BT_BATCH_POOL(a->ncmd, a->ninst);
+    b.first = a->first; b.count = a->count;
+    b.hi_first = a->hi_first; b.hi_count = a->hi_count; b.hi = b.pool + (size_t)a->ninst * a->count * 16u;
+    b.tail = a->tail_bytes ? (const void*)a->tail : NULL; b.tail_bytes = a->tail_bytes; b.total_bytes = a->total_bytes;
+    b.tex_sig = a->tex_sig; b.same_pipe = a->same_pipe;
+    s_bt_real.draw_batch(s_bt_real.user, &b);
+}
+static void bt_draw_batch(void* u, const rsx_be_batch* b)
+{
+    (void)u;
+    u32 ni = 0;
+    for (u32 k = 0; k < b->ncmd; k++) ni += b->cmd[k].ninst;
+    const size_t rb = (size_t)b->count * 16u, pool = BT_BATCH_POOL(b->ncmd, ni);
+    bt_a_batch* a = b->tail_bytes <= sizeof a->tail ? (bt_a_batch*)bt_rec(bt_x_draw_batch, (u32)(pool + (size_t)ni * rb + (size_t)b->hi_count * 16u)) : NULL;
+    if (!a) { bt_forget(); vk_tq_sync(); s_bt_real.draw_batch(s_bt_real.user, b); return; }
+    a->ncmd = b->ncmd; a->ninst = ni; a->first = b->first; a->count = b->count;
+    a->hi_first = b->hi_first; a->hi_count = b->hi_count;
+    a->tail_bytes = b->tail_bytes; a->total_bytes = b->total_bytes;
+    a->tex_sig = b->tex_sig; a->same_pipe = b->same_pipe; a->pad = 0;
+    if (b->tail_bytes) memcpy(a->tail, b->tail, b->tail_bytes);
+    rsx_be_batch_cmd* c = (rsx_be_batch_cmd*)(void*)(a + 1);
+    u32* row = (u32*)(void*)(c + b->ncmd);
+    u8* d = (u8*)a + pool;
+    u32 j = 0;
+    for (u32 k = 0; k < b->ncmd; k++) {
+        c[k] = b->cmd[k]; c[k].inst0 = j;
+        for (u32 q = 0; q < b->cmd[k].ninst; q++, j++, d += rb) {
+            row[j] = j * b->count;
+            memcpy(d, b->pool + (size_t)b->row[b->cmd[k].inst0 + q] * 16u, rb);
+        }
+    }
+    if (b->hi_count) memcpy(d, b->hi, (size_t)b->hi_count * 16u);
+    bt_commit(a);
+}
+
 /* The end of a FIFO drain (rsx_split.h g_rsx_drain_end_hook): the worker idle
  * before the frame loop touches the backend directly. */
 static void vk_bt_quiesce(void) { vk_tq_sync(); bt_forget(); }
@@ -542,6 +737,8 @@ static const rsx_draw_backend* vk_bt_install(const rsx_draw_backend* real)
     BT_SET(color_target_create) BT_SET(color_target_release) BT_SET(surface_view)
     BT_SET(depth_target_create) BT_SET(depth_target_release) BT_SET(depth_snapshot) BT_SET(color_snapshot)
     BT_SET(depth_restore)   /* (native/shadow) [shcache] */
+    BT_SET(post_caps) BT_SET(post_run)   /* (post) */
+    BT_SET(gfx_caps) BT_SET(gfx_run)     /* (guns) */
     BT_SET(color_target_create_guest) BT_SET(color_reduce)   /* (fx12) */
     BT_SET(depth_snapshot_rgba8) BT_SET(pipeline_create) BT_SET(pipeline_release)
     BT_SET(bind_targets) BT_SET(bind_pipeline) BT_SET(bind_vs_constants) BT_SET(bind_ps_constants)
@@ -552,15 +749,28 @@ static const rsx_draw_backend* vk_bt_install(const rsx_draw_backend* real)
     BT_SET(image_load) BT_SET(image_save) BT_SET(set_hud) BT_SET(set_depth_bias) BT_SET(set_depth_clamp)
     BT_SET(draw_vbuf_ib) BT_SET(vbuf_prefetch) BT_SET(vs_constants_gen)
     BT_SET(set_composite) BT_SET(set_camera)   /* [up] */
+    BT_SET(city_draw) BT_SET(city_learn) BT_SET(city_stale) BT_SET(city_ahead)   /* (city) */
+    BT_SET(draw_batch)                         /* (pc_draws) */
+    BT_SET(fx_run) BT_SET(fx_draw)             /* (pc/fx) */
+    BT_SET(draw_arcs)   /* (pc/arcs) */
 #undef BT_SET
+    s_bt_be.skin_take = NULL;                  /* (pc_draws) set_skin has no thunk: skinned pieces one by one, as they were */
     /* (fastdraw) the fast record reads the worker's backend state: the engine
      * sends draw_vbuf_ib instead (through its thunk) */
     s_bt_be.draw_vbuf_ib_again = NULL;
     s_bt_be.draw_run_append = NULL;   /* (drawpath) the same: it reads and writes the worker's state */
+    /* (gfx2) both through the ring now: the backend's own entries run on the worker, in order */
+    if (bt_again_on() && real->draw_vbuf_ib_again) {
+        s_bt_be.draw_vbuf_ib_again = bt_draw_vbuf_ib_again;
+        { const char* e = getenv("PS3_VK_BT_DRAWRUN"); s_bt_drun = !(e && *e == '0'); }
+        if (s_bt_drun && real->draw_run_append && real->bind_vs_constants_range) s_bt_be.draw_run_append = bt_draw_run_append;
+    }
     /* init / shutdown stay the backend's own: they run before and after */
     s_bt_on = 1;
     g_rsx_drain_end_hook = vk_bt_quiesce;
-    VK_LOG("backend draw work on the recording worker (PS3RECOMP_VK_BT=0 = on this thread)\n");
+    VK_LOG("backend draw work on the recording worker (PS3RECOMP_VK_BT=0 = on this thread); fast record there: %s,"
+           " executor appends there: %s (PS3_VK_BT_AGAIN / PS3_VK_BT_DRAWRUN)\n",
+           s_bt_be.draw_vbuf_ib_again ? "on" : "off", s_bt_be.draw_run_append ? "on" : "off");
     return &s_bt_be;
 }
 

@@ -9,6 +9,8 @@
 #   powershell -File tools\pgo_release.ps1 [-Scenes opening,m06-evolution,...] [-Weights 2,4,...] [-Hold 100]
 #                                          [-Out work\pgo\<name>] [-Use engine|both] [-SkipGen] [-SkipTrain] [-SkipUse]
 #   Scene "flight" (2026-12-01): the thrusters flight route on a test save (main checkout work\scratch_rtfix\fly-test-1128.steps)
+#   Scenes "beast" and "fight" (2026-12-17): Cole fighting, which no scene had: the Beast fight of the opening (main
+#   checkout tools\fast_beast.steps, ~6 min) and the m08-bomb-scare save with Cole aiming and firing in bursts.
 #   1. gen build: rebuild_win.py --only compile with PORT_PGO=gen and PORT_ENGINE_PGO=gen -> work\port\build-gen
 #   2. one run per scene with that build (through tools\with_game_lock.ps1; one game at a time):
 #      opening = tools\fast_combat.steps (a new game: title, montage, tutorial combat);
@@ -110,6 +112,13 @@ if (-not $SkipTrain) {
             if (-not (Test-Path $steps)) { throw "no flight route at $steps" }
             $sceneEnv = "`$env:PS3_CHEAT_THRUSTFLY = '1'; "
         }
+        elseif ($s -eq "beast") { $steps = Join-Path $main "tools\fast_beast.steps"; if (-not (Test-Path $steps)) { throw "no Beast fight route at $steps" } }
+        elseif ($s -eq "fight") {
+            $steps = Join-Path $cdir "pgo-$s.steps"
+            $pad = @(for ($t = 0; $t -lt $Hold / 2.5; $t++) { if ($t) { "0x400:1,0xC00:1.5" } else { "w3:0x400:1,0xC00:1.5" } }) -join ','   # L1 1 s, L1 + R1 1.5 s
+            @("#! seconds $($Hold + 270)", "#! savefrom work\saves\m08-bomb-scare\gamedata", "#! worldmark 30", "#! windows 5:$($Hold - 1)",
+              "#! pad $pad", "anchorfile 240", "at $Hold", "close") | Set-Content -Encoding ascii $steps
+        }
         else {
             if (-not (Test-Path (Join-Path $main "work\saves\$s\gamedata"))) { throw "no checkpoint work\saves\$s\gamedata" }
             # as tools\test_from_save.ps1 makes them: anchor = the first world frame 30 s after the first present
@@ -123,7 +132,7 @@ if (-not $SkipTrain) {
         $mod = Join-Path $pd "$s$sfx-mod.profraw"; $eng = Join-Path $pd "$s$sfx-eng.profraw"
         Remove-Item $mod, $eng -ErrorAction SilentlyContinue
         $tag = "pgo-$s$sfx-$(Get-Date -Format yyyyMMdd-HHmmss)"
-        $dump = (@(for ($t = 30; $t -lt 900; $t += 15) { $t }) -join ',')
+        $dump = (@(for ($t = 30; $t -lt 1200; $t += 15) { $t }) -join ',')
         $cmd = $sceneEnv + "`$env:PS3_MODULE_ISA = '$i'; `$env:PS3RECOMP_VK_SHADER_CACHE = '$ShaderCache'; `$env:LLVM_PROFILE_FILE = '$mod'; " +
                "`$env:PS3_PGO_ENGINE_FILE = '$eng'; `$env:PS3_PGO_DUMP_AT = '$dump'; " +
                "& '$main\tools\fast.ps1' -Tag $tag -Steps '$steps' -NoPictureCheck -Exe '$exe'"

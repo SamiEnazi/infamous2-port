@@ -1138,15 +1138,33 @@ def decode(insn: int, addr: int = 0) -> Instruction:
 
 def disassemble_bytes(data: bytes, base_addr: int = 0,
                       big_endian: bool = True) -> list[Instruction]:
-    """Disassemble a block of bytes into instructions."""
-    fmt = ">I" if big_endian else "<I"
+    """Disassemble a block of bytes into instructions.
+
+    A word decodes to the same text at every address, except the relative branches
+    (opcd 18 and 16: their target is addr + offset). So each different word is decoded
+    once: a program of 2.4 million words has 0.46 million different ones."""
+    n = len(data) // 4
+    seen = _DECODED
+    if len(seen) > _DECODED_MAX:
+        seen.clear()
     instructions: list[Instruction] = []
-    for off in range(0, len(data) - 3, 4):
-        raw = struct.unpack_from(fmt, data, off)[0]
-        addr = base_addr + off
-        insn = decode(raw, addr)
-        instructions.append(insn)
+    add = instructions.append
+    addr = base_addr
+    for raw in struct.unpack_from((">%dI" if big_endian else "<%dI") % n, data, 0):
+        text = seen.get(raw)
+        if text is not None:
+            add(Instruction(addr, raw, *text))
+        else:
+            insn = decode(raw, addr)
+            add(insn)
+            if (raw >> 26) not in (16, 18):
+                seen[raw] = (insn.mnemonic, insn.operands, insn.comment)
+        addr += 4
     return instructions
+
+
+_DECODED: dict = {}          # word -> (mnemonic, operands, comment); disassemble_bytes
+_DECODED_MAX = 1_000_000     # (a bound for a long-lived process: emptied at the next call past it)
 
 
 # ---------------------------------------------------------------------------

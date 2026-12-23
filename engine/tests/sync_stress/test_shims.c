@@ -55,3 +55,9 @@ int spu_dispatch_frame_by_queue(uint32_t comp_queue, uint32_t work_ea)
  * never read back. */
 __thread uint32_t g_spu_pending_evt[3];
 __thread int      g_spu_pending_evt_valid;
+
+/* The tables' usage gauges (ps3emu/ps3_limits.h), defined by
+ * runtime/diag/ps3_limits.c in a real build. */
+#include "ps3emu/ps3_limits.h"
+void ps3_lim_set(ps3_lim* l, long v) { (void)l; (void)v; }
+void ps3_lim_full(ps3_lim* l, const char* f, ...) { (void)l; (void)f; }

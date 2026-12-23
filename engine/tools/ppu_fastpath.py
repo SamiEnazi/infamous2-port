@@ -399,32 +399,37 @@ _SR_ADJ = _re.compile(r"^(r\d+)\s*(\+=|-=)\s*\(?(?:\(int64_t\))?\(?(-?0x[0-9A-Fa
 _SR_GSET = _re.compile(r"(?<![\w>.\]])(r\d+)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)|(?:\+\+|--)\s*(r\d+)\b|\b(r\d+)\s*(?:\+\+|--)|&\s*(r\d+)\b")
 
 
+_SR_TOK = _re.compile(r"""[(){};"']|/\*""")
+
+
 def _sr_split(line):
     """The top-level statements of one line, or None for something this pass does not take apart."""
-    out, cur, dp, db = [], [], 0, 0
-    i, n = 0, len(line)
-    while i < n:
+    out, cur, at, skip, dp, db = [], "", 0, 0, 0, 0     # line[at:] is not in cur yet
+    for m in _SR_TOK.finditer(line):
+        i = m.start()
+        if i < skip: continue           # inside a comment
         ch = line[i]
-        if ch == '/' and line.startswith('/*', i):
+        if ch == '/':
             j = line.find('*/', i + 2)
             if j < 0: return None
-            i = j + 2; continue
-        if ch in '"\'': return None
-        cur.append(ch)
-        if ch == '(': dp += 1
-        elif ch == ')': dp -= 1
+            cur += line[at:i]
+            at = skip = j + 2
+        elif ch == '(': dp += 1
+        elif ch == ')':
+            dp -= 1
+            if dp < 0: return None
         elif ch == '{': db += 1
+        elif ch == ';':
+            if dp == 0 and db == 0:
+                out.append((cur + line[at:i + 1]).strip()); cur, at = "", i + 1
         elif ch == '}':
             db -= 1
+            if db < 0: return None
             if db == 0 and dp == 0:
-                out.append(''.join(cur).strip()); cur = []
-        elif ch == ';' and dp == 0 and db == 0:
-            out.append(''.join(cur).strip()); cur = []
-        if dp < 0 or db < 0: return None
-        i += 1
+                out.append((cur + line[at:i + 1]).strip()); cur, at = "", i + 1
+        else: return None               # a string or character
     if dp or db: return None
-    rest = ''.join(cur).strip()
-    if rest: return None              # a label, or text this pass does not know
+    if (cur + line[at:]).strip(): return None              # a label, or text this pass does not know
     return [s for s in out if s and s != ';']
 
 
@@ -486,6 +491,26 @@ def _sr_stmt(st, depth=0):
 
 
 _SR_VERIFY = _os.environ.get("PPU_ST_RUNS_VERIFY", "0") not in ("0", "")
+_SR_LINES: dict = {}          # line -> _sr_line's answer (many lines repeat; emptied when it gets large)
+_SR_WALL = _re.compile(r"\s*(?:if \(|loc_[0-9A-Fa-f]+:|goto |return;|\{ PPU_TAIL\()")
+
+
+def _sr_line(line):
+    """(statements, their _sr_stmt) of a line a run may go over, None for a barrier."""
+    r = _SR_LINES.get(line, 0)
+    if r == 0:
+        if len(_SR_LINES) > 200_000: _SR_LINES.clear()
+        r, sts = None, _sr_split(line)
+        if sts is not None:
+            ks = []
+            for s in sts:
+                k = _sr_stmt(s)
+                if k is None: break
+                ks.append(k)
+            else:
+                r = (sts, ks)
+        _SR_LINES[line] = r
+    return r
 
 
 def store_runs(lines, stats=None):
@@ -493,6 +518,7 @@ def store_runs(lines, stats=None):
     run_min = int(_os.environ.get("PPU_ST_RUN_MIN", "3"))
     out = []
     i, n = 0, len(lines)
+    clear = 0                          # up to here the stores were counted
     in_fn = False
     while i < n:
         ln = lines[i]
@@ -503,14 +529,26 @@ def store_runs(lines, stats=None):
             i += 1; continue
         if ln.startswith("}"):
             in_fn = False; out.append(ln); i += 1; continue
+        # Most stretches have no run: with fewer than run_min stores up to a line that is a barrier
+        # by its first word (or the function's end), nothing there is taken apart.
+        if i >= clear:
+            clear = i; stores = 0
+            while clear < n:
+                ln2 = lines[clear]
+                if ln2.startswith("}") or _SR_WALL.match(ln2): break
+                if "vm_write" in ln2: stores += ln2.count("vm_write")
+                clear += 1
+            if stores < run_min:
+                if clear < n and not lines[clear].startswith("}"): clear += 1      # the barrier itself
+                out.extend(lines[i:clear]); i = clear; continue
+            clear = max(clear, i + 1)
         # scan a stretch of whitelisted lines from i
         info = []
         j = i
         while j < n and not lines[j].startswith("}"):
-            sts = _sr_split(lines[j])
-            ks = [(_sr_stmt(s)) for s in sts] if sts is not None else None
-            if ks is None or any(k is None for k in ks): break
-            info.append(ks); j += 1
+            r = _sr_line(lines[j])
+            if r is None: break
+            info.append(r[1]); j += 1
         if not info:
             out.append(ln); i += 1; continue
         # runs inside lines[i:j]: per base register, members with offsets relative to the base's value at the
@@ -555,7 +593,7 @@ def store_runs(lines, stats=None):
             memset = {(l, s): (w, o) for l, s, w, o in mem}
             fast = []
             for l in range(fl, ll + 1):
-                sts = _sr_split(lines[i + l]); parts = []
+                sts = _sr_line(lines[i + l])[0]; parts = []
                 for si, s in enumerate(sts):
                     if (l, si) in memset:
                         w, o = memset[(l, si)]
@@ -743,6 +781,33 @@ def _toc_on() -> bool:
     return _on("PPU_TOC_FOLD") and bool(_TOC.get("fold"))
 
 
+def _toc_leaks(mn: str, operands: str) -> bool:
+    """Could this instruction write the TOC or hand an address in it on (see above)?"""
+    if "r2" not in operands:
+        return False
+    ops = [t.strip() for t in re.split(r"[,()]", operands) if t.strip()]
+    if "r2" not in ops:
+        return False
+    if mn.startswith(("lf", "stf", "lv", "stv")):
+        ops = ops[1:]          # the first operand is an FPR / VR (printed as rN): not r2
+        # r2 as a load's base or index: fine; an FP/vector store with r2 as base or index
+        return "r2" in ops and not mn.startswith("l")
+    if mn in _TOC_LOADS:
+        return False               # r2 as base/index of a load, or as its target
+    if mn in _GPR_FIRST_STORES or mn.startswith("st"):
+        # the TOC save on the stack is no leak
+        return not (ops[0] == "r2" and "r2" not in ops[1:] and ops[-1] == "r1" and mn in ("std", "stw"))
+    if mn.startswith("mt"):
+        return True                # r2 into CTR / LR / an SPR
+    if mn in ("dcbz", "dcbt", "dcbtst", "dcbf", "dcbst", "icbi", "dcba"):
+        return mn == "dcbz"
+    if mn.startswith("cmp") or mn in ("tw", "td", "twi", "tdi"):
+        return False               # compares and traps read r2 and write no GPR
+    # an instruction computing r2 itself (crt0's li/oris/ori r2) is none; r2 flowing into another
+    # register (or CTR/LR, or memory) is
+    return ops[0] != "r2"
+
+
 def toc_setup(toc_base: int, elf_path: str, insns, bounds=None) -> None:
     """PPU_TOC_FOLD: find the TOC section, prove the EBOOT never writes it (see above), keep its bytes.
     `insns`: the decoded executable segments; `bounds`: the lifted functions' [start, end) -- only
@@ -771,7 +836,18 @@ def toc_setup(toc_base: int, elf_path: str, insns, bounds=None) -> None:
     if lo is None:
         print(f"  PPU_TOC_FOLD: no section at TOC-0x8000 (0x{toc_base - 0x8000:X}) -> off")
         return
+    # Every place with one of the words that could write or leak it (an instruction's text is its
+    # word's: each different word is looked at once) ...
+    seen: dict = {}
     bad = []
+    for ins in insns:
+        leaks = seen.get(ins.raw)
+        if leaks is None:
+            leaks = seen[ins.raw] = _toc_leaks(ins.mnemonic, ins.operands or "")
+        if leaks:
+            bad.append(ins)
+    # ... inside the lifted functions.
+    n_insns = len(insns)
     if bounds:
         import bisect
         bs = []
@@ -781,43 +857,12 @@ def toc_setup(toc_base: int, elf_path: str, insns, bounds=None) -> None:
             else:
                 bs.append([s, e])
         starts = [s for s, _e in bs]
+        n_insns = sum(e - s for s, e in bs) // 4
 
         def lifted(a):
             k = bisect.bisect_right(starts, a) - 1
             return k >= 0 and a < bs[k][1]
-        insns = [i for i in insns if lifted(i.addr)]
-    for ins in insns:
-        ops = [t.strip() for t in re.split(r"[,()]", ins.operands or "") if t.strip()]
-        if "r2" not in ops:
-            continue
-        mn = ins.mnemonic
-        if mn.startswith("lf") or mn.startswith("stf") or mn.startswith("lv") or mn.startswith("stv"):
-            ops = ops[1:]          # the first operand is an FPR / VR (printed as rN): not r2
-            if "r2" not in ops:
-                continue
-            if mn.startswith("l"):
-                continue           # r2 as a load's base or index
-            bad.append(ins)        # an FP/vector store with r2 as base or index
-            continue
-        if mn in _TOC_LOADS:
-            continue               # r2 as base/index of a load, or as its target
-        if mn in _GPR_FIRST_STORES or mn.startswith("st"):
-            if ops[0] == "r2" and "r2" not in ops[1:] and ops[-1] == "r1" and mn in ("std", "stw"):
-                continue           # the TOC save on the stack
-            bad.append(ins)
-            continue
-        if mn.startswith("mt"):
-            bad.append(ins)        # r2 into CTR / LR / an SPR
-            continue
-        if mn in ("dcbz", "dcbt", "dcbtst", "dcbf", "dcbst", "icbi", "dcba"):
-            if mn == "dcbz":
-                bad.append(ins)
-            continue
-        if mn.startswith("cmp") or mn in ("tw", "td", "twi", "tdi"):
-            continue               # compares and traps read r2 and write no GPR
-        if ops[0] == "r2":
-            continue               # an instruction computing r2 itself (crt0's li/oris/ori r2)
-        bad.append(ins)            # r2 flows into another register (or CTR/LR, or memory)
+        bad = [i for i in bad if lifted(i.addr)]
     # No word of the loaded image (code, read-only data, data, the TOC itself) holds an address
     # inside the TOC: no static pointer to an entry exists for code to store through.
     phoff, = struct.unpack_from(">Q", b, 0x20)
@@ -827,11 +872,9 @@ def toc_setup(toc_base: int, elf_path: str, insns, bounds=None) -> None:
         pt, _pf, off, va, _pa, fsz, _msz, _al = struct.unpack_from(">IIQQQQQQ", b, phoff + i * phentsize)
         if pt != 1 or not fsz:
             continue
-        seg = b[off:off + fsz]
-        for k in range((-va) & 3, len(seg) - 3, 4):
-            w = int.from_bytes(seg[k:k + 4], "big")
-            if lo <= w < hi:
-                into.append(va + k)
+        first, end = (-va) & 3, min(fsz, len(b) - off)
+        words = struct.unpack_from(">%dI" % max(0, (end - first) // 4), b, off + first)
+        into += [va + first + 4 * k for k, w in enumerate(words) if lo <= w < hi]
     if bad or into:
         print(f"  PPU_TOC_FOLD: off -- {len(bad)} instruction(s) could write or leak the TOC "
               f"({', '.join('%08X %s %s' % (i.addr, i.mnemonic, i.operands) for i in bad[:6])}), "
@@ -839,7 +882,7 @@ def toc_setup(toc_base: int, elf_path: str, insns, bounds=None) -> None:
         return
     _TOC.update(base=toc_base, lo=lo, hi=hi, image=data, fold=True)
     print(f"  PPU_TOC_FOLD: TOC 0x{toc_base:08X}, entries 0x{lo:08X}..0x{hi:08X} ({len(data)} bytes); "
-          f"no store or address computation off r2 in {len(insns)} instructions")
+          f"no store or address computation off r2 in {n_insns} instructions")
 
 
 def _toc_sub(m) -> str:
@@ -1217,7 +1260,7 @@ def _rewrite_body0(lines: list) -> list:
         slots = sorted({int(s) for ln in lines if "g_ppu_patch[" in ln for s in _RE_PATCH_SLOT.findall(ln)})
         lines = lines + ["static const int s_ppu_patch_reg_%d = ppu_patch_register(%d);" % (s, s) for s in slots]
     if _toc_on():   # PPU_TOC_FOLD: TOC entry loads -> the entry's value while the runtime vouches for it
-        lines = [_RE_TOC_LD.sub(_toc_sub, ln) if "vm_read" in ln and "2" in ln else ln for ln in lines]
+        lines = [_RE_TOC_LD.sub(_toc_sub, ln) if "(r2 + " in ln or "(ctx->gpr[2] + " in ln else ln for ln in lines]
     if not _on("PPU_VMX_SSE"):
         return _flow().rewrite(lines)
     out = []

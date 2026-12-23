@@ -21,7 +21,7 @@ if "%~1"=="pictures" set "DEFS=%DEFS% /DINF2_PICTURES"
 rc /nologo /fo "%OUT%\obj\installer.res" installer.rc || exit /b 1
 cl /nologo /std:c++17 /O2 /MT /EHsc /GS /guard:cf /W4 /wd4127 /utf-8 /Brepro /MP %DEFS% /external:W0 /external:I "%IMGUI%" /external:I "%SDL%\include" ^
    /Fo"%OUT%\obj\\" /Fe"%OUT%\inFAMOUS 2.exe" ^
-   main.cpp steps.cpp settings.cpp comic.cpp fonts.cpp render_sdl.cpp ^
+   main.cpp steps.cpp plan.cpp settings.cpp comic.cpp fonts.cpp render_sdl.cpp ^
    "%IMGUI%\imgui.cpp" "%IMGUI%\imgui_draw.cpp" "%IMGUI%\imgui_tables.cpp" "%IMGUI%\imgui_widgets.cpp" "%OUT%\obj\installer.res" ^
    /link /Brepro /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /guard:cf /DELAYLOAD:SDL3.dll "%SDL%\lib\x64\SDL3.lib" user32.lib delayimp.lib || exit /b 1
 copy /y "%SDL%\lib\x64\SDL3.dll" "%OUT%\" >nul || exit /b 1

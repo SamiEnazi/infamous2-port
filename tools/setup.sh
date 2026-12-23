@@ -3,7 +3,7 @@
 # Linux build, in this folder only (nothing is installed system-wide, no root needed).
 #   tools/setup.sh --disc <your game> [--rap <license .rap>] [--disc-key <.dkey | .ird>] [--rpcs3 <RPCS3's folder>]
 #                  [--rpcs3-bin <rpcs3 AppImage>] [--no-rpcs3] [--eboot <decrypted EBOOT.elf>] [--jobs N] [--no-desktop]
-#                  [--pgo | --no-pgo] [--link-game | --copy-game]
+#                  [--pgo | --no-pgo] [--link-game | --copy-game] [--check-only]
 #   --disc       your game, the same picks as Windows' Setup.exe (GitHub #124): the disc's folder (the one holding
 #                PS3_GAME), the digital (PSN) version's NPUA80638 / NPEA00318 folder (for example RPCS3's
 #                dev_hdd0/game/NPUA80638, or RPCS3's own folder), its .pkg file, or a disc image (.iso). A PSN copy, a
@@ -30,6 +30,7 @@
 #   --copy-game  copy your game folder into game/disc (the default): from then on the port needs nothing outside its
 #                folder. The choice is remembered (work/setup-game); switching to --link-game deletes the copy only
 #                when every file in it is also in your game folder with the same size.
+#   --check-only step 1's checks, then stop: nothing is downloaded or built (inf2.sh check). Exit code 1 = a MISS line.
 #   (2026-12-07) Setup never runs the game: step 7 compiles the game module with the release's PGO profile (trained once
 #                on the port's PC; a release asset, tools/module_profile.py) and says "  pgo: used (the release's
 #                profile ...)". --pgo below is ignored unless PORT_TRAIN_PGO=1 (developers: the old training).
@@ -69,7 +70,7 @@
 # Play with tools/play.sh (or the desktop launcher).
 set -eu   # (no pipefail: 'ldconfig -p | grep -q' would fail on grep's early exit)
 root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-disc=""; rpcs3=""; rpcs3bin=""; eboot=""; desktop=1; norpcs3=0; pgo=0; gamemode=""; rap=""; disckey=""
+disc=""; rpcs3=""; rpcs3bin=""; eboot=""; desktop=1; norpcs3=0; pgo=0; gamemode=""; rap=""; disckey=""; checkonly=0
 # (specs, 2026-12-07) compile jobs from what Linux reports, never a timing: the physical cores (distinct package +
 # core id in /sys, for the CPUs this process may use) and MemAvailable. One job = one clang on one lifted chunk: the
 # largest peaked at 740 MB (789 MB in the PGO training build; measured once, 2026-12-07, on Windows: a compile's memory
@@ -105,7 +106,8 @@ while [ $# -gt 0 ]; do
         --no-pgo) pgo=0; rm -f "$root/work/setup-pgo" ;;
         --link-game) gamemode=link ;;
         --copy-game) gamemode=copy ;;
-        -h|--help) sed -n '2,67p' "$0"; exit 0 ;;
+        --check-only) checkonly=1 ;;
+        -h|--help) sed -n '2,68p' "$0"; exit 0 ;;
         *) echo "unknown option $1 (--help)"; exit 2 ;;
     esac
     shift
@@ -234,7 +236,9 @@ be_vulkan && ok ok "Vulkan driver" found \
           || ok MISS "Vulkan driver" "none found (no libvulkan.so.1, or no driver in vulkan/icd.d). The game draws with Vulkan, which comes with the graphics driver (Mesa for AMD and Intel, NVIDIA's own driver); most desktops have it already"
 for t in curl tar gzip; do command -v $t >/dev/null && ok ok $t found || ok MISS $t "not on this system: setup downloads and unpacks its tools with it (every desktop Linux comes with it)"; done
 # Python for everything setup runs (tools-cache/python; the build's own packages go into work/venv in step 2)
-if be_python "$cache" "$dl"; then ok ok Python "$("$PORT_PY" -V 2>&1) (tools-cache/python)"
+if [ $checkonly = 1 ] && [ ! -f "$cache/python/.ready" ] && command -v "${PORT_PY:-python3}" >/dev/null; then
+    PORT_PY="${PORT_PY:-python3}"; export PORT_PY; ok note Python "downloaded during the setup (37 MB, into tools-cache/python)"
+elif be_python "$cache" "$dl"; then ok ok Python "$("$PORT_PY" -V 2>&1) (tools-cache/python)"
 else ok MISS Python "it could not be downloaded ($BE_WHY): check the internet connection and run setup again"; fi
 title=""
 # (GitHub #124) the same picks as Windows' Setup.exe: a disc's folder is used where it is or copied (below, as before);
@@ -430,6 +434,7 @@ fi
 for sub in engine/CMakeLists.txt base/infamous2-lle/CMakeLists.txt; do   # (one repository since v0.5.0)
     [ -f "$root/$sub" ] && ok ok "${sub%%/*}" present || ok MISS "${sub%%/*}" "missing: download or git clone the port again"
 done
+[ $checkonly = 1 ] && exit $miss
 if [ $miss != 0 ]; then
     fail "fix the MISS items above first"
 fi
@@ -682,6 +687,10 @@ if [ -n "$gsrc" ]; then
     fi
     if [ "${title:0:2}" = NP ]; then echo "  the PSN copy's update: game/dev_hdd0/game/$title"; fi
 elif [ "$(readlink -f "$disc")" = "$(readlink -f "$game/disc" 2>/dev/null)" ] && [ ! -L "$game/disc" ]; then
+    # (tools/game_source.py: a copy that was stopped)
+    if grep -q '"complete": false' "$game/disc/.port-source.json" 2>/dev/null; then
+        fail "the copy of your game in game/disc is not whole: setup was stopped while it copied it. Run setup again with your own copy (--disc <its folder, .iso or .pkg>): what is there already is kept"
+    fi
     echo "  your game: in game/disc"
 elif [ "$gamemode" = link ]; then
     if [ -L "$game/disc" ] && [ "$(readlink -f "$game/disc")" = "$disc" ]; then :
@@ -1216,5 +1225,27 @@ sleep 3
 g="$(gone_files)"
 [ -z "$g" ] || fail "the game was built, but $g is missing or empty in work/port/build: something removed it (a security tool, or a disk that is full or failing). Allow the port's folder ($root) in that tool, check the disk, then run ./setup.sh again"
 echo "  the game: work/port/build/Infamous2Recomp and its game module are there"
+# The game's shaders are made now, so nobody waits for them in the game (tools/play.sh --prepare; Windows:
+# tools/setup_shaders.ps1). Only its codes 2 and 3 say that the install went wrong (no game files, no game module);
+# else what is missing is made at the game's first title screen. PORT_PREPARE_SHADERS=0: not now.
+if [ "${PORT_PREPARE_SHADERS:-1}" != 0 ] && grep -qa -e --prepare-shaders "$exe"; then
+    echo "  preparing the game's shaders, so you don't wait for them in the game (Ctrl+C: not now, the game makes the rest at its first title screen)"
+    said="$root/work/shaders-said.txt"; rc=0; trap ':' INT
+    "$root/tools/play.sh" --prepare >"$said" 2>/dev/null &
+    shpid=$!
+    while kill -0 $shpid 2>/dev/null; do
+        sleep 2 || { kill $shpid 2>/dev/null; break; }
+        l="$(grep '^SHADERS ' "$said" | tail -n 1)"
+        [ -z "$l" ] || echo "  progress: preparing the game's shaders, $(echo "$l" | cut -d' ' -f2) of $(echo "$l" | cut -d' ' -f3)"
+    done
+    wait $shpid || rc=$?
+    trap - INT
+    why="$(grep -v '^SHADERS ' "$said" | tail -n 1)"; rm -f "$said"
+    case $rc in
+        0) echo "  shaders: done" ;;
+        2|3) fail "the game was built, but it can't start: ${why:-a part of it is missing}" ;;
+        *) echo "  shaders: not all of them (${why:-stopped}): the game makes the rest at its first title screen. The install is complete" ;;
+    esac
+fi
 echo "== done in $(( ($(date +%s) - t0) / 60 )) min: play with tools/play.sh (or the desktop launcher). RPCS3 is not needed (the game's update and firmware files are in game/)."
 if [ -L "$game/disc" ]; then echo "  your game is used from $(readlink "$game/disc"): it has to be there whenever you play"; fi

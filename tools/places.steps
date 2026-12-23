@@ -1,0 +1,6 @@
+# tools\picture_sweep.ps1: the pictures run; PS3_BENCH=2 quits the game by itself
+#! seconds 1200
+#! worldmark 30
+anchorfile 250
+at 900
+close

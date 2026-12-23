@@ -98,10 +98,14 @@
 #include <ctype.h>
 #include "ps3emu/ps3_game_mods.h"
 #include "ppu_fs_xcombine.h"   /* format-aware combine of two mods' whole copies of one PACK file */
+extern "C" void amp_aim_set_pose_file(const char* path);   /* libs/spurs/native_jobs/amp_aim.c: mod.json "amp_aim_pose" */
 #ifdef _WIN32
 #include <direct.h>
 #include <shellapi.h>
 #include <commdlg.h>    /* OPENFILENAMEW: "Choose another file..." (comdlg32 is loaded when used) */
+#elif defined(__linux__)
+#include <sys/uio.h>   /* process_vm_readv (ppu_fs_mods_place.h) */
+#include <unistd.h>
 #endif
 
 /* libs/system/cellSysutil.c: the test hook's "restart" step ends the session
@@ -312,6 +316,11 @@ struct J {
         for (size_t i = 0; i < ok.size(); i++) if (ok[i] == k) return &ov[i];
         return nullptr;
     }
+    bool yes(const char* k) const   /* true, or a number other than 0 */
+    {
+        const J* v = get(k);
+        return v && (v->t == 1 ? v->s == "true" : (v->t == 2 && v->s != "0"));
+    }
     /* The Manager's ReadString: the trimmed string, else the fallback. */
     std::string str(const char* k, const std::string& fallback = std::string()) const
     {
@@ -443,7 +452,7 @@ struct JParse {
 };
 
 /* The bytes' object (a UTF-8 BOM skipped); false if they are not a JSON object. */
-static bool parse_json(const Bytes& b, J& out)
+static bool parse_json(const Bytes& b, J& out, int* line = nullptr)   /* line: where the reading stopped, on failure */
 {
     const char* p = (const char*)b.data();
     const char* e = p + b.size();
@@ -451,7 +460,12 @@ static bool parse_json(const Bytes& b, J& out)
     JParse jp{ p, e };
     J v;
     if (!b.empty() && jp.val(v, 0) && v.t == 5) { out = std::move(v); return true; }
+    if (line) *line = 1 + (b.empty() ? 0 : (int)std::count((const char*)b.data(), (std::min)(jp.p, e), '\n'));
     return false;
+}
+static std::string json_err(const std::string& file, int line)
+{
+    return file + " is not valid JSON: look near line " + std::to_string(line) + " for a missing comma, quote or bracket";
 }
 
 /* The file's object; an empty one if it is missing or not JSON (err says why). */
@@ -460,12 +474,13 @@ static J read_json(const std::string& path, std::string* err = nullptr)
     J j;
     Bytes b;
     if (!read_all(path, b, 0, ~0ull, kMaxModJson)) {
-        if (err && finfo(path).ok) *err = base_of(slashes(path)) + " cannot be read or is bigger than 1 MB";
+        if (err && finfo(path).ok) *err = base_of(slashes(path)) + " cannot be read (is it open in another program?) or is bigger than 1 MB";
         return j;
     }
     J v;
-    if (parse_json(b, v)) return v;
-    if (err) *err = base_of(slashes(path)) + " is not valid JSON";
+    int line = 1;
+    if (parse_json(b, v, &line)) return v;
+    if (err) *err = json_err(base_of(slashes(path)), line);
     return j;
 }
 
@@ -814,9 +829,19 @@ struct Mod {
     std::string image;                   /* mod.json "image", as written (image_path checks it) */
     bool for_game = false;
     bool live = false;                   /* mod.json "live": true -- patched in memory, on and off at once (live_*) */
+    bool dev = false;                    /* mod.json "dev": true -- its maker works on it: changed files are read again (dev_poll) */
+    uint64_t dev_hash = 0;               /* a dev mod's files when the scan read them (dev_stamp) */
+    std::vector<std::string> scripts;    /* mod.json "scripts": their host paths (read_scripts) */
+    std::string script_err, script_sig;  /* why one of them cannot be used; their sizes and times */
     std::vector<std::pair<int, std::string>> levels;   /* a live mod's "karma_levels": karma level (0-6) -> its folder */
     int dark = 0;                        /* a live mod's "dark_bolts": bit r = karma level r, 0x80 = always */
     std::vector<std::string> patch_for;  /* "patch_for": a patch that makes these mods (folder or name) work together */
+    std::string amp_pose;                /* "amp_aim_pose": a pose file of Cole's animation layer in the mod's folder
+                                            (engine/docs/AMP_AIM.md: "Cole with pistol"), used while the mod is */
+    std::map<std::string, std::string> same_as;   /* "same_as": {"<file>": "<file>"}: while the mod is used, the game opening
+                                            the first gets the second as this session serves it (lower names; only when the
+                                            second is served and no mod serves the first): one change for several files
+                                            that hold the same thing (Cole's Amp skins are whole Coles: the gun mod) */
     std::map<std::string, bool> res;     /* conflicts the player resolved: "<other folder>|<file>|<part>" (lower) -> this mod's
                                             version is used (mods.ini win / lose, res_winner) */
     std::vector<Module> modules;
@@ -830,6 +855,10 @@ struct Mod {
     std::vector<Xp> xp;
     std::set<std::string> targets;
     uint64_t stamp = 0;                  /* the used files' names, sizes and times (read_parts) */
+    bool placed = false;                 /* a live mod with packed-file patches: switched at its exact place (ppu_fs_mods_place.h) */
+    std::vector<std::string> variants;   /* ... its only drop-down's options, all prepared; vstamp: all their files */
+    uint64_t vstamp = 0;
+    bool scripts_only() const { return targets.empty() && !scripts.empty(); }   /* changes no game file: on and off at once */
 };
 
 /* What this session does with a mod (resolve, at start). key: mod_key then;
@@ -895,6 +924,7 @@ static std::string game_key(const std::string& v)
     if (s == "fob" || s == "festivalofblood" || s == "festival_of_blood") return "fob";
     return s;
 }
+#include "ppu_fs_mods_script.h"   /* "scripts" and "dev" */
 static const char* game_label(const std::string& k)
 {
     return k == "inf1" ? "inFAMOUS" : k == "fob" ? "inFAMOUS Festival of Blood" : k == "inf2" ? "inFAMOUS 2" : "another game";
@@ -1059,7 +1089,7 @@ static void read_parts(Mod& m)
         }
         std::stable_sort(roots.begin(), roots.end(), ilt);
     }
-    if (is_link(m.path)) { m.err = "its folder is a link (junction or symbolic link); copy the mod in instead"; return; }
+    if (is_link(m.path)) { m.err = "its folder is a link (junction or symbolic link): copy the mod itself in instead"; return; }
     const std::string files_root = is_dir(join(m.path, "files")) && !is_link(join(m.path, "files")) ? join(m.path, "files") : m.path;
     const std::string backups = join(m.path, "backups");
     std::set<std::string> seen;
@@ -1109,21 +1139,29 @@ static void read_parts(Mod& m)
             if (t.empty()) continue;
             Tex x;
             x.path = p; x.target = t; x.name = base_of(p);
-            if (!parse_tex_name(x.name, x.off, x.w, x.h, x.fmt, x.mips)) { m.err = x.name + " does not use the exported texture name format"; return; }
+            if (!parse_tex_name(x.name, x.off, x.w, x.h, x.fmt, x.mips)) { m.err = x.name + " is not named like an exported texture (000cd740_512x512_DXT5_m10.dds): keep the name the export gave it"; return; }
             if (x.w < 1 || x.h < 1 || x.w > 16384 || x.h > 16384 || x.mips < 1 || x.mips > 16) {
-                m.err = x.name + " names a size or mip count no texture has";
+                m.err = x.name + " names a size or mip count no texture has: keep the name the export gave it";
                 return;
             }
             Bytes hd;
             const FInfo fi = finfo(p);
-            if (!read_all(p, hd, 0, 128) || hd.size() < 128 || memcmp(hd.data(), "DDS ", 4)) { m.err = x.name + " is not a DDS file"; return; }
+            if (!read_all(p, hd, 0, 128) || hd.size() < 128 || memcmp(hd.data(), "DDS ", 4)) { m.err = x.name + " is not a DDS file: save it as DDS (changing its name is not enough)"; return; }
             const int hh = (int)le32(&hd[12]), ww = (int)le32(&hd[16]), mm = (int)le32(&hd[28]);
             const std::string four((const char*)&hd[84], 4);
             if (ww != x.w || hh != x.h || upper(four) != x.fmt || mm != x.mips) {   /* the Manager upper-cases the fourcc */
-                m.err = x.name + " header does not match its name";
+                std::string f4;
+                for (char c : four) if (c > 0x20 && c < 0x7F) f4 += c;
+                m.err = x.name + " holds a " + std::to_string(ww) + "x" + std::to_string(hh) + " " + (f4.empty() ? "uncompressed" : f4) + " picture, mipmaps: " +
+                        std::to_string(mm) + ". Save it as its name says: " + std::to_string(x.w) + "x" + std::to_string(x.h) + " " + x.fmt +
+                        ", mipmaps: " + std::to_string(x.mips);
                 return;
             }
-            if (fi.size - 128 != dxt_size(x.w, x.h, x.fmt, x.mips)) { m.err = x.name + " is not the size its name says"; return; }
+            if (fi.size - 128 != dxt_size(x.w, x.h, x.fmt, x.mips)) {
+                m.err = x.name + (fi.size - 128 < dxt_size(x.w, x.h, x.fmt, x.mips) ? " is cut short" : " has bytes left over") +
+                        ": save it again as " + x.fmt + " with mipmaps: " + std::to_string(x.mips);
+                return;
+            }
             tl.push_back(x);
         }
         std::stable_sort(tl.begin(), tl.end(), [](const Tex& a, const Tex& b) {
@@ -1140,7 +1178,7 @@ static void read_parts(Mod& m)
             if (t.empty()) continue;
             Xp x;
             x.path = p; x.target = t; x.name = base_of(p);
-            if (!parse_xp_name(x.name, x.index, x.abs, x.chunk, x.choff)) { m.err = x.name + " is not named file_<index>_<offset>[_offset_<offset>].bin"; return; }
+            if (!parse_xp_name(x.name, x.index, x.abs, x.chunk, x.choff)) { m.err = x.name + " is not named like a packed-file patch (file_12_000a1b00.bin or file_12_000a1b00_offset_00000040.bin): correct its name"; return; }
             x.len = (uint32_t)finfo(p).size;
             xl.push_back(x);
         }
@@ -1157,11 +1195,19 @@ static void read_parts(Mod& m)
     for (const Part& p : m.files) m.targets.insert(p.target);
     for (const Tex& p : m.tex) m.targets.insert(p.target);
     for (const Xp& p : m.xp) m.targets.insert(p.target);
-    if (m.targets.empty()) m.err = "it has no .xpps files, texture patches or xpps patches (with these options)";
-    if (m.live && m.err.empty()) {   /* live: bytes written over what the game loaded, so nothing may move */
-        if (!m.files.empty()) m.err = "a live mod can only patch bytes (texture patches, xpps _offset_ patches), not replace whole files";
-        for (const Xp& x : m.xp) if (m.err.empty() && !x.chunk) m.err = "a live mod cannot replace a packed file whole (" + x.name + "): only _offset_ patches";
+    bool none = false;   /* a drop-down's choice without folders ("Cole"): it changes nothing, as meant */
+    if (!m.modules.empty()) {
+        const std::set<std::string> ids = picked_ids(m);
+        for (const Module& x : m.modules) if (x.dropdown && x.paths.empty() && ids.count(lower(x.id))) none = true;
     }
+    if (m.targets.empty() && !none && m.scripts.empty() && m.script_err.empty())
+        m.err = m.modules.empty() ? "it changes nothing: put .xpps files, or a texture_patches folder with textures, into its files folder"
+                                  : "it changes nothing with these options: pick others";
+    if (m.live && m.err.empty()) {   /* live: bytes written over what the game loaded, so nothing may move */
+        if (!m.files.empty()) m.err = "a live mod can only hold texture patches and _offset_ patches, not whole files (" + base_of(m.files[0].path) + "): take \"live\" out of its mod.json";
+        for (const Xp& x : m.xp) if (m.err.empty() && !x.chunk) m.err = "a live mod cannot replace a packed file whole (" + x.name + "): use _offset_ patches, or take \"live\" out of its mod.json";
+    }
+    if (m.err.empty()) m.err = m.script_err;
     /* what the files are now (a mod replaced from a zip under the same folder
      * name changes it): the menu compares it with the start's */
     uint64_t h = 1469598103934665603ull;
@@ -1173,6 +1219,7 @@ static void read_parts(Mod& m)
     for (const Part& p : m.files) { const FInfo f = finfo(p.path); mix(p.path, f.size, f.mtime); }
     for (const Tex& p : m.tex) { const FInfo f = finfo(p.path); mix(p.path, f.size, f.mtime); }
     for (const Xp& p : m.xp) { const FInfo f = finfo(p.path); mix(p.path, f.size, f.mtime); }
+    if (m.dev) mix("dev", m.dev_hash, 0);   /* two saves within one second are two versions */
     m.stamp = h;
 }
 
@@ -1278,7 +1325,7 @@ static Mod live_level_mod(const Mod& m, const std::string& folder)
 {
     Mod x = m;
     x.path = join(m.path, folder);
-    x.modules.clear(); x.levels.clear();
+    x.modules.clear(); x.levels.clear(); x.scripts.clear(); x.script_err.clear();
     if (folder.find("..") != std::string::npos || !is_dir(x.path)) { x.err = "its folder (" + folder + ") is not in the mod"; return x; }
     read_parts(x);
     return x;
@@ -1286,6 +1333,7 @@ static Mod live_level_mod(const Mod& m, const std::string& folder)
 
 /* The mod folders: <dir>/<x>/mod.json, or <dir>/<x>/<y>/mod.json (a zip
  * unpacked into a folder of its own name). Dot folders are skipped. */
+static void pl_scan(Mod& m);   /* ppu_fs_mods_place.h */
 static std::vector<Mod> scan()
 {
     std::vector<Mod> out;
@@ -1303,7 +1351,7 @@ static std::vector<Mod> scan()
         m.game = game_key(j.str("game"));
         m.for_game = m.game == "inf2";
         m.image = j.str("image");
-        if (const J* lj = j.get("live")) m.live = lj->t == 1 ? lj->s == "true" : (lj->t == 2 && lj->s != "0");
+        m.live = j.yes("live");
         if (const J* kj = j.get("karma_levels"))
             if (kj->t == 5)
                 for (size_t i = 0; i < kj->ok.size(); i++)
@@ -1313,6 +1361,13 @@ static std::vector<Mod> scan()
             if (pj->t == 4)
                 for (const J& a : pj->a)
                     if (a.t == 3 && !a.s.empty()) m.patch_for.push_back(a.s);
+        if (const J* aj = j.get("amp_aim_pose"))   /* a pose file of the animation layer, inside the mod's folder */
+            if (aj->t == 3) { std::string rel, why; if (safe_rel(aj->s, rel, &why)) m.amp_pose = rel; else fprintf(stderr, "[mods] %s: amp_aim_pose: %s\n", folder.c_str(), why.c_str()); }
+        if (const J* sj = j.get("same_as"))        /* {"file": "file it is served as"} */
+            if (sj->t == 5)
+                for (size_t i = 0; i < sj->ok.size(); i++)
+                    if (sj->ov[i].t == 3 && part_name_ok(sj->ok[i], nullptr) && part_name_ok(sj->ov[i].s, nullptr))
+                        m.same_as[lower(sj->ok[i])] = lower(sj->ov[i].s);
         if (const J* dj = j.get("dark_bolts")) {   /* true, or the karma levels it is for */
             if (dj->t == 1 && dj->s == "true") m.dark = 0x80;
             else if (dj->t == 4)
@@ -1327,14 +1382,16 @@ static std::vector<Mod> scan()
             m.have_prio = it->second.have_prio; m.prio = it->second.prio;
             m.res = it->second.res;
         }
+        dev_read(m, j, !jerr.empty());
         if (!jerr.empty()) m.err = jerr;
-        else if (m.for_game) { read_modules(m); read_parts(m); }
+        else if (m.for_game) { read_modules(m); read_scripts(m, j); read_parts(m); }
         if (m.live && !m.levels.empty() && m.err.empty())
             for (const auto& l : m.levels) {   /* every level's patches must read; their files are part of the mod's key */
                 const Mod x = live_level_mod(m, l.second);
                 if (!x.err.empty()) { m.err = std::string("karma level ") + kKarmaLevels[l.first] + ": " + x.err; break; }
                 m.stamp = (m.stamp ^ x.stamp) * 1099511628211ull + (uint64_t)l.first;
             }
+        pl_scan(m);
         out.push_back(std::move(m));
     };
     for (const std::string& n : list_dir(g.dir)) {
@@ -1503,19 +1560,19 @@ static bool build(const std::string& name, const Part* base, const std::vector<c
         for (const Tex* t : tex)
             if (!known.count(TexKey(t->off, t->w, t->h, t->fmt, t->mips))) { misfit++; if (!first) first = t; }
         if (misfit == 1) {
-            err = first->name + " was made for another version of " + name + ": this game's copy has no such texture there";
+            err = first->name + " was made for another version of " + name + ": your copy of the game has no such texture there (a modder: export it again from this copy)";
             return false;
         }
         if (misfit) {
             err = std::to_string(misfit) + " textures (" + first->name + " and more) were made for another version of " + name +
-                  ": this game's copy has no such textures there";
+                  ": your copy of the game has no such textures there (a modder: export them again from this copy)";
             return false;
         }
         for (const Tex* t : tex) {
             Bytes pl;
             if (!read_all(t->path, pl, 128)) { err = "cannot read " + t->path; return false; }
             /* the size the scan checked; the file may have changed since */
-            if (pl.size() != dxt_size(t->w, t->h, t->fmt, t->mips)) { err = t->name + " is not the size its name says"; return false; }
+            if (pl.size() != dxt_size(t->w, t->h, t->fmt, t->mips)) { err = t->name + " is not the size its name says: save it again"; return false; }
             const uint64_t at = ds + t->off;
             if (at + pl.size() > d.size()) { err = t->name + " would patch outside " + name; return false; }
             flip_payload(pl.data(), t->w, t->h, t->fmt, t->mips);
@@ -2350,7 +2407,7 @@ static std::vector<size_t> plan_pass(const std::vector<Mod>& mods, const std::ve
                                      const std::map<std::string, std::string>& out, std::map<std::string, std::string>& why,
                                      std::map<size_t, std::vector<size_t>>* lost_to = nullptr)
 {
-    auto can = [&](const Mod& m) { return !m.live && m.on && m.for_game && m.err.empty() && !out.count(lower(m.folder)); };   /* live: not served at load */
+    auto can = [&](const Mod& m) { return !m.live && !m.scripts_only() && m.on && m.for_game && m.err.empty() && !out.count(lower(m.folder)); };   /* live: not served at load */
     const std::map<std::string, std::string> why0 = why;
     std::set<size_t> dropped;   /* merge patches whose mods were not all used: tried again without them */
     for (size_t round = 0; round <= mods.size() + 1; round++) {
@@ -2571,6 +2628,14 @@ static void resolve(std::vector<Mod>& mods)
             serve[t] = path; by[t] = bym;
         }
         if (again) continue;
+        for (size_t i : used)                      /* "same_as": a file served as another one this session serves */
+            for (const auto& sa : mods[i].same_as) {
+                const std::string& a = sa.first; const std::string& b = sa.second;
+                auto it = serve.find(b);
+                if (it == serve.end() || serve.count(a)) continue;
+                serve[a] = it->second; by[a] = by[b];
+                g_merge_log.push_back(sa.first + ": served as " + sa.second + " (" + mods[i].name + ", same_as)");
+            }
         if (!g.dir.empty()) {   /* the merge log, for the player (and the next start rebuilds it) */
             std::string L = "# inFAMOUS 2 port: how the mods that are on were combined at the last start.\n"
                             "# Nothing is written into the game's or the mods' files: each start builds them again\n"
@@ -2594,6 +2659,7 @@ static void resolve(std::vector<Mod>& mods)
             auto w = why.find(lf);
             if (w != why.end()) si.why = w->second;
             if (si.active) g.start_sig.insert(si.key);
+            if (si.active && !m.amp_pose.empty()) amp_aim_set_pose_file(join(m.path, m.amp_pose).c_str());
             g.start[lf] = si;
         }
         g.nserve.store((int)g.serve.size(), std::memory_order_release);
@@ -2653,7 +2719,14 @@ static std::string settings_dir()
  * level's bytes in when it changes (a level not named uses the mod's own).
  * Log lines start "[mods] live:". */
 
-extern "C" { extern uint8_t* vm_base; extern void (*g_vm_host_io_hook)(uint32_t ea, uint32_t len, int end); }
+extern "C" {
+extern uint8_t* vm_base; extern void (*g_vm_host_io_hook)(uint32_t ea, uint32_t len, int end);
+extern void (*g_ps3_frame_point)(void);          /* engine/libs/game/inf2_frame.c calls it on the main thread, once a frame */
+extern volatile uint32_t g_rsx_pcr_mesh_gen;     /* rsx_pcr_lists.c */
+void pc_city_src_bytes(uint32_t ea, uint32_t n);  /* libs/video/pc_city_src.c: the city's own copies of meshes */
+void cellGcm_ref_on_sleep(void);
+uint32_t cellGcm_ea_to_io(uint32_t ea);
+}
 
 static double g_live_last_ms = 0;   /* the last pass (the worker paces itself by it) */
 /* bytes the game read from its files (cellFsRead, AIO; ppu_fs.cpp): once passes write nothing, the worker
@@ -2666,9 +2739,21 @@ static inline void live_note_read(size_t n) { g_live_reads.fetch_add(n, std::mem
  * placed from the other windows of its texture or packed file (grp; off = its offset in the game's file): where
  * one of them is found, this one is at the same distance. places: where it was found (kept across passes). */
 struct LivePair { std::vector<Bytes> v; std::vector<uint32_t> k; std::vector<char> weak; bool any_weak = false;
-                  uint32_t grp = 0; uint64_t off = 0; bool grp_weak = false; std::vector<uint64_t> places; };
+                  uint32_t grp = 0; uint64_t off = 0; bool grp_weak = false; std::vector<uint64_t> places;
+                  bool anchor = false; };   /* the game's own bytes beside a texture, never written: live_anchors */
+/* A dev mod's build, kept for the next one: what each game file's bytes were changed to. The next build looks
+ * for these bytes too and writes its own straight over them: an edit shows at once, without the game's own
+ * picture in between, and what the edit took out of the mod goes back to the game's. */
+struct LiveDiff { std::map<size_t, Bytes> runs; };   /* a variant's changes to a game file: its changed runs (start -> bytes) */
+typedef std::set<std::array<size_t, 4>> LiveRanges;  /* patched ranges: [r0, r1) in the texture or packed file [lim0, lim1) */
+struct LiveSnap { std::map<std::string, std::vector<LiveDiff>> diffs; std::map<std::string, LiveRanges> ranges; size_t variants = 0; };
+static const size_t kLiveOld = 4;    /* versions looked for (a pass that ran to its end leaves none but the last) */
+
 struct LiveMod {
-    std::string key, name;
+    std::string key, name, folder;      /* folder: a retired build's (lower case) */
+    std::shared_ptr<LiveSnap> snap;                  /* a dev mod: this build */
+    std::vector<std::shared_ptr<LiveSnap>> old;      /* ... and the ones before it */
+    std::shared_ptr<LiveMod> prev;                   /* ... and the last one itself, undone if this one cannot be built */
     std::vector<LivePair> pairs;
     std::vector<int> var;               /* "karma_levels": karma level (0-6) -> variant; empty: one variant (1) */
     int dark = 0;                       /* "dark_bolts" (Mod::dark) */
@@ -2711,9 +2796,6 @@ static uint32_t live_key_at(const Bytes& b)
     }
     return best;
 }
-
-/* A variant's changes to a game file: its changed runs (start -> bytes). */
-struct LiveDiff { std::map<size_t, Bytes> runs; };
 
 static void live_diff(const Bytes& o, const Bytes& n, LiveDiff& d, std::vector<bool>& dm)
 {
@@ -2773,10 +2855,53 @@ static void live_windows(const Bytes& o, const std::vector<bool>& dm, const std:
     }
 }
 
+/* A texture a mod made plain all over (one flat colour) has no window that can be
+ * looked for any more: it could be neither switched off nor, in a dev mod, changed
+ * again. For such a range [r0, r1) (its pairs: out[first..]) a few windows of the
+ * game's own bytes just before and after it, inside the same packed file, are looked
+ * for instead; they are never written, and where one is found the texture is at its
+ * known distance (LivePair::grp). */
+static void live_anchors(const Bytes& o, const XpLayout& L, const std::vector<bool>& dm, size_t r0, size_t r1, size_t variants,
+                         std::vector<LivePair>& out, size_t first, uint32_t grp)
+{
+    bool plain = false;
+    for (size_t v = 0; v < variants && !plain; v++) {
+        bool strong = false;
+        for (size_t i = first; i < out.size() && !strong; i++) strong = !out[i].weak[v];
+        plain = !strong;
+    }
+    if (!plain || first >= out.size()) return;
+    size_t f0 = 0, f1 = 0;
+    for (const XpFile& f : L.files) {
+        const size_t a = (size_t)L.data_off + f.off;
+        if (a <= r0 && r1 <= a + f.size) { f0 = a; f1 = (std::min)(a + (size_t)f.size, o.size()); break; }
+    }
+    const size_t W = 64;
+    auto take = [&](size_t a) {
+        for (size_t i = a; i < a + W; i++) if (dm[i]) return false;
+        LivePair p;
+        p.anchor = true; p.grp = grp; p.off = a;
+        p.v.assign(variants, Bytes(o.begin() + (ptrdiff_t)a, o.begin() + (ptrdiff_t)(a + W)));
+        std::set<uint8_t> kinds(p.v[0].begin(), p.v[0].end());
+        if (kinds.size() < 16) return false;
+        p.k.assign(variants, live_key_at(p.v[0]));
+        p.weak.assign(variants, 0);
+        out.push_back(std::move(p));
+        return true;
+    };
+    const size_t kReach = 256u << 10;
+    int n = 0;
+    for (size_t a = (r1 + 3) & ~(size_t)3; n < 3 && a + W <= f1 && a < r1 + kReach; a += W) if (take(a)) n++;
+    n = 0;
+    for (size_t a = r0 & ~(size_t)3; n < 3 && a >= f0 + W && a + kReach > r0; ) { a -= W; if (take(a)) n++; }
+}
+
 /* A live mod's windows: variant 1 is the mod's own patches; a mod with
  * "karma_levels" adds one variant per level (var: level -> variant; a level
- * it does not name uses variant 1). */
-static bool live_build(const Mod& m, std::vector<LivePair>& out, std::vector<int>& var, std::string& err)
+ * it does not name uses variant 1). old: a dev mod's builds before this one, whose
+ * bytes are looked for too (the last variants); snap: this build, for the next. */
+static bool live_build(const Mod& m, std::vector<LivePair>& out, std::vector<int>& var, std::string& err,
+                       const std::vector<std::shared_ptr<LiveSnap>>* old = nullptr, LiveSnap* snap = nullptr)
 {
     std::vector<Mod> vm(1, m);
     var.clear();
@@ -2791,6 +2916,9 @@ static bool live_build(const Mod& m, std::vector<LivePair>& out, std::vector<int
     }
     std::set<std::string> targets;
     for (const Mod& x : vm) targets.insert(x.targets.begin(), x.targets.end());
+    size_t n_old = 0;
+    if (old) for (const auto& q : *old) { n_old += q->variants; for (const auto& t : q->diffs) targets.insert(t.first); }
+    if (snap) snap->variants = vm.size();
     Arcs arcs;
     std::set<Bytes> seen;
     uint32_t grp = 0;   /* one per texture / packed file range (LivePair::grp) */
@@ -2800,7 +2928,7 @@ static bool live_build(const Mod& m, std::vector<LivePair>& out, std::vector<int
         if (!arcs.get(t, o, o_from, err)) return false;
         std::vector<LiveDiff> ds(vm.size());
         std::vector<bool> dm(o.size(), false);
-        std::set<std::array<size_t, 4>> rs;
+        LiveRanges rs;
         XpLayout L;
         bool have_l = false;
         for (size_t vi = 0; vi < vm.size(); vi++) {
@@ -2834,16 +2962,33 @@ static bool live_build(const Mod& m, std::vector<LivePair>& out, std::vector<int
                 }
             }
         }
-        for (const auto& r : rs) live_windows(o, dm, ds, r[0], r[1], r[2], r[3], out, seen, ++grp);
+        if (snap && !rs.empty()) { snap->diffs[t] = ds; snap->ranges[t] = rs; }
+        if (n_old) {
+            for (const auto& q : *old) {
+                auto di = q->diffs.find(t);
+                for (size_t i = 0; i < q->variants; i++) {
+                    ds.push_back(di != q->diffs.end() && i < di->second.size() ? di->second[i] : LiveDiff());
+                    for (const auto& run : ds.back().runs)
+                        for (size_t b = run.first; b < run.first + run.second.size() && b < dm.size(); b++) dm[b] = true;
+                }
+                auto ri = q->ranges.find(t);
+                if (ri != q->ranges.end()) rs.insert(ri->second.begin(), ri->second.end());
+            }
+        }
+        std::string lerr;
+        if (!have_l) have_l = xp_layout(o, L, lerr);
+        for (const auto& r : rs) {
+            const size_t first = out.size();
+            live_windows(o, dm, ds, r[0], r[1], r[2], r[3], out, seen, ++grp);
+            if (have_l) live_anchors(o, L, dm, r[0], r[1], ds.size() + 1, out, first, grp);
+        }
     }
-    if (out.empty()) { err = "its patches change nothing in the game's files"; return false; }
+    if (out.empty()) { err = "its textures and patches are the same as the game's own: change them first"; return false; }
     std::set<uint32_t> wg;
     for (const LivePair& p : out) if (p.any_weak) wg.insert(p.grp);
     for (LivePair& p : out) p.grp_weak = wg.count(p.grp) != 0;
     return true;
 }
-
-static bool use_next();
 
 /* With g.mx held: whether mod o is in the game now, for a live mod's resolved
  * conflicts: a live mod while it is on, any other while this session uses it. */
@@ -2869,22 +3014,40 @@ static std::string live_key_locked(const Mod& m)
     return k;
 }
 
+#include "ppu_fs_mods_place.h"   /* live mods with packed-file patches: models */
+
 /* With g.mx held: what each live mod should be now (the saved switch and "Use mods"). */
 static void live_sync_locked()
 {
+    pl_sync_locked();
     std::lock_guard<std::mutex> lk(lv.mx);
     const bool use = use_next();
     std::set<std::string> present;
     for (const Mod& m : g.list) {
-        if (!m.live) continue;
+        if (!m.live || m.placed) continue;
         const std::string f = lower(m.folder);
         present.insert(f);
-        const bool ok = m.for_game && m.err.empty();
+        const bool ok = m.for_game && m.err.empty() && !m.targets.empty();
         const std::string key = live_key_locked(m);
         LiveMod& L = lv.mods[f];
         if (L.key != key && !L.key.empty()) {   /* other options or files: undo the old build, make the new one */
-            if (L.built && (L.want || L.revert)) { LiveMod old = L; old.want = false; old.revert = 3; lv.retired.push_back(std::move(old)); }
+            std::vector<std::shared_ptr<LiveSnap>> old;
+            old.swap(L.old);
+            std::shared_ptr<LiveMod> prev = L.prev;
+            if (L.snap) {
+                old.push_back(L.snap);
+                if (old.size() > kLiveOld) old.erase(old.begin());
+            }
+            if (L.built && L.err.empty() && (L.want || L.revert)) {
+                LiveMod was = L;
+                was.want = false; was.revert = 3; was.prev.reset(); was.folder = f;
+                if (ok && L.snap) prev = std::make_shared<LiveMod>(std::move(was));   /* a dev mod: the new version is written straight over it */
+                else lv.retired.push_back(std::move(was));
+            }
+            if (!ok && prev) { lv.retired.push_back(*prev); prev.reset(); }
             L = LiveMod();
+            L.old.swap(old);
+            L.prev = prev;
         }
         L.key = key; L.name = m.name; L.dark = m.dark;
         const bool want = ok && m.on && use;
@@ -2903,6 +3066,7 @@ static void live_sync_locked()
 extern "C" void (*g_mods_dark_bolts_hook)(int on);
 void (*g_mods_dark_bolts_hook)(int on) = nullptr;
 
+static void rescan_now();
 static bool live_dark_for(const LiveMod& m, int rank)
 {
     return m.want && m.built && m.err.empty() && !m.pairs.empty() &&
@@ -2981,7 +3145,7 @@ static uint64_t live_pass()   /* the places written */
         for (LivePair& p : m->pairs) {
             const Bytes& w = p.v[(size_t)t];
             for (size_t i = 0; i < p.v.size(); i++) {
-                if ((int)i == t) { if (t) add(p, *m, t, t); continue; }
+                if ((int)i == t) { if (t || p.anchor) add(p, *m, t, t); continue; }
                 if (p.v[i] == w) continue;
                 bool dup = false;
                 for (size_t q = 0; q < i && !dup; q++) dup = (int)q != t && p.v[q] == p.v[i];
@@ -3043,6 +3207,7 @@ static uint64_t live_pass()   /* the places written */
                                 const uint64_t base = at - e.p->off;
                                 if (std::find(bl.begin(), bl.end(), base) == bl.end() && bl.size() < 16) bl.push_back(base);
                             }
+                            if (e.p->anchor) continue;   /* only marks the place */
                             if (e.from == e.to) { e.m->tmp++; continue; }
                             const Bytes& w = e.p->v[(size_t)e.to];
                             if (io) io((uint32_t)at, (uint32_t)w.size(), 0);
@@ -3127,6 +3292,50 @@ static int live_karma_level() { return -1; }
 static uint64_t live_pass() { return 0; }
 #endif
 
+/* The dev mods that are on (mod.json "dev": true), looked at once a second by the worker: when a file of one
+ * changed, and has not changed again for a quarter second (a program may still be writing it), the mods folder is
+ * read again as "Look for new mods" does, and the new files go in. A file that could not be used is tried three
+ * more times (the program that saves it may hold it open). true: look again soon. */
+static bool dev_poll()
+{
+    static std::map<std::string, uint64_t> cand;   /* this thread's only */
+    static std::map<std::string, int> tries;
+    struct D { std::string f, path, name; uint64_t hash; bool err; };
+    std::vector<D> v;
+    {
+        std::lock_guard<std::mutex> lk(g.mx);
+        if (!use_next()) return false;
+        for (const Mod& m : g.list) if (m.dev && m.on) v.push_back({ lower(m.folder), m.path, m.name, m.dev_hash, !m.err.empty() });
+    }
+    bool soon = false, again = false;
+    for (const D& d : v) {
+        const uint64_t h = dev_stamp(d.path);
+        if (h == d.hash) {
+            cand.erase(d.f);
+            if (!d.err) tries[d.f] = 0;
+            else if (tries[d.f] < 3) { tries[d.f]++; again = true; }
+            continue;
+        }
+        auto c = cand.find(d.f);
+        if (c == cand.end() || c->second != h) { cand[d.f] = h; soon = true; continue; }
+        cand.erase(c);
+        tries[d.f] = 0;
+        again = true;
+        fprintf(stderr, "[mods] dev: \"%s\" changed, reading it again\n", d.name.c_str());
+    }
+    if (!again) return soon;
+    rescan_now();
+    static std::map<std::string, std::string> said;
+    std::lock_guard<std::mutex> lk(g.mx);
+    for (const Mod& m : g.list) {
+        if (!m.dev || !m.on) continue;
+        std::string& s = said[lower(m.folder)];
+        if (m.err != s) fprintf(stderr, "[mods] dev: \"%s\": %s\n", m.name.c_str(), m.err.empty() ? "fine again" : m.err.c_str());
+        s = m.err;
+    }
+    return soon;
+}
+
 static void live_worker()
 {
 #ifdef _WIN32
@@ -3144,13 +3353,24 @@ static void live_worker()
             const double wait = (std::max)(secs, g_live_last_ms * 20.0 / 1000.0);
             const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds((int64_t)(wait * 1000));
             std::unique_lock<std::mutex> lk(lv.mx);
+            auto dev_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
             while (!lv.kick) {
                 const auto now = std::chrono::steady_clock::now();
                 if (now >= until) break;
                 bool lev = false;
                 for (auto& kv : lv.mods) if (kv.second.want && kv.second.built && (!kv.second.var.empty() || (kv.second.dark & 0x7F))) lev = true;
-                const auto step = lev ? (std::min)(until, now + std::chrono::milliseconds(500)) : until;
+                const bool dev = g_dev_on.load(std::memory_order_relaxed) > 0;
+                auto step = lev ? (std::min)(until, now + std::chrono::milliseconds(500)) : until;
+                if (dev) step = (std::min)(step, (std::max)(dev_at, now));
                 lv.cv.wait_until(lk, step, [] { return lv.kick; });
+                if (dev && !lv.kick && std::chrono::steady_clock::now() >= dev_at) {
+                    lk.unlock();
+                    bool soon = false;
+                    try { soon = dev_poll(); }
+                    catch (const std::exception& e) { fprintf(stderr, "[mods] dev: %s\n", e.what()); }
+                    dev_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(soon ? 250 : 1000);
+                    lk.lock();
+                }
                 if (lev && !lv.kick) {
                     lk.unlock();
                     const int r = live_karma_level();
@@ -3203,8 +3423,17 @@ static void live_worker()
             std::vector<int> var;
             std::string err;
             bool ok = false;
+            std::vector<std::shared_ptr<LiveSnap>> old;
+            std::shared_ptr<LiveSnap> snap;
             if (found) {
-                try { ok = live_build(m, pairs, var, err); }
+                if (m.dev) snap = std::make_shared<LiveSnap>();
+                std::lock_guard<std::mutex> lk(lv.mx);
+                auto it = lv.mods.find(f);
+                if (it != lv.mods.end()) old = it->second.old;
+            }
+            if (found && m.targets.empty()) err = m.err.empty() ? "it changes no game file" : m.err;
+            else if (found) {
+                try { ok = live_build(m, pairs, var, err, &old, snap.get()); }
                 catch (const std::exception& e) { err = std::string("could not be read (") + e.what() + ")"; }
             }
             std::lock_guard<std::mutex> lk(lv.mx);
@@ -3216,18 +3445,24 @@ static void live_worker()
             if (ok) {
                 L.pairs.swap(pairs);
                 L.var.swap(var);
+                L.snap = snap;
                 L.err.clear();
-                size_t bytes = 0;
-                for (const LivePair& p : L.pairs) bytes += p.v[0].size();
-                fprintf(stderr, "[mods] live: \"%s\" ready: %zu place(s) to find (%zu bytes)%s\n", L.name.c_str(), L.pairs.size(), bytes,
+                L.prev.reset();   /* this build looks for the versions before it itself: nothing is left to undo */
+                if (!L.old.empty())
+                    lv.retired.erase(std::remove_if(lv.retired.begin(), lv.retired.end(), [&](const LiveMod& r) { return r.snap && r.folder == f; }), lv.retired.end());
+                size_t bytes = 0, n = 0;
+                for (const LivePair& p : L.pairs) if (!p.anchor) { bytes += p.v[0].size(); n++; }
+                fprintf(stderr, "[mods] live: \"%s\" ready: %zu place(s) to find (%zu bytes)%s\n", L.name.c_str(), n, bytes,
                         L.var.empty() ? "" : ", with karma levels");
             } else {
                 L.err = found ? err : "it changed while it was read";
                 fprintf(stderr, "[mods] live: \"%s\" not used: %s\n", L.name.c_str(), L.err.c_str());
+                if (L.prev) { lv.retired.push_back(*L.prev); L.prev.reset(); }   /* the game's own back, as the menu says */
             }
             return true;
         };
         while (build_one(true)) {}
+        while (pl_build_one()) {}
         {
             const uint64_t rd = g_live_reads.load(std::memory_order_relaxed);
             if (forced || idle < 3 || rd != last_reads) {
@@ -3257,6 +3492,7 @@ static std::string live_status_locked(const Mod& m)
 {
     if (!m.err.empty()) return "Not used: " + m.err;
     if (!m.for_game) return "Made for " + std::string(game_label(m.game)) + ", not inFAMOUS 2";
+    if (m.placed) return pl_status_locked(m);
 #ifndef _WIN32
     return "Not used: live mods work only on Windows for now";   /* live_pass is Windows only */
 #endif
@@ -3271,7 +3507,7 @@ static std::string live_status_locked(const Mod& m)
     if (!L->var.empty() || (L->dark & 0x7F)) lvl = lv.rank >= 0 ? std::string(" (karma level: ") + kKarmaLevels[lv.rank] + ")" : " (karma level not known yet)";
     if (!L->in_place) return "On" + lvl + ": waiting for the game to load what it changes";
     return "On now" + lvl + ": " + std::to_string(L->in_place) + " place(s) in memory changed" +
-           (live_dark_for(*L, lv.rank) ? ", black bolts" : "");
+           (live_dark_for(*L, lv.rank) ? ", black bolts" : "") + (m.dev ? ". Watched: a file you save shows in a few seconds" : "");
 }
 
 static void init_body();
@@ -3328,6 +3564,10 @@ static void init_body()
             if (si.active)
                 fprintf(stderr, "[mods] using \"%s\" %s by %s: %zu file(s), %zu texture patch(es), %zu xpps patch(es) -> %s\n",
                         m.name.c_str(), m.version.c_str(), m.author.c_str(), m.files.size(), m.tex.size(), m.xp.size(), t.c_str());
+            else if (m.err.empty() && m.for_game && m.on && g.use && (m.live || m.scripts_only()))
+                fprintf(stderr, "[mods] using \"%s\" %s by %s at once: %zu texture patch(es), %zu xpps patch(es)%s%s\n", m.name.c_str(), m.version.c_str(),
+                        m.author.c_str(), m.tex.size(), m.xp.size(), m.scripts.empty() ? "" : (", " + std::to_string(m.scripts.size()) + " script(s)").c_str(),
+                        m.dev ? "; its files are watched (dev)" : "");
             else
                 fprintf(stderr, "[mods] not using \"%s\": %s\n", m.name.c_str(),
                         !m.err.empty() ? m.err.c_str() : !m.for_game ? "not made for inFAMOUS 2" : !m.on ? "turned off" :
@@ -3336,11 +3576,11 @@ static void init_body()
         {
             std::lock_guard<std::mutex> lk(g.mx);
             g.list.swap(mods);
-            g.gen++;
+            list_changed_locked();
         }
         {
             bool any = false;
-            { std::lock_guard<std::mutex> lk(g.mx); for (const Mod& m : g.list) if (m.live) any = true; }
+            { std::lock_guard<std::mutex> lk(g.mx); for (const Mod& m : g.list) if (m.live || m.dev) any = true; }
             if (any) live_kick();
         }
         test_start();
@@ -3530,7 +3770,9 @@ static bool pair_items_locked(size_t i, size_t j, std::vector<Clash>& cl)
 static std::string status_locked(size_t i, const std::string& changes)
 {
     const Mod& m = g.list[i];
-    if (m.live) return live_status_locked(m);
+    const std::string note = scripts_run_locked(m) ? script_note(m) : std::string();
+    if (!note.empty()) return note;   /* the script host's word: an error, or what the script does */
+    if (m.live && !m.scripts_only()) return live_status_locked(m);
     const Plan& P = g.plan;
     auto it = g.start.find(lower(m.folder));
     const bool active = it != g.start.end() && it->second.active;
@@ -3538,6 +3780,11 @@ static std::string status_locked(size_t i, const std::string& changes)
     if (!m.for_game)
         return m.game.empty() ? "Not used: its mod.json does not name the game (\"game\": \"inf2\")"
                               : std::string("Made for ") + game_label(m.game) + ", not inFAMOUS 2";
+    if (m.scripts_only()) {
+        if (!m.on) return "Off. A script mod: on and off at once, no restart";
+        if (!P.use) return "Not used: mods are off";
+        return "On now: " + std::to_string(m.scripts.size()) + (m.scripts.size() == 1 ? " script" : " scripts") + (m.dev ? ", watched for changes (dev)" : "");
+    }
     if (active) {
         if (!m.on) return "Off from the next start (in use now: changes " + changes + ")";
         if (!P.use) return "In use now; not used from the next start: mods are off";
@@ -3909,15 +4156,21 @@ static void zip_choose_run()
 static void rescan_now()
 {
     if (g.dir.empty()) return;
-    std::vector<Mod> mods;
-    try { mods = scan(); }
-    catch (const std::exception& e) { fprintf(stderr, "[mods] could not read the mods folder again (%s)\n", e.what()); return; }
-    bool live = false;
-    for (const Mod& m : mods) if (m.live) live = true;
-    std::lock_guard<std::mutex> lk(g.mx);
-    g.list.swap(mods);
-    g.gen++;
-    if (live || lv.started) live_kick();
+    for (int k = 0; ; k++) {
+        uint64_t gen;
+        { std::lock_guard<std::mutex> lk(g.mx); gen = g.gen; }
+        std::vector<Mod> mods;
+        try { mods = scan(); }
+        catch (const std::exception& e) { fprintf(stderr, "[mods] could not read the mods folder again (%s)\n", e.what()); return; }
+        bool live = false;
+        for (const Mod& m : mods) if (m.live || m.dev) live = true;
+        std::lock_guard<std::mutex> lk(g.mx);
+        if (g.gen != gen && k < 3) continue;   /* a switch changed while the folder was read: the list must have it */
+        g.list.swap(mods);
+        list_changed_locked();
+        if (live || lv.started) live_kick();
+        return;
+    }
 }
 
 /* ---- PS3_GAME_MODS_TEST: the menu's actions from a script (tests) ---------------- */
@@ -3997,6 +4250,24 @@ static void test_run(std::string steps)
                     if (pass == 1 && !w && opt.picked && !opt.dropdown) ps3_game_mods_pick(mi, o, 0);
                 }
             fprintf(stderr, "[mods] test: picked %s\n", v.c_str());
+        } else if (k == "wait") {   /* milliseconds */
+            std::this_thread::sleep_for(std::chrono::milliseconds(atoi(v.c_str())));
+        } else if (k == "follow") {   /* a file: each line added to it is a step, until the game ends */
+            size_t done = 0;
+            for (;;) {
+                Bytes b;
+                if (read_all(v, b) && b.size() > done) {
+                    std::string l;
+                    const size_t from = done;
+                    for (size_t q = from; q < b.size(); q++) {
+                        if (b[q] != '\n') { if (b[q] != '\r') l += (char)b[q]; continue; }
+                        done = q + 1;
+                        if (!l.empty()) test_run(l);
+                        l.clear();
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
         } else if (k == "prefer") {
             const int mi = find_folder(v);
             ps3_game_mod m;
@@ -4052,6 +4323,43 @@ extern "C" int ps3_game_mods_count(void)
 
 extern "C" int ps3_game_mods_in_use(void) { gmods::init(); return gmods::g.nserve.load(std::memory_order_acquire); }
 
+/* The i-th script of the mods that are on (see the header). */
+extern "C" int ps3_game_mods_scripts(int i, const char** mod, const char** path)
+{
+    using namespace gmods;
+    init();
+    if (i < 0 || !g_script_mods.load(std::memory_order_relaxed)) return 0;
+    std::lock_guard<std::mutex> lk(g.mx);
+    for (size_t q : mod_order(prios(g.list))) {
+        const Mod& m = g.list[q];
+        if (!scripts_run_locked(m)) continue;
+        if (i >= (int)m.scripts.size()) { i -= (int)m.scripts.size(); continue; }
+        if (mod) *mod = interned(m.folder);
+        if (path) *path = interned(utf8_of_ansi(m.scripts[(size_t)i]));
+        return 1;
+    }
+    return 0;
+}
+
+extern "C" unsigned ps3_game_mods_scripts_gen(void)
+{
+    using namespace gmods;
+    if (g_script_mods.load(std::memory_order_relaxed) && g_script_use.load(std::memory_order_relaxed) != (use_next() ? 1 : 0)) {
+        std::lock_guard<std::mutex> lk(g.mx);   /* "Use mods" was switched (a setting: nothing tells this file) */
+        list_changed_locked();
+    }
+    return g_script_gen.load(std::memory_order_acquire);
+}
+
+extern "C" void ps3_game_mods_script_note(const char* mod, const char* text)
+{
+    using namespace gmods;
+    if (!mod) return;
+    std::lock_guard<std::mutex> lk(g_note_mx);
+    if (text && *text) g_script_note[lower(mod)] = text;
+    else g_script_note.erase(lower(mod));
+}
+
 extern "C" unsigned ps3_game_mods_generation(void)
 {
     gmods::init();
@@ -4075,7 +4383,9 @@ extern "C" int ps3_game_mods_get(int i, ps3_game_mod* o)
     o->on = m.on; o->for_game = m.for_game;
     o->n_files = (int)m.files.size(); o->n_tex = (int)m.tex.size(); o->n_xpps = (int)m.xp.size();
     o->n_modules = (int)m.modules.size();
-    o->live = m.live;
+    o->live = m.live || m.scripts_only();
+    o->n_scripts = (int)m.scripts.size();
+    o->dev = m.dev;
     auto it = g.start.find(lower(m.folder));
     o->active = it != g.start.end() && it->second.active;
     o->next = g.plan.next[(size_t)i];
@@ -4123,9 +4433,9 @@ extern "C" void ps3_game_mods_set_on(int i, int on)
     std::lock_guard<std::mutex> lk(g.mx);
     if (i < 0 || i >= (int)g.list.size()) return;
     g.list[(size_t)i].on = on != 0;
-    g.gen++;
+    list_changed_locked();
     state_write_locked();
-    if (g.list[(size_t)i].live) live_kick();   /* a live mod: on or off now */
+    if (g.list[(size_t)i].live || g.list[(size_t)i].dev) live_kick();   /* a live mod: on or off now */
 }
 
 extern "C" void ps3_game_mods_pick(int i, int k, int on)
@@ -4150,9 +4460,10 @@ extern "C" void ps3_game_mods_pick(int i, int k, int on)
     else ids.erase(lower(x.id));
     /* the Manager's "Select at least one module": an empty choice is never
      * saved (read back, it would mean every option) */
-    if (ids.empty()) return;
+    if (ids.empty() && m.scripts.empty()) return;
     m.pick.clear();
     for (const Module& y : m.modules) if (ids.count(lower(y.id))) m.pick.push_back(y.id);
+    if (m.pick.empty()) m.pick.push_back("-");   /* a script mod's options are its settings, and all of them can be off: an id no option has */
     m.have_pick = true;
     try { read_parts(m); }
     catch (const std::exception&) {
@@ -4163,7 +4474,7 @@ extern "C" void ps3_game_mods_pick(int i, int k, int on)
     if (i >= (int)g.list.size() || g.list[(size_t)i].folder != m.folder) return;   /* rescanned meanwhile */
     const bool live = m.live;
     g.list[(size_t)i] = std::move(m);
-    g.gen++;
+    list_changed_locked();
     state_write_locked();
     if (live) live_kick();
 }
@@ -4265,7 +4576,7 @@ extern "C" int ps3_game_mods_restart_needed(void)
     if (g.dir.empty()) return 0;
     std::lock_guard<std::mutex> lk(g.mx);
     plan_locked();
-    return g.plan.sig != g.start_sig ? 1 : 0;
+    return g.plan.sig != g.start_sig || pl_refused() ? 1 : 0;
 }
 
 /* The mod's preview picture (image_path's rules), its host path. 1 = one to show. */

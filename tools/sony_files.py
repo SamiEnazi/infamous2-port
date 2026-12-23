@@ -326,11 +326,13 @@ def ensure_ps3tool(root):
     if os.path.isfile(path) and os.path.getsize(path) > 1000:
         return path
     refs = [r for r in (port_commit(root), "main") if r]
+    # (GitHub's file server, then its API: some networks don't let the first one through, GitHub #93)
+    urls = [(r, f"https://raw.githubusercontent.com/{REPO}/{r}/tools/ps3tool.py") for r in refs]
+    urls += [(r, f"https://api.github.com/repos/{REPO}/contents/tools/ps3tool.py?ref={r}") for r in refs]
     last = None
-    for ref in refs:
-        url = f"https://raw.githubusercontent.com/{REPO}/{ref}/tools/ps3tool.py"
+    for ref, url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/vnd.github.raw+json, */*"})
             with urllib.request.urlopen(req, timeout=60) as r:
                 data = r.read()
             if len(data) < 1000 or b"\0" in data:
@@ -360,12 +362,13 @@ def update_ok(dst):
 
 
 def merge_tree(src, dst):
-    """src's files over dst (later packages win, as on a PS3); nothing in dst is deleted."""
-    for dp, dn, fn in os.walk(src):
+    """src's files over dst (later packages win, as on a PS3); nothing in dst is deleted. PARAM.SFO last: it says that the
+    update is there, also to whoever looks after this was stopped half-way."""
+    for dp, dn, fn in sorted(os.walk(src), key=lambda x: "PARAM.SFO" in x[2]):
         rel = os.path.relpath(dp, src)
         out = os.path.join(dst, rel) if rel != "." else dst
         os.makedirs(out, exist_ok=True)
-        for f in fn:
+        for f in sorted(fn, key=lambda x: x == "PARAM.SFO"):
             t = os.path.join(out, f)
             if os.path.isfile(t):
                 os.remove(t)

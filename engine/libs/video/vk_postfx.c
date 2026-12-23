@@ -321,8 +321,11 @@ int vk_postfx_upscaler_setting(void)
     }
     return u;
 }
+static int s_spatial_only;          /* [drs] */
+void vk_postfx_set_spatial_only(int on) { PFX_STORE(s_spatial_only, on ? 1 : 0); }
 int vk_postfx_upscaler(void)
 {
+    if (PFX_LOAD(s_spatial_only)) return 0;
     const int u = vk_postfx_upscaler_setting();
     return u == 3 ? (vk_dlss_ready() ? 2 : 1) : u;
 }
@@ -487,7 +490,12 @@ typedef struct pfx_image {
     VkImageView    view;
     VkFramebuffer  fb;
     uint32_t       w, h;
+    VkFormat       fmt;                    /* (hitch20) counted for the next start's list (0: not) */
+    VkImageUsageFlags usage;
 } pfx_image;
+/* (hitch20) vk_img_ahead.inc: the images made ahead, and the count of those held */
+int  vk_image_ahead_take(VkFormat fmt, uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImage* img, VkDeviceMemory* mem, VkImageView* view);
+void vk_image_ahead_note(VkFormat fmt, uint32_t w, uint32_t h, VkImageUsageFlags usage, int made);
 
 enum { PS_SMAA_EDGE, PS_SMAA_WEIGHT, PS_SMAA_BLEND, PS_FXAA, PS_CAS, PS_CAS_SCALE, PS_EASU, PS_RCAS,
        PS_DOWN,                            /* [res] the area downsample */
@@ -762,6 +770,7 @@ static int pfx_memtype(uint32_t bits, VkMemoryPropertyFlags want, uint32_t* out)
 
 static void pfx_image_destroy(pfx_image* im)
 {
+    if (im->fmt)  vk_image_ahead_note(im->fmt, im->w, im->h, im->usage, 0);
     if (im->fb)   qvkDestroyFramebuffer(P.dev, im->fb, NULL);
     if (im->view) qvkDestroyImageView(P.dev, im->view, NULL);
     if (im->img)  qvkDestroyImage(P.dev, im->img, NULL);
@@ -774,6 +783,8 @@ static int pfx_image_make(pfx_image* im, VkFormat fmt, uint32_t w, uint32_t h,
                           VkImageUsageFlags usage, VkRenderPass rp)
 {
     memset(im, 0, sizeof *im);
+    const int ahead = vk_image_ahead_take(fmt, w, h, usage, &im->img, &im->mem, &im->view);   /* (hitch20) */
+    if (ahead) goto framed;
     VkImageCreateInfo ici = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
         .format = fmt, .extent = { w, h, 1 }, .mipLevels = 1, .arrayLayers = 1,
@@ -795,13 +806,15 @@ static int pfx_image_make(pfx_image* im, VkFormat fmt, uint32_t w, uint32_t h,
         .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt,
         .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
     if (qvkCreateImageView(P.dev, &vci, NULL, &im->view) != VK_SUCCESS) goto fail;
+    vk_image_ahead_note(fmt, w, h, usage, 1);
+framed:
+    im->fmt = fmt; im->usage = usage; im->w = w; im->h = h;
     if (rp) {
         VkFramebufferCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
                                         .renderPass = rp, .attachmentCount = 1, .pAttachments = &im->view,
                                         .width = w, .height = h, .layers = 1 };
         if (qvkCreateFramebuffer(P.dev, &fci, NULL, &im->fb) != VK_SUCCESS) goto fail;
     }
-    im->w = w; im->h = h;
     return 0;
 fail:
     PFX_LOG("cannot make a %ux%u image (format %d)\n", w, h, (int)fmt);
@@ -1032,9 +1045,9 @@ int vk_postfx_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
                                         .setLayoutCount = 1, .pSetLayouts = &P.dsl,
                                         .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
     if (qvkCreatePipelineLayout(dev, &plci, NULL, &P.pl) != VK_SUCCESS) return -1;
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3u * DS_COUNT };
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 15u * DS_COUNT };   /* [drs] + a set per step */
     VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-                                        .maxSets = DS_COUNT, .poolSizeCount = 1, .pPoolSizes = &ps };
+                                        .maxSets = 5u * DS_COUNT, .poolSizeCount = 1, .pPoolSizes = &ps };
     if (qvkCreateDescriptorPool(dev, &dpci, NULL, &P.dpool) != VK_SUCCESS) return -1;
     VkDescriptorSetLayout layouts[DS_COUNT];
     for (int k = 0; k < DS_COUNT; k++) layouts[k] = P.dsl;
@@ -1075,6 +1088,7 @@ static void taa_shutdown(void);  /* [smaat] vk_smaat.inc */
 void vk_postfx_shutdown(void)
 {
     if (!P.dev) return;
+    vk_postfx_steps(0, NULL, NULL, NULL);
     mv_shutdown();
     fsr2_shutdown();
     taa_shutdown();
@@ -1152,7 +1166,72 @@ static int pfx_luts(VkCommandBuffer cmd)
 
 /* The frame-sized targets for a w x h frame read through `src_view`, and the
  * sets that name them. Remade (after the device is idle) when either changes. */
+/* [drs] with dynamic resolution the frame-sized targets exist once per step, with their own sets, made ahead
+ * (vk_postfx_steps); a size change then only loads another bank into P. */
+#define PFX_STEPS 4
+static const int kStepSets[] = { DS_EDGE, DS_WEIGHT, DS_BLEND, DS_FXAA, DS_CAS_SRC, DS_CAS_AA, DS_EASU_SRC,
+                                 DS_EASU_AA, DS_DOWN_SRC, DS_DOWN_AA };
+#define PFX_STEP_SETS ((int)(sizeof kStepSets / sizeof kStepSets[0]))
+#define PFX_OTHER PFX_STEPS                 /* the slot of any other size (menus, movies: the window's) */
+static struct {
+    int         n, alloc, at;           /* at: the slot P holds */
+    uint32_t    w[PFX_STEPS], h[PFX_STEPS];
+    VkImageView view[PFX_STEPS];
+    struct { int made, luts; VkImageView src; pfx_image edges, weights, aa_out; VkDescriptorSet ds[PFX_STEP_SETS]; }
+        b[PFX_STEPS + 1];
+} s_steps;
+static int pfx_targets_make(VkCommandBuffer cmd, VkImageView src_view, uint32_t w, uint32_t h);
+static int pfx_step_sets(void)
+{
+    if (s_steps.alloc) return 0;
+    VkDescriptorSetLayout l[PFX_STEP_SETS];
+    for (int i = 0; i < PFX_STEP_SETS; i++) l[i] = P.dsl;
+    for (int k = 0; k < PFX_STEPS; k++) {
+        VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                            .descriptorPool = P.dpool, .descriptorSetCount = PFX_STEP_SETS,
+                                            .pSetLayouts = l };
+        if (qvkAllocateDescriptorSets(P.dev, &dai, s_steps.b[k].ds) != VK_SUCCESS) return -1;
+    }
+    for (int i = 0; i < PFX_STEP_SETS; i++) s_steps.b[PFX_OTHER].ds[i] = P.ds[kStepSets[i]];
+    s_steps.alloc = 1;
+    s_steps.at = PFX_OTHER;
+    return 0;
+}
+/* P lets the slot it holds go and takes slot k */
+static void pfx_slot(int k)
+{
+    if (s_steps.at == k) return;
+    const int a = s_steps.at;
+    s_steps.b[a].edges = P.edges; s_steps.b[a].weights = P.weights; s_steps.b[a].aa_out = P.aa_out;
+    s_steps.b[a].luts = P.weight_ds_luts; s_steps.b[a].src = P.src_view;
+    P.edges = s_steps.b[k].edges; P.weights = s_steps.b[k].weights; P.aa_out = s_steps.b[k].aa_out;
+    P.weight_ds_luts = s_steps.b[k].luts; P.src_view = s_steps.b[k].src;
+    for (int i = 0; i < PFX_STEP_SETS; i++) P.ds[kStepSets[i]] = s_steps.b[k].ds[i];
+    s_steps.at = k;
+}
+static int pfx_steps_make(VkCommandBuffer cmd)
+{
+    if (pfx_step_sets()) return -1;
+    const int was = s_steps.at;
+    for (int k = 0; k < s_steps.n; k++) {
+        if (s_steps.b[k].made) continue;
+        pfx_slot(k);
+        if (pfx_targets_make(cmd, s_steps.view[k], s_steps.w[k], s_steps.h[k])) { pfx_slot(was); return -1; }
+        s_steps.b[k].made = 1;
+    }
+    pfx_slot(was);
+    return 0;
+}
 static int pfx_targets(VkCommandBuffer cmd, VkImageView src_view, uint32_t w, uint32_t h)
+{
+    if (!s_steps.n) return pfx_targets_make(cmd, src_view, w, h);
+    int at = PFX_OTHER;
+    for (int k = 0; k < s_steps.n; k++) if (s_steps.view[k] == src_view && s_steps.w[k] == w && s_steps.h[k] == h) at = k;
+    if (pfx_steps_make(cmd)) return -1;
+    pfx_slot(at);
+    return at == PFX_OTHER ? pfx_targets_make(cmd, src_view, w, h) : 0;
+}
+static int pfx_targets_make(VkCommandBuffer cmd, VkImageView src_view, uint32_t w, uint32_t h)
 {
     if (P.aa_out.img && P.aa_out.w == w && P.aa_out.h == h && P.src_view == src_view) return 0;
     if (P.aa_out.img) qvkDeviceWaitIdle(P.dev);
@@ -1267,8 +1346,28 @@ static int s_hud_after;
 void vk_postfx_hud_after(int on) { PFX_STORE(s_hud_after, on ? 1 : 0); }
 /* AA + CAS on a frame at its own size, into an image of that size. `src_view` must stay the same view from call to
  * call (pfx_targets). 1 with *out = the result, 0 = nothing on. */
+/* (gfx2, 2026-12-19) the render pass a caller's own framebuffer must be made for, to take the frame's last pass
+ * (vk_postfx_frame_to): one R8G8B8A8_UNORM colour attachment, GENERAL in and out */
+VkRenderPass vk_postfx_out_rp(void) { return P.ok ? P.rp_rgba8 : VK_NULL_HANDLE; }
+static int pfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out,
+                     VkFramebuffer dst_fb);
 int vk_postfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out)
 {
+    return pfx_frame(cmd, src, src_view, w, h, out, VK_NULL_HANDLE);
+}
+/* The same, the LAST pass drawn straight into dst_fb (a framebuffer of vk_postfx_out_rp on the caller's w x h image):
+ * 1 with *out = NULL = done there (the caller copies nothing back); 0 = nothing ran. */
+int vk_postfx_frame_to(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out,
+                       VkFramebuffer dst_fb)
+{
+    return pfx_frame(cmd, src, src_view, w, h, out, dst_fb);
+}
+static int pfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out,
+                     VkFramebuffer dst_fb)
+{
+    pfx_image dst_im; memset(&dst_im, 0, sizeof dst_im);
+    dst_im.fb = dst_fb; dst_im.w = w; dst_im.h = h;
+    const pfx_image* const fin = dst_fb ? &dst_im : NULL;   /* the last pass's target when the caller gives one */
     if (!P.ok || !src || !src_view || !w || !h) return 0;
     int aa = vk_postfx_aa();
     /* [smaat] this frame went through the resolve just before (vk_upscale.inc), or it cannot run: SMAA */
@@ -1309,16 +1408,16 @@ int vk_postfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint
         }
         pfx_pass(cmd, PS_SMAA_EDGE, P.rp_rg8, &P.edges, P.ds[DS_EDGE], &pc);
         pfx_pass(cmd, PS_SMAA_WEIGHT, P.rp_rgba8_clear, &P.weights, P.ds[DS_WEIGHT], &pc);
-        pfx_pass(cmd, PS_SMAA_BLEND, P.rp_rgba8, &P.aa_out, P.ds[DS_BLEND], &pc);
-        cur = P.aa_out.img;
+        pfx_pass(cmd, PS_SMAA_BLEND, P.rp_rgba8, (fin && !cas) ? fin : &P.aa_out, P.ds[DS_BLEND], &pc);
+        cur = (fin && !cas) ? VK_NULL_HANDLE : P.aa_out.img;
     } else if (aa == VK_POSTFX_AA_FXAA) {
-        pfx_pass(cmd, PS_FXAA, P.rp_rgba8, &P.aa_out, P.ds[DS_FXAA], &pc);
-        cur = P.aa_out.img;
+        pfx_pass(cmd, PS_FXAA, P.rp_rgba8, (fin && !cas) ? fin : &P.aa_out, P.ds[DS_FXAA], &pc);
+        cur = (fin && !cas) ? VK_NULL_HANDLE : P.aa_out.img;
     }
     if (cas) {
         const pfx_pc cp = { { 1.0f / (float)w, 1.0f / (float)h, (float)w, (float)h }, { sharp, (float)w, (float)h, cmp } };
-        pfx_pass(cmd, PS_CAS, P.rp_rgba8, &P.fr, P.ds[aa ? DS_CAS_AA : DS_CAS_SRC], &cp);
-        cur = P.fr.img;
+        pfx_pass(cmd, PS_CAS, P.rp_rgba8, fin ? fin : &P.fr, P.ds[aa ? DS_CAS_AA : DS_CAS_SRC], &cp);
+        cur = fin ? VK_NULL_HANDLE : P.fr.img;
     }
     pfx_barrier(cmd);
     if (P.prof) {
@@ -1524,3 +1623,144 @@ int vk_postfx_apply_split(VkCommandBuffer cmd, VkImage src, VkImageView src_view
 #include "vk_motion.inc"   /* [up] camera motion vectors */
 #include "vk_fsr2.inc"     /* [up] FSR 2.2.1 */
 #include "vk_smaat.inc"    /* [smaat] PS3RECOMP_AA=smaat */
+#ifdef PS3RECOMP_RSX_VULKAN
+/* [drs] the sizes the split will run at, and the input view of each; n = 0: one size again (frees the banks;
+ * the caller has the GPU idle). */
+void vk_postfx_steps(int n, const uint32_t* w, const uint32_t* h, const VkImageView* view)
+{
+    if (P.ok) {
+        mv_steps_free();
+        react_steps_free();
+        taa_steps_free();
+    }
+    if (s_steps.alloc) {
+        pfx_slot(PFX_OTHER);                /* P keeps the other size's */
+        P.src_view = VK_NULL_HANDLE;        /* (its picture goes with the change: vk_postfx_views_gone) */
+        for (int k = 0; k < PFX_STEPS; k++) {
+            pfx_image_destroy(&s_steps.b[k].edges); pfx_image_destroy(&s_steps.b[k].weights);
+            pfx_image_destroy(&s_steps.b[k].aa_out);
+            s_steps.b[k].made = 0;
+        }
+    }
+    if (n > PFX_STEPS) n = PFX_STEPS;
+    s_steps.n = n > 0 ? n : 0;
+    for (int k = 0; k < s_steps.n; k++) { s_steps.w[k] = w[k]; s_steps.h[k] = h[k]; s_steps.view[k] = view[k]; }
+}
+/* The images the frame came in are about to be destroyed (vk_live_rebuild, the GPU idle): a set is written again when the
+ * view it names is another one, told by its handle -- and a new view may get a destroyed one's. */
+void vk_postfx_views_gone(void)
+{
+    P.src_view = P.pr_view = VK_NULL_HANDLE;
+    s_steps.b[PFX_OTHER].src = VK_NULL_HANDLE;
+}
+/* everything of every step that the settings in effect will use, made now */
+void vk_postfx_steps_prepare(VkCommandBuffer cmd)
+{
+    if (!P.ok || !s_steps.n) return;
+    const int aa = vk_postfx_aa();
+    if (aa != VK_POSTFX_AA_OFF && pfx_steps_make(cmd)) return;
+    if (aa == VK_POSTFX_AA_SMAAT && taa_init(cmd)) taa_steps_make(cmd);
+    if (vk_postfx_upscaler() != 0 && mv_init()) mv_steps_make(cmd);
+    if (vk_postfx_upscaler() != 0) react_steps_make(cmd);
+}
+
+/* (hitch20) The chain's programs compiled and its pipelines made before the first frame that wants them (vk_own_ahead.inc).
+ * What the settings in effect use; the window's size against the frame's is not known here, so the scaler counts as used. */
+static int pfx_ahead_want(int k)
+{
+    const int aa = vk_postfx_aa(), up = vk_postfx_upscale(), sharp = vk_postfx_sharpen() > 0.0f;
+    switch (k) {
+    case PS_SMAA_EDGE: case PS_SMAA_WEIGHT: case PS_SMAA_BLEND:
+                       return aa == VK_POSTFX_AA_SMAA || aa == VK_POSTFX_AA_SMAAT;
+    case PS_FXAA:      return aa == VK_POSTFX_AA_FXAA;
+    case PS_CAS:       return sharp;
+    case PS_CAS_SCALE: return up == VK_POSTFX_UP_CAS;
+    case PS_EASU:      return up == VK_POSTFX_UP_FSR;
+    case PS_RCAS:      return up == VK_POSTFX_UP_FSR && sharp;
+    case PS_DOWN:      return vk_postfx_render_scale() > 1.01f;
+    default:           return 0;
+    }
+}
+/* one program (its parts put together as pfx_module does): on the list, or (ask) 1 = there is nothing to wait for */
+static int pfx_ahead_text(const char* const* parts, int n_parts, int stage, int ask)
+{
+    size_t len = 1;
+    for (int k = 0; k < n_parts; k++) if (parts[k]) len += strlen(parts[k]);
+    char* src = (char*)malloc(len);
+    if (!src) return 1;
+    size_t at = 0;
+    for (int k = 0; k < n_parts; k++)
+        if (parts[k]) { const size_t l = strlen(parts[k]); memcpy(src + at, parts[k], l); at += l; }
+    src[at] = 0;
+    int r = 1;
+    if (ask) r = rsx_glsl_ahead_ready(src, stage);
+    else     rsx_glsl_ahead(src, stage);
+    free(src);
+    return r;
+}
+static int pfx_ahead_pass(int k, int ask)
+{
+    const int v = pfx_ahead_text(kPfxVS[kPfxPass[k].vs], 3, RSX_SHADER_STAGE_VERTEX, ask);
+    return pfx_ahead_text(kPfxPass[k].fs, 5, RSX_SHADER_STAGE_FRAGMENT, ask) && v;
+}
+static int pfx_ahead_temporal(void) { return vk_postfx_upscale_mode() > 0 && vk_postfx_upscaler_setting() != 0; }
+/* round 0: what the settings use; 1: the rest (a setting changed in the game finds its program compiled as well) */
+void vk_postfx_ahead_sources(int round)
+{
+    if (!P.ok) return;
+    for (int k = 0; k < PS_COUNT; k++) if (pfx_ahead_want(k) != round) pfx_ahead_pass(k, 0);
+    const char* const vsp[1] = { kPfxPlainVS };
+    const char* const taa[1] = { kTaaFS };
+    if ((vk_postfx_aa() == VK_POSTFX_AA_SMAAT) != round) {
+        pfx_ahead_text(vsp, 1, RSX_SHADER_STAGE_VERTEX, 0);
+        pfx_ahead_text(taa, 1, RSX_SHADER_STAGE_FRAGMENT, 0);
+    }
+    if (pfx_ahead_temporal() != round) {
+        const char* const mvv[1] = { kMvVS };
+        const char* const mvf[1] = { kMvFS };
+        pfx_ahead_text(mvv, 1, RSX_SHADER_STAGE_VERTEX, 0);
+        pfx_ahead_text(mvf, 1, RSX_SHADER_STAGE_FRAGMENT, 0);
+        rsx_glsl_ahead(kFsr2ReactCS, RSX_SHADER_STAGE_COMPUTE);
+        if (!round)                              /* AMD's six passes: a second of compiling, only where they may run */
+            for (int p = 0; p < FP_COUNT; p++) {
+                fsr2_buf b = { 0 };
+                unsigned char done[FFX_FSR2_SOURCE_COUNT];
+                memset(done, 0, sizeof done);
+                const int top = fsr2_src_index(kFsr2Pass[p].file, strlen(kFsr2Pass[p].file));
+                if (top >= 0) fsr2_expand(&b, top, done, 1);
+                if (!b.bad && b.p) rsx_glsl_ahead(b.p, RSX_SHADER_STAGE_COMPUTE);
+                free(b.p);
+            }
+    }
+}
+/* One object more, between two frames and with nobody recording: 1 = made one, or its program is not compiled yet;
+ * 2 = the next one needs a command buffer; 0 = all there is to make. */
+int vk_postfx_ahead_step(VkCommandBuffer cmd)
+{
+    if (!P.ok) return 0;
+    for (int k = 0; k < PS_COUNT; k++) {
+        if (!pfx_ahead_want(k) || P.pipe[k] || P.pipe_failed[k]) continue;
+        if (pfx_ahead_pass(k, 1)) pfx_pipeline(k);
+        return 1;
+    }
+    const int aa = vk_postfx_aa();
+    if ((aa == VK_POSTFX_AA_SMAA || aa == VK_POSTFX_AA_SMAAT) && !P.lut_state && P.pipe[PS_SMAA_WEIGHT]) {
+        if (!cmd) return 2;
+        pfx_luts(cmd);
+        return 1;
+    }
+    if (aa == VK_POSTFX_AA_SMAAT && !T.tried) {
+        const char* const taa[1] = { kTaaFS };
+        if (!pfx_ahead_text(taa, 1, RSX_SHADER_STAGE_FRAGMENT, 1)) return 1;
+        if (!cmd) return 2;
+        taa_init(cmd);
+        return 1;
+    }
+    if (pfx_ahead_temporal() && vk_postfx_upscaler() != 0 && !M.tried) {
+        const char* const mvf[1] = { kMvFS };
+        if (pfx_ahead_text(mvf, 1, RSX_SHADER_STAGE_FRAGMENT, 1)) mv_init();
+        return 1;
+    }
+    return 0;
+}
+#endif

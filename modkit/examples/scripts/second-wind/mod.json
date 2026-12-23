@@ -1,0 +1,8 @@
+{
+  "game": "inf2",
+  "name": "Second wind (script example)",
+  "author": "inFAMOUS 2 port",
+  "version": "1.0",
+  "description": "Enemies you defeat give a little health and energy back. Once a minute a deadly beating is stopped.",
+  "scripts": ["scripts/main.lua"]
+}

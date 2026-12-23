@@ -201,6 +201,9 @@ static void add_done(spu_context* ctx, uint32_t k)
     }
 }
 
+/* The whole job as PC code (engine: native_jobs/job219.c) runs when this is set. */
+extern void (*volatile g_wws_219_lights)(const void* frame_be, const void* lights_be, uint32_t count);
+
 /* Counters the harness / a perf log can read (SPU threads share them). */
 uint64_t g_lightskip_steps, g_lightskip_tiles, g_lightskip_yields;
 
@@ -300,7 +303,10 @@ void infamous2_gpu_light_install(void)
             if (w) spu_replace_function(LIGHT_JOB_IMAGE, 0x4578u, w);
             fprintf(stderr, "[gpu light] 0x4578 is not the light job's tile walk; walk kept\n");
         } else
+        {
             fprintf(stderr, "[gpu light] tile walk skipped (no tile DMA; label 135 protocol kept)\n");
+            g_wws_219_lights = (void (*)(const void*, const void*, uint32_t))rsx_draw_engine_gpu_light_data;
+        }
     }
     fprintf(stderr, "[gpu light] SPU light job's per-tile work %s (image %d, LS 0x%X)\n",
             s_spu_tile ? "kept, constants tapped" : "replaced", LIGHT_JOB_IMAGE, LIGHT_JOB_TILE);

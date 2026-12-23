@@ -237,6 +237,7 @@ int rsx_fp_apply_alpha_test_buffered(
 void rsx_fp_alpha_aa_set(int mip, int cov);
 int  rsx_fp_alpha_aa_mip(void);
 int  rsx_fp_alpha_aa_cov(void);
+u64  rsx_fp_text_settings(void);   /* (hitch20) what can change a text while the game runs, as a number */
 /* The epilogue: 1 when it was rewritten, 0 when nothing applies (off, another
  * comparison), -1 when the text is not the test's own. no_cov: the program
  * also exports depth (its signature changes later): mip only. A mip epilogue

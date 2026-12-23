@@ -59,9 +59,15 @@
  */
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
+#include "../../include/ps3emu/pc_debug.h"             /* [debug] F4: the game's time */
 #include "../../include/ps3emu/ps3_ftrace.h"
 #include "../../include/ps3emu/ps3_hitchcatch.h"   /* (small spoons) pc-rthread in the hitch catcher */
 #include "../../include/ps3emu/ps3_slowframe.h"   /* (freeze-events) PS3_SLOWFRAME: main's frame mark */
+#include "../../include/ps3emu/ps3_title_view.h"
+#include "../../include/ps3emu/pc_stats.h"
+#include "../../include/ps3emu/pc_bench.h"        /* pc_bench_frame_start */
+#include "../../runtime/syscalls/sys_timer.h"     /* ppu_timebase_now, ppu_timebase_framestep_us */
+#include "inf2_frameclock.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -142,23 +148,31 @@ static inline void heads_sample(int reg)
     __atomic_fetch_add(&s_head_samples, 1, __ATOMIC_RELAXED);
 }
 
-#define CENSUS_HOOK(name, tab, keyexpr)                              \
+/* The heap and frame-allocator hooks come on top of the module's own (natives/main/runtime_heap.cpp, S0: PC versions
+ * of the same functions, set before this install): they hand each call to that hook, which runs its PC version or the
+ * body. Index: 0 0x4CF5A4, 1 0x4CF884, 2 0x632160, 3 0x63132C. */
+static ppu_hook_fn s_under[4];
+static void call_under(int i, ppu_context* c, ppu_hook_body body)
+{
+    if (s_under[i]) s_under[i](c, body); else ppu_hook_call(c, body);
+}
+#define CENSUS_HOOK(name, tab, keyexpr, under)                       \
     static void name(ppu_context* c, ppu_hook_body body)             \
     {                                                                \
         const int reg = region_of(c);                                \
         kt_count(&tab, (uint32_t)(keyexpr), reg);                    \
         heads_sample(reg);                                           \
-        ppu_hook_call(c, body);                                      \
+        if (under >= 0) call_under(under, c, body); else ppu_hook_call(c, body); \
     }
-CENSUS_HOOK(hook_falloc_push, s_falloc, c->gpr[3])
-CENSUS_HOOK(hook_ring_alloc, s_ring, c->gpr[3])
-CENSUS_HOOK(hook_job_push, s_jobs, c->gpr[4])
-CENSUS_HOOK(hook_malloc, s_heap, c->gpr[3])
-CENSUS_HOOK(hook_free, s_heap, c->gpr[3])
+CENSUS_HOOK(hook_falloc_push, s_falloc, c->gpr[3], 0)
+CENSUS_HOOK(hook_ring_alloc, s_ring, c->gpr[3], -1)
+CENSUS_HOOK(hook_job_push, s_jobs, c->gpr[4], -1)
+CENSUS_HOOK(hook_malloc, s_heap, c->gpr[3], 2)
+CENSUS_HOOK(hook_free, s_heap, c->gpr[3], 3)
 static void hook_falloc_pop(ppu_context* c, ppu_hook_body body)
 {
     heads_sample(region_of(c));
-    ppu_hook_call(c, body);
+    call_under(1, c, body);
 }
 
 /* ---- the render thread: one job at a time, main waits for it ---- */
@@ -346,7 +360,7 @@ static void hook_free_defer(ppu_context* c, ppu_hook_body body)
         s_frees_deferred++;
         return;
     }
-    ppu_hook_call(c, body);
+    call_under(3, c, body);
 }
 
 /* (diagnostic) what a stuck render side runs: the item, the ring lock, return addresses on its guest stack */
@@ -383,7 +397,7 @@ static void rt_fence(ppu_context* c)
         memcpy(&save, c, sizeof save);
         for (uint32_t i = 0; i < s_df_n; i++) {
             c->gpr[3] = s_df[i][0]; c->gpr[4] = s_df[i][1];
-            ppu_hook_call(c, s_free_body);
+            call_under(3, c, s_free_body);
             memcpy(c, &save, sizeof save);
         }
         s_df_n = 0;
@@ -703,8 +717,10 @@ static int s_carry;
 static uint64_t s_carry_prev;
 static double s_carry_debt, s_carry_total;
 static unsigned s_carry_drops, s_carry_frames;
+static int s_bench_frame;                        /* this frame's length is the benchmark's */
 static void gclock_carry(void)
 {
+    if (s_bench_frame) { s_carry_prev = 0; s_carry_debt = 0.0; return; }
     const uint32_t C = 0x00A2C500u;
     const uint64_t cur = ((uint64_t)R32(C + 0xE0u) << 32) | R32(C + 0xE4u);
     if (!s_carry_prev || cur <= s_carry_prev) { if (cur != s_carry_prev) s_carry_debt = 0.0; s_carry_prev = cur; return; }
@@ -726,12 +742,60 @@ static void gclock_carry(void)
     uint8_t* p = vm_base + C + 0xE0u;
     for (int i = 0; i < 8; i++) p[i] = (uint8_t)(nv >> (56 - 8 * i));
 }
+/* PS3_PC_FRAMECLOCK (default 1): the start of a frame, right before the game's clock tick 0x89610 (nothing runs between the
+ * effect bind 0x2BBE3C and it).
+ *   - The wait for the beat (a cap, C4's sleep: cellPad.c pad_front_pace) is here, not at the pad read behind the tick. Behind
+ *     it a frame's length was the beat plus this frame's build time minus the last one's, while the pictures keep the beat:
+ *     the camera and everything that moves went uneven ways in equal times (judder at a cap that is held).
+ *   - The clock is given the length inf2_frameclock.h makes of the calls, by moving its last stamp (+0xE0).
+ *   - What the game's clamp cut is given back in scenes only, at a quarter more speed (PS3_GCLOCK_CARRY; gclock_carry gave it
+ *     back in play too, at double speed).
+ * The stepped clock (PS3_TB_FRAMESTEP_US) is left alone, and a frame of the benchmark's is its own (pc_bench_frame_start). 0 = the
+ * pad read waits, the game measures, gclock_carry gives back. */
+unsigned long long ps3_ms_now(void);
+void ps3_pace_frame_start(void);                  /* cellPad.c */
+void ps3_pace_beat(double s);
+static int s_fc_on;
+static void frame_start(void)
+{
+    static fclk f;
+    static uint64_t given;                        /* the stamp we left */
+    static unsigned n;
+    static double raw0, had0, raw_sum, had_sum;
+    enum { C = 0x00A2C500 };
+    if (s_fc_on) ps3_pace_frame_start();
+    ps3_pace_beat(pc_bench_beat());
+    s_bench_frame = pc_bench_frame_start(ppu_timebase_now());
+    if (s_bench_frame || !s_fc_on) { f.run = 0; given = 0; return; }
+    const uint64_t stamp = ((uint64_t)R32(C + 0xE0u) << 32) | R32(C + 0xE4u);
+    if (!stamp || ppu_timebase_framestep_us()) { f.run = 0; given = 0; return; }
+    const uint32_t u = R32(C); float used; memcpy(&used, &u, 4);
+    const int scene = s_carry > 0 && ps3_title_view_gameplay(ps3_ms_now()) != 1;
+    if (given && stamp == given) f.run = 0;       /* our last length was never taken: another loop */
+    fclk_used(&f, (double)used, scene);
+    const double hz = 79800000.0, last = f.t;
+    const uint64_t tb = ppu_timebase_now();
+    const double want = fclk_step(&f, (double)tb / hz, scene);
+    given = 0;
+    if (!(want >= 0.0 && want < 1.0)) { raw0 = 0.0; return; }
+    given = tb - (uint64_t)(want * hz);
+    for (int i = 0; i < 8; i++) vm_base[C + 0xE0u + i] = (uint8_t)(given >> (56 - 8 * i));
+    const double raw = f.t - last;                /* the log: how much a frame's length differs from the one before it */
+    if (raw0 > 0.0) { raw_sum += raw > raw0 ? raw - raw0 : raw0 - raw; had_sum += want > had0 ? want - had0 : had0 - want; }
+    raw0 = raw; had0 = want;
+    if (++n % 8192u == 0) {
+        fprintf(stderr, "[frameclock] from frame to frame the length changes by %.0f us as measured, %.0f us as given (usual length %.2f ms)\n",
+                raw_sum * 1e6 / 8192.0, had_sum * 1e6 / 8192.0, f.est * 1e3);
+        raw_sum = had_sum = 0.0;
+    }
+}
 /* (freeze-events) PS3_SLOWFRAME: main's waits for the render thread, ns (ps3_slowframe.c) */
 uint64_t inf2_rthread_main_wait_ns(void) { return s_fence_ns + s_ref_ns; }
 static void hook_q_2BBDE0(ppu_context* c, ppu_hook_body body)
 {
     if (c->thread_id == 1 && lr_in(c, 0x001EF000u, 0x001EF4D4u)) ps3_sf_main_frame();   /* (freeze-events) main's frame mark */
-    if (s_carry > 0 && c->thread_id == 1 && lr_in(c, 0x001EF000u, 0x001EF4D4u)) gclock_carry();
+    if (s_carry > 0 && !s_fc_on && c->thread_id == 1 && lr_in(c, 0x001EF000u, 0x001EF4D4u)) gclock_carry();
+    if (__builtin_expect(g_pc_debug_time | g_pc_debug_time_now, 0) && c->thread_id == 1 && lr_in(c, 0x001EF000u, 0x001EF4D4u)) inf2_debug_time_frame();   /* [debug] F4: the game's time */
     if (s_mode == 2 && c->thread_id == 1 && s_overlap_frame && lr_in(c, 0x001EF000u, 0x001EF4D4u)) {
         if (s_qmask & 32) { rq_push(c, body, 0x002BBDE0u, 1); c->gpr[3] = 0; return; }
         const uint64_t q0 = ps3_ft_now();
@@ -755,6 +819,12 @@ static void hook_q_2BBE3C(ppu_context* c, ppu_hook_body body)
     }
     rt_main_side(c, 0x002BBE3Cu);
     ppu_hook_call(c, body);
+}
+static void hook_frame_start(ppu_context* c, ppu_hook_body body)
+{
+    const int loop = c->thread_id == 1 && lr_in(c, 0x001EF000u, 0x001EF4D4u);
+    hook_q_2BBE3C(c, body);
+    if (loop) frame_start();
 }
 
 /* mode 2: the fence before the phase lists (their 0x31F3D8 writes character transforms the submission reads).
@@ -984,8 +1054,14 @@ void inf2_rthread_install(void)
     s_carry = env_int("PS3_GCLOCK_CARRY", 1);
     /* mode 2 sets it below; (freeze-events) also the slow-frame record's frame mark (PS3_SLOWFRAME, default on) */
     if (s_mode != 2) { const char* sf = getenv("PS3_SLOWFRAME"); if (s_carry > 0 || !(sf && sf[0] == '0')) ppu_hook_set(0x002BBDE0u, hook_q_2BBDE0); }
+    s_fc_on = env_int("PS3_PC_FRAMECLOCK", 1) != 0 && ppu_hook_exists(0x002BBE3Cu);
+    ppu_hook_set(0x002BBE3Cu, hook_frame_start);     /* (the benchmark's clock needs it with the switch off too) */
+    pc_switch_add("PS3_PC_FRAMECLOCK", "Frame", "a frame's length follows the beat the pictures are shown at", s_fc_on, NULL);
+    fprintf(stderr, "[frameclock] PS3_PC_FRAMECLOCK=%d: %s\n", s_fc_on,
+            s_fc_on ? "the wait for the beat comes before the game's clock, and its frame length is evened" : "the game measures its frames itself, the wait comes behind it");
     fprintf(stderr, "[gclock] PS3_GCLOCK_CARRY=%d: %s\n", s_carry,
-            s_carry > 0 ? "time the game's 1/30 s clamp drops is given back on the next frames" : "the game's own clock");
+            s_carry <= 0 ? "the game's own clock" : s_fc_on ? "in scenes, time the game's clamp cuts is given back at a quarter more speed"
+                                                            : "time the game's 1/30 s clamp drops is given back on the next frames");
     s_steady_need = env_int("PS3_PC_RTHREAD_STEADY", 60);
     s_lag_wait = env_int("PS3_PC_RTHREAD_LAG", 1) != 0;
     s_rdiag = env_int("PS3_PC_RTHREAD_RINGDIAG", 0);
@@ -1014,6 +1090,8 @@ void inf2_rthread_install(void)
         pthread_attr_destroy(&at);
 #endif
     }
+    s_under[0] = ppu_hook_get(0x004CF5A4u); s_under[1] = ppu_hook_get(0x004CF884u);
+    s_under[2] = ppu_hook_get(0x00632160u); s_under[3] = ppu_hook_get(0x0063132Cu);
     if (s_mode || s_census || s_stats_s > 0) {
         ppu_hook_set(0x002E7BECu, hook_walk);
         ppu_hook_set(0x0047D664u, hook_submit);
@@ -1032,7 +1110,7 @@ void inf2_rthread_install(void)
         ppu_hook_set(0x000DD450u, hook_q_DD450);
         ppu_hook_set(0x002BBDE0u, hook_q_2BBDE0);
         ppu_hook_set(0x000DD5D4u, hook_q_DD5D4);
-        ppu_hook_set(0x002BBE3Cu, hook_q_2BBE3C);
+        /* (0x2BBE3C: hook_frame_start, set above, calls hook_q_2BBE3C) */
         ppu_hook_set(0x0046B7ECu, hook_fence_46B7EC);
         ppu_hook_set(0x0038BA78u, hook_ring_reset);
         ppu_hook_set(0x0063132Cu, hook_free_defer);

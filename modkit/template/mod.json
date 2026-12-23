@@ -1,0 +1,8 @@
+{
+  "game": "inf2",
+  "name": "My First Mod",
+  "author": "your name",
+  "version": "1.0",
+  "live": true,
+  "dev": true
+}

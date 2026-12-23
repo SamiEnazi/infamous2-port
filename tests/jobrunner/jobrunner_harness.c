@@ -66,9 +66,21 @@ int  ps3_host_fast_cores(void) { return 6; }
 int  ps3_host_slow_cores(void) { return 0; }
 int  wws_nmod_mode(void) { return 1; }
 void (*volatile inf2_dlogic_idle_wait)(uint32_t mgr, uint32_t token);
+/* (native/lists, main waits) and these: the batched cluster draws (off here), job 204's profile, main's wait for the GPU */
+j4p_t g_j4p; int g_j4p_on;
+void wws_j4p_lifted(const wws_job* j, uint64_t cyc) { (void)j; (void)cyc; }
+void wws_j4p_report(void) {}
+void wws_njob_stats_tick(void) {}
+int  wws_204_batch_on(void) { return 0; }
+uint32_t wws_204_scan(wws_204_ent* e, uint32_t n) { (void)e; (void)n; return 0; }
+void wws_204_scan_check(const wws_204_ent* e, uint32_t n, uint32_t mgr, uint32_t slot, uint32_t first) { (void)e; (void)n; (void)mgr; (void)slot; (void)first; }
+int  wws_204_exec(const wws_204_ent* e, const wws_job* j) { (void)e; (void)j; return 0; }
+void cellGcm_main_wait_event(void* ev) { (void)ev; }
+int  cellGcm_ref_held(void) { return 0; }
 
 struct wws_worker { int x; };
 wws_worker* wws_worker_create(uint32_t spu_num) { (void)spu_num; return (wws_worker*)calloc(1, sizeof(wws_worker)); }
+struct spu_context* wws_worker_ctx(wws_worker* w) { (void)w; return 0; }
 void wws_worker_set_spu_num(wws_worker* w, uint32_t n) { (void)w; (void)n; }
 void wws_worker_park(wws_worker* w) { (void)w; }   /* (spu-cost) the local-store cache sets workers aside */
 int  wws_njob_try(wws_worker* w, const wws_job* j, int module, wws_result* out) { (void)w; (void)j; (void)module; (void)out; return 0; }
@@ -304,3 +316,7 @@ int main(int argc, char** argv)
     fflush(stdout);
     _exit(bad ? 1 : 0);
 }
+
+/* (pc/phys) pc_batch.c asks pc_phys_host.c for the physics cores: none here */
+struct pc_phys_host;
+void pc_phys_host_fill(struct pc_phys_host* t) { (void)t; }

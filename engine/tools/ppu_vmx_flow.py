@@ -307,6 +307,22 @@ def _key(arg: str):
     return m.group(1) if m else None
 
 
+# fp_line's statement forms: F = an FPR key, L = a local (it can have a shadow)
+_F, _L = r"(" + _FKEY + r")", r"(f\d+)"
+_RE_F_BIN = re.compile(r"^(\s*)" + _L + r" = ppu_fp_single\(ppu_(fadd|fsub|fmul|fdiv)\(" + _L + r", " + _L + r"\)\);\s*$")
+_RE_F_SQRT = re.compile(r"^(\s*)" + _L + r" = ppu_frsp\(ppu_fsqrt\(" + _L + r"\)\);\s*$")
+_RE_F_SINGLE = re.compile(r"^(\s*)" + _L + r" = ppu_fp_single\(([^;]*)\);\s*$")
+_RE_F_LFS = re.compile(r"^(\s*)" + _L + r" = ppu_lfs_val\(([^;]*)\);\s*$")
+_RE_F_MOVE = re.compile(r"^(\s*)" + _F + r" = (-?)(fabs\()?" + _F + r"(\)?);\s*$")
+_RE_F_SEL = re.compile(r"^\s*" + _F + r" = \(" + _F + r" >= 0\.0\) \? " + _F + r" : " + _F + r";\s*$")
+_RE_F_STFS = re.compile(r"\bppu_stfs_bits\((" + _FKEY + r")\)")
+_RE_F_MADE = re.compile(r"(?<![\w>.])" + _F + r" = (?:ppu_lfs_val|ppu_fp_single|ppu_frsp|\(double\)\(float\))\(")
+# A line without any of these has no vector (no FPR) key and does not write VSCR: it can only
+# make the pass forget what it knows.
+_RE_HAS_V = re.compile(r"v\d|vr\[|vscr")
+_RE_HAS_F = re.compile(r"f\d|fpr\[")
+
+
 class _Flow:
     def __init__(self, clean: bool, single: bool):
         self.clean, self.single = clean, single
@@ -437,23 +453,22 @@ class _Flow:
             self.sh.discard(d)
 
     def fp_line(self, ln: str) -> str:
-        F = r"(" + _FKEY + r")"
-        L = r"(f\d+)"   # a local: it can have a shadow
-        m = re.match(r"^(\s*)" + L + r" = ppu_fp_single\(ppu_(fadd|fsub|fmul|fdiv)\(" + L + r", " + L + r"\)\);\s*$", ln)
+        single = " = ppu_fp_single(" in ln
+        m = _RE_F_BIN.match(ln) if single else None
         if m and m.group(4) in self.fs and m.group(5) in self.fs:
             ind, d, op, a, b = m.groups()
             ln = "%s%s = ppu_%ss_sh(%s, %s, %s, %s, &_fs%s);" % (ind, d, op, self._shadow(a), self._shadow(b), a, b, d[1:])
             _st("fp_single_ops")
             self._fset(d, True, True)
             return ln
-        m = re.match(r"^(\s*)" + L + r" = ppu_frsp\(ppu_fsqrt\(" + L + r"\)\);\s*$", ln)
+        m = _RE_F_SQRT.match(ln) if " = ppu_frsp(ppu_fsqrt(" in ln else None
         if m and m.group(3) in self.fs:
             ind, d, b = m.groups()
             ln = "%s%s = ppu_fsqrts_sh(%s, %s, &_fs%s);" % (ind, d, self._shadow(b), b, d[1:])
             _st("fp_single_ops")
             self._fset(d, True, True)
             return ln
-        m = re.match(r"^(\s*)" + L + r" = ppu_fp_single\(([^;]*)\);\s*$", ln)
+        m = _RE_F_SINGLE.match(ln) if single else None
         if m:
             # any single-precision result (fmadds ...): fp_single is (double)(float)x, spelt out
             # so the float stays as the shadow
@@ -462,14 +477,14 @@ class _Flow:
             ln = "%s{ const float _t = (float)(%s); %s = (double)_t; _fs%s = _t; }" % (ind, expr, d, d[1:])
             self._fset(d, True, True)
             return ln
-        m = re.match(r"^(\s*)" + L + r" = ppu_lfs_val\(([^;]*)\);\s*$", ln)
+        m = _RE_F_LFS.match(ln) if " = ppu_lfs_val(" in ln else None
         if m:   # lfs: the word's float is the shadow (a NaN word: a NaN float, the double keeps its bits)
             ind, d, expr = m.groups()
             ln = "%s{ const uint32_t _lw = %s; %s = ppu_lfs_val(_lw); _fs%s = ppu_w2f(_lw); }" % (ind, expr, d, d[1:])
             _st("fp_lfs_shadowed")
             self._fset(d, True, True)
             return ln
-        m = re.match(r"^(\s*)" + F + r" = (-?)(fabs\()?" + F + r"(\)?);\s*$", ln)
+        m = _RE_F_MOVE.match(ln)
         if m and bool(m.group(4)) == bool(m.group(6)):
             # fmr / fneg / fabs / fnabs: a sign change keeps a float a float (and a NaN a NaN)
             ind, d, neg, fab, b = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
@@ -479,7 +494,7 @@ class _Flow:
             else:
                 self._fset(d, b in self.fs)
             return ln
-        m = re.match(r"^\s*" + F + r" = \(" + F + r" >= 0\.0\) \? " + F + r" : " + F + r";\s*$", ln)
+        m = _RE_F_SEL.match(ln) if " >= 0.0) ? " in ln else None
         if m:   # fsel
             self._fset(m.group(1), m.group(3) in self.fs and m.group(4) in self.fs)
             return ln
@@ -493,27 +508,26 @@ class _Flow:
                     _st("fp_stfs")
                     return "ppu_stfs_bits_sh(%s, %s)" % (self._shadow(k), k)
                 return mm.group(0)
-            ln = re.sub(r"\bppu_stfs_bits\((" + _FKEY + r")\)", stfs, ln)
+            ln = _RE_F_STFS.sub(stfs, ln)
         for k in assigned:
             self._fset(k, False)
         for k in addr:
             self._fset(k, False)
-        if not ctrl:
-            for mm in re.finditer(r"(?<![\w>.])" + F + r" = (?:ppu_lfs_val|ppu_fp_single|ppu_frsp|\(double\)\(float\))\(", ln):
+        if not ctrl and assigned:
+            for mm in _RE_F_MADE.finditer(ln):
                 if assigned.count(mm.group(1)) == 1 and mm.group(1) not in addr:
                     self._fset(mm.group(1), True)
         return ln
 
     def line(self, ln: str) -> str:
-        if _RE_RESET.search(ln):
+        vec = self.clean and _RE_HAS_V.search(ln)
+        fp = self.single and _RE_HAS_F.search(ln)
+        if (vec or fp or self.vs or self.fs) and (_RE_RESET.search(ln) or _RE_CALLISH.search(ln)):
             self.reset()
             return ln
-        if _RE_CALLISH.search(ln):
-            self.reset()
-            return ln
-        if self.clean:
+        if vec:
             ln = self.vector_line(ln)
-        if self.single:
+        if fp:
             ln = self.fp_line(ln)
         return ln
 

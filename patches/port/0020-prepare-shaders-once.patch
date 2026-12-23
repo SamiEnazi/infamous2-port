@@ -1,0 +1,189 @@
+Subject: [PATCH] --prepare-shaders: every shader made once, at install (bug/shader-once)
+
+`Infamous2Recomp --prepare-shaders [<PPU ELF>]` makes every shader and pipeline the title screen would prepare, by all
+the CPUs, into the game's own shader cache, with no window, no sound and no game, and ends. stdout has only its lines
+("SHADERS <done> <total>", on failure one sentence); no message box. With no ELF named, tools\play.ps1 -Prepare gives
+the variables of a game start, as -Attach does for a start with no arguments. The work is the engine's
+(rsx_vulkan_prepare_shaders, libs/video/vk_title_work.inc). Applies on top of 0019.
+diff --git a/main.cpp b/main.cpp
+--- a/main.cpp
++++ b/main.cpp
+@@ -139,6 +139,7 @@
+ extern "C" int  rsx_vulkan_backend_init(uint32_t w, uint32_t h, const char* title);
+ extern "C" void rsx_vulkan_backend_present(void);
+ extern "C" int  rsx_vulkan_backend_pump_messages(void);
++extern "C" int  rsx_vulkan_prepare_shaders(uint32_t w, uint32_t h, const char* title, void (*say)(uint32_t done, uint32_t total), const char** why);
+ #  define rsx_backend_init    rsx_vulkan_backend_init
+ #  define rsx_backend_present rsx_vulkan_backend_present
+ #  define rsx_backend_pump    rsx_vulkan_backend_pump_messages
+@@ -497,6 +498,83 @@
+     ppu_guest_call(opd, a0, a1, a2, a3, a4, a5, a6, a7);
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * Infamous2Recomp --prepare-shaders [<PPU ELF>]   (shader-once, 2026-12-22)
++ * The installer's last step: every shader the title screen would prepare, made now by all the CPUs into the game's own
++ * shader cache, with no window, no sound and no game. With no ELF named, tools\play.ps1 -Prepare gives the variables
++ * of a game start (bare_start below; Linux: tools/play.sh --prepare sets them and names the ELF).
++ * stdout carries only its own lines: "SHADERS <done> <total>", and if it fails one sentence for the player. The log
++ * goes to stderr (work\prepare-shaders.log after play.ps1). No message box. It can be stopped at any time: the next one,
++ * or the game's title screen, goes on from there. Exit codes: rsx_vulkan_prepare_shaders (rsx_vulkan_backend.h), 2 when
++ * the port is not set up, 3 when the game module is missing, 4 when the CPU is too old.
++ * -----------------------------------------------------------------------*/
++#ifdef _WIN32
++#include <io.h>
++#else
++#include <signal.h>
++#include <unistd.h>
++#endif
++static int   s_prep;          /* 1 = this start only prepares the shaders */
++static FILE* s_prep_out;      /* the caller's stdout */
++static void prep_env(const char* k, const char* v)
++{
++#ifdef _WIN32
++    _putenv_s(k, v);
++#else
++    setenv(k, v, 1);
++#endif
++}
++/* everything else that is printed goes where the log goes */
++static void prep_stdout_to_log(void)
++{
++    fflush(stdout);
++#ifdef _WIN32
++    if (_fileno(stdout) >= 0 && _fileno(stderr) >= 0) _dup2(_fileno(stderr), _fileno(stdout));
++#else
++    dup2(fileno(stderr), fileno(stdout));
++#endif
++}
++static void prep_start(void)
++{
++    s_prep = 1;
++#ifdef _WIN32
++    if (_fileno(stdout) >= 0) { const int fd = _dup(_fileno(stdout)); if (fd >= 0) s_prep_out = _fdopen(fd, "w"); }
++#else
++    signal(SIGPIPE, SIG_IGN);      /* the caller may have gone: go on */
++    const char* e = getenv("PS3_PREPARE_FD");      /* (the engine started itself again, ps3_module_host.c: stdout is the log by then) */
++    const int fd = e && *e ? atoi(e) : dup(fileno(stdout));
++    if (fd >= 0 && (s_prep_out = fdopen(fd, "w")) != NULL) { char n[16]; snprintf(n, sizeof n, "%d", fd); prep_env("PS3_PREPARE_FD", n); }
++#endif
++    prep_stdout_to_log();
++    prep_env("PS3_NO_MSGBOX", "1");
++}
++static void prep_say(const char* what)
++{
++    fprintf(stderr, "[prepare] %s\n", what);
++    if (s_prep_out) { fprintf(s_prep_out, "%s\n", what); fflush(s_prep_out); }
++}
++#if defined(PS3RECOMP_RSX_VULKAN) && !defined(__APPLE__)
++static void prep_count(uint32_t done, uint32_t total)
++{
++    if (s_prep_out) { fprintf(s_prep_out, "SHADERS %u %u\n", (unsigned)done, (unsigned)total); fflush(s_prep_out); }
++}
++#endif
++/* The settings, the game's files and its cameras are known (main): the work itself. Does not return. */
++static void prep_run(void)
++{
++#if defined(PS3RECOMP_RSX_VULKAN) && !defined(__APPLE__)
++    const char* title = getenv("PS3_TITLE");
++    const char* why = "";
++    if (!getenv("PS3_VFS_ROOT")) prep_env("PS3_VFS_ROOT", ppu_vfs_root);
++    const int rc = rsx_vulkan_prepare_shaders(WINDOW_WIDTH, WINDOW_HEIGHT, title && *title ? title : "ps3recomp", prep_count, &why);
++    if (rc) prep_say(why);
++    ps3_host_end(rc);
++#else
++    prep_say("This build of the game does not draw with Vulkan: it has no shaders to prepare.");
++    ps3_host_end(5);
++#endif
++}
++
+ #ifdef _WIN32
+ /* ---------------------------------------------------------------------------
+  * Started with no arguments (GitHub #29): Steam's "Add a Non-Steam Game",
+@@ -537,6 +615,16 @@
+ {
+     std::wstring msg = what;
+     std::wstring tail = log ? bare_tail(log, 1500) : std::wstring();
++    if (s_prep) {                  /* the launcher's own words when it said why, in one line, else ours */
++        std::wstring line;
++        for (wchar_t c : tail.empty() ? msg : tail) { const bool sp = c == L'\r' || c == L'\n' || c == L' '; if (!sp || (!line.empty() && line.back() != L' ')) line += sp ? L' ' : c; }
++        while (!line.empty() && line.back() == L' ') line.pop_back();
++        if (log) DeleteFileW(log);
++        std::string u((size_t)line.size() * 3 + 1, '\0');
++        WideCharToMultiByte(CP_UTF8, 0, line.c_str(), -1, &u[0], (int)u.size(), NULL, NULL);
++        prep_say(u.c_str());
++        return -1;
++    }
+     if (!tail.empty()) msg += L"\n\nLast lines of the launcher's output:\n\n" + tail;
+     MessageBoxW(NULL, msg.c_str(), L"inFAMOUS 2", MB_OK | MB_ICONWARNING);
+     return -1;
+@@ -571,8 +659,11 @@
+     HANDLE hlog = CreateFileW(logf, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+     static wchar_t cmd[8192];
+-    _snwprintf(cmd, 8191, L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Attach %lu -EnvFile \"%ls\"",
+-               ps1, (unsigned long)pid, envf);
++    if (s_prep)
++        _snwprintf(cmd, 8191, L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Prepare -EnvFile \"%ls\"", ps1, envf);
++    else
++        _snwprintf(cmd, 8191, L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -Attach %lu -EnvFile \"%ls\"",
++                   ps1, (unsigned long)pid, envf);
+     cmd[8191] = 0;
+     STARTUPINFOW si;
+     ZeroMemory(&si, sizeof si);
+@@ -663,6 +754,7 @@
+     nargv[2] = NULL;
+     *argc = 2;
+     *argv = nargv;
++    if (s_prep) { prep_stdout_to_log(); return 1; }
+     printf("[start] no arguments: set up by tools\\play.ps1 -Attach (session %ls)\n", dir.c_str());
+     return 1;
+ }
+@@ -678,6 +770,11 @@
+ int main(int argc, char** argv)
+ {
+     ps3_host_exit_arm();   /* before any other atexit: its handler runs last and ends the process */
++    if (argc >= 2 && !strcmp(argv[1], "--prepare-shaders")) {
++        prep_start();
++        argv[1] = argv[0];         /* the rest as if it was not there: an ELF, or bare_start finds it */
++        argv++; argc--;
++    }
+ #ifdef _WIN32
+     /* No ELF given: a launcher started the exe itself (bare_start above, GitHub #29). */
+     if (argc < 2 && bare_start(&argc, &argv) < 0)
+@@ -687,14 +784,17 @@
+     vk_overlay_settings_after_start();
+ #endif
+     if (argc < 2) {
+-        printf("usage: %s <PPU ELF>\n", argv[0]);
++        if (s_prep) prep_say("The port's launcher (tools/play) was not found beside this program: the shaders could not be prepared.");
++        else printf("usage: %s <PPU ELF>\n", argv[0]);
+         return 2;
+     }
+     /* The game module first: the lifted code's own registrations (SPU images, firmware modules,
+      * hooks) run here, and everything below finds them. A missing or mismatched module is a
+      * message and an exit (PS3_GAME_MODULE=<path>: another module file). */
+-    if (ps3_module_attach() != 0)
++    if (ps3_module_attach() != 0) {
++        if (s_prep) prep_say("The game is not built yet, or a part of it is missing: run the installer again.");
+         return 3;
++    }
+ #ifdef PORT_PGO_GEN
+     /* The engine AND the game module instrumented (Linux "Optimise for this PC": the engine is built on the
+      * player's PC too). Each binary has its own profile runtime, and both read LLVM_PROFILE_FILE: the module
+@@ -746,6 +846,7 @@
+     uint32_t entry = ppu_load_elf(argv[1]);
+     if (!entry) {
+         fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
++        if (s_prep) { prep_say("The game's program file could not be read: run the installer again."); return 2; }
+         return 1;
+     }
+     infamous2_apply_patches(argv[1]);   /* community patches from the player's RPCS3 patch.yml */
+@@ -753,6 +854,7 @@
+ 
+     derive_vfs_root(argv[1]);
+     printf("[boot] VFS root: %s\n", ppu_vfs_root);
++    if (s_prep) prep_run();        /* --prepare-shaders ends here */
+ 
+     /* Real title id, from the game's own PARAM.SFO. Without it cellGame keeps
+      * its BLES00000 placeholder and builds every /dev_hdd0/game/<id> path from

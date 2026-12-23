@@ -24,7 +24,7 @@
 #   Controller: any pad SDL knows (the community controller database is built in) -- the
 #   8BitDo in Switch mode, DualShock 4/5, Xbox -- paired before the game starts or switched on
 #   later. Buttons by POSITION as on a PlayStation pad (bottom = Cross, right = Circle, ...).
-#   DS4Windows is closed first (its virtual pad doubles the input).
+#   DS4Windows is closed first (its virtual pad doubles the input), unless HidHide hides the real pad.
 #   Keyboard + mouse: WASD move, mouse = camera (click in the window to capture the mouse),
 #   right button = aim (L1), left button = R1, Space = Cross, Shift = Circle, F = Square,
 #   Q = Triangle, Esc = START (the game's pause menu), Tab/M = map.
@@ -51,6 +51,10 @@
 # game takes them and writes its own stdout.log / stderr.log, and this script watches it as it watches a game it
 # starts (threads.tsv, the update check, the update on exit, summary.txt). The window stays the launcher's process,
 # so Steam Input and the Steam overlay find it.
+#
+# (shader-once) Infamous2Recomp.exe --prepare-shaders runs this script hidden as -Prepare -EnvFile <file>: the variables of
+# a game start and nothing else. No session, no save backup, no controller or update step, no game: the file is written
+# and the script ends.
 param(
     [switch]$Fullscreen,
     [int]$Volume = 100,              # 0..100 (only when given: else the menu's setting)
@@ -64,9 +68,11 @@ param(
     [string]$RecordRoute = "",       # record a test route: a COPY of the test save, movies cut, your controller -> work\routes\<name>.pad (testspeed)
     [ValidateSet("city", "opening")][string]$From = "city",  # -RecordRoute from the save (city) or from a new game (opening: the anchor is the "look up" prompt)
     [int]$Attach = 0,                # the game's process id: it was started without arguments (see above)
-    [string]$EnvFile = ""            # with -Attach: where the game's variables go
+    [string]$EnvFile = "",           # with -Attach: where the game's variables go
+    [switch]$Prepare                 # only the variables, to -EnvFile (--prepare-shaders, see above)
 )
-if ($Attach -and -not $EnvFile) { throw "-Attach needs -EnvFile" }
+if (($Attach -or $Prepare) -and -not $EnvFile) { throw "-Attach and -Prepare need -EnvFile" }
+if ($Prepare) { $env:PORT_SETUP_NO_BOX = "1" }   # the installer shows the message
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "port_paths.ps1")   # Get-PortPath rpcs3 (config.local.json, written by Setup.cmd)
@@ -135,6 +141,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $game "disc"))) {
     exit 1
 }
 
+$half = try { [IO.File]::ReadAllText((Join-Path $game "disc\.port-source.json")) -match '"complete":\s*false' } catch { $false }
+if ($half) {   # (tools\game_source.py: a copy that was stopped)
+    "Your game's files are not all in this folder yet: Setup was stopped while it copied them."
+    "Run $setupName in this folder and press Install: it goes on from there."
+    exit 1
+}
+
 # --- your game folder (GitHub issue #13) ------------------------------------------------
 # game\disc is a link to your game folder (the one that holds PS3_GAME), with that folder's full path.
 # A game folder kept inside the port's folder (or beside it) keeps the OLD path in the link when the
@@ -200,6 +213,7 @@ if (Test-Path -LiteralPath (Join-Path $discLink "PS3_GAME")) {
     }
 }
 $out = Join-Path $root ("play\" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+if (-not $Prepare) {   # (down to the controls file) a session's own: its folder, the save backup, the controller
 # Prune old session folders (only play\<yyyyMMdd-HHmmss>\ ones; anything else in play\ is left alone).
 try {
     $sess = @(Get-ChildItem -LiteralPath (Join-Path $root "play") -Directory -ErrorAction Stop |
@@ -219,29 +233,37 @@ New-Item -ItemType Directory -Force $out, "$game\gamedata" | Out-Null
 # touch them: native_run.ps1 gives every test its own save folder.) Before each session they are
 # copied to saves-backup\<date-time>\ in the project folder, when they changed since the last
 # copy; the newest 20 copies are kept.
-$saves = Join-Path $game "gamedata\dev_hdd0\home\00000001\savedata"
-$bk = Join-Path $root "saves-backup"
 try {
-    $now = @(Get-ChildItem -LiteralPath $saves -Recurse -File -ErrorAction SilentlyContinue)
-    if ($now.Count) {
-        $sig = ($now | Sort-Object FullName | ForEach-Object { "{0}|{1}|{2}" -f $_.FullName.Substring($saves.Length), $_.Length, $_.LastWriteTimeUtc.Ticks }) -join "`n"
-        $last = Get-ChildItem -LiteralPath $bk -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[0-9]{8}-[0-9]{6}$' } | Sort-Object Name | Select-Object -Last 1
-        $lastSig = if ($last -and (Test-Path -LiteralPath "$($last.FullName)\files.txt")) { [System.IO.File]::ReadAllText("$($last.FullName)\files.txt") } else { "" }
-        if ($sig -ne $lastSig) {
-            $dst = Join-Path $bk (Get-Date -Format "yyyyMMdd-HHmmss")
-            New-Item -ItemType Directory -Force $dst | Out-Null
-            Get-ChildItem -LiteralPath $saves | Copy-Item -Destination $dst -Recurse -Force
-            [System.IO.File]::WriteAllText("$dst\files.txt", $sig)
-            "Saves backed up to $dst"
-            Get-ChildItem -LiteralPath $bk -Directory | Where-Object { $_.Name -match '^[0-9]{8}-[0-9]{6}$' } | Sort-Object Name -Descending | Select-Object -Skip 20 |
-                ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
-        }
-    }
+    . (Join-Path $PSScriptRoot "saves_backup.ps1")
+    $copy = Backup-PortSaves $root 20
+    if ($copy.New) { "Saves backed up to $($copy.Dir)" }
 } catch { "save backup failed (the game still starts): $_" }
 
 # --- controller ---------------------------------------------------------------------
+# DS4Windows adds a virtual Xbox controller next to the real one, and the game would read both: it is closed. Not when
+# HidHide hides the real one (GitHub #185): the virtual one is then the only controller there is. HidHide's settings are
+# asked from its own command line tool (reading only, at most 3 s). PS3_KEEP_DS4WINDOWS=1 = never closed, 0 = always.
+function Test-ControllerHidden {
+    if ($env:PS3_KEEP_DS4WINDOWS) { return $env:PS3_KEEP_DS4WINDOWS -ne "0" }
+    try {
+        $dir = (Get-ItemProperty "HKLM:\SOFTWARE\Nefarius Software Solutions e.U.\HidHide", "HKLM:\SOFTWARE\Nefarius Software Solutions\HidHide" `
+                -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1).Path
+        if (-not $dir) { $dir = Join-Path $env:ProgramFiles "Nefarius Software Solutions\HidHide" }
+        $cli = Join-Path $dir "x64\HidHideCLI.exe"
+        if (-not (Test-Path -LiteralPath $cli)) { return $false }
+        $si = New-Object System.Diagnostics.ProcessStartInfo $cli, "--cloak-state --dev-list --cancel"
+        $si.UseShellExecute = $false; $si.CreateNoWindow = $true; $si.RedirectStandardOutput = $true; $si.RedirectStandardInput = $true
+        $p = [System.Diagnostics.Process]::Start($si)
+        $p.StandardInput.Close()
+        $said = $p.StandardOutput.ReadToEndAsync()
+        if (-not $p.WaitForExit(3000)) { $p.Kill(); return $false }
+        return $said.Result -match "--cloak-on" -and $said.Result -match "--dev-hide"
+    } catch { return $false }
+}
 $ds4w = Get-Process DS4Windows -ErrorAction SilentlyContinue
-if ($ds4w) {
+if ($ds4w -and (Test-ControllerHidden)) {
+    "DS4Windows stays open: the real controller is hidden, the game uses DS4Windows' own."
+} elseif ($ds4w) {
     "Closing DS4Windows (it would add a second, virtual controller)..."
     $ds4w | Stop-Process -Force
     Start-Sleep -Milliseconds 500
@@ -261,6 +283,7 @@ if ($pyCmd) {
     if ($probe) { "Controller(s):"; $probe | ForEach-Object { "  " + $_.Trim() } }
     else { "No controller connected yet -- switch it on (8BitDo: Start), it is picked up while the game runs." }
 }
+}   # -not $Prepare
 
 # controls file: input.toml in the project folder (survives rebuilds), first made from the example
 $inputToml = Join-Path $root "input.toml"
@@ -377,6 +400,14 @@ if (-not (Test-Path -LiteralPath $migrated) -and -not $RecordRoute) {
     if ($took.Count) { "Your settings are kept in this folder now: copied in $($took -join ', ') from $old (those files stay there too)." }
     try { New-Item -ItemType Directory -Force (Split-Path -Parent $migrated) | Out-Null; Set-Content -LiteralPath $migrated -Value "$(Get-Date -Format s) $($took -join ', ')" } catch {}
 }
+# A player who has never played (no settings.ini and no save) starts on the Auto quality preset: the level is picked
+# from this PC's graphics memory, graphics type, cores and screen (F2 > Quality). Players with either keep theirs.
+# The installer's two boxes (Discord, updates) say nothing about the picture: with only those in it, still a new player.
+$iniHad = @(try { [IO.File]::ReadAllLines($settingsIni) } catch {})
+if (-not ($iniHad | Where-Object { $_.Trim() -and $_ -notmatch '^\s*([#;\[]|(PS3_DISCORD|PS3_UPDATE_CHECK)\s*=)' }) -and -not $RecordRoute -and -not $env:PS3_OVERLAY_INI -and
+    -not (Get-ChildItem -LiteralPath "$game\gamedata\dev_hdd0\home\00000001\savedata" -Directory -ErrorAction SilentlyContinue)) {
+    try { [IO.File]::WriteAllLines($settingsIni, [string[]]($iniHad + "PS3_QUALITY_PRESET=auto")) } catch {}
+}
 # (update-clean) the after-update settings rules (tools\after_update.py: test lines a later version made pointless), when
 # work\after-update.txt says they have not run for this settings.ini yet: one that came in after Setup (RecompLauncher
 # copies the player's files into each new install, or the %APPDATA% one just above). Two small file reads otherwise.
@@ -412,6 +443,27 @@ if ($NoKbm) { $vars["PS3_KBM"] = "0" }
 if ($Trace) { $vars["PS3_PAD_TRACE"] = "1" }
 $vars["PS3RECOMP_PLAYLOG"] = "$out\playlog.tsv"
 if ($NoLog -and $null -eq $env:PS3RECOMP_HITCHCATCH) { $vars["PS3RECOMP_HITCHCATCH"] = "0" }
+# The game reads %APPDATA% (settings.ini, mods.ini) and %LOCALAPPDATA% (the shader cache) through its C runtime's
+# ANSI functions: a user folder named in another alphabet than the PC's language for non-Unicode programs reaches it
+# as "????". Then their short 8.3 names, the same folders (tools\safe_paths.ps1).
+foreach ($k in "APPDATA", "LOCALAPPDATA") {
+    $v = [Environment]::GetEnvironmentVariable($k)
+    if ($v -and -not (Test-AnsiPath $v)) { $a = Get-AnsiPath $v; if ($a) { $vars[$k] = $a } }
+}
+# The game's start file (main.cpp bare_start waits for it): the variables, then where it runs; written whole, then renamed into place.
+function Write-StartFile([string[]]$More) {
+    $lines = @(foreach ($k in $vars.Keys) { if ($vars[$k] -ne "") { "$k=$($vars[$k])" } })
+    $lines += "PS3_START_ELF=$root\work\EBOOT.elf"
+    $lines += $More
+    $lines += "END"
+    [System.IO.File]::WriteAllLines("$EnvFile.part", [string[]]$lines, (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -Force -LiteralPath "$EnvFile.part" -Destination $EnvFile
+}
+if ($Prepare) {
+    $vars.Remove("PS3RECOMP_PLAYLOG")
+    Write-StartFile @("PS3_START_DIR=$root\work", "PS3_START_STDERR=$root\work\prepare-shaders.log")
+    exit 0
+}
 # --- updates (tools\update_check.ps1) -----------------------------------------------------
 # A copy Setup.exe installed (port-version.txt) asks GitHub for a newer version in the background while
 # the game starts (at most every 6 hours; the game never waits, offline it just starts). The game shows
@@ -419,7 +471,7 @@ if ($NoLog -and $null -eq $env:PS3RECOMP_HITCHCATCH) { $vars["PS3RECOMP_HITCHCAT
 # now" it ends with exit code 0x55504454 ("UPDT"): Setup.exe --update, or the port's scripts when the folder has no
 # Setup.exe (tools\update_check.ps1 -StartUpdate), then installs the new version
 # (below, after the game ended). Not for RecompLauncher (it updates from the releases itself, and
-# Setup.exe --play says so), a git clone, a folder without port-version.txt, or a -RecordRoute test.
+# tools\recomplauncher.ps1 and Setup.exe --play say so), a git clone, a folder without port-version.txt, or a -RecordRoute test.
 # PS3_UPDATE_CHECK=0 in the settings file (F2 > Update's checkbox): only "Check now" asks GitHub.
 # With each question it also fetches the supporters list of F2 > About (supporters.json, GitHub; off with
 # the same setting) into work\update; the copy that came with this folder is what shows until then.
@@ -504,13 +556,6 @@ if ($RecordRoute) {
     if ($From -eq 'opening') { "RECORDING A TEST ROUTE '$RecordRoute' FROM THE OPENING: press START at the title, then do not touch the controller until a voice says 'Recording'. Quit with Alt+F4 when done." }
     else { "RECORDING A TEST ROUTE '$RecordRoute': wait, do not touch the controller until a voice says 'Recording'. Quit with Alt+F4 when done." }
 }
-# The game reads %APPDATA% (settings.ini, mods.ini) and %LOCALAPPDATA% (the shader cache) through its C runtime's
-# ANSI functions: a user folder named in another alphabet than the PC's language for non-Unicode programs reaches it
-# as "????". Then their short 8.3 names, the same folders (tools\safe_paths.ps1).
-foreach ($k in "APPDATA", "LOCALAPPDATA") {
-    $v = [Environment]::GetEnvironmentVariable($k)
-    if ($v -and -not (Test-AnsiPath $v)) { $a = Get-AnsiPath $v; if ($a) { $vars[$k] = $a } }
-}
 foreach ($k in $vars.Keys) { if ($vars[$k] -ne "") { $psi.EnvironmentVariables[$k] = $vars[$k] } }
 
 $given = @()
@@ -573,14 +618,9 @@ do {
         if (Test-Path -LiteralPath "$out\hitches.tsv") { Move-Item -Force -LiteralPath "$out\hitches.tsv" -Destination "$out\hitches.$($run - 1).tsv" }
     }
     if ($Attach) {
-        # The game waits for this file (main.cpp bare_start): written whole, then renamed into place.
         $p = [System.Diagnostics.Process]::GetProcessById($Attach)
         $null = $p.Handle   # held from now on, so its exit code can be read after it ends
-        $lines = @(foreach ($k in $vars.Keys) { if ($vars[$k] -ne "") { "$k=$($vars[$k])" } })
-        $lines += "PS3_START_ELF=$root\work\EBOOT.elf", "PS3_START_DIR=$out", "PS3_START_STDOUT=$out\stdout.log",
-                  "PS3_START_STDERR=$out\stderr.log", "END"
-        [System.IO.File]::WriteAllLines("$EnvFile.part", [string[]]$lines, (New-Object System.Text.UTF8Encoding $false))
-        Move-Item -Force -LiteralPath "$EnvFile.part" -Destination $EnvFile
+        Write-StartFile @("PS3_START_DIR=$out", "PS3_START_STDOUT=$out\stdout.log", "PS3_START_STDERR=$out\stderr.log")
     } else {
         $p = [System.Diagnostics.Process]::Start($psi)
     }

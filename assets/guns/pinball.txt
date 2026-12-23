@@ -1,0 +1,14 @@
+# Pinball: flies, bounces, and turns to the nearest enemy it can see at every bounce.
+damage = 0.85
+energy = 1.5
+speed = 7000        # cm/s
+bounces = 4
+keep = 0.9          # its force after each bounce
+seek = 2500         # how far it looks, cm
+
+# The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
+#: name   = Pinball
+#: line   = Bounces off walls and turns to the nearest enemy each time. Shoots round corners.
+#: order  = 1
+#: ready  = 1
+#: locked = Built from scrap.

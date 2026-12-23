@@ -19,28 +19,113 @@ extern void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
 
 /* ---- the registry ------------------------------------------------------------------------------ */
 extern const wws_nmod wws_nmod_210, wws_nmod_208, wws_nmod_209, wws_nmod_212;
+/* 219 the light tiles, 226 the ambient occlusion (native_jobs/job219.c): the GPU does the work, these the bookkeeping */
+extern const wws_nmod wws_nmod_219, wws_nmod_226;
+extern const wws_nmod wws_nmod_203;   /* the see-through effects' draw list (native_jobs/job203.c) */
+extern const wws_nmod wws_nmod_205, wws_nmod_205_v3;   /* a particle emitter's step (native_jobs/job205.c; _v3: AVX2 + FMA3) */
+extern const wws_nmod wws_nmod_206, wws_nmod_206_v3;   /* the small pieces effects throw about (native_jobs/job206.c; _v3 = AVX2) */
+extern const wws_nmod wws_nmod_223;   /* the skinned and loose meshes (native_jobs/job223.c) */
+extern const wws_nmod wws_nmod_224;   /* who walks or drives where around the player (native_jobs/job224.c) */
+extern const wws_nmod wws_nmod_207, wws_nmod_207_v3;   /* streaks (native_jobs/job207.c; _v3: AVX2 + FMA3) */
+extern const wws_nmod wws_nmod_221;   /* the order of a geometry pass's meshes (native_jobs/job221.c) */
 extern const wws_nmod wws_nmod_210_v2, wws_nmod_208_v2, wws_nmod_209_v2;   /* native_jobs/job2xx_v2.c: no AVX2 */
 /* (native/spu, 2026-12-09) whole jobs as PC functions (the "PC language" order, work/maps/native-port-plan.md
- * row 2): 204 the render-list builder (native_jobs/job204.c; SSE4.1 only, one build for both tables) */
-extern const wws_nmod wws_nmod_204, wws_nmod_204_avx, wws_nmod_204_v3;   /* (native/lists) job204_avx.c, job204_v3.c: the same bits */
-int wws_204_run_at_avx(wws_njob*, uint32_t, uint32_t, uint32_t, uint32_t);
-int wws_204_run_at_v3(wws_njob*, uint32_t, uint32_t, uint32_t, uint32_t);
-int wws_204_check_avx(wws_njob*, uint32_t);
-int wws_204_check_v3(wws_njob*, uint32_t);
+ * row 2): 204 the render-list builder, whole (native_jobs/job204.c) */
+extern const wws_nmod wws_nmod_204, wws_nmod_204_avx, wws_nmod_204_v3;   /* (native/lists) job204_avx.c, job204_v3.c */
+int wws_204_run_at_avx(wws_njob*, uint32_t, uint32_t, uint32_t, uint32_t, const uint32_t*);
+int wws_204_run_at_v3(wws_njob*, uint32_t, uint32_t, uint32_t, uint32_t, const uint32_t*);
 /* 220 the batched segment queries against the static collision (native_jobs/job220.c; SSE4.1 only, one build) */
 extern const wws_nmod wws_nmod_220;
-/* 213 the per-body narrowphase vs the static collision (native_jobs/job213.c; SSE4.1 only, one build): the walk, filters and
- * signature, the no-contact results; a job that needs contacts made declines (the lifted job runs) */
-extern const wws_nmod wws_nmod_213;
-/* 218 the per-object skeletal animation (native_jobs/job218.c): stage 1, the single-leaf props whole, the rest declines;
- * on by default (its declines run the lifted job); PS3_NATIVE_J218=0 turns it off */
+/* 213 the per-body narrowphase vs the static collision (native_jobs/job213.c, job213_contact.h): the whole job */
+extern const wws_nmod wws_nmod_213, wws_nmod_213_v3;   /* job213_v3.c: AVX2 / FMA3 */
+/* 217 the electric arcs (native_jobs/job217.c): the whole job */
+extern const wws_nmod wws_nmod_217, wws_nmod_217_v3;   /* job217_v3.c: AVX2 / FMA3 */
+/* 218 the skeletal animation, characters and props (native_jobs/job218.c): PC code from the clips to the matrices; a job of a
+ * kind never seen declines and is named in the log. PS3_NATIVE_J218=0 turns it off (the lifted job) */
 extern const wws_nmod wws_nmod_218, wws_nmod_218_v2;   /* job218_v2.c: no AVX2 / FMA3 */
-/* (native/spu3, 2026-12-10) job218_avx.c: the SSE4.1 twin compiled for AVX (no AVX2 / FMA3: Sandy / Ivy Bridge), the same
- * bits; taken in the v2 table when the CPU has AVX. PS3_NATIVE_J218_AVX=0: the plain SSE4.1 twin */
+/* job218_avx.c: the same compiled for AVX (no AVX2 / FMA3: Sandy / Ivy Bridge); taken in the v2 table when the CPU has AVX.
+ * PS3_NATIVE_J218_AVX=0: the SSE4.1 build */
 extern const wws_nmod wws_nmod_218_avx;
-static const wws_nmod* const s_mods_v3[] = { &wws_nmod_210, &wws_nmod_208, &wws_nmod_209, &wws_nmod_212, &wws_nmod_204_v3, &wws_nmod_220, &wws_nmod_213, &wws_nmod_218 };
-static const wws_nmod* const s_mods_v2[] = { &wws_nmod_210_v2, &wws_nmod_208_v2, &wws_nmod_209_v2, &wws_nmod_212, &wws_nmod_204, &wws_nmod_220, &wws_nmod_213, &wws_nmod_218_v2 };
-static const wws_nmod* const s_mods_v2avx[] = { &wws_nmod_210_v2, &wws_nmod_208_v2, &wws_nmod_209_v2, &wws_nmod_212, &wws_nmod_204_avx, &wws_nmod_220, &wws_nmod_213, &wws_nmod_218_avx };
+/* (native/j201, 2026-12-17) 201 the particle emitters (native_jobs/job201.c; job201_v3.c: AVX2 / FMA3). PS3_PC_J201=0: off */
+extern const wws_nmod wws_nmod_201, wws_nmod_201_v3;
+/* (native/jgeo, 2026-12-17) 200 the walking people (native_jobs/job200.c): path, avoidance, the move over the navigation mesh */
+extern const wws_nmod wws_nmod_200;
+/* 216 the light volumes' BSP (native_jobs/job216.c) */
+extern const wws_nmod wws_nmod_216, wws_nmod_216_v3;
+extern const wws_nmod wws_nmod_225;                  /* street traffic */
+/* one module a line, so that branches adding jobs merge */
+static const wws_nmod* const s_mods_v3[] = {
+    &wws_nmod_210,
+    &wws_nmod_208,
+    &wws_nmod_209,
+    &wws_nmod_212,
+    &wws_nmod_204_v3,
+    &wws_nmod_220,
+    &wws_nmod_213_v3,
+    &wws_nmod_218,
+    &wws_nmod_201_v3,
+    &wws_nmod_219,
+    &wws_nmod_226,
+    &wws_nmod_217_v3,
+    &wws_nmod_200,
+    &wws_nmod_216_v3,
+    &wws_nmod_225,
+    &wws_nmod_203,
+    &wws_nmod_205_v3,
+    &wws_nmod_221,
+    &wws_nmod_207_v3,
+    &wws_nmod_224,
+    &wws_nmod_223,
+    &wws_nmod_206_v3,
+};
+static const wws_nmod* const s_mods_v2[] = {
+    &wws_nmod_210_v2,
+    &wws_nmod_208_v2,
+    &wws_nmod_209_v2,
+    &wws_nmod_212,
+    &wws_nmod_204,
+    &wws_nmod_220,
+    &wws_nmod_213,
+    &wws_nmod_218_v2,
+    &wws_nmod_201,
+    &wws_nmod_219,
+    &wws_nmod_226,
+    &wws_nmod_217,
+    &wws_nmod_200,
+    &wws_nmod_216,
+    &wws_nmod_225,
+    &wws_nmod_203,
+    &wws_nmod_205,
+    &wws_nmod_221,
+    &wws_nmod_207,
+    &wws_nmod_224,
+    &wws_nmod_223,
+    &wws_nmod_206,
+};
+static const wws_nmod* const s_mods_v2avx[] = {
+    &wws_nmod_210_v2,
+    &wws_nmod_208_v2,
+    &wws_nmod_209_v2,
+    &wws_nmod_212,
+    &wws_nmod_204_avx,
+    &wws_nmod_220,
+    &wws_nmod_213,
+    &wws_nmod_218_avx,
+    &wws_nmod_201,
+    &wws_nmod_219,
+    &wws_nmod_226,
+    &wws_nmod_217,
+    &wws_nmod_200,
+    &wws_nmod_216,
+    &wws_nmod_225,
+    &wws_nmod_203,
+    &wws_nmod_205,
+    &wws_nmod_221,
+    &wws_nmod_207,
+    &wws_nmod_224,
+    &wws_nmod_223,
+    &wws_nmod_206,
+};
 static int j218_avx(void)
 {
     static int v = -1;
@@ -103,6 +188,9 @@ static void cfg(void)
         snprintf(nm, sizeof nm, "PS3_NATIVE_J%d", s_mods[i]->module);
         const char* v = getenv(nm);
         if (v && v[0] == '0' && !v[1]) s_on[s_mods[i]->module] = 0;
+        snprintf(nm, sizeof nm, "PS3_PC_J%d", s_mods[i]->module);   /* the same; 204 and 210 read theirs as bits themselves */
+        v = getenv(nm);
+        if (v && v[0] == '0' && !v[1] && s_mods[i]->module != 204 && s_mods[i]->module != 210) s_on[s_mods[i]->module] = 0;
     }
     const char* st = getenv("PS3_NATIVE_CULL_STATS");
     s_stats = !(st && *st == '0');
@@ -230,12 +318,107 @@ static uint32_t g_atomic_add(wws_njob* nj, uint32_t ea, uint32_t v)
     return a.old;
 }
 
+/* (the PC scene walk, libs/game/pc_walk.c) */
+const uint8_t* wws_pc_read(uint32_t ea, uint32_t size) { return g_read(NULL, ea, size); }
+void wws_pc_put(uint32_t ea, const uint8_t* src, uint32_t size) { g_put(NULL, ea, src, size, NULL); }
+uint32_t wws_pc_add(uint32_t ea, uint32_t v) { return g_atomic_add(NULL, ea, v); }
+wws_owned_view_fn volatile g_wws_cull_owned_view;
+wws_owned_fn volatile g_wws_cull_owned;
+wws_learn_fn volatile g_wws_draw_learn;
+volatile uint32_t g_wws_draw_learn_scale = 0x3F800000u;
+
+static void g_fit_view(uint8_t view[0x80]) { SPU_EDGE_VP_AFTER_GET(view, 128u); }
+static void g_line_update(wws_njob* nj, uint32_t ea, void (*fn)(uint8_t*, void*), void* arg) { (void)nj; wws_line_update(ea, fn, arg); }
+
+void wws_njob_services(wws_njob* nj)
+{
+    nj->read = g_read; nj->put = g_put; nj->atomic_add = g_atomic_add; nj->line_update = g_line_update; nj->fit_view = g_fit_view;
+}
+
 /* verify mode: nothing is written; atomic adds see the current word plus what this job added before */
 typedef struct cap_svc { uint32_t line[4], add[4]; int n; uint32_t nput; } cap_svc;
+/* (2026-12-18) verify mode without a module verify(): the puts are kept and compared with what the lifted job left in memory */
+#define CMP_BYTES (1u << 20)
+#define CMP_PUTS 512
+static SPU_THREAD_LOCAL uint8_t* t_cmp; static SPU_THREAD_LOCAL uint32_t t_cmp_used, t_cmp_n;
+static SPU_THREAD_LOCAL struct { uint32_t ea, size, at; } t_cmp_put[CMP_PUTS];
 static void c_put(wws_njob* nj, uint32_t ea, const uint8_t* src, uint32_t size, const uint8_t* dc)
 {
-    (void)ea; (void)src; (void)size; (void)dc;
+    (void)dc;
     ((cap_svc*)nj->svc)->nput++;
+    if (!t_cmp) t_cmp = (uint8_t*)malloc(CMP_BYTES);
+    if (t_cmp && t_cmp_n < CMP_PUTS && t_cmp_used + size <= CMP_BYTES) {
+        memcpy(t_cmp + t_cmp_used, src, size);
+        t_cmp_put[t_cmp_n].ea = ea; t_cmp_put[t_cmp_n].size = size; t_cmp_put[t_cmp_n].at = t_cmp_used; t_cmp_n++; t_cmp_used += size;
+    }
+}
+/* the lifted job's own puts, copied as they land (g_spu_put_hook, this thread only): a compare per job, not with memory other
+ * jobs may write meanwhile */
+static SPU_THREAD_LOCAL int t_capl; static SPU_THREAD_LOCAL uint8_t* t_lb; static SPU_THREAD_LOCAL uint32_t t_lb_used, t_lb_n;
+static SPU_THREAD_LOCAL struct { uint32_t ea, size, at; } t_lput[CMP_PUTS];
+static void (*s_prev_hook)(uint32_t, uint32_t); static int s_hook_on;
+static void capl_hook(uint32_t ea, uint32_t size)
+{
+    if (t_capl) {
+        if (!t_lb) t_lb = (uint8_t*)malloc(CMP_BYTES);
+        if (t_lb && t_lb_n < CMP_PUTS && t_lb_used + size <= CMP_BYTES && mfc_ea_range_committed(ea, size)) {
+            memcpy(t_lb + t_lb_used, vm_base + ea, size);
+            t_lput[t_lb_n].ea = ea; t_lput[t_lb_n].size = size; t_lput[t_lb_n].at = t_lb_used; t_lb_n++; t_lb_used += size;
+        }
+    }
+    if (s_prev_hook) s_prev_hook(ea, size);
+}
+static uint64_t qpc_ns(void);
+static int cmp_puts(const wws_njob* nj)
+{
+    static int s_logged, s_set, s_one, s_cap; static uint32_t s_min; int bad = 0;
+    if (!s_set) { const char* e = getenv("PS3_CMP_MIN"); s_min = e ? (uint32_t)strtoul(e, NULL, 0) : 0; s_one = e != NULL; s_cap = s_one ? 200000 : 400; s_set = 1; }
+    for (uint32_t k = 0; k < t_cmp_n; k++) {
+        const uint32_t e0 = t_cmp_put[k].ea, e1 = e0 + t_cmp_put[k].size; uint32_t covered = 0;
+        /* PS3_CMP_MIN=<size>: one line per put of at least that size, its count of differing words and the largest */
+        uint32_t nb = 0, mo = 0, mu = 0, mv = 0; float md = -1, mfu = 0, mfv = 0;
+        for (uint32_t l = 0; l < t_lb_n; l++) {
+            const uint32_t f0 = t_lput[l].ea, f1 = f0 + t_lput[l].size, o0 = e0 > f0 ? e0 : f0, o1 = e1 < f1 ? e1 : f1;
+            if (o0 >= o1) continue;
+            covered += o1 - o0;
+            for (uint32_t x = o0 & ~3u; x + 4 <= o1; x += 4) {
+                if (x < o0) continue;
+                uint32_t u, v; memcpy(&u, t_cmp + t_cmp_put[k].at + (x - e0), 4); memcpy(&v, t_lb + t_lput[l].at + (x - f0), 4);
+                if (u == v) continue;
+                u = __builtin_bswap32(u); v = __builtin_bswap32(v); float fu, fv; memcpy(&fu, &u, 4); memcpy(&fv, &v, 4);
+                if ((u >> 23 & 255) == 255 && (v >> 23 & 255) != 255) {   /* NaN/infinity here, a number on the SPU (whose floats have neither) */
+                    static int s_nan; bad = 1;
+                    if (s_nan < 300) { s_nan++;
+                        fprintf(stderr, "[cmpnan] %d: put %u/%u ea %08X size 0x%X +0x%X: native %08X lifted %08X (%g) | buf1 %08X buf2 %08X\n",
+                                nj->module, k, t_cmp_n, e0, t_cmp_put[k].size, x - e0, u, v, fv, nj->buf[1].ea, nj->buf[2].ea); }
+                    continue;
+                }
+                if (!((u | v) & 0x7F800000u) && ((u & 0x7FFFFFFFu) < 0x100u) && ((v & 0x7FFFFFFFu) < 0x100u)) continue;   /* -0 / 0 */
+                if ((!(u & 0x7FFFFFFFu) && (v & 0x7F800000u) < 0x38D10000u) || (!(v & 0x7FFFFFFFu) && (u & 0x7F800000u) < 0x38D10000u)) continue;   /* 0 / under 1e-4 */
+                const int intlike = (u >> 23 & 255) == 0 || (v >> 23 & 255) == 0 || (u >> 23 & 255) == 255 || (v >> 23 & 255) == 255;
+                float d = fu - fv; if (d < 0) d = -d; const float m = (fv < 0 ? -fv : fv) > 1 ? (fv < 0 ? -fv : fv) : 1;
+                if (!intlike && (t_cmp_put[k].size >= 0x100 ? d < 0.02f || d / m < 1e-4f : d / m < 0.01f)) continue;
+                bad = 1;
+                if (t_cmp_put[k].size < s_min) continue;
+                if (s_one) { nb++; const float dd = intlike ? 1e30f : d; if (dd >= md) { md = dd; mo = x - e0; mu = u; mv = v; mfu = fu; mfv = fv; } continue; }
+                if (s_logged < 400) { s_logged++;
+                    fprintf(stderr, "[cmp] %d: put %u/%u ea %08X size 0x%X +0x%X: native %08X (%g) lifted %08X (%g) | rig %08X list %08X\n",
+                            nj->module, k, t_cmp_n, e0, t_cmp_put[k].size, x - e0, u, fu, v, fv, nj->buf[1].ea, nj->buf[2].ea); }
+            }
+        }
+        if (nb && s_logged < s_cap) { s_logged++;
+            fprintf(stderr, "[cmpx] %.2f %d: put %u/%u size 0x%X: %u words differ, most at +0x%X (joint %u) native %08X (%g) lifted %08X (%g) | rig %08X list %08X\n",
+                    (double)qpc_ns() / 1e9, nj->module, k, t_cmp_n, t_cmp_put[k].size, nb, mo, mo / (t_cmp_put[k].size % 64 ? 48 : 64), mu, mfu, mv, mfv, nj->buf[1].ea, nj->buf[2].ea); }
+        if (covered < t_cmp_put[k].size && s_logged < 400) { s_logged++; bad = 1;
+            fprintf(stderr, "[cmp] %d: native put %u ea %08X size 0x%X: only 0x%X of it written by the lifted job | rig %08X\n", nj->module, k, e0, t_cmp_put[k].size, covered, nj->buf[1].ea); }
+    }
+    for (uint32_t l = 0; l < t_lb_n; l++) {
+        int hit = 0;
+        for (uint32_t k = 0; k < t_cmp_n && !hit; k++) hit = t_lput[l].ea < t_cmp_put[k].ea + t_cmp_put[k].size && t_cmp_put[k].ea < t_lput[l].ea + t_lput[l].size;
+        if (!hit && s_logged < 400) { s_logged++; bad = 1;
+            fprintf(stderr, "[cmp] %d: lifted put ea %08X size 0x%X the native job does not write | rig %08X list %08X\n", nj->module, t_lput[l].ea, t_lput[l].size, nj->buf[1].ea, nj->buf[2].ea); }
+    }
+    return bad;
 }
 static uint32_t c_atomic_add(wws_njob* nj, uint32_t ea, uint32_t v)
 {
@@ -250,12 +433,21 @@ static uint32_t c_atomic_add(wws_njob* nj, uint32_t ea, uint32_t v)
     return old;
 }
 
+static void c_line(wws_njob* nj, uint32_t ea, void (*fn)(uint8_t*, void*), void* arg)
+{
+    uint8_t l[128] = { 0 };
+    const uint8_t* p = nj->read(nj, ea & ~127u, 128);
+    if (p) memcpy(l, p, 128);
+    fn(l, arg);
+}
+
 /* ---- stats ------------------------------------------------------------------------------------- */
 typedef struct mstat {
     volatile uint64_t jobs, ns, fb, why[32], cmp, bad, nat_ns, lift_ns, bad_code[8];
     volatile unsigned warned; /* first occurrence of each reason (bits; unsigned: 1 << 31 in a 32-bit Windows long overflowed) */
 } mstat;
 static mstat s_ms[256];
+uint64_t wws_njob_pc_count(int module) { return __atomic_load_n(&s_ms[module & 255].jobs, __ATOMIC_RELAXED); }
 static volatile uint64_t s_next_print;
 static uint64_t qpc_ns(void)
 {
@@ -355,7 +547,7 @@ int wws_njob_204_empty(const wws_job* j, wws_result* out)
     const uint8_t* P1 = g_read(&nj, in1, 0x180);
     const uint8_t* P2 = g_read(&nj, in2, 0x10);
     if (!P0 || !P1 || !P2) return 0;
-    if (NB32(P1 + 4) > 3u || NB32(P2 + 0xC)) return 0;
+    if (NB32(P1 + 4) > 3u || (NB32(P1) & 0xFFu) > 247u || NB32(P2 + 0xC)) return 0;
     const uint8_t* cp = g_read(&nj, NB32(P0 + 4), 4);
     if (!cp) return 0;
     uint32_t n = (uint32_t)((int32_t)(NB32(cp) - NB32(P0)) >> 9);
@@ -371,7 +563,7 @@ int wws_njob_204_empty(const wws_job* j, wws_result* out)
         if (NB32(r) != k0 || NB32(r + 4) != k1) continue;
         int32_t s = (int32_t)NB16(r + 0x0E + 2 * bk), e = (int32_t)NB16(r + 0x10 + 2 * bk);
         if (split) {
-            const int32_t c = (e - s + N - 1) / N;
+            const int32_t c = (int32_t)(((int64_t)e - s + N - 1) / N);
             int32_t s2 = (int32_t)((uint32_t)s + (uint32_t)c * (uint32_t)part); if (!(e > s2)) s2 = e;
             int32_t e2 = (int32_t)((uint32_t)s2 + (uint32_t)c); if (!(e > e2)) e2 = e;
             s = s2; e = e2;
@@ -451,21 +643,22 @@ void wws_j4p_report(void)
 int wws_204_batch_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("PS3_PC_J204"); on = (e && *e ? (int)strtol(e, NULL, 0) : W204_DEFAULT) & 1;
-                  fprintf(stderr, "[j204b] PS3_PC_J204=%s: a pass's render-list entries as one batch %s, native ops directly %s, vector matrices %s, the Edge objects (types 1, 3) %s%s\n",
-                          e && *e ? e : "7 (default)", on ? "on" : "off", (e && *e ? strtol(e, NULL, 0) : W204_DEFAULT) & 2 ? "on" : "off",
-                          (e && *e ? strtol(e, NULL, 0) : W204_DEFAULT) & 4 ? "on" : "off",
-                          (e && *e ? strtol(e, NULL, 0) : W204_DEFAULT) & 16 ? "on" : "off", (e && *e ? strtol(e, NULL, 0) : W204_DEFAULT) & 8 ? ", CHECK" : ""); }
+    if (on < 0) {
+        const char* e = getenv("PS3_PC_J204");
+        const int v = e && *e ? (int)strtol(e, NULL, 0) : W204_DEFAULT;
+        fprintf(stderr, "[j204b] render lists (job 204) whole as PC code, every pass type; PS3_PC_J204=%d%s: a pass's entries as one batch %s, types 0 and 2 straight to native lists %s%s\n",
+                v, e && *e ? "" : " (default)", v & 1 ? "on" : "off", v & 2 ? "on" : "off", v & 8 ? ", CHECK" : "");
+        on = v & 1;
+    }
     return on && wws_nmod_mode() == 1 && wws_nmod_enabled(204) && !(g_spu_jobrec_mode & 1);
 }
 uint32_t wws_204_scan(wws_204_ent* e, uint32_t n)
 {
     wws_njob nj; memset(&nj, 0, sizeof nj);
     static const uint8_t zero[32] __attribute__((aligned(16))) = { 0 };
-    uint32_t in_was = 0, live = 0, nh = 0, j4[2] = { 0, 0 };
-    const uint8_t* H[100];                             /* the pass's headers that carry its key */
+    uint32_t in_was = 0, live = 0, nh = 0;
+    static SPU_THREAD_LOCAL const uint8_t* H[4096];    /* the pass's headers that carry its key */
     int ok = 0;
-    (void)j4;
     for (uint32_t k = 0; k < n; k++) {
         wws_204_ent* x = &e[k];
         const uint32_t d = x->lo;
@@ -478,13 +671,14 @@ uint32_t wws_204_scan(wws_204_ent* e, uint32_t n)
             NB32(D + 128) != 0x380u || NB32(D + 136) != 0x180u || NB32(D + 144) != 0x10u) continue;
         x->in = NB32(D + 132); x->in1 = NB32(D + 140); x->in2 = NB32(D + 148); x->rec = NB32(D + 0x50);
         if (((x->in | x->in1 | x->in2 | x->rec) & 15u)) continue;
+        wws_204_tables(D + 128, f == 0x0010C420u ? 56u : 40u, x->ext);
         if (x->in != in_was || !ok) {
             in_was = x->in; ok = 0; nh = 0;
             const uint8_t* P0 = g_read(&nj, x->in, 0x380);
             const uint8_t* cp = P0 ? g_read(&nj, NB32(P0 + 4), 4) : NULL;
             if (cp) {
                 const int32_t c = (int32_t)(NB32(cp) - NB32(P0)) >> 9;
-                const uint8_t* Q = c > 0 && c <= 100 ? g_read(&nj, NB32(P0), (uint32_t)c * 512u) : NULL;
+                const uint8_t* Q = c > 0 && c <= 4096 ? g_read(&nj, NB32(P0), (uint32_t)c * 512u) : NULL;
                 if (c == 0 || Q) {
                     const uint32_t k0 = NB32(P0 + 0x2C), k1 = NB32(P0 + 0x30);
                     for (int32_t h = 0; h < c; h++) if (NB32(Q + 512 * h) == k0 && NB32(Q + 512 * h + 4) == k1) H[nh++] = Q + 512 * h;
@@ -495,7 +689,7 @@ uint32_t wws_204_scan(wws_204_ent* e, uint32_t n)
         const uint8_t* P1 = g_read(&nj, x->in1, 0x180);
         const uint8_t* P2 = g_read(&nj, x->in2, 0x10);
         x->st = W204_LIVE; x->weight = 64;
-        if (!ok || !P1 || !P2 || NB32(P1 + 4) > 3u || NB32(P2 + 0xC) || x->rec != x->in2 + 0x10u) { live++; continue; }
+        if (!ok || !P1 || !P2 || NB32(P1 + 4) > 4u || (NB32(P1) & 0xFFu) > 247u || x->rec != x->in2 + 0x10u) { live++; continue; }
         const uint32_t bk = NB32(P1) & 0xFF;
         const int split = P1[0x0A] == 0;
         const int32_t N = (int32_t)NB32(P2), part = (int32_t)NB32(P2 + 4);
@@ -504,7 +698,7 @@ uint32_t wws_204_scan(wws_204_ent* e, uint32_t n)
         for (uint32_t h = 0; h < nh; h++) {
             int32_t s = (int32_t)NB16(H[h] + 0x0E + 2 * bk), t = (int32_t)NB16(H[h] + 0x10 + 2 * bk);
             if (split) {
-                const int32_t c = (t - s + N - 1) / N;
+                const int32_t c = (int32_t)(((int64_t)t - s + N - 1) / N);
                 int32_t s2 = (int32_t)((uint32_t)s + (uint32_t)c * (uint32_t)part); if (!(t > s2)) s2 = t;
                 int32_t t2 = (int32_t)((uint32_t)s2 + (uint32_t)c); if (!(t > t2)) t2 = t;
                 s = s2; t = t2;
@@ -536,20 +730,15 @@ void wws_204_scan_check(const wws_204_ent* e, uint32_t n, uint32_t mgr, uint32_t
     if (!(t & (t - 1)) || !(t & 2047u))
         fprintf(stderr, "[j204b] empties check: %u batches, %u entries called empty, %u by both tests, %u only here (must be 0), %u only by the old test\n", t, empty, both, more, less);
 }
-void wws_204_checked(const wws_204_ent* x)
-{
-    wws_njob nj; memset(&nj, 0, sizeof nj); nj.read = g_read;
-    if (ps3_cpu_has_v3()) wws_204_check_v3(&nj, x->rec); else if (ps3_cpu_get()->avx) wws_204_check_avx(&nj, x->rec); else wws_204_check(&nj, x->rec);
-}
 int wws_204_exec(const wws_204_ent* x, const wws_job* j)
 {
-    static int (*run)(wws_njob*, uint32_t, uint32_t, uint32_t, uint32_t);
+    static int (*run)(wws_njob*, uint32_t, uint32_t, uint32_t, uint32_t, const uint32_t*);
     if (!run) run = ps3_cpu_has_v3() ? wws_204_run_at_v3 : ps3_cpu_get()->avx ? wws_204_run_at_avx : wws_204_run_at;
     wws_njob nj; memset(&nj, 0, sizeof nj);
-    nj.module = 204; nj.job = j; nj.read = g_read; nj.put = g_put; nj.atomic_add = g_atomic_add;
+    nj.module = 204; nj.job = j; nj.read = g_read; nj.put = g_put; nj.atomic_add = g_atomic_add; nj.line_update = g_line_update;
     mstat* st = &s_ms[204];
     const uint64_t t0 = s_stats ? qpc_ns() : 0;
-    const int ran = run(&nj, x->in, x->in1, x->in2, x->rec);
+    const int ran = run(&nj, x->in, x->in1, x->in2, x->rec, x->ext);
     if (ran == 1) {
         __atomic_add_fetch(&st->jobs, 1, __ATOMIC_RELAXED);
         if (t0) __atomic_add_fetch(&st->ns, qpc_ns() - t0, __ATOMIC_RELAXED);
@@ -589,8 +778,10 @@ int wws_njob_try(wws_worker* w, const wws_job* j, int module, wws_result* out)
     const uint32_t ndep = nj->n_deps; uint32_t dep[4]; memcpy(dep, nj->dep_ea, sizeof dep);
     const int verify = w && wws_nmod_mode() == 2;   /* (native/jobs) w = NULL: the runner picked no worker (not verifying) */
     cap_svc cap; memset(&cap, 0, sizeof cap);
-    nj->read = g_read;
-    if (verify) { nj->put = c_put; nj->atomic_add = c_atomic_add; nj->svc = &cap; nj->capture = 1; }
+    nj->spu = w ? wws_worker_spu_num(w) : ~0u;
+    nj->fit_view = g_fit_view;
+    nj->read = g_read; nj->line_update = g_line_update;   /* (verifying: the modules that use line_update decline) */
+    if (verify) { t_cmp_n = 0; t_cmp_used = 0; nj->put = c_put; nj->atomic_add = c_atomic_add; nj->line = c_line; nj->svc = &cap; nj->capture = 1; }
     else { nj->put = g_put; nj->atomic_add = g_atomic_add; nj->svc = NULL; }
     const uint64_t t0 = qpc_ns();
     const int ran = m->run(nj);
@@ -610,8 +801,23 @@ int wws_njob_try(wws_worker* w, const wws_job* j, int module, wws_result* out)
     if (verify) {
         /* the lifted job now does the real work; the capture is compared with what it left */
         const uint64_t t2 = qpc_ns();
+        if (!m->verify) {
+            if (!__atomic_exchange_n(&s_hook_on, 1, __ATOMIC_ACQ_REL)) { s_prev_hook = g_spu_put_hook; g_spu_put_hook = capl_hook; }
+            t_lb_n = 0; t_lb_used = 0; t_capl = 1;
+        }
         wws_native_run(w, j, out);
+        t_capl = 0;
         const uint64_t t3 = qpc_ns();
+        if (ran == 1 && out->ok && !m->verify) {
+            __atomic_add_fetch(&st->cmp, 1, __ATOMIC_RELAXED);
+            if (cmp_puts(nj)) __atomic_add_fetch(&st->bad, 1, __ATOMIC_RELAXED);
+            /* PS3_CMP_APPLY=<min>,<max>: then the native's puts of that size range overwrite the lifted job's (which part matters?) */
+            static int s_ap = -1; static uint32_t s_lo, s_hi;
+            if (s_ap < 0) { const char* e = getenv("PS3_CMP_APPLY"); s_ap = e != NULL; if (e) { s_lo = (uint32_t)strtoul(e, NULL, 0); const char* c = strchr(e, ','); s_hi = c ? (uint32_t)strtoul(c + 1, NULL, 0) : 0xFFFFFFFFu; } }
+            if (s_ap) for (uint32_t k = 0; k < t_cmp_n; k++)
+                if (t_cmp_put[k].size >= s_lo && t_cmp_put[k].size <= s_hi && mfc_ea_range_committed(t_cmp_put[k].ea, t_cmp_put[k].size))
+                    memcpy(vm_base + t_cmp_put[k].ea, t_cmp + t_cmp_put[k].at, t_cmp_put[k].size);
+        }
         if (ran == 1 && out->ok && m->verify) {
             uint32_t bl[WWS_NJOB_SETS];
             for (uint32_t s = 0; s < WWS_NJOB_SETS; s++) bl[s] = wws_worker_buffer_ls(w, s);

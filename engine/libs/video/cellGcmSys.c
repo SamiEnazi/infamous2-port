@@ -833,6 +833,8 @@ void cellGcm_request_tick(void)
  * pending notifications untouched when another pump is active. */
 void ppu_gcm_pump(void)
 {
+    /* (native/main1) nothing pending = nearly every import call: two plain reads, not four locked operations */
+    if (!s_gcm_pending && !s_user_pending) return;
     if (!GCM_PUMP_TRY_ENTER()) return;
     long p = (long)GCM_PENDING_TAKE();
     u64 user = GCM_USER_PENDING_TAKE();
@@ -1015,6 +1017,56 @@ static volatile unsigned s_drain_count;
  * the frame that flip ends. */
 static u32 s_frame_bytes;
 static unsigned long long s_walk_bytes;   /* all of them, never reset */
+/* (gfx2, 2026-12-19) PS3_PC_FIFO_CENSUS=1 (diagnostic, default off): what the walker still reads as PS3 command words,
+ * per frame, split by where the words are -- the game's own command buffer (0) or a buffer it CALLs (1: the job-built
+ * ones) -- and, for the register words left, by method. Every 600 flips a [fifo-census] block. */
+static int s_fc_on = -1;
+enum { FC_REG_H, FC_REG_W, FC_BEGIN, FC_HBLK, FC_INL, FC_LIST, FC_JUMP, FC_CALL, FC_RET, FC_SHC, FC_FLIP, FC_OTHER, FC_N };
+static const char* const s_fc_name[FC_N] = { "register headers", "register words", "draws (BEGIN)", "host op-block markers",
+    "inline op blocks", "native list tokens", "jumps", "calls", "returns", "shadow-cache markers", "flips", "other subch words" };
+static unsigned long long s_fc[2][FC_N];
+static unsigned long long s_fc_m[2][2048];
+static u32 s_fc_frames;
+static u32 s_fifo_calloff;   /* (tentative: defined below, the walker's one-deep CALL return slot) */
+static inline int fc_on(void)
+{
+    if (__builtin_expect(s_fc_on < 0, 0)) { const char* e = getenv("PS3_PC_FIFO_CENSUS"); s_fc_on = e && *e == '1'; }
+    return s_fc_on;
+}
+static inline void fc_kind(int k) { s_fc[s_fifo_calloff != 0][k]++; }
+static void fc_regs(u32 subch, u32 method, int incr, u32 count, const u32* be_words)
+{
+    const int c = s_fifo_calloff != 0;
+    s_fc[c][FC_REG_H]++;
+    if (subch) { s_fc[c][FC_OTHER] += count; return; }
+    s_fc[c][FC_REG_W] += count;
+    for (u32 i = 0; i < count; i++) {
+        const u32 m = incr ? method + 4u * i : method;
+        s_fc_m[c][(m >> 2) & 2047u]++;
+        if (m == 0x1808u && be_words && be_words[i]) s_fc[c][FC_BEGIN]++;
+    }
+}
+static void fc_flip(void)
+{
+    if (++s_fc_frames < 600u) return;
+    const double f = (double)s_fc_frames;
+    fprintf(stderr, "[fifo-census] %u frames, per frame (command buffer | called buffers):", s_fc_frames);
+    for (int k = 0; k < FC_N; k++)
+        if (s_fc[0][k] || s_fc[1][k]) fprintf(stderr, " %s %.1f | %.1f;", s_fc_name[k], (double)s_fc[0][k] / f, (double)s_fc[1][k] / f);
+    fprintf(stderr, "\n");
+    for (int c = 0; c < 2; c++) {
+        char b[1200]; int bp = 0;
+        for (int r = 0; r < 28; r++) {
+            u32 best = 0; unsigned long long bv = 0;
+            for (u32 m = 0; m < 2048u; m++) if (s_fc_m[c][m] > bv) { bv = s_fc_m[c][m]; best = m; }
+            if (!bv || bp > 1100) break;
+            bp += snprintf(b + bp, sizeof b - (size_t)bp, " %04X:%.1f", best << 2, (double)bv / f);
+            s_fc_m[c][best] = 0;
+        }
+        if (bp) fprintf(stderr, "[fifo-census]   register words by method, %s:%s\n", c ? "called buffers" : "command buffer", b);
+    }
+    memset(s_fc, 0, sizeof s_fc); memset(s_fc_m, 0, sizeof s_fc_m); s_fc_frames = 0;
+}
 /* GCM_FLIP_STATS=1: every 10 s, what happened at the flip words since the
  * last line -- frames' command bytes, the backlog (put - get) each flip met,
  * how often the catch-up below drained on past a flip, how many flips were
@@ -1923,6 +1975,19 @@ static void m2_prod_draw(u32 getoff)
     unsigned m = pg < (1u << 18) ? s_iopg_mod[pg] : 0u;
     if (m && (unsigned short)(s_m2_frame - s_iopg_fr[pg]) > 2u) m = 256u;   /* an SPU PUT frames ago: written since by the PPU */
     s_m2_n[m]++; if (!m || m == 256u) s_m2_rg[(getoff >> 22) & 63u]++;
+    {   /* (gfx2) the first draws, with the words around their BEGIN: who wrote them (by what they look like) */
+        static u32 nlog;
+        if (nlog < 64u && s_m2_frame > 600u) {
+            nlog++;
+            char b[600]; int bp = snprintf(b, sizeof b, "[pcr-prod] draw at io 0x%08X frame %u writer %s%u:", getoff, s_m2_frame,
+                                           !m ? "ppu" : m == 256u ? "stale-spu-page " : "job ", m && m < 256u ? (m == 255u ? 999u : m - 1u) : 0u);
+            for (int k = -16; k < 12 && bp < 560; k++) {
+                const u32 ea = gcm_io2ea(getoff + (u32)(4 * k));
+                bp += snprintf(b + bp, sizeof b - (size_t)bp, k == 0 ? " [%08X]" : " %08X", ea ? vm_read32(ea) : 0xDEADDEADu);
+            }
+            fprintf(stderr, "%s\n", b);
+        }
+    }
     if (!(++s_m2_tot & 0x3FFFFu)) {
         char b[900]; int bp = 0;
         bp += snprintf(b + bp, sizeof b - (size_t)bp, "ppu-written %llu (4 MB regions:", (unsigned long long)s_m2_n[0]);
@@ -2303,7 +2368,10 @@ static void gcm_fifo_kick_wait_body(unsigned ms)
     static int spin_us = -1; static LONGLONG spin_ticks;
     if (spin_us < 0) {
         const char* e = getenv("PS3RECOMP_GCM_SPIN_US");
-        int v = e ? atoi(e) : 300;   /* (m16) default 300 us: +12% at the dock in the nt-* A/B of 2026-11-10; 0 = off */
+        extern int ps3_host_cpus(void);
+        /* (m16) default 300 us: +12% at the dock in the nt-* A/B of 2026-11-10; 0 = off. 50 with 8 hardware threads or fewer
+         * (2026-12-17, with PS3_MAIN_WAIT: see wws_runner.c) */
+        int v = e ? atoi(e) : ps3_host_cpus() <= 8 ? 50 : 300;
         if (v < 0) v = 0;
         if (v > 4000) v = 4000;
         LARGE_INTEGER f; QueryPerformanceFrequency(&f);
@@ -2538,6 +2606,13 @@ void cellGcm_hattr_take(unsigned long long* drain_ns, unsigned long long* sema_n
     *drain_ns = d; *sema_ns = s; *gaveup = s_ha_sema_gaveup;
     s_ha_drain_ns = s_ha_sema_ns = s_ha_sema_gaveup = 0;
 }
+/* [debug] the same two, nothing taken (libs/video/vk_debug_sample.inc) */
+void cellGcm_hattr_peek(unsigned long long* drain_ns, unsigned long long* sema_ns)
+{
+    const unsigned long long now = ps3_ft_now();
+    *drain_ns = s_ha_drain_ns + (s_ha_drain_t0 ? now - s_ha_drain_t0 : 0);
+    *sema_ns = s_ha_sema_ns + (s_ha_sema_t0 ? now - s_ha_sema_t0 : 0);
+}
 
 /* (track C) rsx_split.c: the label window's guest address */
 u32 gcm_label_base(void) { return GCM_LABEL_GUEST_BASE; }
@@ -2679,6 +2754,12 @@ void gcm_split_run(u32 kind, u32 a, u32 b, u32 c)
             rsx_draw_engine_shcache_marker(b);
             break;
         }
+        if (__builtin_expect(a == 0x1FA0u, 0)) {   /* (pc/gpu) a shadow pass's word (b: cascade << 2 | kind) */
+            extern void rsx_draw_engine_pcshadow_marker(u32 code);
+            rsx_draw_engine_pcshadow_marker(b);
+            break;
+        }
+        if (__builtin_expect(a == 0x1FF8u, 0)) { void pc_walk_mark_run(u32 id); pc_walk_mark_run(b); break; }   /* (pc/walk) the city's place in a pass */
         gcm_word_effects(a >> 13, a & 0x1FFCu, b, c); break;
     case RSX_SPLIT_ACT_SEMA: vm_write32(a, b); gcm_sema_kick_if(a, 4u); ps3_label_written(a - GCM_LABEL_GUEST_BASE); break;   /* (critic); (C6) */
     case RSX_SPLIT_ACT_FLIP: gcm_flip_word_effects(a); if ((a & 0xFFFFFF00u) == GCM_FLIP_MARKER) ilp_flip_walked_at(b); break;
@@ -2843,6 +2924,7 @@ walk_more:
             const u32 pg = g >> 20;
             const u32 eag = gcm_io2ea(g);
             if (__builtin_expect(s_m2prod < 0, 0)) { const char* e = getenv("PS3_PC_PRODUCERS"); s_m2prod = e && *e == 0x31; }
+            if (__builtin_expect(s_fc_on < 0, 0)) (void)fc_on();
             int done = 0;
             if (eag) {
                 extern u8* vm_base;
@@ -2854,6 +2936,7 @@ walk_more:
                         (w & 0xFFFF0000u) == 0xFEAD0000u) break;
                     const u32 count = (w >> 18) & 0x7FFu, method = w & 0x1FFCu, subch = (w >> 13) & 7u;
                     if (__builtin_expect((w | 4u) == 0x00001FF4u, 0)) break;   /* (native/shadow) a [shcache] marker */
+                    if (__builtin_expect((w & 0xFFFFFFE3u) == 0x00001FA0u, 0)) break;   /* (pc/gpu) a shadow pass's word */
                     if (count) {   /* (a count-0 header is a plain skip in the general walk too) */
                         if (!(subch == 0 || (subch == 1 && fast_s1))) break;
                         if (subch == 0 && (method == 0x64u || method == 0x68u || method == 0x6Cu)) break;
@@ -2870,6 +2953,11 @@ walk_more:
                     if (count) {
                         const u32* dws = (const u32*)(hb + ((g + 4u) & 0xFFFFFu));
                         if (__builtin_expect(s_m2prod > 0, 0) && subch == 0 && method == 0x1808u && dws[0]) m2_prod_draw(g);   /* (m2) */
+                        if (__builtin_expect(s_fc_on > 0, 0)) {   /* (gfx2) PS3_PC_FIFO_CENSUS: BEGIN data are big-endian */
+                            u32 tmp[64]; const u32 nn = count < 64u ? count : 64u;
+                            for (u32 q = 0; q < nn; q++) tmp[q] = __builtin_bswap32(dws[q]);
+                            fc_regs(subch, method, type == 0, count, count <= 64u ? tmp : NULL);
+                        }
                         if (split) rsx_split_burst((subch << 13) | method, type == 0, dws, count);
                         else       rsx_draw_engine_burst((subch << 13) | method, type == 0, dws, count);
                     }
@@ -2919,8 +3007,19 @@ walk_more:
          * Handed to the draw engine in stream order (rsx_draw_engine.c [shcache]). */
         if (__builtin_expect((w | 4u) == 0x00001FF4u, 0)) {
             const u32 k = (w & 4u) ? 2u : 1u;
+            if (__builtin_expect(fc_on(), 0)) fc_kind(FC_SHC);
             if (split) rsx_split_act(RSX_SPLIT_ACT_WORD, 0x1FF0u, k, s_fifo_getoff);
             else { extern void rsx_draw_engine_shcache_marker(u32 kind); rsx_draw_engine_shcache_marker(k); }
+            s_frame_bytes += 4; s_walk_bytes += 4;
+            s_fifo_getoff += 4;
+            continue;
+        }
+        /* (pc/gpu) 0x00001FA0 | cascade << 4 | kind << 2, a no-op on the RSX like the two above: what this frame draws of
+         * a kept sun-shadow map (libs/game/pc_shadow.c -> rsx_shadow_cache.inc) */
+        if (__builtin_expect((w & 0xFFFFFFE3u) == 0x00001FA0u, 0)) {
+            if (__builtin_expect(fc_on(), 0)) fc_kind(FC_SHC);
+            if (split) rsx_split_act(RSX_SPLIT_ACT_WORD, 0x1FA0u, w >> 2 & 7u, s_fifo_getoff);
+            else { extern void rsx_draw_engine_pcshadow_marker(u32 code); rsx_draw_engine_pcshadow_marker(w >> 2 & 7u); }
             s_frame_bytes += 4; s_walk_bytes += 4;
             s_fifo_getoff += 4;
             continue;
@@ -2994,11 +3093,13 @@ walk_more:
             if (gcm_flip_stats_on())
                 gcm_flip_stats_note(put, s_fifo_getoff, s_frame_bytes, !stop, unshown);
             s_frame_bytes = 0; s_m2_frame++;
+            if (__builtin_expect(s_fc_on > 0, 0)) { fc_kind(FC_FLIP); fc_flip(); }
             if (stop) { why = "flip"; break; }
             continue;
         }
 
         if (is_jump) {                         /* JUMP: 0x20000000 | offset, or offset | 1 */
+            if (__builtin_expect(s_fc_on > 0, 0)) fc_kind(FC_JUMP);
             { static int _rd = -1; if (_rd < 0) _rd = getenv("GCM_RECDBG") ? 1 : 0;
               if (_rd) fprintf(stderr, "[JMP] %08X -> %08X (put=%08X)\n",
                                s_fifo_getoff, jump_tgt, put); }
@@ -3052,6 +3153,7 @@ walk_more:
             continue;
         }
         if ((w & 3) == 2) {                    /* CALL: offset | 2 */
+            if (__builtin_expect(s_fc_on > 0, 0)) fc_kind(FC_CALL);
             { u32 tgt = w & 0x1FFFFFFCu;
               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_dump_around(s_fifo_getoff); /* (critic2) the step trace, as for a JUMP */ gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
               s_fifo_calloff = s_fifo_getoff + 4;
@@ -3060,6 +3162,7 @@ walk_more:
             continue;
         }
         if (w == 0x00020000u) {                /* RET */
+            if (__builtin_expect(s_fc_on > 0, 0)) fc_kind(FC_RET);
             s_fifo_getoff = s_fifo_calloff;
             s_fifo_calloff = 0;
             g_rsx_tc_src = 0;
@@ -3203,6 +3306,7 @@ walk_more:
                     const u32 i1 = gcm_io2ea(s_fifo_getoff + 8u);
                     if (i1) {
                         void rsx_pcr_hblk_run(u32 id, int split);
+                        if (__builtin_expect(s_fc_on > 0, 0)) fc_kind(FC_HBLK);
                         rsx_pcr_hblk_run(vm_read32(i1), split);
                         s_frame_bytes += 4u + 4u * count; s_walk_bytes += 4u + 4u * count;
                         s_fifo_getoff += 4u + 4u * count;
@@ -3221,6 +3325,7 @@ walk_more:
                             why = "native block past put"; break;
                         }
                         void rsx_pcr_inline_run(const u32* ops, u32 n, int split);
+                        if (__builtin_expect(s_fc_on > 0, 0)) fc_kind(FC_INL);
                         rsx_pcr_inline_run((const u32*)(sw + 1), nops, split);
                         s_frame_bytes += bytes; s_walk_bytes += bytes;
                         s_fifo_getoff += bytes;
@@ -3233,10 +3338,18 @@ walk_more:
             }
             if (subch == 0 && method == 0x0100u && count == 2u && type == 0) {
                 const u32 t0 = gcm_io2ea(s_fifo_getoff + 4u), t1 = gcm_io2ea(s_fifo_getoff + 8u);
+                if (t0 && t1 && vm_read32(t0) == 0x43495459u) {   /* (pc/walk) 'CITY', id: here the pass's city is drawn (libs/game/pc_walk.c) */
+                    void pc_walk_mark_run(u32 id);
+                    if (split) rsx_split_act(RSX_SPLIT_ACT_WORD, 0x1FF8u, vm_read32(t1), s_fifo_getoff);
+                    else pc_walk_mark_run(vm_read32(t1));
+                    s_frame_bytes += 12; s_walk_bytes += 12;
+                    s_fifo_getoff += 12;
+                    continue;
+                }
                 if (t0 && t1 && vm_read32(t0) == 0x5043524Eu) {
                     const u32 id = vm_read32(t1);
-                    if (split) rsx_split_native(id);
-                    else { extern void rsx_pcr_exec_list_here(u32 id); rsx_pcr_exec_list_here(id); }
+                    if (__builtin_expect(s_fc_on > 0, 0)) fc_kind(FC_LIST);
+                    { void rsx_pcr_token(u32 id, int split); rsx_pcr_token(id, split); }   /* (gfx2) with the list's final state */
                     s_frame_bytes += 12; s_walk_bytes += 12;
                     s_fifo_getoff += 12;
                     continue;
@@ -3251,6 +3364,11 @@ walk_more:
                 const u32 ea0 = gcm_io2ea(io0);
                 if (ea0 && (io0 >> 20) == (io1 >> 20)) {
                     extern u8* vm_base;
+                    if (__builtin_expect(s_fc_on > 0, 0)) {
+                        u32 tmp[64]; const u32 nn = count < 64u ? count : 64u;
+                        for (u32 q = 0; q < nn; q++) tmp[q] = __builtin_bswap32(((const u32*)(vm_base + ea0))[q]);
+                        fc_regs(subch, method, type == 0, count, count <= 64u ? tmp : NULL);
+                    }
                     if (split) rsx_split_burst((subch << 13) | method, type == 0, (const u32*)(vm_base + ea0), count);
                     else rsx_draw_engine_burst((subch << 13) | method, type == 0,
                                                (const u32*)(vm_base + ea0), count);
@@ -3260,6 +3378,11 @@ walk_more:
                 }
             }
             const int fifo_dbg = gcm_fifo_dbg();
+            if (__builtin_expect(fc_on(), 0)) {
+                u32 tmp[64]; const u32 nn = count < 64u ? count : 64u;
+                for (u32 q = 0; q < nn; q++) { const u32 a = gcm_io2ea(s_fifo_getoff + 4u + 4u * q); tmp[q] = a ? vm_read32(a) : 0u; }
+                fc_regs(subch, method, type == 0, count, count <= 64u ? tmp : NULL);
+            }
             for (u32 i = 0; i < count; i++) {
                 u32 dea = gcm_io2ea(s_fifo_getoff + 4 + i * 4);
                 if (!dea) break;
@@ -5196,3 +5319,14 @@ void cellGcm_syscall_set_fifo(u32 put, u32 get)
  * place only while this has not moved since the block began) */
 u32 gcm_fifo_put_now(void) { return vm_read32(GCM_CONTROL_GUEST_ADDR + 0); }
 u32 gcm_fifo_control_ea(void) { return GCM_CONTROL_GUEST_ADDR; }   /* (native/gfx) the put word's guest address */
+
+/* (models) a main memory address as the RSX sees it (ppu_fs_mods_place.h); 0xFFFFFFFF: not mapped. With a loop of its own:
+ * one more caller of gcm_ea2io_range and the compiler drops the speed profile of that hot function. */
+u32 cellGcm_ea_to_io(u32 ea)
+{
+    for (int i = 0; i < CELL_GCM_MAX_IO_MAPPINGS; i++) {
+        const IoMapping* m = &s_io_mappings[i];
+        if (m->active && ea - m->ea < m->size) return m->io + (ea - m->ea);
+    }
+    return 0xFFFFFFFFu;
+}

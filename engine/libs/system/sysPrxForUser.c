@@ -9,6 +9,7 @@
 #include "sysPrxForUser.h"
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
 #include <ps3emu/guest_call.h>
+#include <ps3emu/ps3_host_exit.h>   /* ps3_host_end */
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_write32: translate + byte-swap */
 #include <stdio.h>
 #include <stdarg.h>
@@ -168,10 +169,6 @@ static u32 s_next_heap_id = 1;
 int g_sys_process_exit_called = 0;
 s32 g_sys_process_exit_code   = 0;
 
-/* cellSysutil.c: a host restart ("Restart to apply") gives the process its
- * restart status, or starts the game again first; otherwise exitcode as is */
-extern int ps3_host_exit_status(int code);
-
 void sys_process_exit(s32 exitcode)
 {
     g_sys_process_exit_code   = exitcode;
@@ -199,7 +196,7 @@ void sys_process_exit(s32 exitcode)
 #endif
         }
     }
-    exit(ps3_host_exit_status(exitcode));
+    ps3_host_end(exitcode);
 }
 
 s32 sys_process_getpid(void)

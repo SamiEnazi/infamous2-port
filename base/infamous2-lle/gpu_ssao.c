@@ -28,6 +28,19 @@ extern uint8_t* vm_base;
 static const uint8_t* ssao_guest(uint32_t ea, uint32_t size, void* u) { (void)u; (void)size; return vm_base + ea; }
 static uint32_t ls32t(const spu_context* c, uint32_t a) { const uint8_t* p = c->ls + (a & 0x3FFFFu); return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 
+/* The passes' constants from their table in guest memory, to the engine. (g_wws_226_passes: also for the whole job
+ * as PC code, engine native_jobs/job219.c) */
+extern void (*volatile g_wws_226_passes)(const uint8_t* table_be, int npass);
+static void ssao_tap_passes(const uint8_t* table, int npass)
+{
+    const uint8_t* pass[8];
+    if (npass < 5 || npass > 8) return;
+    for (int k = 0; k < npass; k++) pass[k] = table + 128u * k;
+    SsaoGpuConsts c; SsaoJobInfo info;
+    if (ssao_consts_from_passes(pass, npass, 0, ssao_guest, 0, &c, &info) == 0)
+        rsx_draw_engine_gpu_ssao_data(&c, (uint32_t)sizeof c, c.dims[0], c.dims[1], c.dims[2], c.dims[3]);
+}
+
 /* LS 0x6500..: the job's header copy (h0..h3, pass count at +8, pass table EA
  * at +0xC), fetched by 0x45C8 on every step. Tap on the first step of a frame. */
 static void ssao_tap_frame(spu_context* ctx)
@@ -37,11 +50,7 @@ static void ssao_tap_frame(spu_context* ctx)
     const int npass = h[8] << 8 | h[9];
     if (h[0] == 0xFF || npass < 5 || npass > 8) return;
     if ((h[0] << 8 | h[1]) != 0 || (h[2] << 8 | h[3]) != 0) return;
-    const uint8_t* pass[8];
-    for (int k = 0; k < npass; k++) pass[k] = vm_base + tab + 128u * k;
-    SsaoGpuConsts c; SsaoJobInfo info;
-    if (ssao_consts_from_passes(pass, npass, 0, ssao_guest, 0, &c, &info) == 0)
-        rsx_draw_engine_gpu_ssao_data(&c, (uint32_t)sizeof c, c.dims[0], c.dims[1], c.dims[2], c.dims[3]);
+    ssao_tap_passes(vm_base + tab, npass);
 }
 
 typedef void (*spu_fn)(spu_context*);
@@ -204,5 +213,6 @@ void infamous2_gpu_ssao_install(void)
         fprintf(stderr, "[gpu ssao] image %d at 0x4330 is not the SSAO job's walk; SPU SSAO kept\n", SSAO_JOB_IMAGE);
         return;
     }
+    g_wws_226_passes = ssao_tap_passes;
     fprintf(stderr, "[gpu ssao] SSAO job's tile work replaced (image %d, LS 0x4330); AO on the GPU\n", SSAO_JOB_IMAGE);
 }

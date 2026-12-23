@@ -37,8 +37,8 @@
  *    frame by 0x2EC008 / 0x2EC04C; the kicks 0x2ED354 / 0x2ECF74 hand +0x188 to the jobs as the limit) is a
  *    guest-heap block of RAM / 4096 (16 GB: 4 MB), 0.8..16 MB. Every reader takes the manager's fields, so
  *    nothing else changes. Freed by the manager's shutdown 0x2ECE54 (the game's block goes back to the game).
- *    The batch headers (100 x 512 B, +0x100..+0x108) stay: job 204 reads at most 100 (its 0x4328, and the native
- *    job204.c run_main `if (n > 100) n = 100`), so more headers would be refused there instead.
+ *    The batch headers (100 x 512 B, +0x100..+0x108) stay: the SPU's job 204 reads at most 100 (its 0x4328). The
+ *    native one (native_jobs/job204.c) takes 4096, so this limit is now the game's array only.
  *  - Job 210's walk queue: engine native_jobs/job210.c, PS3_J210_QGROW (default on).
  * Left as they are (see CENSUS.md): the RSX ring halves (allocated from the game's RSX-mapped heap 0x5460D8 with
  * the IO offset table; the begin_frame ends 0x25D000 / 0x500000 and the check's 0x500000 / 0x440000 are code
@@ -330,7 +330,11 @@ static void hook_walk_init(ppu_context* c, ppu_hook_body b)
     for (int i = 0; i < 8; i++) if (s_pool[i].mgr == m || (slot < 0 && !s_pool[i].mgr)) { slot = i; if (s_pool[i].mgr == m) break; }
     if (slot >= 0) { s_pool[slot].mgr = m; s_pool[slot].game = game; s_pool[slot].raw = raw; s_pool[slot].mine = mine; }
     pool_unlock();
-    if (slot < 0) { _sys_free((void*)(uintptr_t)raw); return; }
+    if (slot < 0) {
+        static int told;
+        if (!told) { told = 1; fprintf(stderr, "[caps] walker lists: 8 of them at once, the next ones keep the game's 400 KB\n"); }
+        _sys_free((void*)(uintptr_t)raw); return;
+    }
     W32(m + 0x184u, mine); W32(m + 0x180u, mine); W32(m + 0x188u, mine + s_list_size);
     static int said;
     if (!said) { said = 1; fprintf(stderr, "[caps] walker lists: %u KB at 0x%08X (the game's 400 KB at 0x%08X kept for its shutdown)\n", s_list_size >> 10, mine, game); }

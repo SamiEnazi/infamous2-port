@@ -3,6 +3,11 @@
  * (work/maps/small-spoons/PLAN-5-7-9-10.md item 9, CENSUS.md rows Animation / Ground probes / Character controllers).
  * Title knowledge for the v1.04 EBOOT (PPU-41a7d047...).
  *
+ * WITH THE WORLD CLOCK (inf2_worldclock.c, PS3_PC_WORLDCLOCK, on by default) this file decides no rate any more, on any PC:
+ * the clock has the distances and the never-touch list below, for every kind of object. What is left here is the ground-probe
+ * hook, which leaves a query out in the frames in which the clock leaves its owner out (wc_peek; PS3_FAR_PROBE=0: never). The
+ * pose part is off then (inf2_farwork_on() = 0): the poses' owner asks the clock itself. All below is the clock switched off.
+ *
  * Decided once at start-up from the core map, never from a timing: on when ps3_host_small_cpu() (6 fast cores or
  * fewer, runtime/platform/host_place.c), off on bigger CPUs so they run exactly as the PS3 does.
  *   PS3_FAR_WORK      unset = small CPU decides; 0 = off; 1 = on on any PC
@@ -42,6 +47,7 @@
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/ps3_title_view.h"
+#include "inf2_worldclock.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -62,7 +68,7 @@ static inline float RF(uint32_t ea) { const uint32_t u = R32(ea); float f; memcp
 static inline int gok(uint32_t ea) { return ea >= 0x10000u && ea < 0xF0000000u; }
 
 /* ---- the switches (read once) ----------------------------------------------------------------------------------- */
-static int s_on = -1, s_small, s_forced, s_probe;
+static int s_on = -1, s_small, s_forced, s_probe, s_clock;    /* s_clock: the world clock decides */
 static double s_near_m = 40.0, s_far_m = 80.0;
 static float s_near_cm2, s_far_cm2;
 static void cfg(void)
@@ -71,7 +77,8 @@ static void cfg(void)
     const char* e = getenv("PS3_FAR_WORK");
     s_small = ps3_host_small_cpu();
     s_forced = e && *e;
-    s_on = s_forced ? atoi(e) != 0 : s_small;
+    s_clock = wc_on();
+    s_on = s_clock ? 0 : s_forced ? atoi(e) != 0 : s_small;
     const char* m = getenv("PS3_FAR_WORK_M");
     if (m && *m) {
         double a = 0, b = 0;
@@ -83,7 +90,7 @@ static void cfg(void)
     s_near_cm2 = (float)(s_near_m * 100.0 * s_near_m * 100.0);
     s_far_cm2 = (float)(s_far_m * 100.0 * s_far_m * 100.0);
     const char* p = getenv("PS3_FAR_PROBE");
-    s_probe = p && *p ? atoi(p) != 0 : s_on;
+    s_probe = p && *p ? atoi(p) != 0 : s_on || s_clock;
 }
 int inf2_farwork_on(void) { cfg(); return s_on; }
 double inf2_farwork_near_m(void) { cfg(); return s_near_m; }
@@ -175,6 +182,18 @@ static void hook_14936C(ppu_context* c, ppu_hook_body body)
     if (!gok(p) || !inf2_dlogic_frame(&f)) { probe_body(c, body); return; }
     uint32_t* last = pr_slot(p);
     const uint32_t since = f - *last;
+    if (s_clock) {                                      /* its owner (the entity, or its tick item) has no turn in this frame */
+        const uint32_t o = R32(p + 12u);
+        if (since >= 1u && since <= 64u && gok(o) && !(wc_peek(o) && wc_peek(o - 0xA0u))) {
+            s_pr_def++;
+            c->gpr[3] = (uint64_t)(int64_t)(int32_t)R32(p + 148u);
+            return;
+        }
+        s_pr_ran++;
+        probe_body(c, body);
+        *last = f;
+        return;
+    }
     if (since >= 1u && since <= 3u) {
         const uint32_t o = R32(p + 12u), cole = R32(0x00A6E9E4u);
         if (gok(o) && gok(cole)) {
@@ -203,6 +222,7 @@ void inf2_farwork_install(void)
     static int done;
     if (done) return;
     done = 1;
+    inf2_worldclock_install();
     cfg();
     const int anim = inf2_dlogic_half_on();
     uint32_t f;
@@ -211,6 +231,12 @@ void inf2_farwork_install(void)
     if (probe) {
         s_prev_probe = ppu_hook_get(0x0014936Cu);
         if (!ppu_hook_exists(0x0014936Cu) || !ppu_hook_set(0x0014936Cu, hook_14936C)) probe = 0;
+    }
+    if (s_clock) {
+        fprintf(stderr, "[spoons2] far work: the world clock decides (PS3_PC_WORLDCLOCK); ground probes with their owner's turn: %s\n",
+                probe ? "on" : s_probe && !tick ? "off (needs the native tick loop)" : s_probe ? "off (this lift has no hook slot 0x0014936C)" : "off");
+        if (anim || probe) atexit(at_exit);
+        return;
     }
     fprintf(stderr, "[spoons2] far work: %s (%s; small CPU: %s) -- past %.0f m every 2nd frame, past %.0f m every 4th: "
             "poses %s, ground probes %s%s, character controllers off (one time step per batch job, not built)\n",

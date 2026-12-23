@@ -30,8 +30,20 @@ def run(cmd):
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if r.returncode:
         sys.stdout.write(r.stdout)
-        raise SystemExit("failed: " + cmd[1])
+        # the installer's window shows this one line: it names the reason, not only the tool (GitHub #202)
+        said = [x.strip() for x in r.stdout.splitlines() if x.strip()]
+        raise SystemExit("failed: %s: %s" % (os.path.basename(cmd[1]), said[-1][:300] if said else "exit code %d" % r.returncode))
     return r.stdout
+
+
+def run_lifter(cmd):
+    """The lifter works with one process per CPU thread. When that fails (little memory, an antivirus that stops the
+    new processes), once more in this one process: slower, the same output."""
+    try:
+        return run(cmd)
+    except SystemExit as e:
+        print("%s\n  once more, with one process" % e, flush=True)
+        return run(cmd + ["--jobs", "1"])
 
 
 def main():
@@ -64,13 +76,15 @@ def main():
            "--symbol-prefix", stem + "_",
            "--header-name", stem + "_recomp.h", "--source-name", stem + "_recomp.c",
            "-o", out]
+    if os.environ.get("PORT_LIFT_JOBS", "").isdigit():
+        cmd += ["--jobs", os.environ["PORT_LIFT_JOBS"]]
     stubs = [{"library": lib, "nid": nid, "stub": slot}
              for lib, e in imports.items() for nid, slot in e.items()]
     if stubs:
         sp = os.path.join(meta, stem + "_hle_stubs.json")
         json.dump(stubs, open(sp, "w"), indent=1)
         cmd += ["--hle-stubs", sp]
-    print(run(cmd).strip().splitlines()[-2])
+    print(run_lifter(cmd).strip().splitlines()[-2])
 
     print(run([py, os.path.join(HERE, "gen_prx_module.py"), meta, "--stem", stem,
                "--file", a.file or stem + ".sprx", "--prefix", stem + "_",

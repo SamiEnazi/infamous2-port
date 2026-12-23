@@ -1427,6 +1427,97 @@ static int test5_rwlock_ownership(void)
 }
 
 /* =========================================================================
+ * TEST 7 -- sys_event_queue_destroy with threads waiting on the queue
+ *
+ * inFAMOUS 2 ends a service thread by destroying the queue it waits on (mode 1,
+ * FORCE) and joining it. Every waiter must come back with ECANCELED at once,
+ * whether its receive has a timeout or not, also when the slot holds a new
+ * queue by the time it runs again; mode 0 is refused (EBUSY) while one waits.
+ * ========================================================================= */
+#define T7_WAITERS 3
+#define T7_ROUNDS  200
+
+typedef struct {
+    uint32_t queue_id;
+    uint64_t timeout_us;
+    LONG volatile entered;
+    int32_t rc;
+} t7_arg;
+
+static unsigned __stdcall t7_waiter(void* p)
+{
+    t7_arg* a = (t7_arg*)p;
+    uint32_t tid = alloc_tid();
+    t_tid = tid;
+    ppu_context ctx; ctx_init_for_thread(&ctx, tid);
+    InterlockedIncrement(&a->entered);
+    a->rc = call3((int64_t(*)(ppu_context*))sys_event_queue_receive, &ctx, a->queue_id, 0, a->timeout_us);
+    return 0;
+}
+
+static int test7_queue_destroy(void)
+{
+    const char* name = "test7_queue_destroy";
+    LONG before = g_fail_count;
+    ppu_context ctx; ctx_init_for_thread(&ctx, alloc_tid());
+    uint32_t qid_addr = guest_alloc(4);
+    uint32_t qattr = make_equeue_attr(SYS_SYNC_PRIORITY, SYS_PPU_QUEUE);
+    static const uint64_t timeouts[T7_WAITERS] = { 0, 1000000, 3000000 };
+    ULONGLONG slowest = 0;
+
+    for (int r = 0; r < T7_ROUNDS && g_fail_count == before; r++) {
+        int32_t rc = call4((int64_t(*)(ppu_context*))sys_event_queue_create, &ctx, qid_addr, qattr, 0, 4);
+        if (rc != CELL_OK) { fail(name, "create rc=0x%08X", (unsigned)rc); break; }
+        const uint32_t qid = read_be32(qid_addr);
+        t7_arg a[T7_WAITERS];
+        HANDLE th[T7_WAITERS];
+        for (int i = 0; i < T7_WAITERS; i++) {
+            memset(&a[i], 0, sizeof a[i]);
+            a[i].queue_id = qid;
+            a[i].timeout_us = timeouts[i];
+            th[i] = (HANDLE)_beginthreadex(NULL, 0, t7_waiter, &a[i], 0, NULL);
+        }
+        for (int i = 0; i < T7_WAITERS; i++)
+            while (!a[i].entered) Sleep(0);
+        Sleep(5);   /* from "entered" into the wait itself */
+
+        rc = call2((int64_t(*)(ppu_context*))sys_event_queue_destroy, &ctx, qid, 0);
+        if (rc != (int32_t)CELL_EBUSY) fail(name, "destroy(mode 0) with waiters rc=0x%08X, want EBUSY", (unsigned)rc);
+
+        const ULONGLONG t0 = now_ms();
+        rc = call2((int64_t(*)(ppu_context*))sys_event_queue_destroy, &ctx, qid, 1);
+        if (rc != CELL_OK) fail(name, "destroy(FORCE) rc=0x%08X", (unsigned)rc);
+        /* The same slot again at once, with an event in it that is not theirs. */
+        rc = call4((int64_t(*)(ppu_context*))sys_event_queue_create, &ctx, qid_addr, qattr, 0, 4);
+        const uint32_t qid2 = read_be32(qid_addr);
+        if (rc != CELL_OK || qid2 != qid) fail(name, "the slot was not used again (rc=0x%08X, id %u then %u)", (unsigned)rc, qid, qid2);
+        sys_event_queue_push_by_id(qid2, 1, 2, 3, 4);
+
+        if (WaitForMultipleObjects(T7_WAITERS, th, TRUE, 20000) == WAIT_TIMEOUT) {
+            fail(name, "a waiter never returned from a destroyed queue");
+            break;
+        }
+        const ULONGLONG ms = now_ms() - t0;
+        if (ms > slowest) slowest = ms;
+        for (int i = 0; i < T7_WAITERS; i++) {
+            CloseHandle(th[i]);
+            if (a[i].rc != (int32_t)CELL_ECANCELED)
+                fail(name, "waiter %d rc=0x%08X, want ECANCELED", i, (unsigned)a[i].rc);
+        }
+        /* Nobody took the new queue's event, and nobody waits on it. */
+        rc = call3((int64_t(*)(ppu_context*))sys_event_queue_receive, &ctx, qid2, 0, 1000000);
+        if (rc != CELL_OK || ctx.gpr[7] != 4) fail(name, "the new queue's event is gone (rc=0x%08X)", (unsigned)rc);
+        rc = call2((int64_t(*)(ppu_context*))sys_event_queue_destroy, &ctx, qid2, 0);
+        if (rc != CELL_OK) fail(name, "destroy(mode 0) without waiters rc=0x%08X", (unsigned)rc);
+    }
+    if (slowest > 500) fail(name, "waiters took %llu ms to come back", (unsigned long long)slowest);
+
+    int ok = (g_fail_count == before);
+    printf("[%s] rounds=%d slowest=%llums -> %s\n", name, T7_ROUNDS, (unsigned long long)slowest, ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+/* =========================================================================
  * main
  * ========================================================================= */
 int main(int argc, char** argv)
@@ -1448,11 +1539,12 @@ int main(int argc, char** argv)
     int rc4 = test4_event_queue();
     int rc5 = test5_rwlock_ownership();
     int rc6 = test6_recursive_mutex();
+    int rc7 = test7_queue_destroy();
 
     ULONGLONG total_ms = now_ms() - t_start;
     printf("=== total wall time: %llums ===\n", (unsigned long long)total_ms);
 
-    int failed = rc1a || rc1 || rc2 || rc3 || rc4 || rc5 || rc6 || (g_fail_count != 0);
+    int failed = rc1a || rc1 || rc2 || rc3 || rc4 || rc5 || rc6 || rc7 || (g_fail_count != 0);
     printf("=== RESULT: %s (fail_count=%ld) ===\n", failed ? "FAIL" : "PASS", (long)g_fail_count);
     return failed ? 1 : 0;
 }

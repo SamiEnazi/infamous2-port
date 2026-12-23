@@ -64,14 +64,18 @@ static u32 vk_up_init_scale(u32 q)
 {
     memset(&s_up, 0, sizeof s_up);
     const int pct = vk_postfx_upscale_mode();
-    if (!pct) return q;
+    /* [drs] dynamic resolution runs on the split: with no upscaler chosen, the split is made for it (the HUD
+     * at the window's size whatever the scene is drawn at), the scene at the setting's own scale, spatial only */
+    const int drs_only = !pct && vk_drs_wanted() && !s_wide.on && s_ms.n <= 1u;
+    vk_postfx_set_spatial_only(drs_only);
+    if (!pct && !drs_only) return q;
     u32 ww = 0, wh = 0;
     if (!vk_up_window(&ww, &wh)) {
         VK_LOG("[up] upscaling mode %d%%: no window size at init -- off\n", pct);
         return q;
     }
     /* the internal height: pct of the window's, in twelfths of the guest's */
-    u32 nq = (u32)(((double)wh * pct / 100.0) * 12.0 / (double)s_vk.height + 0.5);
+    u32 nq = drs_only ? q : (u32)(((double)wh * pct / 100.0) * 12.0 / (double)s_vk.height + 0.5);
     if (nq < 6u) nq = 6u;
     if (nq > 48u) nq = 48u;
     if (s_wide.on) {
@@ -90,6 +94,10 @@ static u32 vk_up_init_scale(u32 q)
                    ww, wh, iw, ih);
         ww = iw; wh = ih;
     }
+    if (drs_only) {                 /* [drs] a setting above the window stays supersampling: the chain ends there */
+        const u32 iw = (s_vk.width * nq + 6u) / 12u, ih = (s_vk.height * nq + 6u) / 12u;
+        if (ih > wh) { ww = iw; wh = ih; }
+    }
     s_up.on = 1; s_up.w = ww; s_up.h = wh;
     s_up.kx = (float)ww / (float)s_vk.width; s_up.ky = (float)wh / (float)s_vk.height;
     VkFormatProperties fp;
@@ -103,7 +111,7 @@ static u32 vk_up_init_scale(u32 q)
       e = getenv("PS3RECOMP_UP_HUDZ"); s_up.hudz = !(e && *e == '0'); }
     VK_LOG("[up] upscaling mode %d%%: the game at %ux%u (%u%% of 720p), FSR at its composite up to %ux%u, "
            "the HUD after it at %ux%u; HUD depth: %s\n",
-           pct, (s_vk.width * nq + 6u) / 12u, (s_vk.height * nq + 6u) / 12u, (nq * 100u + 6u) / 12u, ww, wh, ww, wh,
+           drs_only ? 0 : pct, (s_vk.width * nq + 6u) / 12u, (s_vk.height * nq + 6u) / 12u, (nq * 100u + 6u) / 12u, ww, wh, ww, wh,
            s_up.dblit ? "the scene's, copied up"
            : !s_up.hudz ? "the scratch depth (the depth format does not blit; PS3RECOMP_UP_HUDZ=0)"
            : pct >= 100 ? "the scene's, copied (the depth format does not blit, the same size copies)"
@@ -136,6 +144,7 @@ static vk_eng_obj* vk_up_twin(void* user, const vk_eng_obj* s, u32 src)
 }
 
 /* Run fn where vk_postfx's own recording is in order with the backend's. */
+static void vk_gfx_mask(VkImageView view, u32 w, u32 h);       /* (guns) vk_guns_fx.inc */
 static void vk_up_direct(void (*fn)(void))
 {
     if (s_tq.running && !t_tq_worker && !s_tq.direct) {
@@ -153,11 +162,14 @@ static void vk_up_direct(void (*fn)(void))
 /* [up] PS3_UP_CAMERA: this frame's and last frame's camera (rsx_draw_backend.set_camera),
  * and the camera motion vectors made from them at the composite (vk_motion.inc). */
 static struct { float cur[32], prev[32]; int n_cur, n_prev, dbg, fsr2; u32 frames, n_fsr2; VkImageView view; } s_cam;
+#include "../../include/ps3emu/pc_debug_world.h"
 static void vk_eng_set_camera(void* user, const float d[32])
 {
     (void)user;
+    if (__builtin_expect(g_pc_debug_world, 0)) pc_dbg_world_shown(d, d[29], d[30]);     /* [debug] the boxes stay on their objects */
     if (s_cam.n_cur) { memcpy(s_cam.prev, s_cam.cur, sizeof s_cam.prev); s_cam.n_prev = 1; }
     memcpy(s_cam.cur, d, sizeof s_cam.cur); s_cam.n_cur = 1;
+    vk_pmv_frame();                                   /* (pc/skin) */
 }
 static int vk_up_inv4(const double m[16], double out[16])
 {
@@ -208,6 +220,7 @@ static void vk_up_motion(vk_eng_obj* s)
     if (!s_cam.dbg) { const char* e = getenv("PS3RECOMP_UP_MV_DEBUG"); s_cam.dbg = e && (*e == '1' || *e == '2' || *e == '3') ? *e - '0' : -1;
                       s_cam.fsr2 = vk_postfx_upscaler() == 1 ? 1 : -1; }
     vk_barrier_all();
+    vk_postfx_motion_own(vk_pmv_render(s_up.cdepth, z->zv.view, s->w, s->h));   /* (pc/skin) */
     vk_postfx_motion(s_vk.cmd, z->zv.view, s->im.img, s->im.view, s->w, s->h, pc, s_cam.dbg > 0 ? s_cam.dbg : 0, &s_cam.view);
     vk_bb_forget();
     vk_barrier_all();
@@ -273,6 +286,7 @@ static void vk_aat_finish(void)
     in.depth = z->zv.view; in.stencil = z->sv.view;
     const vk_eng_obj* pt = s_up.ptex && s_up.ptex < VK_ENG_MAX_OBJ ? &s_eobj[s_up.ptex] : NULL;
     in.particles = pt && pt->im.view ? pt->im.view : VK_NULL_HANDLE;
+    in.own = vk_pmv_render(s_up.cdepth, z->zv.view, s->w, s->h);   /* (pc/skin) */
     vk_gprof_stamp(GP_BGAP, s->w, s->h);
     vk_barrier_all();
     if (vk_postfx_smaat(s_vk.cmd, &in)) { s_aat.done = src; s_up_reset = 0; s_up.n_fin++; s_aat.n_fail = 0; }
@@ -293,6 +307,7 @@ static void vk_up_finish(void)
     vk_eng_obj* d = s ? vk_up_twin(NULL, s, src) : NULL;
     s = vk_eng_get(src, VK_ENG_COLOR);                /* (the table may have moved) */
     if (!s || !d || vk_begin()) return;
+    vk_drs_touch(src, 0);                           /* [drs] */
     vk_barrier_all();
     vk_up_motion(s);                                  /* [up] PS3_UP_CAMERA: before the chain (its check replaces s) */
     VkImage out = VK_NULL_HANDLE;
@@ -318,12 +333,18 @@ static void vk_up_finish(void)
     int chain = 0;
     /* [up] the reactive mask both temporal upscalers read (characters + particle layer, vk_postfx_reactive) */
     VkImage rimg = VK_NULL_HANDLE; VkImageView rview = VK_NULL_HANDLE;
+    {   /* [drs] the temporal upscalers make their contexts for the ladder's largest size */
+        u32 mw = 0, mh = 0;
+        vk_drs_max_size(&mw, &mh);
+        vk_ffxup_set_max(mw, mh);
+        vk_postfx_fsr2_set_max(mw, mh);
+    }
     if ((vk_dlss_active() || vk_postfx_upscaler() == 1) && s_cam.view && s_cam.n_prev) {
         vk_eng_obj* z = s_up.cdepth ? vk_eng_get(s_up.cdepth, VK_ENG_DEPTH) : NULL;
         const vk_eng_obj* pt = s_up.ptex && s_up.ptex < VK_ENG_MAX_OBJ ? &s_eobj[s_up.ptex] : NULL;
         if (z && z->sv.view && z->w == s->w && z->h == s->h) {
             vk_barrier_all();
-            vk_postfx_reactive(s_vk.cmd, z->sv.view, pt && pt->im.view ? pt->im.view : VK_NULL_HANDLE, s->w, s->h, &rimg, &rview);
+            if (vk_postfx_reactive(s_vk.cmd, z->sv.view, pt && pt->im.view ? pt->im.view : VK_NULL_HANDLE, s->w, s->h, &rimg, &rview)) vk_gfx_mask(rview, s->w, s->h);
             vk_bb_forget();
             vk_barrier_all();
         }
@@ -599,6 +620,17 @@ static int vk_ip_wanted(void)
 static void vk_ip_gate(void) { s_ip.pending = 0; vk_postfx_hud_after(vk_ip_wanted() && !s_up.on); }
 static void vk_ms_dirty(vk_eng_obj* o, u32 w, u32 h);   /* vk_msaa.inc */
 int vk_postfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out);
+int vk_postfx_frame_to(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out,
+                       VkFramebuffer dst_fb);
+VkRenderPass vk_postfx_out_rp(void);
+static VkFramebuffer vk_pass_framebuffer(VkRenderPass rp, const VkImageView* views, u32 n, u32 w, u32 h);   /* below */
+/* (gfx2, 2026-12-19) PS3_VK_AA_DIRECT (default 1; 0 = as before): the AA / sharpening's last pass draws straight into
+ * the composite target (a framebuffer on its own view, made for the frame and retired with the batch's), instead of
+ * into the pass's own image and then a full-frame copy back (measured: the composite's AA + sharpen gap 0.22-0.23 ms
+ * at 720p, the passes 0.17-0.19 of it, the two copies the rest). Only for an R8G8B8A8_UNORM target that is a colour
+ * attachment (what the copies already required: the same bytes either way); else the copy as before. */
+static int s_aad = -1;
+static u64 s_aad_n[2];   /* frames drawn straight in, frames copied back */
 static void vk_ip_finish(void)
 {
     vk_eng_obj* s = vk_eng_get(s_ip.pending, VK_ENG_COLOR);
@@ -623,13 +655,30 @@ static void vk_ip_finish(void)
     pvkCmdCopyImage(s_vk.cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, s_ip.lo.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     vk_barrier_all();
     VkImage out = VK_NULL_HANDLE;
-    const int ran = vk_postfx_frame(s_vk.cmd, s_ip.lo.img, s_ip.lo.view, s->w, s->h, &out) && out;
+    if (__builtin_expect(s_aad < 0, 0)) {
+        const char* e = getenv("PS3_VK_AA_DIRECT"); s_aad = !(e && *e == '0');
+        VK_LOG("[postfx] AA / sharpening drawn straight into the composite target (PS3_VK_AA_DIRECT): %s\n", s_aad ? "on" : "off");
+    }
+    VkFramebuffer dfb = VK_NULL_HANDLE;
+    if (s_aad && s->im.view && s->im.fmt == VK_FORMAT_R8G8B8A8_UNORM && (s->im.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+        const VkRenderPass orp = vk_postfx_out_rp();
+        if (orp) dfb = vk_pass_framebuffer(orp, &s->im.view, 1, s->w, s->h);
+    }
+    int ran, wrote = 0;
+    if (dfb) {
+        const int r = vk_postfx_frame_to(s_vk.cmd, s_ip.lo.img, s_ip.lo.view, s->w, s->h, &out, dfb);
+        wrote = r && !out;
+        if (wrote) s_aad_n[0]++;
+        vk_batch_retire_fb(dfb);
+        ran = r && out;                                 /* drawn into its own image after all: copied back below */
+    } else ran = vk_postfx_frame(s_vk.cmd, s_ip.lo.img, s_ip.lo.view, s->w, s->h, &out) && out;
     vk_bb_forget();
     if (ran) {
         vk_barrier_all();
         pvkCmdCopyImage(s_vk.cmd, out, VK_IMAGE_LAYOUT_GENERAL, s->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-        if (s->ms.img) { s->ms_ok = 0; vk_ms_dirty(s, s->w, s->h); }   /* [aa] its multisampled twin is copied anew */
+        s_aad_n[1]++;
     }
+    if ((ran || wrote) && s->ms.img) { s->ms_ok = 0; vk_ms_dirty(s, s->w, s->h); }   /* [aa] its multisampled twin is copied anew */
     vk_barrier_all();
     if (!s_batch.recording) vk_submit_and_wait();
     VK_FD_BUMP(1);

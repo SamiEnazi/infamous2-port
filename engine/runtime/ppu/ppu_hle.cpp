@@ -16,6 +16,7 @@
  *
  * Compiled as C++ (matches the lifted output). Game-agnostic.
  */
+#include "ps3emu/ps3_host_exit.h"   /* ps3_host_end */
 #include "ppu_recomp.h"   /* ppu_context */
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
 #include "ps3emu/nid.h"   /* ps3_nid_table, ps3_nid_entry */
@@ -361,6 +362,18 @@ static void ps3_hle_call_body(uint32_t nid, ppu_context* ctx)
     { static std::atomic<int> _ns=-1; if(_ns<0)_ns=getenv("FLOW_NOSPILL")?1:0;
       if(!_ns) vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]); }
 
+    /* sys_prx_exitspawn_with_level: the first thing the guest's exit() calls,
+     * so the game's main() has returned and its own shutdown is complete (a
+     * quit from the menu; sys_event.c's queue destroy used to stop it half-way).
+     * What exit() would do next is of no use here: the static destructors over
+     * memory the shutdown has given back, which call NULL pointers without end
+     * and never reach sys_process_exit. The process ends now, a save that is
+     * being written first (ps3_host_end). */
+    if (nid == 0xA2C7BA64u) {
+        printf("[exit] the game has ended by itself\n");
+        ps3_host_end(0);
+    }
+
     /* A loaded firmware module (runtime/prx) that exports this NID serves it,
      * as the PS3 loader's linkage would: call the lifted module through its
      * OPD, with its own TOC. The caller's TOC is restored on the way out
@@ -504,9 +517,11 @@ static void ps3_hle_call_body(uint32_t nid, ppu_context* ctx)
  * so a PPU_DRAIN_NONE lift leaves the drain out after every call. A lift that keeps its drains
  * finds nothing left to run. */
 extern "C" { extern void (*volatile g_ps3_io_note)(int read_done); }   /* runtime/syscalls/sys_timer.c */
+extern "C" int ppu_pc_locks(uint32_t nid, ppu_context* c);   /* (native/main1) libs/system/pc_lwmutex.c */
 extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
 {
     { void (*const n)(int) = g_ps3_io_note; if (n) n(0); }   /* (native/main) PS3_IO_WAIT: the file thread moved on */
+    if (ppu_pc_locks(nid, ctx)) return;                      /* a light mutex: no module call, no tick delivery */
     ps3_hle_call_body(nid, ctx);
     while (g_trampoline_fn) {
         void (*tf)(void*) = g_trampoline_fn;

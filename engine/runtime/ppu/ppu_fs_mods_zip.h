@@ -21,8 +21,10 @@
  *  - every entry's local header agrees with the directory, and its data lies
  *    before the directory;
  *  - the paths fit the mods folder (narrow paths below MAX_PATH).
+ *  - every .lua in the mod is text of at most 1 MB, never compiled Lua, and the
+ *    ones mod.json's "scripts" names are there (ppu_fs_mods_script.h).
  * Only mod files are extracted (kModExt: json xpps xpp dds bin png jpg jpeg
- * txt md); other files, and files outside the mod's folder, are left out and
+ * txt md lua); other files, and files outside the mod's folder, are left out and
  * counted. The mod's folder is the folder holding mod.json (the zip's own
  * name for a mod.json at the top). If the mods folder has it already, only
  * Replace installs it.
@@ -44,7 +46,7 @@ static const uint32_t kZipMaxEntries = 20000;
 static const uint64_t kZipMaxFile = 512ull << 20;
 static const uint64_t kZipMaxTotal = 2ull << 30;
 
-static const char* const kModExt[] = { "json", "xpps", "xpp", "dds", "bin", "png", "jpg", "jpeg", "txt", "md" };
+static const char* const kModExt[] = { "json", "xpps", "xpp", "dds", "bin", "png", "jpg", "jpeg", "txt", "md", "lua" };
 static const char* const kProgram[] = {
     "exe", "dll", "bat", "cmd", "ps1", "psm1", "psd1", "ps1xml", "vbs", "vbe", "vb", "js", "jse", "wsf", "wsh", "ws",
     "msi", "msp", "mst", "scr", "com", "pif", "cpl", "hta", "lnk", "url", "scf", "inf", "reg", "chm", "msc",
@@ -146,7 +148,7 @@ static bool zip_open(const std::string& path_u8, ZipFile& z, std::string& err)
 #endif
     z.size = n > 0 ? (uint64_t)n : 0;
     if (z.size < 22) { err = "it is not a zip file"; return false; }
-    if (z.size >= (4ull << 30)) { err = "it is 4 GB or bigger (ZIP64), which this reader does not take"; return false; }
+    if (z.size >= (4ull << 30)) { err = "it is 4 GB or bigger (ZIP64), which the game cannot read: unzip it into the mods folder yourself"; return false; }
     const size_t tail = (size_t)(z.size < 65557 ? z.size : 65557);
     Bytes t(tail);
     if (!z.read_at(z.size - tail, t.data(), tail)) { err = "it cannot be read"; return false; }
@@ -154,36 +156,36 @@ static bool zip_open(const std::string& path_u8, ZipFile& z, std::string& err)
     for (size_t i = tail - 22 + 1; i-- > 0; )
         if (le32(&t[i]) == 0x06054b50u && i + 22 + le16(&t[i + 20]) <= tail) { e = i; break; }
     if (e == (size_t)-1) { err = "it is not a zip file (no central directory)"; return false; }
-    if (e >= 20 && le32(&t[e - 20]) == 0x07064b50u) { err = "it is a ZIP64 archive, which this reader does not take"; return false; }
+    if (e >= 20 && le32(&t[e - 20]) == 0x07064b50u) { err = "it is a ZIP64 archive, which the game cannot read: zip it again as a normal .zip"; return false; }
     const uint8_t* r = &t[e];
     const uint64_t eocd = z.size - tail + e;
     const uint16_t disk = le16(r + 4), cd_disk = le16(r + 6), n_disk = le16(r + 8), cnt = le16(r + 10);
     const uint32_t cd_size = le32(r + 12), cd_off = le32(r + 16);
     if (cnt == 0xFFFF || n_disk == 0xFFFF || cd_size == 0xFFFFFFFFu || cd_off == 0xFFFFFFFFu) {
-        err = "it is a ZIP64 archive, which this reader does not take"; return false;
+        err = "it is a ZIP64 archive, which the game cannot read: zip it again as a normal .zip"; return false;
     }
     if (disk || cd_disk || n_disk != cnt) { err = "it is split into several parts (a multi-disk zip)"; return false; }
     if (cnt > kZipMaxEntries) { err = "it has more than 20,000 entries"; return false; }
-    if ((uint64_t)cd_off + cd_size > eocd) { err = "it is damaged (its central directory is out of place)"; return false; }
+    if ((uint64_t)cd_off + cd_size > eocd) { err = "it is damaged (its central directory is out of place): download it again"; return false; }
     Bytes cd(cd_size);
     if (cd_size && !z.read_at(cd_off, cd.data(), cd_size)) { err = "it cannot be read"; return false; }
     size_t p = 0;
     for (uint32_t k = 0; k < cnt; k++) {
-        if (p + 46 > cd.size() || le32(&cd[p]) != 0x02014b50u) { err = "it is damaged (its central directory is broken)"; return false; }
+        if (p + 46 > cd.size() || le32(&cd[p]) != 0x02014b50u) { err = "it is damaged (its central directory is broken): download it again"; return false; }
         const uint8_t* c = &cd[p];
         ZipEnt x;
         x.flags = le16(c + 8); x.method = le16(c + 10); x.crc = le32(c + 16);
         x.csize = le32(c + 20); x.usize = le32(c + 24); x.lho = le32(c + 42);
         const size_t nl = le16(c + 28), xl = le16(c + 30), cl = le16(c + 32);
         const uint16_t dstart = le16(c + 34);
-        if (p + 46 + nl + xl + cl > cd.size()) { err = "it is damaged (its central directory is broken)"; return false; }
+        if (p + 46 + nl + xl + cl > cd.size()) { err = "it is damaged (its central directory is broken): download it again"; return false; }
         x.name.assign((const char*)c + 46, nl);
         for (size_t q = 46 + nl; q + 4 <= 46 + nl + xl; ) {
-            if (le16(c + q) == 0x0001) { err = "it is a ZIP64 archive, which this reader does not take"; return false; }
+            if (le16(c + q) == 0x0001) { err = "it is a ZIP64 archive, which the game cannot read: zip it again as a normal .zip"; return false; }
             q += 4 + (size_t)le16(c + q + 2);
         }
         if (x.csize == 0xFFFFFFFFu || x.usize == 0xFFFFFFFFu || x.lho == 0xFFFFFFFFu) {
-            err = "it is a ZIP64 archive, which this reader does not take"; return false;
+            err = "it is a ZIP64 archive, which the game cannot read: zip it again as a normal .zip"; return false;
         }
         if (dstart) { err = "it is split into several parts (a multi-disk zip)"; return false; }
         x.dir = !x.name.empty() && (x.name.back() == '/' || x.name.back() == '\\');
@@ -298,14 +300,14 @@ static bool zip_check(const std::string& zip_u8, ZipPlan& z)
     for (const std::string& l : files_l) if (dirs_l.count(l)) return fail("it has a file and a folder both named " + l);
 
     /* 2. programs, anywhere in it */
-    for (const N& n : names) if (is_program(ext_of(n.rel))) return fail("contains a program, not a mod (" + n.rel + ")");
+    for (const N& n : names) if (is_program(ext_of(n.rel))) return fail("contains a program, not a mod (" + n.rel + "): mods never need one. Ask its maker for a zip without it");
 
     /* 3. encryption, compression, sizes */
     uint64_t total = 0;
     for (const N& n : names) {
         const ZipEnt& x = f.ents[n.k];
-        if ((x.flags & 0x41) || x.method == 99) return fail("it is password-protected (encrypted)");
-        if (x.method != 0 && x.method != 8) return fail("it uses a compression method this reader does not know (" + n.rel + ")");
+        if ((x.flags & 0x41) || x.method == 99) return fail("it is password-protected (encrypted): unzip it yourself and zip it again without a password");
+        if (x.method != 0 && x.method != 8) return fail("it uses a compression method the game does not know (" + n.rel + "): zip it again as a normal .zip (Deflate)");
         if (x.usize > kZipMaxFile) return fail(n.rel + " is bigger than 512 MB");
         if ((x.method == 0 && x.csize != x.usize) || (x.method == 8 && (uint64_t)x.csize > (uint64_t)x.usize + x.usize / 64 + 65536))
             return fail("it is damaged (" + n.rel + " does not add up)");
@@ -317,7 +319,7 @@ static bool zip_check(const std::string& zip_u8, ZipPlan& z)
     std::vector<size_t> mj;
     for (size_t i = 0; i < names.size(); i++)
         if (ieq(base_of(names[i].rel), "mod.json") && split_parts(names[i].rel).size() <= 2) mj.push_back(i);
-    if (mj.empty()) return fail("it has no mod.json at the top or one folder down: not a mod in the Mod Manager's format");
+    if (mj.empty()) return fail("it has no mod.json at the top or one folder down, so it is not a mod for the Mods page (its maker's page may say how to use it)");
     if (mj.size() > 1) {
         std::string s;
         for (size_t i : mj) s += (s.empty() ? "" : ", ") + names[i].rel;
@@ -326,26 +328,29 @@ static bool zip_check(const std::string& zip_u8, ZipPlan& z)
     const std::string mjrel = names[mj[0]].rel;
     z.prefix = mjrel.size() > 8 ? mjrel.substr(0, mjrel.size() - 8) : std::string();
     z.folder = z.prefix.empty() ? folder_from_zip(zip_u8) : z.prefix.substr(0, z.prefix.size() - 1);
-    if (z.folder[0] == '.' || ieq(z.folder, ".port_cache")) return fail("its folder " + z.folder + " starts with a dot (the mods folder skips those)");
+    if (z.folder[0] == '.' || ieq(z.folder, ".port_cache")) return fail("its folder " + z.folder + " starts with a dot, and the mods folder skips those: rename the folder and zip it again");
 
     /* 5. mod.json: the scan's reading of it */
+    std::vector<std::string> scripts;
     {
         const ZipEnt& je = f.ents[names[mj[0]].k];
-        if (je.usize > kMaxModJson) return fail("its mod.json is bigger than 1 MB");
+        if (je.usize > kMaxModJson) return fail("its mod.json is bigger than 1 MB: that is no mod.json");
         uint64_t at = 0;
         std::string e;
         Bytes jb;
         if (!zip_data_at(f, je, at, e)) return fail(e);
         if ((je.flags & 0x41) == 0 && !zip_read(f, je, at, jb, e)) return fail(e);
         J j;
-        if (!parse_json(jb, j)) return fail("its mod.json is not valid JSON");
+        int line = 1;
+        if (!parse_json(jb, j, &line)) return fail("its " + json_err("mod.json", line));
         const std::string game = game_key(j.str("game"));
-        if (game.empty()) return fail("its mod.json does not name the game (\"game\": \"inf2\")");
+        if (game.empty()) return fail("its mod.json does not name the game: it needs the line \"game\": \"inf2\"");
         if (game != "inf2") return fail(std::string("it is made for ") + game_label(game) + ", not inFAMOUS 2");
         z.name = j.str("name", z.folder);
         if (z.name.empty()) z.name = z.folder;
         z.version = j.str("version");
         z.author = j.str("author");
+        if (!script_list(j, scripts, e)) return fail(e);
     }
 
     /* 6. what is extracted: the mod's folder, mod files only */
@@ -361,16 +366,26 @@ static bool zip_check(const std::string& zip_u8, ZipPlan& z)
         it.rel = rel; it.ent = n.k;
         std::string err;
         if (!zip_data_at(f, f.ents[n.k], it.at, err)) return fail(err);
+        if (e == "lua") {
+            Bytes b;
+            std::string why;
+            if (f.ents[n.k].usize > kMaxScript) return fail(rel + " is bigger than 1 MB: split it into smaller scripts");
+            if (!zip_read(f, f.ents[n.k], it.at, b, err)) return fail(err);
+            if (!script_text_ok(b, &why)) return fail(rel + " " + why);
+        }
         z.total += f.ents[n.k].usize;
         z.files.push_back(it);
     }
+    for (const std::string& s : scripts)
+        if (std::find_if(z.files.begin(), z.files.end(), [&](const ZipItem& q) { return ieq(q.rel, s); }) == z.files.end())
+            return fail("its mod.json names the script " + s + ", but the zip has no such file: add it, or correct the name");
     for (const std::string& k : kinds) z.left_kinds += (z.left_kinds.empty() ? "" : ", ") + k;
 
     /* 7. the paths fit (the file layer's paths are narrow, below MAX_PATH) */
     if (!g.dir.empty()) {
         const size_t room = g.dir.size() + 1 + (z.folder.size() > 40 ? z.folder.size() : 40) + 1;
         for (const ZipItem& it : z.files)
-            if (room + it.rel.size() > 250) return fail("a path would be too long in the mods folder (" + it.rel + ")");
+            if (room + it.rel.size() > 250) return fail("a path would be too long in the mods folder (" + it.rel + "): shorten its folder names, or move the game to a shorter path");
         z.exists = finfo(join(g.dir, z.folder)).ok;
     }
     return true;

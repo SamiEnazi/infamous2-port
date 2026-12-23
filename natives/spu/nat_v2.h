@@ -76,7 +76,7 @@ static inline simde__m256 nat_fma256(simde__m256 a, simde__m256 b, simde__m256 c
 #define _mm256_cmpgt_epi32             simde_mm256_cmpgt_epi32
 #define _mm256_cvtepi32_ps             simde_mm256_cvtepi32_ps
 #define _mm256_cvtepu8_epi32           simde_mm256_cvtepu8_epi32
-#define _mm256_cvttps_epi32            simde_mm256_cvttps_epi32
+#define _mm256_cvttps_epi32            nat_cvtt256
 #define _mm256_extracti128_si256       simde_mm256_extracti128_si256
 #define _mm256_i32gather_epi32         simde_mm256_i32gather_epi32
 #define _mm256_inserti128_si256        simde_mm256_inserti128_si256
@@ -129,6 +129,15 @@ static inline simde__m256 nat_fma256(simde__m256 a, simde__m256 b, simde__m256 c
 #define _mm_fmadd_ps(a, b, c)          nat_fma128((a), (b), (c))
 #define _mm_fnmadd_ps(a, b, c)         nat_fma128(nat_neg128(a), (b), (c))
 
+/* float to int as the instruction does it (0x80000000 when it does not fit: SIMDe's is a C conversion, undefined there) */
+static inline simde__m256i nat_cvtt256(simde__m256 a)
+{
+    const simde__m256_private A = simde__m256_to_private(a);
+    simde__m256i_private R;
+    for (int q = 0; q < 2; q++) R.m128i[q] = _mm_cvttps_epi32(A.m128[q]);
+    return simde__m256i_from_private(R);
+}
+
 /* AVX-512 through SIMDe (edge223_native.c includes its headers before this one): its fused forms the same way */
 #if defined(SIMDE_X86_AVX512_TYPES_H)
 static inline simde__m512 nat_fma512(simde__m512 a, simde__m512 b, simde__m512 c, int nega, int negc)
@@ -150,4 +159,20 @@ static inline simde__m512 nat_fma512(simde__m512 a, simde__m512 b, simde__m512 c
 #endif
 
 #endif /* x86-64-v2 */
+
+#if defined(SIMDE_X86_AVX512_TYPES_H)      /* (both modules) */
+static inline simde__m512i nat_cvtt512(simde__m512 a)
+{
+    const simde__m512_private A = simde__m512_to_private(a);
+    simde__m512i_private R;
+#if NAT_V2
+    for (int q = 0; q < 4; q++) R.m128i[q] = _mm_cvttps_epi32(A.m128[q]);
+#else
+    for (int q = 0; q < 2; q++) R.m256i[q] = _mm256_cvttps_epi32(A.m256[q]);
+#endif
+    return simde__m512i_from_private(R);
+}
+#undef simde_mm512_cvttps_epi32
+#define simde_mm512_cvttps_epi32(a) nat_cvtt512(a)
+#endif
 #endif /* NAT_V2_H */

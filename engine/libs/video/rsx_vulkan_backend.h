@@ -72,6 +72,14 @@ void rsx_vulkan_backend_shutdown(void);
  * window has been closed or Esc pressed. */
 int  rsx_vulkan_backend_pump_messages(void);
 
+/* (shader-once) `Infamous2Recomp --prepare-shaders`: every shader and pipeline the title would prepare, made without a
+ * window, sound or game, by all the CPUs, into the shader cache folder the game uses. Call it in place of
+ * rsx_vulkan_backend_init, with the environment of a game start: PS3_HDD0_ROOT / PS3_VFS_ROOT (where the game's shader
+ * file is), PS3RECOMP_VK_SHADER_CACHE, the settings. `say` hears every change of the count. Returns the process's exit
+ * code, and with any but 0 a sentence for the player in *why: 0 all of it is ready; 2 the game's files were not found;
+ * 5 Vulkan did not start; 6 the shader cache folder cannot be used; 7 some could not be made (the rest is kept). */
+int  rsx_vulkan_prepare_shaders(u32 width, u32 height, const char* title, void (*say)(u32 done, u32 total), const char** why);
+
 /* Read the frame back to host memory (and to PS3RECOMP_VK_DUMP if set). */
 void rsx_vulkan_backend_present(void);
 

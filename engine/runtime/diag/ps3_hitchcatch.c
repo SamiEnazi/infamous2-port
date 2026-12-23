@@ -87,6 +87,7 @@ static unsigned s_max_hitches = 200, s_period_us = 1000, s_depth = 24;
 static double   s_after_s;   /* (mainperf) PS3RECOMP_HITCHCATCH_AFTER_S: only frames that start this long after the session */
 static size_t   s_buf_bytes = 16u << 20;
 static const uint64_t s_file_cap = 256ull << 20;
+static char     s_only[160];   /* PS3RECOMP_HITCHCATCH_ONLY: the names of the only threads looked at, "" = all */
 static unsigned s_sys_ms = 5;   /* (dips) PS3RECOMP_HITCHCATCH_SYS_MS: a whole-system snapshot this often while sampling */
 /* (#171) the small class: PS3RECOMP_HITCHCATCH_SMALL=<start ms>,<keep ms>,<gap s>,<max> (default 20,25,3,60; 0 = off).
  * A frame that reaches <start> is sampled and kept from <keep> on (HITCH line's 9th field "small"), at most one such
@@ -129,6 +130,7 @@ static void hc_config(void)
     s_depth       = hc_env_u("PS3RECOMP_HITCHCATCH_DEPTH", 24, 1, HC_MAXDEPTH);
     { const char* af = getenv("PS3RECOMP_HITCHCATCH_AFTER_S"); s_after_s = af ? atof(af) : 0.0; }   /* (mainperf) profiles of play, not the load */
     s_sys_ms      = hc_env_u("PS3RECOMP_HITCHCATCH_SYS_MS", 5, 0, 1000);   /* (dips) SYS lines; 0 = off */
+    { const char* on = getenv("PS3RECOMP_HITCHCATCH_ONLY"); if (on && *on) snprintf(s_only, sizeof s_only, ",%s,", on); }
     {   /* (#171) the small class */
         const char* sm = getenv("PS3RECOMP_HITCHCATCH_SMALL");
         if (sm && *sm) {
@@ -615,13 +617,21 @@ static int hc_sample(hc_slot* s, hc_rec* r, uint64_t* pcs)
     return n;
 }
 
+/* a pass over every thread takes about 1 ms; over the two or three named ones some 0.05 ms */
+static int hc_wanted(const hc_slot* s)
+{
+    char k[56];
+    if (!s_only[0]) return 1;
+    snprintf(k, sizeof k, ",%s,", s->name);
+    return strstr(s_only, k) != NULL;
+}
 static void hc_pass(double st, double now)
 {
     const uint64_t p0 = hc_ns();
     const uint32_t t_us = (uint32_t)((now - st) * 1e6);
     for (int i = 0; i < HC_SLOTS; i++) {
         hc_slot* s = &s_slot[i];
-        if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != HC_LIVE || s->tid == s_self_tid) continue;
+        if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != HC_LIVE || s->tid == s_self_tid || !hc_wanted(s)) continue;
         hc_ss* ss = &s_ss[i];
         if (ss->serial != s->serial || ss->gen != s_gen) {
             const LONG written = ss->serial == s->serial ? ss->written : 0;
@@ -937,7 +947,7 @@ static void hc_sample_frame(double st, int small_ok)
         if (sampling && (now - st > HC_MAX_SAMPLE_S || (s_f_cut & 1))) {
             sampling = 0;
             if (now - st > HC_MAX_SAMPLE_S) s_f_cut |= 2;
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            SetThreadPriority(GetCurrentThread(), s_only[0] ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_BELOW_NORMAL);
         }
         if (sampling) {
             if (s_sys_ms && (now - s_sys_last) * 1000.0 >= (double)s_sys_ms) hc_sys_snapshot(st, now);
@@ -951,7 +961,7 @@ static void hc_sample_frame(double st, int small_ok)
         }
     }
     if (s_sys_have) hc_sys_snapshot(st, hc_now());   /* (dips) the frame's last stretch */
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadPriority(GetCurrentThread(), s_only[0] ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_BELOW_NORMAL);
     const double end = hc_frame_end(st);
     const int big = end - st >= s_keep_s;
     const int small = !big && small_ok && end - st >= s_small_keep_s;   /* (#171) */
@@ -999,7 +1009,7 @@ static DWORD WINAPI hc_main(LPVOID p)
     s_self_tid = GetCurrentThreadId();
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_self_h,
                     THREAD_QUERY_INFORMATION, FALSE, 0);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadPriority(GetCurrentThread(), s_only[0] ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_BELOW_NORMAL);
     { typedef HRESULT (WINAPI *sd_fn)(HANDLE, PCWSTR);
       sd_fn sd = (sd_fn)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription");
       if (sd) sd(GetCurrentThread(), L"hitchcatch"); }

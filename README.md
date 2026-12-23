@@ -23,46 +23,58 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
-## New: the December update
+## New in v0.7.0: New Marais, unleashed
 
-**Smoother, faster on everyday PCs, and a whole new look.** Already playing? Press **F2 → Updates and About →
-Update**. Your saves and settings stay.
+**The biggest update this port has ever had.** Up to **56% more frames**. No more waiting for shaders. Mods that put a new
+hero in Cole's boots. And a frame rate with no ceiling.
+
+Already playing? Press **F2 → Updates and About → Update**. Your saves and settings come along.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/perf070-dark.svg">
+  <img alt="Frames per second: v0.6.4 against v0.7.0" src="docs/perf070-light.svg" width="760">
+</picture>
+
+### ⚡ Up to 56% more frames
+We tore out the parts that still worked like a PlayStation 3 and built them again for your PC. The whole city now lives on
+your graphics card, and every frame asks up to **67% less** of your PC for the same picture. That is work gone on *every*
+machine, from a small laptop to a big rig.
+
+### 🚀 Fly without the brakes
+The game used to stop and wait, every single frame, while the next streets loaded. Not any more: fly over New Marais at full
+speed at close to **300 fps** on our test PC, with the streets lit and full of people by the time you get there.
+
+### 🎯 Shaders? Already done.
+The first minutes of a PC game shouldn't stutter while shaders are made. The install now makes them for **your** graphics
+card before you press PLAY.
+
+### 🏙️ 30, 60, 120, 300 fps. Same game.
+Cole falls, jumps and blasts the same at every frame rate, enemies and traffic too, and the picture is smoothed in between.
+Set your monitor free. **Quality → Auto** picks the right look for your PC, and the resolution can follow the action, so a
+big fight stays smooth.
+
+### 🎭 Be someone else
+**Mods can now replace Cole himself**, reshape models, and run small scripts that change what happens in the game. Mods
+marked *Instant* switch while you play. Want to make one? The [mod kit](modkit/README.md) has examples to start from.
+
+### 🛠️ An install that respects your time
+A comic-book window, your game's own art, one big button. It is faster, tells you how long it takes and how much space it
+needs, speaks plain words when something is wrong, and goes on where it stopped if you close it.
 
 <p align="center">
   <img alt="The new Setup: pick your game, tick your options, press INSTALL" src="docs/setup-r7.jpg" width="49%">
   <img alt="The new launcher: comic art from your own game, every setting, and a big PLAY button" src="docs/launcher-r7.jpg" width="49%">
 </p>
 
-### Smooth as lightning
-The long hitches are gone. Fly over New Marais or fight through a crowded street, and the frames keep coming: the
-worst frame while flying dropped from **120 ms to 25 ms** on our test PC.
+### And there's more
+- **DLSS and FSR look cleaner:** characters now tell them how they move, so they leave less of a trail.
+- **Lights stay where they belong:** none is drawn over things it should not touch.
+- **Steadier with a full graphics card:** no lost window, no old textures left on the screen.
+- **Lightning in your colour, all the way through:** the hot core of every bolt takes it too, not just the glow.
+- **Linux:** the drawing work is spread over all your cores (6 or more).
+- **Your buttons everywhere:** the skip prompt shows your controller's icons. And no more console window behind the game.
 
-### Faster on everyday PCs
-**Up to 30% more fps on 4- and 6-core processors.** The game spreads its work over your cores much better, and on
-smaller CPUs far-away pedestrians cost less. Flying is faster on every PC too: the city now lives in your graphics
-card's memory.
-
-### Every light, every time
-Busy night scenes and big fights used to drop lights. Now every object picks its own 48 nearest lights, so nothing
-blinks out.
-
-### One click to look great
-A new **Quality** preset (Low, Medium, High, Ultra) sets everything at once for your PC. Every setting now sits on
-one of 11 clear pages, the same in the launcher and in the game's F2 menu. At **Ultra**, the streets fill with more
-traffic, and cars appear farther away.
-
-### A brand-new Setup and launcher
-A comic-book look, the game's own art, and one big button. The launcher has **every setting** before you even start,
-and a PLAY button that means it.
-
-### Better on Linux and Steam Deck
-Now built on **SDL3** for the window, sound and controllers. That's aimed at the start-up and first-sound crashes on
-SteamOS, Bazzite, Fedora and Arch. The silent hang at start on Ubuntu-style PulseAudio + PipeWire PCs is fixed.
-
-### Fixed
-4:3 screens and characters on 16:10, 21:9 and 32:9 screens; dark or broken pictures on Intel graphics; the HUD with
-upscalers on AMD; the HD texture pack is easier to install; the on-screen keyboard in the mission creator; mods on
-unlocked PSN copies; and High and Ultra detail distance no longer slow the game down.
+[Every change in v0.7.0](../../releases/tag/v0.7.0)
 
 ## New in v0.6.4
 
@@ -75,12 +87,17 @@ Sharp upscaling and anti-aliasing on **any** graphics card: FSR 3.1, and FSR 4 o
 Pick **Auto** and the game chooses the best one for your card.
 
 ### HD Texture Pack support
-Turn on the HD texture pack for sharper, more detailed surfaces everywhere. The pack is a separate download
-([HD texture pack, 894 MB](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing)). The easy way: run
-`Setup.exe`, click *add its zip* under *Use the HD texture pack* (or drop the zip on Setup's window), and it puts the
-pack where the game reads it and turns it on. By hand: unzip it into the port's folder (the one with
-`Play inFAMOUS 2.cmd`), then turn on F2 → Quality → *HD texture pack* (also in F2 → Mods). The grey text under
-it names the folder the game reads. (*Texture mod pack* in Mods is for texture mods, not this pack.)
+<!-- "inFAMOUS 2.exe" links to this heading (tools/installer/main.cpp): keep its words -->
+Sharper, more detailed surfaces everywhere. The pack is a separate download, so you add it yourself:
+
+1. Download the [HD texture pack](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing) (a zip, 894 MB).
+2. Unzip it into the port's folder, the one with `Play inFAMOUS 2.cmd`. A folder named `hdtex` is then in it.
+3. Turn it on: Quality → *HD texture pack*, in "inFAMOUS 2.exe" or in the game with F2. The help text of that line in
+   the game names the folder it reads.
+
+It works on every graphics card. One with 8 GB of memory shows the pack in full; with less, each texture is loaded at a
+lower size (6 GB: up to 2048 pixels, 4 GB: 1024, less or built-in graphics: 512). *Texture mod pack* under Mods is for
+texture mods, not for this pack.
 
 ### Older CPUs are welcome
 **No AVX2 needed any more.** Sandy Bridge, Ivy Bridge, AMD FX and other older processors now run the game: Setup
@@ -121,19 +138,16 @@ sees your CPU and builds the right version for it.
 
 ![720p (left) and native 4K (right)](docs/v064-resolution.jpg)
 
-## Faster than ever
+## Less work, more game
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/perf064-dark.svg">
-  <img alt="Frames per second: v0.6.3 against v0.6.4" src="docs/perf064-light.svg" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/perf070-draws-dark.svg">
+  <img alt="Draw calls in a frame: v0.6.4 against v0.7.0" src="docs/perf070-draws-light.svg" width="760">
 </picture>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/perf064-lows-dark.svg">
-  <img alt="The slowest 1% of frames: v0.6.3 against v0.6.4" src="docs/perf064-lows-light.svg" width="760">
-</picture>
-
-Measured on the test PC (i5-13600K, RTX 2070 Super) with the same save and the same route through the opening, the build Setup makes for you, alternating runs. At 1080p this PC's graphics card sets the pace, so the gain there is smaller.
+A draw call is one order from the processor to the graphics card. Fewer orders for the same picture: that is where the new
+speed comes from, and why it helps every PC. Both charts: our test PC (i5-13600K, RTX 2070 Super), the same places and settings
+in both versions. Your numbers depend on your PC.
 
 > **No game content is included, and none is downloaded.** You need your own copy of the game: Setup builds the PC
 > version from it, on your PC. Builds of the game are never shared.
@@ -143,8 +157,9 @@ Measured on the test PC (i5-13600K, RTX 2070 Super) with the same save and the s
 1. Download **`inFAMOUS2-port-v…-Windows-full.zip`** from the [latest release](../../releases/latest) and unpack the
    whole zip into a folder of its own, for example `C:\Games\inFAMOUS2`. Don't start it from inside the zip, and don't
    use Program Files.
-2. Double-click **inFAMOUS 2.exe**. Windows may say it doesn't know this program: it is new and not signed yet. If you
-   got the zip from this page, click *More info*, then *Run anyway*.
+2. Double-click **inFAMOUS 2.exe**. Windows may ask first, because the program is new and
+   [not code-signed yet](#code-signing-policy): click *More info*, then *Run anyway*. Get the zip only from this
+   project's [Releases page](../../releases/latest).
 3. Choose **your game** (its folder, a disc image `.iso` or a PSN package `.pkg`), press **Install**, wait, press
    **Play**. Later, start the same program (also the shortcut on your desktop): it has Play, the settings and updates.
 
@@ -154,15 +169,15 @@ and the port's own tools are inside. Prefer scripts only? **Install inFAMOUS 2.c
 same without the program. It still downloads one small script from GitHub, and 433 MB from Sony's servers (the
 game's 1.04 update and the PS3 system software, the same files a PS3 downloads; you can also
 [get those yourself](#sony-files)). Then it copies your game into the port's folder and builds it once. The install
-takes about 10 to 40 minutes.
+takes about 5 to 30 minutes, depending on your processor and drive; the window says how long on your PC before you start. If you close
+it, or the PC goes off, it goes on from there the next time. At the end it prepares the game's shaders for your graphics
+card, so you don't wait for them in the game (you can skip that).
 
 <a name="sony-files"></a>
 **Sony's files by hand:** the zip has *Sony files - download links.txt*. Put what you downloaded into its `Sony files`
 folder before you press Install.
 
-**The other way, `Setup.exe`:** download only that file from the same page, put it in a folder of its own, run it and do
-the same steps in its window. It downloads the port and its tools itself (about 150 MB) and also has the launcher. It
-isn't code-signed, and many antivirus programs warn about it or block it ([FAQ](#faq)).
+**`Setup.exe`,** the installer of the earlier releases, is no longer part of the releases: the zip above replaces it.
 
 ![Setup: pick your game, tick your options, press INSTALL](docs/setup-r7.jpg)
 
@@ -241,14 +256,15 @@ slower. 1000-1200 MHz were about the same.
   FSR only to smooth the edges ([#147](../../issues/147), [#26](../../issues/26)). The game has no motion data for
   people and effects, so those can look a little rougher while they move.
 - **Resolution and upscaler change in the running game,** no restart.
-- **HD texture pack support** (F2 → Image quality → *HD texture pack*, or Setup's checkbox and *add its zip*): sharper textures from the HD
-  pack, a [separate download](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing) into the port's `hdtex` folder. Smaller graphics cards load each texture at a lower size.
+- **HD texture pack support** (F2 → Quality → *HD texture pack*): sharper textures from the HD pack, a separate download:
+  [how to add it](#hd-texture-pack-support). Smaller graphics cards load each texture at a lower size.
 - **Trophies:** a popup with the trophy's icon, grade, name and description when one unlocks, and an F2 → Trophies
   page.
 - **Detail distance** (F2 → World detail): a slider from 25% to 250% of the game's level-of-detail distances
   (100% = the game's, 70% ~ Low, 150% ~ High, 250% ~ Ultra), so buildings keep their detailed models farther away
   ([#42](../../issues/42), [#149](../../issues/149)); the slider was OutlawsProductions' ([EddyGameDev](https://github.com/EddyGameDev)) idea.
-- **Skip cutscene movies:** hold START or ✕ (or Enter, Esc, Space) for half a second; a ring fills while you hold.
+- **Skip cutscene movies:** hold START or ✕ (or Enter, Esc, Space) for a little over a second; a ring fills while you hold.
+  It works in the comic movies; scenes the game plays live, with its own characters, cannot be skipped ([#197](../../issues/197)).
 - **Depth of field at the render resolution** (F2 → Effects, off by default): the background blur in cutscenes is
   smooth instead of blocky ([#136](../../issues/136), by legentus, [#138](../../pull/138)).
 - **Lightning colours** (F2 → Cheats): the inside and the outline of Cole's arcs, for good and evil karma, plus his
@@ -398,8 +414,8 @@ A stability update.
   there until they are tested on AMD hardware. The CPU-side gains apply.
 - **Linux:** this version was built and run by us on one Linux PC only (Ubuntu 22.04, Radeon RX 550, RADV). Other
   distributions and graphics cards: please [report](../../issues).
-- **`Setup.exe` is not code-signed,** so Windows or an antivirus may warn about it or block it ([FAQ](#faq)). The
-  Windows-full zip installs without it.
+- **`inFAMOUS 2.exe` is not code-signed yet,** so Windows or an antivirus may warn about it ([FAQ](#faq)). The two
+  `.cmd` files in the zip and RecompLauncher install and play without it.
 
 Every version and its changes: [Releases](../../releases).
 
@@ -418,6 +434,8 @@ Press **F2** (or hold L3+R3) while you play:
 - **Quality preset** on the Quality page: Low, Medium, High (the default) or Ultra sets resolution, anti-aliasing,
   shadows, ambient occlusion, detail distance and crowd density at once. Change one of them and it becomes *Custom*.
 - **The same settings in the launcher:** everything here is also in the launcher, before you start the game.
+- **And in the game's own Options:** Pause > Options > *PC settings*, drawn by the game itself. Trophies and Updates stay
+  in F2. `PS3_GAME_MENU=0` leaves the game's screen as it was.
 - **One line of help per setting:** what it does, what it costs, and whether it applies at once or after a restart.
 - **A PS3 | YOURS compare line** for the picture settings: drag it across the screen to see the PS3's picture
   beside yours. Hold **F3** for the whole PS3 look.
@@ -608,7 +626,22 @@ cd infamous2-port
   your folder is not changed).
 - F2 → Updates and About → *Check for updates automatically* turns the check off, and with it the supporters list of the
   About page. Nothing about you or your PC is sent.
-- A copy installed by RecompLauncher is updated by RecompLauncher.
+- A copy installed by RecompLauncher is updated by RecompLauncher. Its zip has no `Setup.exe`: `RecompLauncher.cmd` runs
+  the port's scripts (`tools/recomplauncher.ps1`).
+
+## For launchers and AI assistants
+
+`tools\inf2.ps1` (Windows) and `inf2.sh` (Linux) do everything from the command line: check, install, update, play, settings,
+mods, a copy of the saves, and a zip of the logs for a bug report. With `--json` each answer is one JSON line, with a fixed error id.
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\inf2.ps1 status --json
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\inf2.ps1 install --game "D:\My games\inFAMOUS 2" --json
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\inf2.ps1 play --json
+```
+
+- [`AGENTS.md`](AGENTS.md): the short guide for launchers, scripts and AI assistants (and for working on the code)
+- [`docs/CLI.md`](docs/CLI.md): every command, JSON field and exit code
 
 ## Playing
 
@@ -636,13 +669,19 @@ frees it. Remap anything in F2 → Controls → *Buttons and keys* (Enter is fre
 The community's inFAMOUS 2 mods made for tiffsomniac's **inFAMOUS Mod Manager** work as they are (whole files,
 texture patches, xpps patches, and mods with options).
 
-- **F2 → Mods → Add a mod from a zip** takes the zips in your Downloads folder (only mod files are taken out,
+- **F2 → Mods → Install from a zip** takes the zips in your Downloads folder (only mod files are taken out,
   never a program), or unzip a mod into the `mods` folder yourself (`mods\<mod>\mod.json`).
 - No Unlocker and nothing to install: your game files are never changed.
 - Turn each mod on or off and pick its options in F2 → Mods, then **Restart to apply**.
-- When two mods change the same file, **Use this one instead** picks the winner.
+  Mods marked *Instant* need no restart. The same rows are in the game's own menu: Pause → Options → PC settings → Mods.
+- When two mods change the same file, the port combines them where it can; **Use this one instead** picks a winner.
+- **New kinds of mods:** another character in Cole's place, reshaped or replaced models, and small scripts that react to
+  what happens in the game. A mod is only ever pictures, data and scripts in a box, never a program: a script cannot
+  open files or reach the network, and one that fails or takes too long is switched off, with the reason on its row.
 
-How it works and the mod format: [`engine/docs/MODS.md`](engine/docs/MODS.md).
+**Make your own** with the mod kit (Python, nothing else to install): [`modkit/README.md`](modkit/README.md), your first
+texture mod in five steps, seen in the running game. Then [scripts](docs/SCRIPTING.md), [models](docs/MODELS.md), the
+[map of the game](docs/GAME_MAP.md) and the whole [mod format](engine/docs/MODS.md).
 
 ## FAQ
 
@@ -661,15 +700,16 @@ A decrypted image is read directly. An encrypted one (a raw copy of the disc) ne
 `.ird` file: put it beside the image with the same name (`game.iso` + `game.dkey`), otherwise Setup asks for it. A
 3K3Y image carries its key. No key is shipped with the port. New in this version.
 
-**Windows or my antivirus warns about Setup.exe, or about the download.**
-`Setup.exe` is not code-signed, and it downloads tools and starts scripts, which looks suspicious to an antivirus. Many
-of them flag it ([VirusTotal's report for the current one](https://www.virustotal.com/gui/file/0409c899c36dfb8a65ed4f742f80b9edbb2fd6e0d93a0f26225c80828d8fb197)).
-Use **`inFAMOUS2-port-v…-Windows-full.zip`** instead: it has no `Setup.exe`, only scripts you can read and the port's
-tools. A build of that zip was scanned on VirusTotal on December 12, 2026:
-[0 of 57 engines flagged it](https://www.virustotal.com/gui/file/b837c985184f842b306e3728f4c6d61e5cfe4e3de44ce4ae7b2fce5bd6662bd3).
-The released zip is made again from the same files, so its checksum is different. A clean scan is no promise: if Windows,
-your browser or your antivirus still stops it, don't go on if you are not sure, and [tell us](../../issues) the name it
-shows. The source of both is in this repository (`tools/`, `tools/setup_exe/`).
+**Windows or my antivirus warns about the download.**
+The programs are new and [not code-signed yet](#code-signing-policy), and the install starts scripts. To an antivirus that
+can look suspicious even when nothing is wrong. The results of VirusTotal, which asks about 60 antivirus engines, are in
+the notes of each [release](../../releases/latest). A clean scan is no promise: if Windows, your browser or your
+antivirus still stops it, don't go on if you are not sure, and [tell us](../../issues) the name it shows. The source of
+everything is in this repository (`tools/`, `tools/installer/`).
+`Setup.exe`, the installer of the earlier releases, is flagged by many engines
+([VirusTotal](https://www.virustotal.com/gui/file/0409c899c36dfb8a65ed4f742f80b9edbb2fd6e0d93a0f26225c80828d8fb197)). Use the
+Windows-full zip instead. [RecompLauncher](https://recomplauncher.com/game/infamous2-port) needs neither: the zip it
+installs has no program in it, only scripts and source code.
 
 **Setup said it was ready, but Play does nothing / the game is missing.**
 Your antivirus most likely removed the game right after Setup built it (`work\port\build\Infamous2Recomp.exe` or
@@ -832,6 +872,7 @@ This port stands on other people's work:
   - [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) (Apache-2.0)
   - [glslang](https://github.com/KhronosGroup/glslang) (BSD-3 and others)
   - [Dear ImGui](https://github.com/ocornut/imgui) (MIT)
+  - [Lua](https://www.lua.org) 5.4 (MIT): the scripts of mods
   - [SMAA](https://github.com/iryoku/smaa) (MIT)
   - AMD FidelityFX FSR 1 / CAS and FSR 2 (MIT)
   - AMD FidelityFX FSR 3.1 / 4: AMD's `amd_fidelityfx_*_vk.dll`, shipped beside the prebuilt engine, are AMD's, under
@@ -853,9 +894,18 @@ This port stands on other people's work:
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/). Only `Setup.exe` is signed. It is built by GitHub Actions from this
-repository (`.github/workflows/setup-exe.yml`) and each release is approved by hand before it is signed.
+**No program of this project is signed today** (v0.7.0 and older). We have asked
+[SignPath Foundation](https://signpath.org/), which signs open-source projects for free, and they are still reviewing the
+project. If they agree, a later release will have a signed **`inFAMOUS 2.exe`**, the installer and launcher in the
+Windows-full zip (source: `tools/installer`), built by GitHub Actions from this repository
+(`.github/workflows/programs.yml`), with every signature approved by hand. This page will say so then.
+
+Not to be signed by this project in any case:
+
+- `Infamous2Recomp.exe`, the game engine, and the scripts. Setup uses the engine only if its archive has the SHA-256
+  in `tools/slim_assets.json`.
+- `Infamous2Game.dll`, the game itself: your own PC builds it from your copy, so nobody else can sign it.
+- Other projects' files, which come as they were published: SDL3, LLVM, Python, and NVIDIA's and AMD's upscalers.
 
 - Committers and reviewers: [SamiEnazi](https://github.com/SamiEnazi). Pull requests from anyone else are reviewed
   before they are merged.
@@ -883,9 +933,12 @@ This is a fan project for people who own the game. It is not affiliated with or 
 Interactive Entertainment or Sucker Punch Productions. *inFAMOUS* is a trademark of Sony Interactive
 Entertainment LLC. The screenshots show the game running on this port and in RPCS3, for comparison.
 
-This repository contains no game assets, firmware or keys, and no game code beyond the addresses and the few
-instruction words the cheats switch, taken from public community codes. Everything else game-specific is read
-from your own copy on your own PC. Do not share builds of the game, or files taken from it.
+This repository contains no game assets, firmware or keys, and no copy of the game's program: that is read and
+translated from your own copy, on your own PC. What it does hold is what a port has to know about the game: addresses,
+memory layouts, constants, fingerprints of its shaders and textures, and the few instruction words the cheats switch
+(taken from public community codes). Parts of `engine/libs`, `natives/` and `cheats/` replace functions of the game with
+PC code. That code was written for this project (or comes from the projects credited here), by studying how the original
+works. Do not share builds of the game, or files taken from it.
 
 The code in this repository is MIT-licensed (see `LICENSE`). The engine (`engine/`, from sp00nznet's ps3recomp)
 and the port base (`base/`, Erik Martins' infamous2-recomp) keep their own MIT licenses and copyright notices

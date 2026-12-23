@@ -35,6 +35,16 @@
 #include "vk_ffxup.h"  /* [up] the Upscaler row: the FSR version in use */
 #include "vk_postfx.h"
 #include "rsx_hdtex.h"   /* (hdtex) the HD texture pack */
+#include "pc_drs.h"                               /* [preset] Auto: pc_auto_level */
+#include "pc_light_shadow.h"                      /* [preset] the lights' and shadows' level: pc_ls_preset */
+#include "../../runtime/platform/host_place.h"   /* [preset] Auto: ps3_host_cores */
+#include "../../include/ps3emu/pc_bench.h"   /* [bench] */
+#include "../../include/ps3emu/pc_stats.h"   /* [bench] the live switches */
+#include "../../include/ps3emu/pc_fpslab.h"  /* [fpslab] */
+#if defined(__x86_64__)
+#include <cpuid.h>
+#endif
+#include "rsx_button_icons.h"
 #include "vk_overlay_theme.h"   /* the inFAMOUS look: Hero (blue) / Infamous (red) */
 #include "../../include/ps3emu/ps3_pad_icons.h"
 #include "../../runtime/spu/spu_patch.h"   /* [trim] the SPU instruction alternatives (Mesh trimming) */
@@ -79,6 +89,8 @@
 
 /* ---- what the menu changes: the toolkit's live setters ------------------- */
 extern "C" {
+int   vk_tq_running(void);         /* vk_threaded_rec.h: the recording worker runs now */
+int   vk_tq_default_on(void);      /* vk_threaded_rec.h: on when PS3RECOMP_VK_THREADED is unset */
 int   cellAudio_host_volume(void);
 void  cellAudio_host_set_volume(int pct);
 int   cellPad_host_rumble_strength(void);
@@ -87,9 +99,6 @@ void  cellPad_host_set_rumble_strength(int pct);
 int   cellPad_host_input_mode(void);
 void  cellPad_host_set_input_mode(int mode);
 void  cellPad_host_input_map(PadInputMap* out);
-void  ps3_button_icons_set_mode(int mode);      /* rsx_button_icons.h */
-int   ps3_button_icons_mode_setting(void);
-int   ps3_button_icons_effective(void);
 void  ps3_host_quit(const char* why);           /* libs/system/cellSysutil.c */
 void  ps3_host_restart(const char* why);        /* [modsui] "Restart to apply" (cellSysutil.c) */
 int   ps3_host_can_restart(void);
@@ -178,8 +187,10 @@ enum {
     V_DETAIL,                 /* [lod] the title's level-of-detail distances (cheats.cpp), live */
     V_HDTEX,                  /* (hdtex) HD textures made on this PC (rsx_hdtex.c), live */
     V_CROWD,                  /* [crowd] the title's street crowd, percent (cheats.cpp), live */
-    V_QUALITY,                /* [preset] the Quality preset last picked: low | medium | high | ultra | custom (menu only) */
+    V_QUALITY,                /* [preset] the Quality preset last picked: low | medium | high | ultra | custom | auto */
+    V_DRS, V_DRS_FLOOR,       /* [drs] dynamic resolution (vk_drs.inc), live */
     V_HUD_SCALE,              /* (GitHub #174) the game's HUD size, percent (rsx_draw_engine.c eng_hs_*), live */
+    V_VK_THREADED,            /* Vulkan recording on a second thread (vk_threaded_rec.h), read at start */
     V_N
 };
 static const char* const kVar[V_N] = {
@@ -203,7 +214,9 @@ static const char* const kVar[V_N] = {
     "PS3_HDTEX",                                      /* (hdtex) 1 = on */
     "PS3_CROWD_DENSITY",                              /* [crowd] 100 | 75 | 50 | 25 */
     "PS3_QUALITY_PRESET",                             /* [preset] vk_overlay_menu.inc kPreset; no module reads it */
+    "PS3_PC_DRS", "PS3_PC_DRS_FLOOR",                 /* [drs] 0 | 1; percent of the setting */
     "PS3RECOMP_HUD_SCALE",                            /* (GitHub #174) percent of the game's HUD size (100 = the game's) */
+    "PS3RECOMP_VK_THREADED",                          /* 1 = record on a second thread, 0 = on the RSX thread; unset = per CPU */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
  * main (zero-initialised storage exists before any of it runs). */
@@ -255,6 +268,42 @@ static int le_index(const char* k)
 {
     for (int i = 0; i < LOWEND_N; i++) if (!strcmp(k, kLowEnd[i].var)) return i;
     return -1;
+}
+
+/* [preset] what the Auto preset writes at start, per level (Low, Medium, High, Ultra), from the machine's
+ * specs (pc_auto_level). `row` is the menu row that owns the variable: a row the player changes by hand under
+ * Auto is listed in PS3_QUALITY_HAND and keeps their value. NULL = the level leaves it alone. The values
+ * mirror vk_overlay_menu.inc's kPreset (tools/check_settings_parity.py compares them). The PS3_PC_* slots of
+ * the other tracks have no values yet. */
+static const struct { const char* var; const char* row; const char* v[4]; } kAuto[] = {
+    { "PS3RECOMP_RENDER_SCALE",    "res",       { "1",    "1.5",  "1.5",  "2"    } },
+    { "PS3RECOMP_UPSCALE_MODE",    "upmode",    { "off",  "off",  "off",  "off"  } },
+    { "PS3RECOMP_UPSCALER",        "uptech",    { "auto", "auto", "auto", "auto" } },
+    { "PS3RECOMP_AA",              "aa",        { "fxaa", "smaa", "smaa", "smaa" } },
+    { "PS3RECOMP_MSAA",            "aa",        { "off",  "off",  "off",  "2"    } },
+    { "PS3RECOMP_ANISO",           "aniso",     { "4",    "8",    "16",   "16"   } },
+    { "PS3RECOMP_DETAIL_DISTANCE", "detail",    { "0.70", "1.00", "1.00", "1.50" } },
+    { "PS3RECOMP_SHADOW_LOD",      "shlod",     { "20",   "1",    "1",    "1"    } },
+    { "PS3_CROWD_DENSITY",         "crowd",     { "50",   "75",   "100",  "100"  } },
+    { "PS3RECOMP_SHADOW_RES",      "shadowres", { "1",    "2",    "2",    "4"    } },
+    { "PS3RECOMP_SOFT_SHADOWS",    "soft",      { "0",    "2",    "2",    "2"    } },
+    { "PS3RECOMP_SSAO",            "ao",        { "0",    "1",    "2",    "2"    } },
+    { "PS3RECOMP_FX_RES",          "fxres",     { "1",    "2",    "full", "full" } },
+    { "PS3_PC_DRS",                "drs",       { "1",    "1",    "1",    "0"    } },
+    { "PS3_HDTEX",                 "hdtex",     { "0",    NULL,   NULL,   NULL   } },
+    { "PS3RECOMP_ENG_FBFETCH",     "",          { "1",    "",     "",     ""     } },
+    { "PS3RECOMP_ENG_TEXCACHE_MB", "",          { "512",  "0",    "0",    "0"    } },
+    { "PS3RECOMP_VRAM_PRESSURE",   "",          { "1",    "0",    "0",    "0"    } },
+    { "PS3_PC_LIGHTS",             "",          { NULL,   NULL,   NULL,   NULL   } },   /* slot: pc/gpu */
+    { "PS3_PC_SHADOWS",            "",          { NULL,   NULL,   NULL,   NULL   } },   /* slot: pc/gpu */
+    { "PS3_PC_FX",                 "",          { NULL,   NULL,   NULL,   NULL   } },   /* slot: pc/post */
+    { "PS3_PC_AO",                 "",          { NULL,   NULL,   NULL,   NULL   } },   /* slot: pc/post */
+};
+enum { AUTO_N = (int)(sizeof kAuto / sizeof kAuto[0]) };
+static unsigned char s_au_src[AUTO_N];     /* LE_ENV / LE_FILE: where the value at start came from */
+static void au_note(const char* k, int src)
+{
+    for (int i = 0; i < AUTO_N; i++) if (!s_au_src[i] && !strcmp(k, kAuto[i].var)) s_au_src[i] = (unsigned char)src;
 }
 
 static void trim(char*& s)
@@ -403,6 +452,7 @@ static void preload(void)
     if (overlay_off()) return;
     for (int i = 0; i < V_N; i++) s_env_set[i] = getenv(kVar[i]) != NULL;
     for (int i = 0; i < LOWEND_N; i++) s_le_src[i] = getenv(kLowEnd[i].var) ? LE_ENV : LE_NONE;   /* (lowend) */
+    for (int i = 0; i < AUTO_N; i++) s_au_src[i] = getenv(kAuto[i].var) ? LE_ENV : LE_NONE;       /* [preset] Auto */
     /* Headless runs never read the player's file. */
     if (!env_on("PS3RECOMP_VK_WINDOW")) return;
     s_preload_done = true;
@@ -427,6 +477,7 @@ static void preload(void)
                 trim(v);
                 if (!*k) continue;
                 { const int le = le_index(k); if (le >= 0 && s_le_src[le] == LE_NONE) s_le_src[le] = LE_FILE; }   /* (lowend) */
+                au_note(k, LE_FILE);
                 const int i = var_index(k);
                 if (i >= 0) {
                     snprintf(s_saved[i], sizeof s_saved[i], "%s", v);
@@ -552,9 +603,11 @@ static void mkdirs_for(const char* path)
 }
 
 /* Write the file: what it had plus what the menu changed. 1 = written. */
+static std::mutex s_save_lock;   /* one save at a time: the render thread's and the one at exit */
 static int settings_save(void)
 {
     if (!s_ini_path[0]) return 0;
+    std::lock_guard<std::mutex> one(s_save_lock);
     char tmp[1100];
     snprintf(tmp, sizeof tmp, "%s.tmp", s_ini_path);
     mkdirs_for(s_ini_path);
@@ -632,11 +685,18 @@ static Notice s_notice[3];
 static std::mutex s_notice_lock;
 static volatile double s_notice_until;
 
-static bool s_open_held;                 /* [menu-g] the menu just opened: buttons held then wait for a release */
+/* [debug] F4 (vk_overlay_debug.inc) */
+enum { DBG_OFF, DBG_WATCH, DBG_USE };    /* closed; open and the game has the input; the tool has it */
+static volatile int s_dbg;
+
+static double s_open_t;                  /* [menu-g] when the menu opened: buttons held then wait for a release */
+static int guns_drawn(double now);       /* [guns] vk_overlay_guns.inc */
+static void guns_poll(double now);
+static bool guns_key(int k, bool press);
 static void update_active(void)
 {
     g_vk_overlay_active = (s_enabled && s_color_ok && !s_failed &&
-                           (s_open || s_hud || s_notice_until > now_s() || inf2_movie_open_now())) ? 1 : 0;
+                           (s_open || s_hud || s_dbg || s_notice_until > now_s() || inf2_movie_open_now() || pc_bench_active() || guns_drawn(now_s()))) ? 1 : 0;
 }
 static void movie_refresh(void) { update_active(); }   /* a cutscene movie opened / closed: the skip ring */
 static struct MovieRing { MovieRing() { inf2_movie_skip_set_refresh(movie_refresh); } } s_movie_ring_hook;
@@ -695,17 +755,23 @@ static void remap_script(const char* spec);
 extern "C" int vk_overlay_open_menu(void) { if (!s_enabled) return 0; set_open(1); return 1; }
 
 /* ---- the menu opening and closing ------------------------------------------ */
-extern "C" int vk_overlay_menu_open(void) { return s_enabled && s_open; }
+extern "C" int vk_overlay_menu_open(void) { return s_enabled && (s_open || s_dbg == DBG_USE); }
+static void dbg_set(int mode);           /* [debug] vk_overlay_debug.inc */
+static int  dbg_key(bool press, bool up, SDL_Keymod mod);
+static void dbg_poll(double now);
+static void dbg_attach(void);
+static void dbg_script(const char* w);
 static void set_open(int o)
 {
     if (!s_enabled || (o != 0) == (s_open != 0)) return;
     if (!o && vk_overlay_saves_active()) return;   /* [saves] the save-data list closes itself */
+    if (o && s_dbg == DBG_USE) dbg_set(DBG_WATCH);   /* [debug] the menu takes the input from it */
     std::lock_guard<std::recursive_mutex> il(s_imgui_lock);
     s_open = o;
     g_pad_overlay_open = o;          /* cellPad: every port reads neutral while open */
     fprintf(stderr, "[overlay] menu %s\n", o ? "open" : "closed");   /* [menu-e] (test drivers wait for it) */
     if (o) {
-        s_open_held = true;              /* [menu-g] the press that opened it is not the menu's (feed_pad) */
+        s_open_t = now_s();              /* [menu-g] the press that opened it is not the menu's (feed_pad) */
         /* The cursor back for the menu, whatever the game had done with it. */
         SDL_Window* w = (SDL_Window*)s_vk.sdl_window;
         s_rel_mouse_saved = w && SDL_GetWindowRelativeMouseMode(w);
@@ -772,15 +838,15 @@ enum { TAB_MODS = 7, TAB_UPDATE = 8, TAB_TROPHIES = 9, TAB_CHEATS = 10, TAB_ABOU
  * only when the title has cheats). s_tab counts along the visible groups. */
 struct MGroup { const char* name; const char* key; int page; const char* rows; };
 static const MGroup kGroups[] = {
-    { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#Advanced,0:capture" },
-    { "Quality",              "quality",   1,            "1:preset,1:res,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,#Advanced,1:up,1:thin" },
+    { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#Advanced,0:capture,1:vkthr" },
+    { "Quality",              "quality",   1,            "1:preset,1:res,1:drs,1:drsmin,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,1:bench,#Advanced,1:up,1:thin" },
     { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,#Advanced,1:trim" },
     { "Lighting and effects", "lighting",  5,            "5:shadowres,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
     { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:mouse,3:sens,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
     { "Audio and language",   "audio",     2,            "2:vol,2:musicvol,2:lang,2:voice,2:text" },
-    { "Interface",            "interface", 0,            "0:theme,0:hudscale,11:discord,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu" },
+    { "Interface",            "interface", 0,            "0:theme,0:hudscale,11:discord,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
     { "Mods",                 "mods",      TAB_MODS,     "7:*" },
     { "Cheats",               "cheats",    TAB_CHEATS,   "10:*" },
     { "Trophies",             "trophies",  TAB_TROPHIES, "9:*" },
@@ -842,6 +908,8 @@ static int tab_from_name(const char* e)
 static void lowend_preset(bool low);   /* (lowend) vk_overlay_lowend.inc */
 static void menu_script(const char* w);   /* [menu-e] the timed script's menu verbs (vk_overlay_menu.inc) */
 static void quality_preset_script(const char* level);   /* [preset] vk_overlay_menu.inc */
+static void rows_tick(double now);       /* the same rows for the game's own menu (vk_overlay_rows.inc) */
+static bool s_rows_only;                 /* ... being built: no pictures */
 /* PS3RECOMP_OVERLAY_MENU_AT="40:display,50:audio,60:close" (tests). */
 enum { SCRIPT_N = 16 };
 static struct { double t; char what[64]; bool done; } s_script[SCRIPT_N];
@@ -885,6 +953,7 @@ static void script_poll(double now)
         else if (!SDL_strncasecmp(w, "bind=", 5)) remap_script(w + 5);   /* [remap] "bind=cross=key:F17", "bind=reset" */
         else if (!SDL_strncasecmp(w, "sub=", 4) || !SDL_strncasecmp(w, "focus=", 6) || !SDL_strncasecmp(w, "nav=", 4) ||
                  !SDL_strncasecmp(w, "split=", 6)) menu_script(w);            /* [menu-e] sub=remap|zip|notes|none, focus=<row id>, nav=<key>, split=<0..1> */
+        else if (!SDL_strncasecmp(w, "debug=", 6)) dbg_script(w + 6);            /* [debug] debug=watch|use[:page]|off|report */
         else if (!SDL_strncasecmp(w, "trophy=", 7)) vk_overlay_trophy(atoi(w + 7));   /* [trophies] the popup of trophy <id>, a preview: nothing unlocks */
         else if (!SDL_strcasecmp(w, "preset=low")) lowend_preset(true);       /* (lowend) the old Low-end PC / Standard buttons' sets */
         else if (!SDL_strcasecmp(w, "preset=standard")) lowend_preset(false);
@@ -910,6 +979,9 @@ static void ev_push(const SDL_Event* e)
 }
 
 static bool lfx_compare_toggle(void);   /* [light] F3, vk_overlay_light.inc */
+static void bench_poll(void);           /* [bench] vk_overlay_bench.inc */
+static bool bench_key(SDL_Keycode k, bool press);
+static uint32_t s_bench_w, s_bench_h;   /* the picture the overlay was drawn into */
 
 extern "C" int vk_overlay_event(const void* ev)
 {
@@ -922,6 +994,7 @@ extern "C" int vk_overlay_event(const void* ev)
         /* [remap] a binding waits for a key: every key goes to it (F1, F2, Esc too: it says
          * whose they are, Esc cancels) */
         if (s_open && remap_capturing()) { ev_push(e); return 1; }
+        if (bench_key(k, press)) return 1;   /* [bench] Esc and F2 stop it */
         if (k == SDLK_F1) { if (press) { set_hud(!s_hud); if (!s_hud) vk_overlay_notice("Performance HUD off (F1 shows it)"); } return 1; }
         if (k == SDLK_F2) { if (press && !vk_overlay_saves_active()) set_open(!s_open); return 1; }
         if (k == SDLK_F3) {   /* [light] lighting + effects A/B; [menu-e] held over 0.35 s = a peek (back on release) */
@@ -931,14 +1004,16 @@ extern "C" int vk_overlay_event(const void* ev)
             else if (e->type == SDL_EVENT_KEY_UP && flipped) { flipped = false; if (now_s() - t_down > 0.35) lfx_compare_toggle(); }
             return 1;
         }
+        if (k == SDLK_F4) { if (dbg_key(press, e->type == SDL_EVENT_KEY_UP, e->key.mod)) return 1; return 0; }   /* [debug] the debug tool */
+        if (guns_key(k, press)) return 1;    /* [guns] F8, F9 */
         if (k == SDLK_F7) { if (press) vk_overlay_cheats_hotkey(); return 1; }   /* [spot] the Cheats page's quick key */
         if (k == SDLK_F11 || (k == SDLK_RETURN && (e->key.mod & SDL_KMOD_ALT))) {
             if (press) toggle_fullscreen();
             return 1;
         }
-        if (!s_open) return 0;
+        if (!s_open && s_dbg != DBG_USE) return 0;
         if (k == SDLK_ESCAPE) {
-            if (press) { if (vk_overlay_saves_active()) vk_overlay_saves_back(); else menu_escape(); }   /* [menu-e] a question's Cancel, Back, or close */
+            if (press) { if (!s_open) dbg_set(DBG_WATCH); else if (vk_overlay_saves_active()) vk_overlay_saves_back(); else menu_escape(); }   /* [menu-e] a question's Cancel, Back, or close */
             return 1;
         }
         ev_push(e);
@@ -946,12 +1021,12 @@ extern "C" int vk_overlay_event(const void* ev)
     }
     case SDL_EVENT_TEXT_INPUT: case SDL_EVENT_TEXT_EDITING:
     case SDL_EVENT_MOUSE_MOTION: case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_WHEEL:
-        if (!s_open) return 0;
+        if (!s_open && s_dbg != DBG_USE) return 0;
         ev_push(e);
         return 1;
     default:
         /* SDL3's window events are types of their own (SDL2: one SDL_WINDOWEVENT) */
-        if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST && s_open)
+        if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST && (s_open || s_dbg == DBG_USE))
             ev_push(e);              /* focus and leave events: the backend acts on them too */
         return 0;
     }
@@ -959,6 +1034,7 @@ extern "C" int vk_overlay_event(const void* ev)
 
 extern "C" void vk_overlay_poll(void)
 {
+    bench_poll();                    /* [bench] (works without the overlay too) */
     if (!s_enabled) return;
     const double now = now_s();
     /* SDL3 sends typed text (SDL_EVENT_TEXT_INPUT: the save dialog's keyboard, the menu's fields) only while
@@ -973,6 +1049,9 @@ extern "C" void vk_overlay_poll(void)
         notice_for("Esc is Pause now (it was Enter). F2 opens this port's menu.", 12.0);
     }
     if (s_n_script) script_poll(now);
+    dbg_poll(now);                       /* [debug] */
+    guns_poll(now);                      /* [guns] */
+    rows_tick(now);
     switch (vk_overlay_saves_poll()) {   /* [saves] the save-data list opens / closes the window */
     case 1: set_open(1); if (s_open) g_pad_overlay_open = 2; break;   /* 2: scripted input goes to it (cellPad) */
     case 2: set_open(0); break;
@@ -1493,6 +1572,7 @@ struct Ui {
     int fov;                  /* (dofov) PS3_FOV: percent of the game's field of view (kFovMin..kFovMax) */
     int hudscale;             /* (GitHub #174) PS3RECOMP_HUD_SCALE: percent (kHudScaleMin..kHudScaleMax) */
     int shadow_lod;           /* (deck) 0 = the game's far shadow detail, 1 = reduced (PS3RECOMP_SHADOW_LOD=20) */
+    bool vk_threaded;         /* PS3RECOMP_VK_THREADED, or this CPU's default (vk_tq_default_on) */
     int detail;               /* [lod] percent of the game's LOD distances (kDetailMin..kDetailMax; 100 = the game's) */
     bool hdtex;               /* (hdtex) */
     int crowd;                /* [crowd] index in kCrowdPct */
@@ -1553,6 +1633,7 @@ static void ui_load(void)
       s_ui.crowd = c > 87 ? 0 : c > 62 ? 1 : c > 37 ? 2 : 3; }
     { const char* e = getenv(kVar[V_EDGE_BLUR]); s_ui.edge_blur = !(e && !strcmp(e, "0")); }
     { const char* e = getenv(kVar[V_SHADOW_LOD]); s_ui.shadow_lod = e && atof(e) > 1.0 ? 1 : 0; }   /* (deck) */
+    { const char* e = getenv(kVar[V_VK_THREADED]); s_ui.vk_threaded = e && *e ? *e != '0' : vk_tq_default_on() != 0; }
     { const int t = spu_patch_find("mesh_trim");   /* [trim] what the SPU code runs now */
       const bool culls = t < 0 || spu_patch_alt(t) == 0;
       const char* e = getenv(kVar[V_EDGE_VP]);       /* [edgevp] culling at the render resolution */
@@ -2246,6 +2327,10 @@ static void quit_confirm(void)
 #include "vk_overlay_lowend.inc"  /* (lowend) the automatic choice for small cards, the Graphics presets */
 
 #include "vk_overlay_menu.inc"  /* [menu-e] the settings menu, design E: rows, rail, info card */
+#include "vk_overlay_bench.inc" /* [bench] the Benchmark page, its files and the strip while it runs */
+#include "vk_overlay_rows.inc"  /* the same rows for the game's own menu (ps3_menu_rows.h) */
+#include "vk_overlay_debug.inc"  /* [debug] the debug tool (F4) */
+#include "vk_overlay_guns.inc"   /* [guns] the bullets of Cole's guns, F8 and F9 */
 #include "vk_overlay_trophies.inc"  /* [trophies] the unlock popup, the grade badges, the icons (the page: vk_overlay_menu.inc) */
 
 static void draw_hud(void)
@@ -2320,10 +2405,7 @@ static void draw_movie_ring(void)
       const float dx = mx - c.x, dy = my - c.y;
       inf2_movie_skip_mouse(focus && (mb & SDL_BUTTON_LMASK) && dx * dx + dy * dy <= r * r * 2.25f); }
     if (alpha <= 0.01f) return;
-    if (glyph < 0) {   /* before a press: the controller's CROSS when one is plugged in, else Enter */
-        char names[2][128];
-        glyph = cellPad_host_controller_names(names, 2) > 0 ? 0 : 2;
-    }
+    if (glyph < 0) glyph = 0;  /* hint the current Cross binding before a press */
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const auto col = [alpha](int r8, int g8, int b8, float a) { return IM_COL32(r8, g8, b8, (int)(255.0f * a * alpha)); };
     const float th = S(4.0f);
@@ -2334,6 +2416,9 @@ static void draw_movie_ring(void)
         dl->PathArcTo(c, r - th * 0.5f, a0, a0 + 2.0f * IM_PI * (fill < 1.0f ? fill : 1.0f), 48);
         dl->PathStroke(col(255, 255, 255, 0.95f), 0, th);
     }
+    char mapped[32] = {};
+    const float* face = glyph <= 1 ? rsx_button_icons_skip_label(glyph, mapped) : nullptr;
+    if (mapped[0]) glyph = -1;
     const float g = r * 0.42f;
     switch (glyph) {
     case 0: {   /* CROSS: the PlayStation blue x */
@@ -2347,10 +2432,19 @@ static void draw_movie_ring(void)
         break;
     default: {  /* a key's name, or the mouse */
         static const char* const kName[] = { "", "", "Enter", "Esc", "Space", "Click" };
-        const char* t = kName[glyph >= 2 && glyph <= 5 ? glyph : 2];
-        const float fs = ImGui::GetFontSize() * 0.8f;
-        const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
-        dl->AddText(ImGui::GetFont(), fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col(255, 255, 255, 0.95f), t);
+        const char* t = mapped[0] ? mapped : kName[glyph >= 2 && glyph <= 5 ? glyph : 2];
+        ImU32 ink = col(255, 255, 255, 0.95f);
+        if (face) {
+            dl->AddCircleFilled(c, r * 0.66f, col(int(face[0]*255), int(face[1]*255), int(face[2]*255), 1.0f), 32);
+            ink = col(12, 12, 12, 1.0f);
+        }
+        float fs = face ? r : ImGui::GetFontSize() * 0.8f;
+        ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
+        if (ts.x > r * 1.55f) {
+            fs *= r * 1.55f / ts.x;
+            ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
+        }
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), ink, t);
         break; }
     }
 }
@@ -2372,7 +2466,7 @@ static void feed_pad(ImGuiIO& io)
     /* [menu-g] what was held when the menu opened (F2's L3+R3, a test's press) counts
      * only once it was let go: it must not also act in the menu on its first frame */
     { static uint16_t held;
-      if (s_open_held) { held = b; s_open_held = false; }
+      if (now_s() - s_open_t < 0.25) held |= b;   /* a moment: the pad's state can come a frame or two late (the game's own menu opens this one with a press) */
       held &= b;
       b &= (uint16_t)~held; }
     int lx = (nav >> 16) & 255, ly = (nav >> 24) & 255, ry = (nav2 >> 8) & 255;
@@ -2401,6 +2495,7 @@ static void feed_pad(ImGuiIO& io)
     const uint16_t pressed = b & (uint16_t)~prev;
     prev = b;
     if (vk_overlay_saves_active()) { vk_overlay_saves_pad(b, lx, ly); return; }   /* [saves] */
+    if (!s_open) { dbg_pad(pressed); return; }                                     /* [debug] */
     if (pressed) fprintf(stderr, "[overlay] menu pad: 0x%04X\n", (unsigned)pressed);   /* [menu-e] the test runs' presses, in the log */
     if (menu_modal()) { if (pressed & PAD_CIRCLE) menu_escape(); return; }   /* a question: Circle = its Cancel */
     if (pressed & PAD_L1) s_tab_want = (s_tab + tab_count() - 1) % tab_count();   /* wrapping */
@@ -2409,6 +2504,16 @@ static void feed_pad(ImGuiIO& io)
 }
 
 /* ---- the entry points ------------------------------------------------------ */
+/* A change made in the menu less than a second before the window was closed: no
+ * frame is drawn any more to save it (the save in vk_overlay_draw). A save the
+ * render thread is in the middle of is finished first. */
+static void settings_at_exit(void)
+{
+    s_save_lock.lock();
+    s_save_lock.unlock();
+    if (s_dirty) settings_save();
+}
+
 extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
 {
     s_enabled = false;
@@ -2416,6 +2521,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     if (!info || overlay_off() || !info->get_instance_proc_addr || !info->device || !info->sdl_window) return;
     s_vk = *info;
     if (!load_own_vk()) { fprintf(stderr, "[overlay] Vulkan entry points missing: overlay off\n"); return; }
+    if (!s_attached) atexit(settings_at_exit);
     s_attached = true;
     s_t_attach = now_s();
     { const char* e = getenv("PS3_OVERLAY_HUD"); s_hud = (e && *e) ? (strcmp(e, "0") != 0) : 1; }
@@ -2452,6 +2558,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     update_attach();                 /* [update] the launcher's answer about a newer version (F2 > Update) */
     about_attach();                  /* [about] the supporters list (F2 > About) */
     menu_census();                   /* [menu-e] every setting has a row (else a loud warning), the startup line */
+    dbg_attach();                    /* [debug] the report folder; PS3_PC_DEBUG=1 */
     update_active();
     fprintf(stderr, "[overlay] in-game menu: F2 (or hold L3+R3); HUD %s (F1); fullscreen Alt+Enter / F11; settings %s\n",
             s_hud ? "on" : "off", s_ini_path[0] ? s_ini_path : "not saved (PS3_OVERLAY_INI empty)");
@@ -2515,7 +2622,8 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
                                VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access)
 {
     if (!s_enabled || !s_color_ok || s_failed || !cmd || !ext.width || !ext.height) return 0;
-    if (s_open && g_vk_overlay_on_worker) return 0;   /* the menu: on the RSX thread only (next frame) */
+    const bool ui = s_open || s_dbg == DBG_USE;       /* the overlay has the input ([debug]: or the debug tool) */
+    if (ui && g_vk_overlay_on_worker) return 0;       /* the menu: on the RSX thread only (next frame) */
     std::lock_guard<std::recursive_mutex> il(s_imgui_lock);
     const double now = now_s();
     if (s_last_present > 0) {
@@ -2524,12 +2632,15 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
     }
     const double dt = s_last_present > 0 ? now - s_last_present : 1.0 / 60.0;
     s_last_present = now;
-    if (s_hud || s_open) stats_tick(now);
+    if (s_hud || s_open || s_dbg) stats_tick(now);
     cpu_want((s_hud && s_hud_cpu) || (s_open && (grp_has_page(s_tab, 4) || grp_has_page(s_tab, 1))));   /* 1: [up] the upscaler rows' fps note */
     const bool notices = s_notice_until > now;
     const bool movie = inf2_movie_open_now() != 0;   /* the movie skip ring */
+    const bool bench = pc_bench_active() != 0;       /* [bench] */
+    const bool guns = guns_drawn(now) != 0;          /* [guns] */
+    s_bench_w = ext.width; s_bench_h = ext.height;
     update_active();
-    if (!s_open && !s_hud && !notices && !movie) { s_last_present = 0; s_stats_t0 = 0; cpu_want(false); return 0; }
+    if (!s_open && !s_hud && !s_dbg && !notices && !movie && !bench && !guns) { s_last_present = 0; s_stats_t0 = 0; cpu_want(false); return 0; }
 
     if (!s_imgui_ready && !imgui_setup()) { s_failed = true; update_active(); return 0; }
     if (s_vk_ready && s_rp_format != s_sc_format) {   /* a new swapchain format: rebuild the renderer */
@@ -2541,7 +2652,7 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
         fprintf(stderr, "[overlay] Vulkan renderer setup failed: overlay off\n");
         s_failed = true; update_active(); return 0;
     }
-    if (s_open && !s_sdl_ready && !sdl_setup()) fprintf(stderr, "[overlay] SDL platform backend setup failed\n");
+    if (ui && !s_sdl_ready && !sdl_setup()) fprintf(stderr, "[overlay] SDL platform backend setup failed\n");
     if (!fb_for(index, image, ext)) return 0;
 
     static int was_open;
@@ -2553,12 +2664,12 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
         static SDL_Event ev[128];
         int n;
         { std::lock_guard<std::mutex> g(s_ev_lock); n = s_ev_n; memcpy(ev, s_ev, sizeof ev[0] * (size_t)n); s_ev_n = 0; }
-        if (s_open && s_sdl_ready)
+        if (ui && s_sdl_ready)
             for (int i = 0; i < n; i++) if (!remap_event(&ev[i])) ImGui_ImplSDL3_ProcessEvent(&ev[i]);   /* [remap] a capture's press */
     }
 
     ImGui_ImplVulkan_NewFrame();
-    if (s_open && s_sdl_ready) {
+    if (ui && s_sdl_ready) {
         ImGui_ImplSDL3_NewFrame();
     } else {
         int ww = 0, wh = 0;
@@ -2579,12 +2690,15 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
         s_scale_applied = -1.0f;
     }
     apply_scale(io.DisplaySize.y);
-    if (s_open) { io.BackendFlags |= ImGuiBackendFlags_HasGamepad; feed_pad(io); }
+    if (ui) { io.BackendFlags |= ImGuiBackendFlags_HasGamepad; feed_pad(io); }
 
     ImGui::NewFrame();
     pics_tick();                     /* [modsui] the mods' pictures: made, or freed off the Mods page */
+    if (guns && !s_open) draw_guns();   /* [guns] */
     if (s_open) draw_menu(now);
+    else if (bench) draw_bench();    /* instead of the HUD */
     else if (s_hud) draw_hud();
+    if (s_dbg && !s_open) dbg_draw(now);   /* [debug] */
     trophies_tick(now);              /* [trophies] the icons: loaded, or freed when nothing shows them */
     if (notices) { draw_notices(now); draw_trophy_popup(now); }
     if (movie) draw_movie_ring();

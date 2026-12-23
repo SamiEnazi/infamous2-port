@@ -158,6 +158,9 @@ static FfxApiResource ffx_res(const vk_dlss_image* im, uint32_t usage)
     return r;
 }
 
+static uint32_t g_max_w, g_max_h;      /* [drs] the largest render size that will come (0 = the input's) */
+extern "C" void vk_ffxup_set_max(uint32_t w, uint32_t h) { g_max_w = w; g_max_h = h; }
+
 static void ffx_release(void)
 {
     if (F.ctx) { F.destroy(&F.ctx, NULL); F.ctx = NULL; }
@@ -174,7 +177,8 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
     }
     static int linear = -1;
     if (linear < 0) { const char* e = getenv("PS3RECOMP_FFX_LINEAR"); linear = e && *e == '1'; }
-    if (!F.ctx || F.rw != color->w || F.rh != color->h || F.dw != out->w || F.dh != out->h) {
+    const uint32_t mw = g_max_w > color->w ? g_max_w : color->w, mh = g_max_h > color->h ? g_max_h : color->h;
+    if (!F.ctx || F.rw != mw || F.rh != mh || F.dw != out->w || F.dh != out->h) {
         ffx_release();
         VkDeviceContext dc = { F.dev, F.phys, F.gdpa };
         ffxCreateContextDescUpscaleVersion ver;
@@ -191,7 +195,7 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
         cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
         cd.header.pNext = &be.header;
         cd.flags = linear ? 0u : (uint32_t)FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;   /* LDR, depth not inverted, finite */
-        cd.maxRenderSize.width = color->w; cd.maxRenderSize.height = color->h;
+        cd.maxRenderSize.width = mw; cd.maxRenderSize.height = mh;
         cd.maxUpscaleSize.width = out->w; cd.maxUpscaleSize.height = out->h;
         cd.fpMessage = ffx_msg;
         const ffxReturnCode_t r = F.create(&F.ctx, &cd.header, NULL);
@@ -199,7 +203,7 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
             FFX_LOG("context creation failed (%u): FSR 2.2 instead\n", (unsigned)r);
             F.ctx = NULL; F.failed = 1; return 0;
         }
-        F.rw = color->w; F.rh = color->h; F.dw = out->w; F.dh = out->h;
+        F.rw = mw; F.rh = mh; F.dw = out->w; F.dh = out->h;
         ffxQueryGetProviderVersion pv;
         memset(&pv, 0, sizeof pv);
         pv.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
@@ -261,4 +265,5 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer c, const vk_dlss_image* a, cons
                                  float n, float fa, float fv)
 { (void)c; (void)a; (void)z; (void)m; (void)k; (void)o; (void)x; (void)y; (void)r; (void)f; (void)n; (void)fa; (void)fv; return 0; }
 extern "C" void vk_ffxup_shutdown(void) {}
+extern "C" void vk_ffxup_set_max(uint32_t w, uint32_t h) { (void)w; (void)h; }
 #endif

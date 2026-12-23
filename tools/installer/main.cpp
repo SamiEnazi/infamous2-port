@@ -4,17 +4,18 @@
 // The game is not built yet: choose it, INSTALL!, then PLAY!. It is built: PLAY!, the F2 menu's settings, update.
 // The work is done by the port's own scripts (steps.cpp starts them, in a window of their own in the taskbar):
 // tools\run_steps.ps1 (setup_build.ps1 or update_port.ps1) and tools\play.ps1. This program itself downloads
-// nothing, writes only settings.ini, and changes nothing in Windows.
+// nothing, writes only settings.ini (and the empty file work\skip-shaders for "Skip"), and changes nothing in Windows.
 //
 // Mouse, keyboard (Tab, arrows, Enter, Esc) and gamepad (d-pad or left stick, A, B, shoulders for the tabs).
 //   --folder <port>   another folder than the program's own      --game <folder|.iso|.pkg>   picks the game
 //   --update          updates at once (F2 > Update in the game: tools\update_check.ps1)
-// Only in a test build (build.cmd pictures): --page install|picked|working|failed|key|home|update, --scale 1.5,
+// Only in a test build (build.cmd pictures): --page install|picked|working|shaders|failed|key|home|update, --scale 1.5,
 // --shot <file.bmp> (one frame, then it ends).
 
 #include "comic.h"
 #include "fonts.h"
 #include "imgui.h"
+#include "plan.h"
 #include "render_sdl.h"
 #include "settings.h"
 #include "steps.h"
@@ -34,12 +35,12 @@ namespace fs = std::filesystem;
 static const char* const Title = "inFAMOUS 2 PC port";
 static const int BaseW = 1100, BaseH = 640, SideW = 600;
 static const float PageX = SideW + 30, PageW = BaseW - SideW - 66;
-static const char* const Intro = "Builds the game from your own copy. It takes 10 to 40 minutes, once. Nothing is installed in Windows.";
+static const char* const Intro = "Builds the game from your own copy. Your copy is not changed, and nothing is installed in Windows.";
 static const char* const Welcome = "Meanwhile, on your PC... New Marais, built from your own game, is ready.";
 
 // the build's ten steps in the player's words; each ends with the script's step of that number
 struct Phase { const char* text; int last; };
-static const Phase Phases[] = { { "Check your game and this PC", 1 }, { "Unpack the port's tools", 2 }, { "Copy your game, get Sony's update", 3 },
+static const Phase Phases[] = { { "Check your game and this PC", 1 }, { "Unpack the port's tools", 2 }, { "Get Sony's update and system files", 3 },
                                 { "Unlock the game's files", 7 }, { "Build the game (the long part)", 8 }, { "Finish up", 10 } };
 
 enum class Page { Broken, Install, Working, Failed, Home, Update };
@@ -77,10 +78,30 @@ static bool IsDir(const std::string& p) { SDL_PathInfo i; return SDL_GetPathInfo
 
 static bool HasPort() { return IsFile(root + "/tools/setup_build.ps1") && IsFile(root + "/tools/run_steps.ps1"); }
 
+// a line of a small text file ("" when there is none)
+static std::string LineOf(const std::string& file, int line)
+{
+    std::ifstream f(fs::u8path(file));
+    std::string l;
+    for (int i = 0; i <= line; i++) if (!std::getline(f, l)) return "";
+    while (!l.empty() && (l.back() == '\r' || l.back() == '\n')) l.pop_back();
+    return l;
+}
+
+// The game's copy in this folder is there, and whole: tools/game_source.py writes "complete": false when it starts one.
+static bool HasGame()
+{
+    if (IsDir(root + "/game/psn")) return true;   // (an old install)
+    if (!IsDir(root + "/game/disc/PS3_GAME")) return false;
+    std::ifstream f(fs::u8path(root + "/game/disc/.port-source.json"));
+    std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return all.find("\"complete\": false") == std::string::npos;
+}
+
 static bool Built()
 {
     std::string b = root + "/work/port/build/";
-    return IsFile(b + "Infamous2Recomp.exe", true) && (IsFile(b + "Infamous2Game.dll", true) || IsFile(b + "Infamous2Game_v2.dll", true));
+    return HasGame() && IsFile(b + "Infamous2Recomp.exe", true) && (IsFile(b + "Infamous2Game.dll", true) || IsFile(b + "Infamous2Game_v2.dll", true));
 }
 
 // the install, the settings and the saves are all written in here
@@ -150,6 +171,19 @@ static void SetPick(std::string p)
         pickWhat = iso ? "A disc image. It is checked when you press Install." : pkg ? "A PSN package. It is checked when you press Install." : "Choose the game's folder, its .iso or its .pkg file.";
     }
     if (page == Page::Install) caption = Intro;
+}
+
+// The game to start with: the copy in this folder, or, when Setup was stopped before that was whole, the one chosen then
+// (tools/setup_build.ps1 keeps it in work/setup-source.txt until it is done: the game, the disc key, the license).
+static void FindGame()
+{
+    const std::string was = root + "/work/setup-source.txt", from = LineOf(was, 0);
+    SDL_PathInfo i;
+    if (HasGame()) SetPick(root + (IsDir(root + "/game/disc") ? "/game/disc" : "/game/psn"));
+    else if (!from.empty() && SDL_GetPathInfo(from.c_str(), &i)) SetPick(from);
+    if (from.empty() || pick.empty()) return;
+    for (int n : { 1, 2 }) if (IsFile(LineOf(was, n))) keyFile = LineOf(was, n);
+    caption = "Setup was stopped before it was done. Press Install: it goes on from there.";
 }
 
 // the picture the game shows on a PS3's menu, from the copy in this folder
@@ -230,8 +264,11 @@ static void StartUpdate() { page = steps.Update(root) ? Page::Working : Page::Fa
 static bool StopWork()
 {
     if (!steps.running) return true;
-    if (!Ask("It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.", "Stop it", "Keep going")) return false;
+    const bool last = steps.shaders >= 0;   // (the install is complete, only the shaders are being made)
+    if (!Ask(last ? "Your game is ready. Only its shaders are still being prepared. Stop that?\n\nThe game makes the rest at its first title screen."
+                  : "It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.", "Stop it", "Keep going")) return false;
     steps.Stop();
+    if (last && Built()) { GoHome("Your game is ready. Press Play!"); return true; }
     page = steps.update ? Page::Update : Page::Install;
     caption = steps.update ? "Stopped. Press Update to go on." : "Stopped. Press Install to go on.";
     return true;
@@ -282,7 +319,7 @@ static int clickDir = 1;                // a setting: -1 goes back (right click,
 static bool showFocus;                  // the ring: only after a key or a pad button
 static ImVec2 mouse(-1, -1);
 
-enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdTab = 100, IdRow = 200 };
+enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdHd, IdTab = 100, IdRow = 200 };
 
 // registers a control; true when it was pressed since the last frame
 static bool Add(int id, Rect r, bool burst = false, bool row = false)
@@ -394,11 +431,15 @@ static void LeftSide()
     if (page == Page::Working)
     {
         std::string s = steps.name.empty() ? "Getting ready" : steps.step ? "Step " + std::to_string(steps.step) + " of " + std::to_string(steps.count) : steps.name;
-        s += "  (" + std::to_string((int)(steps.part * 100)) + "%)";
-        if (!steps.what.empty()) s += ": " + Shorten(steps.what, FontBody, 15, 420, false);
+        if (steps.shaders >= 0) s = "Preparing the game's shaders";
+        else s += "  (" + std::to_string((int)(steps.part * 100)) + "%)";
+        if (steps.shaders >= 0) s += ": " + steps.shaderWhat;
+        else if (!steps.what.empty()) s += ": " + Shorten(steps.what, FontBody, 15, 420, false);
         float h = CaptionHeight(s, w, true);
         Caption({ 30, bottom - h, w, h }, 0, White, Ink, s, steps.part, phase);
-        std::string t = steps.update ? "Your saves, settings and mods stay." : "You can use your PC meanwhile. Your own copy of the game is not changed.";
+        std::string t = steps.shaders >= 0 ? "Your game is ready. Its shaders are made now, so you don't wait for them in the game. Skip this, and the game makes them at its first title screen." :
+                        steps.update ? "Your saves, settings and mods stay." : steps.time.empty() ? "You can use your PC meanwhile. Your own copy of the game is not changed." :
+                        "It takes " + steps.time + ". You can use your PC meanwhile. If you close this, it goes on from there the next time.";
         float th = CaptionHeight(t, w, false);
         Caption({ 30, bottom - h - th - 14, w, th }, -1.5f, Yellow, Ink, t, -1, 0);
         return;
@@ -416,7 +457,7 @@ static void LeftSide()
         if (Link(IdAgain, 500, 22, "Install again", White))
         {
             page = Page::Install;
-            for (const char* d : { "/game/disc", "/game/psn" }) if (IsDir(root + d)) { SetPick(root + d); break; }
+            FindGame();
             caption = "Builds the game again from the copy in this folder. Your saves and settings stay.";
         }
     }
@@ -468,15 +509,34 @@ static void Heading(const char* text) { Text(FontHead, 30, PageX, 34, Ink, text)
 static void InstallPage()
 {
     Heading("Built from your own game");
-    GamePanel(106, true);
-    Frame({ PageX, 305, PageW, 106 });
-    Tag(PageX + 4, 292, "OPTIONS");
-    CheckBox(IdDiscord, PageX + 18, 336, "Show what I'm playing on Discord", &discord);
-    CheckBox(IdUpdates, PageX + 18, 370, "Check GitHub for updates when I play", &updates);
-    std::string t = "It needs about 16 GB of free space while it works. The port's tools are in this folder already. It still downloads one small script from the "
-                    "port's GitHub page, and the game's update and the PS3 firmware from Sony (about 430 MB).";
-    float h = Text(FontBody, 13.5f, PageX, 436, Muted, t, PageW);
-    Text(FontBody, 13.5f, PageX, 436 + h + 8, Muted, "To remove everything later: delete this folder and the shortcut on your desktop.", PageW);
+    GamePanel(88, true);
+    // what will happen, before it does (looked up again now and then: space is freed, a file is added)
+    static Plan plan;
+    static Uint64 planned;
+    if (!planned || SDL_GetTicks() - planned > 3000) { plan = MakePlan(root, HasGame()); planned = SDL_GetTicks(); }
+    float y = 286;
+    const float left = PageX + 104, wide = PageW - 122;
+    const struct { const char* name; const std::string& text; ImU32 c; } rows[] = { { "Time", plan.time, Ink }, { "Space", plan.space, plan.full ? RedInk : Ink }, { "Downloads", plan.downloads, Ink } };
+    float tall = 24;
+    for (auto& r : rows) tall += TextSize(FontBody, 13.5f, r.text, wide).y + 7;
+    Frame({ PageX, y, PageW, tall });
+    Tag(PageX + 4, y - 13, "WHAT WILL HAPPEN");
+    y += 20;
+    for (auto& r : rows)
+    {
+        Text(FontBold, 13.5f, PageX + 18, y, r.c, r.name);
+        y += Text(FontBody, 13.5f, left, y, r.c, r.text, wide) + 7;
+    }
+    y += 30;
+    Frame({ PageX, y, PageW, 80 });
+    Tag(PageX + 4, y - 13, "OPTIONS");
+    CheckBox(IdDiscord, PageX + 18, y + 18, "Show what I'm playing on Discord", &discord);
+    CheckBox(IdUpdates, PageX + 18, y + 46, "Check GitHub for updates when I play", &updates);
+    y += 92;
+    y += 8 + Text(FontBody, 13.5f, PageX, y, Muted, "To remove it all later: delete this folder and the desktop shortcut.", PageW);
+    // the pack is a separate download that goes into the folder hdtex; this program downloads nothing itself (GitHub #207)
+    if (Link(IdHd, PageX, y, "HD textures: a separate download, how to get and add them"))
+        SDL_OpenURL("https://github.com/SamiEnazi/infamous2-port#hd-texture-pack-support");
     if (Built() && Link(IdOther, PageX, BaseH - 34, "Back")) GoHome(Welcome);
 }
 
@@ -486,21 +546,30 @@ static void WorkingPage()
     float y = 92;
     if (!steps.update) { GamePanel(y, false); y += 118; }
     const int extra = steps.update ? 1 : 0, n = (int)SDL_arraysize(Phases) + extra;
-    float tall = 25.0f * (float)n + 32;
+    float tall = 25.0f * (float)(n + 2 - extra) + 32;
     Frame({ PageX, y + 13, PageW, tall });
     Tag(PageX + 4, y, "THE STEPS");
+    auto row = [&](int line, bool done, bool now, const std::string& text)
+    {
+        float ry = y + 36 + 25.0f * (float)line;
+        Fill({ PageX + 18, ry, 18, 18 }, Ink);
+        Fill({ PageX + 20.5f, ry + 2.5f, 13, 13 }, done ? Yellow : now ? BlueLight : White);
+        if (done) Tick(PageX + 21.5f, ry + 2.5f, 11, Ink, 2.8f);
+        Text(now ? FontBold : FontBody, 15, PageX + 48, ry, done || now ? Ink : Muted, text);
+    };
+    // the game's 9 GB: beside the steps, so it is a line of its own (an update has them already)
+    if (!extra) row(n, steps.copy >= 100, steps.copy >= 0 && steps.copy < 100, steps.copy >= 0 && steps.copy < 100 ?
+                    "At the same time: copy your game in (" + std::to_string(steps.copy) + "%)" : "At the same time: copy your game in");
     for (int i = 0; i < n; i++)
     {
         const char* text = i < extra ? "Get the new version, keep a copy of your saves" : Phases[i - extra].text;
         int first = i < extra ? 0 : i == extra ? 1 : Phases[i - extra - 1].last + 1, last = i < extra ? 0 : Phases[i - extra].last;
         if (!extra && i == 0) first = 0;
-        bool done = steps.step > last, now = !done && steps.step >= first;
-        float ry = y + 36 + 25.0f * (float)i;
-        Fill({ PageX + 18, ry, 18, 18 }, Ink);
-        Fill({ PageX + 20.5f, ry + 2.5f, 13, 13 }, done ? Yellow : now ? BlueLight : White);
-        if (done) Tick(PageX + 21.5f, ry + 2.5f, 11, Ink, 2.8f);
-        Text(now ? FontBold : FontBody, 15, PageX + 48, ry, done || now ? Ink : Muted, text);
+        bool done = steps.step > last || steps.shaders >= 0, now = !done && steps.step >= first;
+        row(i, done, now, text);
     }
+    row(n + 1 - extra, false, steps.shaders >= 0, steps.shaders < 0 ? "Prepare the shaders for your graphics card" :
+        "Prepare the shaders for your graphics card (" + std::to_string(steps.shaders) + "%)");
     y += tall + 30;
     const float em = 12, line = 15, top = y + 34;
     int fit = (int)((BaseH - 46 - top) / line);
@@ -509,7 +578,8 @@ static void WorkingPage()
     size_t have = steps.tail.size(), from = have > (size_t)fit ? have - (size_t)fit : 0;
     for (size_t i = from; i < have; i++)
         Text(FontBody, em, PageX + 16, top + line * (float)(i - from), Muted, Shorten(steps.tail[i], FontBody, em, PageW - 34, false));
-    if (Link(IdCancel, PageX, BaseH - 25, "Stop")) StopWork();
+    if (steps.shaders >= 0) { if (Link(IdCancel, PageX, BaseH - 25, "Skip this step")) steps.SkipShaders(); }
+    else if (Link(IdCancel, PageX, BaseH - 25, "Stop")) StopWork();
 }
 
 static void FailedPage()
@@ -527,6 +597,9 @@ static void FailedPage()
     Tag(PageX + 4, 106, "WHAT HAPPENED");
     Text(FontBody, 15, PageX + 18, 144, Ink, why, PageW - 36);
     float y = 119 + h + 46 + 26;
+    // (which step it was: the script's own words say it only for what it did not expect)
+    if (!key && !rap && steps.step) y += 12 + Text(FontBody, 13.5f, PageX, y - 12, Muted, "It was at step " + std::to_string(steps.step) + " of " + std::to_string(steps.count) + ": " +
+                                                   Shorten(steps.name, FontBody, 13.5f, PageW - 130, false) + ".", PageW);
     if ((key || rap) && Button(IdKey, { PageX, y, 190, 38 }, "CHOOSE THE FILE")) ChooseFile(true);
     if (Button(IdLog, { PageX + (key || rap ? 204.0f : 0.0f), y, 150, 38 }, "OPEN THE LOG")) Open(root + "/work/setup.log");
     if (!steps.update && Link(IdOther, PageX, y + 62, "Choose another game")) { page = Page::Install; caption = Intro; }
@@ -846,12 +919,19 @@ static void PicturePage(const std::string& name)
     }
     if (name == "update") page = Page::Update;
     if (name == "key") { page = Page::Failed; steps.needs = "disc-key"; }
-    if (name == "failed") { page = Page::Failed; steps.why = "Sony's server did not answer. Check the internet connection, then press Try again."; }
+    if (name == "failed") { page = Page::Failed; steps.step = 3; steps.name = "the game's update and the PS3 firmware files"; steps.why = "Sony's server did not answer. Check the internet connection, then press Try again."; }
+    if (name == "shaders")
+    {
+        page = Page::Working;
+        steps.step = 10; steps.part = 0.94; steps.copy = 100; steps.shaders = 41; steps.shaderWhat = "3,702 of 9,030"; steps.name = "cleaning up, then the game's shaders";
+        steps.tail = { "  the game: work\\port\\build\\Infamous2Recomp.exe and its game module are there", "  shaders: 41% 3,702 of 9,030", "  progress: 41% preparing the game's shaders" };
+    }
     if (name == "working")
     {
         page = Page::Working;
-        steps.step = 8; steps.part = 0.62; steps.name = "translating the game and compiling it"; steps.what = "1,204 of 2,980 files";
-        steps.tail = { "== [7/10] the shortcut's icon (from your copy's ICON0.PNG)", "== [8/10] translating the game and compiling it (the long part: about 10 minutes)", "  progress: 42% 1,204 of 2,980 files" };
+        steps.time = "about 5 to 12 minutes on this PC (14 cores, a hard disk)";
+        steps.step = 8; steps.part = 0.62; steps.copy = 71; steps.name = "translating the game and compiling it"; steps.what = "1,204 of 2,980 files";
+        steps.tail = { "== [7/10] the shortcut's icon", "== [8/10] translating the game and compiling it (the long part)", "  progress: 42% 1,204 of 2,980 files" };
     }
 }
 #endif
@@ -917,7 +997,7 @@ static int Main(int argc, char** argv)
     updates = settings.On("PS3_UPDATE_CHECK", true);
     LoadArt();
     if (!game.empty()) SetPick(game);
-    else if (IsDir(root + "/game/disc/PS3_GAME")) SetPick(root + "/game/disc");   // an install that was stopped goes on
+    else FindGame();
 #ifdef INF2_PICTURES
     if (!picture.empty()) PicturePage(picture);
     else

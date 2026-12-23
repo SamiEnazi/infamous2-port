@@ -5,7 +5,7 @@ that what an older version left could not change how the new one builds or plays
 
 Every way an install is updated ends here:
   - Setup.exe on an existing folder ("the newest port over <folder>"), the in-game updater (F2 > Updates and About,
-    which runs Setup.exe --update) and RecompLauncher (Setup.exe --prepare) all run tools/setup_build.ps1, which runs
+    which runs Setup.exe --update) and RecompLauncher (tools/recomplauncher.ps1) all run tools/setup_build.ps1, which runs
     this script right after the port's tools (the embeddable Python) are ready;
   - Linux: tools/setup.sh (./setup.sh, "Install inFAMOUS 2") runs it after its checks, also after a new zip was
     unpacked over the old folder.

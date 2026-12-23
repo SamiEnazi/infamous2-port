@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="376" viewBox="0 0 760 376" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>v0.7.0 against v0.6.4: draw calls in a frame</title>
+<rect width="760" height="376" rx="12" fill="#1a1a19"/>
+<text x="24" y="36" font-size="19" font-weight="600" fill="#ffffff">v0.7.0 against v0.6.4: draw calls in a frame</text>
+<text x="24" y="58" font-size="13" fill="#c3c2b7">Same PC (i5-13600K, RTX 2070 Super), same places, same settings</text>
+<line x1="250.0" y1="78" x2="250.0" y2="332" stroke="#383835" stroke-width="1"/>
+<text x="250.0" y="348" font-size="11" text-anchor="middle" fill="#c3c2b7">0</text>
+<line x1="380.0" y1="78" x2="380.0" y2="332" stroke="#383835" stroke-width="1"/>
+<text x="380.0" y="348" font-size="11" text-anchor="middle" fill="#c3c2b7">2,000</text>
+<line x1="510.0" y1="78" x2="510.0" y2="332" stroke="#383835" stroke-width="1"/>
+<text x="510.0" y="348" font-size="11" text-anchor="middle" fill="#c3c2b7">4,000</text>
+<line x1="640.0" y1="78" x2="640.0" y2="332" stroke="#383835" stroke-width="1"/>
+<text x="640.0" y="348" font-size="11" text-anchor="middle" fill="#c3c2b7">6,000</text>
+<text x="640.0" y="364" font-size="11" text-anchor="end" fill="#c3c2b7">draw calls (lower is better: less work for your PC)</text>
+<text x="238" y="105" font-size="13.5" font-weight="600" text-anchor="end" fill="#ffffff">Free roam</text>
+<text x="238" y="121" font-size="11.5" text-anchor="end" fill="#c3c2b7">−67%</text>
+<path d="M250.0,84 H601.5 Q605.5,84 605.5,88 V102 Q605.5,106 601.5,106 H250.0 Z" fill="#7d7c76"><title>Free roam, v0.6.4: 5,470</title></path>
+<text x="613.5" y="100" font-size="13" font-weight="500" fill="#c3c2b7">5,470<tspan font-size="11" font-weight="400" fill="#c3c2b7">  v0.6.4</tspan></text>
+<path d="M250.0,108 H363.4 Q367.4,108 367.4,112 V126 Q367.4,130 363.4,130 H250.0 Z" fill="#3987e5"><title>Free roam, v0.7.0: 1,806</title></path>
+<text x="375.4" y="124" font-size="13" font-weight="700" fill="#ffffff">1,806<tspan font-size="11" font-weight="400" fill="#c3c2b7">  v0.7.0</tspan></text>
+<text x="238" y="169" font-size="13.5" font-weight="600" text-anchor="end" fill="#ffffff">Mission: Bomb Scare</text>
+<text x="238" y="185" font-size="11.5" text-anchor="end" fill="#c3c2b7">−62%</text>
+<path d="M250.0,148 H545.0 Q549.0,148 549.0,152 V166 Q549.0,170 545.0,170 H250.0 Z" fill="#7d7c76"><title>Mission: Bomb Scare, v0.6.4: 4,600</title></path>
+<text x="557.0" y="164" font-size="13" font-weight="500" fill="#c3c2b7">4,600<tspan font-size="11" font-weight="400" fill="#c3c2b7">  v0.6.4</tspan></text>
+<path d="M250.0,172 H359.1 Q363.1,172 363.1,176 V190 Q363.1,194 359.1,194 H250.0 Z" fill="#3987e5"><title>Mission: Bomb Scare, v0.7.0: 1,740</title></path>
+<text x="371.1" y="188" font-size="13" font-weight="700" fill="#ffffff">1,740<tspan font-size="11" font-weight="400" fill="#c3c2b7">  v0.7.0</tspan></text>
+<text x="238" y="233" font-size="13.5" font-weight="600" text-anchor="end" fill="#ffffff">Mission: Bertrand</text>
+<text x="238" y="249" font-size="11.5" text-anchor="end" fill="#c3c2b7">−44%</text>
+<path d="M250.0,212 H629.5 Q633.5,212 633.5,216 V230 Q633.5,234 629.5,234 H250.0 Z" fill="#7d7c76"><title>Mission: Bertrand, v0.6.4: 5,900</title></path>
+<text x="641.5" y="228" font-size="13" font-weight="500" fill="#c3c2b7">5,900<tspan font-size="11" font-weight="400" fill="#c3c2b7">  v0.6.4</tspan></text>
+<path d="M250.0,236 H460.5 Q464.5,236 464.5,240 V254 Q464.5,258 460.5,258 H250.0 Z" fill="#3987e5"><title>Mission: Bertrand, v0.7.0: 3,300</title></path>
+<text x="472.5" y="252" font-size="13" font-weight="700" fill="#ffffff">3,300<tspan font-size="11" font-weight="400" fill="#c3c2b7">  v0.7.0</tspan></text>
+<text x="238" y="297" font-size="13.5" font-weight="600" text-anchor="end" fill="#ffffff">Mission: Lost and Found</text>
+<text x="238" y="313" font-size="11.5" text-anchor="end" fill="#c3c2b7">−66%</text>
+<path d="M250.0,276 H564.9 Q568.9,276 568.9,280 V294 Q568.9,298 564.9,298 H250.0 Z" fill="#7d7c76"><title>Mission: Lost and Found, v0.6.4: 4,906</title></path>
+<text x="576.9" y="292" font-size="13" font-weight="500" fill="#c3c2b7">4,906<tspan font-size="11" font-weight="400" fill="#c3c2b7">  v0.6.4</tspan></text>
+<path d="M250.0,300 H354.0 Q358.0,300 358.0,304 V318 Q358.0,322 354.0,322 H250.0 Z" fill="#3987e5"><title>Mission: Lost and Found, v0.7.0: 1,661</title></path>
+<text x="366.0" y="316" font-size="13" font-weight="700" fill="#ffffff">1,661<tspan font-size="11" font-weight="400" fill="#c3c2b7">  v0.7.0</tspan></text>
+</svg>

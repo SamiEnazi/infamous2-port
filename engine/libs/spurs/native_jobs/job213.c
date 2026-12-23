@@ -20,13 +20,14 @@
  *      the seed P+0x60 (0 -> 1); result word 1 = the signature;
  *   5. signature == P+0x5C (the contact set the body has is still right), or no candidates: no contacts. The job adds
  *      0 bytes to the contact cursor at P+0x6C (an atomic add) and PUTs the record to P+0x74.
- *      Otherwise the contact generation (shape x candidate, edge tests / GJK + clip, 256-byte contact records) runs:
- *      that is not here yet -> declined, the lifted job runs (stage 2 of work/maps/native-port-plan.md's 213 entry).
+ *      Otherwise it makes the contacts of the body's shapes with the candidates (job213_contact.h), takes their place
+ *      in the shared buffer with that atomic add, PUTs them there (256 bytes each) and then the record.
  * Inputs: the descriptor's list load (buffer set 1): P (0x80 bytes), the shape pointers (P+0x64 of them), the body's
  * filter program.
  *
  * Floats (the walk's box tests and node transforms): the SPU's single precision through the runtime's lean helpers
- * under the SPU threads' MXCSR, as job204.c / job220.c. Every output byte is the lifted job's (the replay checks them).
+ * under the SPU threads' MXCSR, as job204.c / job220.c: the candidates and the signature are the lifted job's bit for
+ * bit. The contacts are plain floats (equal to the lifted job's but for rounding).
  *
  * PS3_NATIVE_J213=0: off (the SPU job runs; PS3_NATIVE_CULL=0 turns every native job module off). */
 #ifndef PS3_GAME_MODULE
@@ -37,7 +38,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
-#include <xmmintrin.h>
+#include <math.h>
+#include <smmintrin.h>
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
+/* job213_v3.c: this file again for a processor with AVX2 and FMA3 */
+#if defined(J13_V3) && defined(__clang__)
+#include <immintrin.h>
+#pragma clang attribute push(__attribute__((target("avx2,fma,sse4.1,bmi,bmi2,popcnt"))), apply_to = function)
+#endif
 
 #if defined(_WIN32)
 #define J13_TLS __declspec(thread)
@@ -64,10 +74,10 @@ static inline int32_t i32(uint32_t v) { return (int32_t)v; }
 
 /* Fallback reasons */
 enum { FB_LIST = 1, FB_EA = 2, FB_PAGE = 4, FB_MATRIX = 8, FB_POOL = 16, FB_CAND = 32, FB_PROG = 64, FB_MEM = 128,
-       FB_CONTACT = 256, FB_PARAM = 512 };
-static const char* const s_reasons[] = { "LIST", "EA", "PAGE", "MATRIX", "POOL", "CAND", "PROG", "MEM", "CONTACT", "PARAM",
-                                         NULL };
+       FB_PARAM = 256 };
+static const char* const s_reasons[] = { "LIST", "EA", "PAGE", "MATRIX", "POOL", "CAND", "PROG", "MEM", "PARAM", NULL };
 
+#define PAGES_MAX 65536u
 #define CAP 512            /* the walk's object buffer (0xD258 passes 512) and the candidate list (state +0x2AC <= 511) */
 
 typedef struct { uint32_t size, ea; int ctx; } Req;   /* a tree page; ctx -1 = none (a nested tree's root page) */
@@ -76,7 +86,7 @@ typedef struct { uint32_t objs, flag, nmat, mat_ea; uint32_t h12, h14; int next;
 typedef struct {
     wws_njob* nj;
     uint32_t fb, bad_ea, bad_size;
-    const uint8_t *P, *PROG;
+    const uint8_t *P, *PROG, *SHAPES;
     uint32_t prog_avail;
     u128 qmin, qmax;
     /* the tree walk */
@@ -113,19 +123,18 @@ static const uint8_t* GA(J* j, uint32_t ea, uint32_t size)
 static const uint8_t s_step[15] = { 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 12, 12, 4, 4, 8 };   /* LS 0x13BE0 */
 
 /* 0x130A8: 1 = the object passes the body's filter program (job 220's 0x9670 with the program in the list) */
-static int filter(J* j, uint32_t cand, const uint8_t* rec, const uint8_t* A, const uint8_t* B, const uint8_t* C)
+static int filter(J* j, const uint8_t* P, uint32_t len, uint32_t avail, uint32_t cand, const uint8_t* rec, const uint8_t* A,
+                  const uint8_t* B, const uint8_t* C)
 {
-    const uint32_t len = R32(j->P + 0x68);
     if (R32(rec + 4) == 0) return 0;
     if (len == 0) return 1;
-    if (len > j->prog_avail) { j->fb |= FB_PROG; return 0; }
-    const uint8_t* P = j->PROG;
+    if (len > avail) { j->fb |= FB_PROG; return 0; }
     uint32_t pc = 0, acc = 0;
     for (;;) {
-        if (pc + 4 > j->prog_avail) { j->fb |= FB_PROG; return 0; }
+        if (pc + 4 > avail) { j->fb |= FB_PROG; return 0; }
         const uint32_t op = R32(P + pc);
         if (op > 14) return 0;
-        if (pc + s_step[op] > j->prog_avail && s_step[op] > 4) { j->fb |= FB_PROG; return 0; }
+        if (pc + s_step[op] > avail && s_step[op] > 4) { j->fb |= FB_PROG; return 0; }
         const uint32_t w1 = s_step[op] > 4 ? R32(P + pc + 4) : 0, w2 = s_step[op] > 8 ? R32(P + pc + 8) : 0;
         switch (op) {
         case 0: acc = (acc >> 1) & (acc | ~1u); break;                                /* and */
@@ -185,8 +194,13 @@ static uint32_t layer(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 static int32_t callback(J* j, uint32_t n)
 {
     const uint8_t* P = j->P;
+    const uint32_t plen = R32(P + 0x68);
     uint32_t lastA = 0, lastB = 0;
     const uint8_t *A = NULL, *B = NULL;
+    if (__builtin_expect(t_wws_touch != NULL, 0)) {     /* (pc/phys) pc_phys_host.c: what this walk's result depends on */
+        wws_touch* t = t_wws_touch;
+        for (uint32_t i = 0; i < n; i++, t->n++) if (t->n < t->room) t->at[t->n] = j->obj[i];
+    }
     for (uint32_t i = 0; i < n; i++) {
         const uint32_t oea = j->obj[i];
         const uint8_t* rec = GA(j, oea, 32);
@@ -204,7 +218,7 @@ static int32_t callback(J* j, uint32_t n)
         const uint8_t* C = GA(j, R32(rec), 80);
         if (j->fb) return 0;
         if (!(i32(R32(A + 12)) > i32(R32(P + 0x54)))) continue;
-        if (!filter(j, oea, rec, A, B, C)) { if (j->fb) return 0; continue; }
+        if (!filter(j, j->PROG, plen, j->prog_avail, oea, rec, A, B, C)) { if (j->fb) return 0; continue; }
         if (!layer(R32(P + 0x48), R32(P + 0x4C), R32(C + 0x3C), R32(C + 0x40) & R32(A + 0x10))) continue;
         if (i32(j->nc) > CAP - 1) return -1;
         uint8_t* e = j->cand + 16u * j->nc++;
@@ -249,7 +263,7 @@ static int32_t walk(J* j, const uint8_t* node, uint32_t mode)
     j->ctx[1].h14 = j->ctx[2].h14 = 256;               /* the pool's two records */
     j->pool_n = 0; j->pool_bump = 1; j->pool_free = 0;
     j->ns = 0; j->busy = 0;
-    uint32_t cnt = 0;
+    uint32_t cnt = 0, pages = 0;
     push(j, (Req){ (R32(node + 12) & 0xFFFFu) << 5, R32(node + 28), 0 });
     const u128 qmn = j->qmin, qmx = j->qmax;
     while (j->busy) {
@@ -261,6 +275,7 @@ static int32_t walk(J* j, const uint8_t* node, uint32_t mode)
         if ((!cur.size && ctx < 0) || (cur.size & 15u) || cur.size > 4096 || (cur.ea & 15u)) {
             j->fb |= FB_PAGE; j->bad_ea = cur.ea; j->bad_size = cur.size; return 0;
         }
+        if (++pages > PAGES_MAX) { j->fb |= FB_PAGE; j->bad_ea = cur.ea; return 0; }   /* a tree that leads back into itself */
         static const uint8_t none[16];
         const uint8_t* pg = cur.size ? G(j, cur.ea, cur.size) : none;
         if (j->fb) return 0;
@@ -397,13 +412,17 @@ static void sort5858(E* a, int32_t n)
     }
 }
 
+#include "job213_contact.h"
+
 /* ======================================================================================================== */
 /* the module                                                                                              */
 /* ======================================================================================================== */
 static J13_TLS J* t_j;
 static J13_TLS E* t_e;
+static J13_TLS Arena t_a;
+static J13_TLS uint8_t* t_out;                          /* the result record and the contacts */
 
-static int body213(J* j, wws_njob* nj);
+static int body213(J* j, wws_njob* nj, unsigned csr);
 static int run213(wws_njob* nj)
 {
     /* the SPU threads' float mode for the lean ops: RZ + FTZ + DAZ when the runtime runs SPU code that way */
@@ -411,11 +430,12 @@ static int run213(wws_njob* nj)
     _mm_setcsr(g_spu_float_rz ? ((csr & ~0xE07Fu) | SPU_MXCSR_RZFZ | 0x1F80u) : 0x1F80u);
     if (!t_j) t_j = (J*)malloc(sizeof(J));
     if (!t_e) t_e = (E*)malloc(CAP * sizeof(E));
-    const int r = (t_j && t_e) ? body213(t_j, nj) : (nj->fallback = FB_MEM, 0);
+    if (!t_out) t_out = (uint8_t*)malloc(16 + 256 * CONTACTS_MAX);
+    const int r = (t_j && t_e && t_out) ? body213(t_j, nj, csr) : (nj->fallback = FB_MEM, 0);
     _mm_setcsr(csr);
     return r;
 }
-static int body213(J* j, wws_njob* nj)
+static int body213(J* j, wws_njob* nj, unsigned csr)
 {
     j->nj = nj; j->fb = 0; j->bad_ea = j->bad_size = 0;
     /* the inputs: set 1's list (P 0x80, the shape pointers, the filter program) */
@@ -434,7 +454,11 @@ static int body213(J* j, wws_njob* nj)
     if (nsh > 1024u || ((s1 + 15u) & ~15u) != ((4u * nsh + 15u) & ~15u) || (s1 && (e1 & 15u)) || (s2 && (e2 & 15u))) {
         nj->fallback = FB_LIST; return 0;
     }
-    j->PROG = NULL; j->prog_avail = 0;
+    j->PROG = j->SHAPES = NULL; j->prog_avail = 0;
+    if (nsh) {
+        j->SHAPES = nj->read(nj, e1, 4u * nsh);
+        if (!j->SHAPES) { nj->fallback = FB_EA; nj->bad_ea = e1; nj->bad_size = 4u * nsh; return 0; }
+    }
     if (s2) {
         j->PROG = nj->read(nj, e2, s2);
         if (!j->PROG) { nj->fallback = FB_EA; nj->bad_ea = e2; nj->bad_size = s2; return 0; }
@@ -480,15 +504,31 @@ static int body213(J* j, wws_njob* nj)
         }
     if (!h) h = 1;
 
-    /* 5. no contacts: the signature is the body's, or nothing was found. Else the contact generation (not here) */
-    if (h != R32(P + 0x5C) && n) { nj->fallback = FB_CONTACT; return 0; }
-    uint8_t rec[16] __attribute__((aligned(16)));
-    memset(rec, 0, sizeof rec);
-    P32(rec, R32(P + 0x40)); P32(rec + 4, h);
-    if (wr < 0) rec[8] = 1;
-    nj->atomic_add(nj, R32(P + 0x6C), 0);              /* 0 contact bytes onto the cursor */
-    nj->put(nj, out_ea, rec, 16, NULL);
+    /* 5. the contacts, unless the signature is the body's or nothing was found */
+    uint8_t* out = t_out;
+    memset(out, 0, 16);
+    P32(out, R32(P + 0x40)); P32(out + 4, h);
+    uint32_t status = wr < 0, count = 0;
+    if (h != R32(P + 0x5C) && n && nsh) {
+        Ctc c = { j, &t_a, out, 0 };
+        t_a.cur = NULL;
+        _mm_setcsr(csr);                                /* plain floats, as the caller has them */
+        status = contacts(&c, status);
+        if (j->fb) { nj->fallback = j->fb; nj->bad_ea = j->bad_ea; nj->bad_size = j->bad_size; return 0; }
+        count = c.n;
+    }
+    /* their place in the shared contact buffer; full: the PPU side makes this body's contacts again (status 4) */
+    const uint32_t bytes = count * 256u, at = nj->atomic_add(nj, R32(P + 0x6C), bytes);
+    if (bytes) {
+        if (at + bytes > R32(P + 0x70) || !at) { status = 4; count = 0; }
+        else { P32(out + 12, at); nj->put(nj, at, out + 16, bytes, NULL); }
+    }
+    out[8] = (uint8_t)status; out[10] = (uint8_t)(count >> 8); out[11] = (uint8_t)count;
+    nj->put(nj, out_ea, out, 16, NULL);
     return 1;
 }
 
 const wws_nmod wws_nmod_213 = { 213, "body narrowphase", run213, NULL, s_reasons, 0x2u };
+#if defined(J13_V3) && defined(__clang__)
+#pragma clang attribute pop
+#endif

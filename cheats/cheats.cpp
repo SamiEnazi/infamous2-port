@@ -49,6 +49,8 @@
  *   PS3_CHEATS_XP=<hex>              the XP pair's guest address (overrides the built-in one)
  *   PS3_CHEATS_POKE=<hex>:<n>        with t:poke=1: add n to that u32 pair (the XP search);
  *                                    t:drain=<e> sets Cole's energy to e (tests the refill)
+ *   t:skin=<n>                       the player's outfit n (0.. in the game's own list), through its SetSkinAndReload
+ *   t:die=1                          a deadly hit through ApplyHealthDelta (the respawn)
  *   t:powerdump=1                    one line per power: its word, karma rank, definition (NOTES.md "Powers")
  */
 #ifdef _WIN32
@@ -71,7 +73,14 @@
 #define PS3_CHEAT_NO_CASUAL 0
 #endif
 #include "ps3emu/ps3_mouse_camera.h"   /* [mouse] the mouse camera's direct mode (cellPad) */
+#include "ps3emu/ps3_stick_hold.h"     /* [cole] a stick let go keeps its old direction, by time */
+#include "ps3emu/pc_bench.h"           /* [bench] the benchmark (F2 > Interface); its hands in the game: the end of this file */
+#include "ps3emu/pc_fpslab.h"          /* [fpslab] the frame-rate lab (PS3_FPSLAB), the same hands */
 #include "ps3emu/ps3_settings.h"       /* [fov] PS3_FOV: the menu's Display page > Camera, live */
+#include "../game/inf2_script.h"       /* [script] mods' scripts (engine/libs/game; found from engine/libs/video) */
+extern "C" int pc_gun_test_game(float* yaw, float* pitch, float* lift);
+#include "../game/pc_guns_game.h"      /* [guns] Cole's guns (PS3_PC_GUNS; engine/libs/game) */
+#include "../game/inf2_guns_page.h"
 #if defined(__has_include)
 #if __has_include("ps3emu/ps3_title_view.h")
 #include "ps3emu/ps3_title_view.h"     /* [fov] gameplay or cutscene camera, for PS3RECOMP_DOF=play */
@@ -79,6 +88,7 @@
 #endif
 #endif
 
+#include <algorithm>   /* outside the Windows part: std::sort is used on both */
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -112,6 +122,7 @@ static ppu_hook_body cheats_game_fn(uint32_t addr)
     return f;
 }
 #define CHEATS_GAME_FN(addr) ([]() -> ppu_hook_body { static const ppu_hook_body f = cheats_game_fn(addr); return f; }())
+#define func_000CFBAC CHEATS_GAME_FN(0x000CFBACu)
 #define func_0012F6E0 CHEATS_GAME_FN(0x0012F6E0u)
 #define func_0012FC6C CHEATS_GAME_FN(0x0012FC6Cu)
 #define func_0012D5A8 CHEATS_GAME_FN(0x0012D5A8u)
@@ -120,6 +131,7 @@ static ppu_hook_body cheats_game_fn(uint32_t addr)
 #define func_00154CB4 CHEATS_GAME_FN(0x00154CB4u)
 #define func_00154DB4 CHEATS_GAME_FN(0x00154DB4u)
 #define func_00157424 CHEATS_GAME_FN(0x00157424u)
+#define func_00162B0C CHEATS_GAME_FN(0x00162B0Cu)
 #define func_002F96AC CHEATS_GAME_FN(0x002F96ACu)
 #define func_0030EFF0 CHEATS_GAME_FN(0x0030EFF0u)
 #define func_00363E54 CHEATS_GAME_FN(0x00363E54u)
@@ -131,6 +143,7 @@ extern "C" void ps3_hud_world_ticked(void);   /* engine/libs/video/rsx_draw_engi
 extern "C" unsigned long long ps3_ms_now(void);   /* [fov] libs/video/cellGcmSys.c: the renderer's clock */
 extern "C" volatile uint32_t g_inf2_ped_mgr;      /* [crowd] (critcuts) libs/game/inf2_dlogic.c: the pedestrian manager */
 extern "C" int inf2_dlogic_half_on(void);         /* [crowd] (critcuts) PS3_CRIT_HALFANIM reads the walker list */
+extern "C" void (*g_pc_fx_def_hook)(uint32_t def); /* [arccol] (pc/fx) libs/game/pc_fx_emitters.c: before it reads an emitter's definition */
 
 namespace {
 
@@ -302,12 +315,20 @@ static const bool s_mods_dark_reg = (g_mods_dark_bolts_hook = mods_dark, true);
 void spot_tick(struct ppu_context* ctx, uint32_t c);
 void krank_tick(struct ppu_context* ctx, uint32_t c);
 void power_tick(struct ppu_context* ctx, uint32_t c);
+void script_tick(struct ppu_context* ctx, uint32_t c);   /* [script] below */
+bool script_hit(struct ppu_context* ctx, uint32_t victim, uint32_t dmg);
+bool damage_by_cole(struct ppu_context* ctx, uint32_t dmg);
+void script_hit_done(uint32_t victim, uint32_t dmg, float amount, float left);
 
 /* ---- the hooks ----------------------------------------------------------------------- */
 void timeline_poll(struct ppu_context* ctx, uint32_t c);
 void fov_mode_body(struct ppu_context* ctx, ppu_hook_body body, int m, bool enter);   /* [fov] below */
 constexpr int kModeAim = 6;                                                            /* [fov] s_modes[] */
 void probe_tick(uint32_t c);
+void bench_tick(struct ppu_context* ctx, uint32_t c);                                  /* [bench] the end of this file */
+void bench_camera(struct ppu_context* ctx, uint32_t cam);
+bool s_bench;                          /* [bench] the tour runs (the guest thread) */
+bool s_lab, s_lab_hurts;               /* [fpslab] ... or the lab: energy and health are measured, not refilled; its own blow */
 void glide_probe(uint32_t c);
 
 /* Add `n` to the XP pair (available, earned), on the guest thread. */
@@ -392,7 +413,7 @@ void hook_cole_update(struct ppu_context* ctx, ppu_hook_body body)
     s_ticks.fetch_add(1, std::memory_order_relaxed);
     ps3_hud_world_ticked();   /* the engine's HUD scale: only while the game world runs (not in menus) */
     if (!s_env_done) { s_env_done = true; ps3_cheats_env(); hooks_update(); }
-    if (g_energy.load(std::memory_order_relaxed)) {
+    if (g_energy.load(std::memory_order_relaxed) || (s_bench && !s_lab)) {
         const float mx = rdf(c + kEnergyMax);
         if (mx > 0.0f && rdf(c + kEnergy) < mx) wrf(c + kEnergy, mx);
     }
@@ -431,13 +452,18 @@ void hook_cole_update(struct ppu_context* ctx, ppu_hook_body body)
     if (g_pw.load(std::memory_order_relaxed) || s_pw_slots.load(std::memory_order_relaxed))
         power_tick(ctx, c);                         /* Unlock all powers (after the game's own update) */
     if (s_snap_left > 0) snap_write(c);
+    script_tick(ctx, c);                            /* [script] mods' scripts: one call when none is on */
+    pc_guns_game_frame(ctx, c);                     /* [guns] Cole's guns (libs/game/pc_guns_game.c): one test when off */
+    pc_guns_page_play(ctx);                         /* [guns] next gun / next bullet (libs/game/inf2_guns_page.c) */
     if (s_timeline) timeline_poll(ctx, c);
     if (s_probe) { probe_tick(c); glide_probe(c); }
+    bench_tick(ctx, c);
 }
 
 /* AddKarma: the side lock, the multiplier and XP for karma (not for Add karma's own call). */
 void hook_add_karma(struct ppu_context* ctx, ppu_hook_body body)
 {
+    if (s_bench) return;                  /* [bench] nothing he does there counts */
     const int side = g_kside.load(std::memory_order_relaxed);
     double d = ctx->fpr[1];
     if (!s_karma_bypass && d != 0.0) {
@@ -563,20 +589,21 @@ constexpr double kPwRescanSecs = 1.0;
 double s_pw_next;                                   /* guest thread only, from here on */
 long long s_pw_regiven;
 
-/* Cole's hero-powers skill (0x0030EFF0 on his skill list, class 406), run on a copy of the registers: its
- * definitions +0x91C + 4p (t:powerdump; run m26 found 45 of the 96 defined there). */
-uint32_t hero_powers(struct ppu_context* ctx, uint32_t c)
+/* One of Cole's skills by its class (0x0030EFF0 on his skill list), the registers put back after. The hero-powers skill is
+ * class 406: its definitions +0x91C + 4p (t:powerdump; run m26 found 45 of the 96 defined there). */
+uint32_t find_skill(struct ppu_context* ctx, uint32_t c, uint32_t cls)
 {
     const uint32_t mgr = vm_read32(c + kColeSkills);
     if (!gptr(mgr)) return 0;
-    ppu_context x;
-    memcpy(&x, ctx, sizeof x);
-    x.gpr[3] = mgr;
-    x.gpr[4] = kSkillHeroPowers;
-    ppu_hook_call(&x, func_0030EFF0);
-    const uint32_t s = (uint32_t)x.gpr[3];
+    const ppu_context saved = *ctx;      /* (in place, never on a copy: the runtime keeps the context of the last indirect call) */
+    ctx->gpr[3] = mgr;
+    ctx->gpr[4] = cls;
+    ppu_hook_call(ctx, func_0030EFF0);
+    const uint32_t s = (uint32_t)ctx->gpr[3];
+    *ctx = saved;
     return gptr(s) ? s : 0;
 }
+uint32_t hero_powers(struct ppu_context* ctx, uint32_t c) { return find_skill(ctx, c, kSkillHeroPowers); }
 
 /* One power's word, through the game's SetPowerState (it may add 0x20, "new"). SetPowerState compares with the
  * word as the getter shows it; if that makes it skip the change (the karma getter hid a bit the cheat sets), the
@@ -938,7 +965,7 @@ const float* arccol_rgb(int idx, int part, float* buf)
 std::atomic<int> g_arccol[2];             /* the arc (the white part), the outline (choice index; 0 = the game's own) */
 std::atomic<int> s_arccol_gen{1};         /* bumped by a change: every texture is looked at again */
 struct ArcTex { uint32_t ea = 0, len = 0; std::vector<uint8_t> orig, put; int in = 0, out = 0, gen = 0; double when = 0; };
-struct ArcDef { uint32_t def = 0; uint32_t keys[8] = {}; bool grey = false; };
+struct ArcDef { uint32_t def = 0; uint32_t keys[8] = {}, put[8] = {}; bool grey = false; uint64_t used = 0; };
 /* Cole's power particles (2026-11-24, a memscan hook at 0x2C7C8C in a powers run): the fight-effect emitters (SPU
  * module 201, kicked by 0x2C7C8C with r5 = definition + 0x10) colour each particle from four RGBA8 key tracks of
  * their 3B7 definition, 4 (time, colour) keys 8 bytes apart: +0x144 evil, +0x164 its second colour, +0x184 good
@@ -948,11 +975,23 @@ struct ArcDef { uint32_t def = 0; uint32_t keys[8] = {}; bool grey = false; };
  * impact burst came out green, flare, sparks and its light included. The first colours take the outline's
  * colour, the second ones the lightning colour (as the arc: halo and core); alpha stays the game's. */
 constexpr uint32_t kFnFxKick = 0x002C7C8C;
-struct FxDef { uint32_t def = 0, type = 0; uint32_t orig[16] = {}, put[16] = {}; int gen = 0; bool on = false; };
+struct FxDef { uint32_t def = 0, type = 0; uint32_t orig[16] = {}, put[16] = {}; int gen = 0, tell = 0; bool on = false, plain = false; uint64_t used = 0; };
 std::mutex s_arccol_mu;
 std::vector<ArcTex> s_arccol_tex;
 std::vector<ArcDef> s_arccol_def;
 std::vector<FxDef> s_arccol_fx;
+/* The three lists are keyed by the game's addresses, and every load brings others. A full one gives the place of the
+ * entry nobody drew for the longest time away: first its own bytes go back, where ours still are. */
+uint64_t s_arccol_use;
+template <class T> T* arccol_place(std::vector<T>& v, size_t most, void (*back)(T&))
+{
+    if (v.size() < most) { v.emplace_back(); return &v.back(); }
+    T* t = &v[0];
+    for (T& x : v) if (x.used < t->used) t = &x;
+    back(*t);
+    *t = T();
+    return t;
+}
 /* Every electricity texture of the game's i2.core.xpps (the "Mixed Electricity" mod's two lists, the blue (good)
  * and the red (evil) set: Cole's arms and hands, the bolt, its beam): file offset, size, levels. They sit in RSX
  * local memory at file offset - kArcListDelta (the main bolt: 06544960 -> 032B2100); the list is used only once an
@@ -1104,6 +1143,28 @@ void arccol_block1(uint8_t* c, const float* co)
     for (int k = 0; k < 4; k++) c[4 + k] = (uint8_t)(idx >> (8 * k));
 }
 
+/* a texture's own bytes, where ours still are */
+void arctex_back(ArcTex& t)
+{
+    if (vm_base && !t.put.empty() && !memcmp(vm_base + t.ea, t.put.data(), t.len)) arccol_write(t.ea, t.orig.data(), t.len);
+}
+/* room for a new texture: the kept ones that are not there any more go (the memory has other bytes), and the ones not
+ * drawn for half a minute, as the game had them. Once a second: it compares them all */
+void arctex_sweep(double now)
+{
+    static double last = -1e9;
+    if (now - last < 1.0) return;
+    last = now;
+    for (size_t i = 0; i < s_arccol_tex.size();) {
+        ArcTex& t = s_arccol_tex[i];
+        const uint8_t* mem = vm_base + t.ea;
+        const bool there = !memcmp(mem, t.orig.data(), t.len) || (!t.put.empty() && !memcmp(mem, t.put.data(), t.len));
+        if (there && now - t.when < 30.0) { i++; continue; }
+        arctex_back(t);
+        s_arccol_tex.erase(s_arccol_tex.begin() + (ptrdiff_t)i);
+    }
+}
+
 /* One DXT5 (or DXT1) texture in RSX local memory (offset, size, levels): recoloured for the current choices, or put
  * back. Looked at again on a change, else at most every `every` s (the game may load it again). s_arccol_mu held.
  * (flicker, 2026-11-29) `adopt`: only the arc draw (whose shader names this texture now) may take bytes that are
@@ -1131,7 +1192,15 @@ void arccol_tex(uint32_t off, uint32_t w, uint32_t h, uint32_t mips, double ever
     if (t && t->gen == gen && t->in == in && t->out == out && now - t->when < every) return;
     const uint8_t* mem = vm_base + ea;
     if (!t) {
-        if (!on || s_arccol_tex.size() >= 48) return;
+        if (!on) return;
+        bool room = s_arccol_tex.size() < 48;
+        for (const ArcTex& o : s_arccol_tex) if (ea < o.ea + o.len && o.ea < ea + len) room = false;
+        if (!room) arctex_sweep(now);
+        if (s_arccol_tex.size() >= 48) {
+            static bool said;
+            if (!said) { said = true; fprintf(stderr, "[arccol] 48 lightning textures at once: %08X and other new ones keep their own colour\n", off); }
+            return;
+        }
         for (const ArcTex& o : s_arccol_tex)
             if (ea < o.ea + o.len && o.ea < ea + len) {   /* overlaps a kept texture: never two writers on one byte */
                 static int said;
@@ -1241,6 +1310,14 @@ void arccol_thread()
     }
 }
 
+void arcdef_back(ArcDef& d)   /* its own keys, where ours still are */
+{
+    bool ours = d.grey;
+    for (int k = 0; k < 8 && ours; k++) ours = vm_read32(d.def + 0x1F0 + 4 * k) == d.put[k];
+    if (ours) for (int k = 0; k < 8; k++) vm_write32(d.def + 0x1F0 + 4 * k, d.keys[k]);
+    d.grey = false;
+}
+
 /* Each arc draw (any guest thread): this arc's texture and colour keys. */
 void arccol_draw(struct ppu_context* ctx)
 {
@@ -1248,22 +1325,26 @@ void arccol_draw(struct ppu_context* ctx)
     if (!lk.owns_lock()) return;
     const uint32_t obj = (uint32_t)ctx->gpr[3], def = gptr(obj) ? vm_read32(obj + 0x14) : 0, ref = (uint32_t)ctx->gpr[7];
     const bool on = arccol_any();
-    /* the definition's keys: grey while there are colours (they tint the arc blue), as they were otherwise */
+    /* the definition's keys: grey while there are colours (they tint the arc blue), as they were otherwise. Neither ours nor
+     * the ones we know: a load put another definition there, and those are its own */
     if (gptr(def)) {
+        uint32_t has[8];
+        for (int k = 0; k < 8; k++) has[k] = vm_read32(def + 0x1F0 + 4 * k);
         ArcDef* d = nullptr;
         for (ArcDef& x : s_arccol_def) if (x.def == def) { d = &x; break; }
-        if (!d && on && s_arccol_def.size() < 256) {
-            ArcDef x; x.def = def;
-            for (int k = 0; k < 8; k++) x.keys[k] = vm_read32(def + 0x1F0 + 4 * k);
-            s_arccol_def.push_back(x); d = &s_arccol_def.back();
-        }
-        if (d && d->grey != on) {
-            for (int k = 0; k < 8; k++) {
-                const uint32_t v = d->keys[k];   /* grey of the key's luminance: as bright as the game's blue key */
-                const uint32_t m = (uint32_t)((((v >> 24) * 77 + ((v >> 16) & 0xFF) * 150 + ((v >> 8) & 0xFF) * 29) >> 8) * arccol_keys());
-                vm_write32(def + 0x1F0 + 4 * k, on ? (m << 24 | m << 16 | m << 8 | (v & 0xFF)) : v);
+        if (!d && on) { d = arccol_place(s_arccol_def, 256, arcdef_back); d->def = def; }
+        if (d) {
+            d->used = ++s_arccol_use;
+            if (d->grey && !on) arcdef_back(*d);
+            else if (on && !(d->grey && !memcmp(has, d->put, sizeof has))) {
+                for (int k = 0; k < 8; k++) {
+                    const uint32_t v = d->keys[k] = has[k];   /* grey of the key's luminance: as bright as the game's blue key */
+                    const uint32_t m = (uint32_t)((((v >> 24) * 77 + ((v >> 16) & 0xFF) * 150 + ((v >> 8) & 0xFF) * 29) >> 8) * arccol_keys());
+                    d->put[k] = m << 24 | m << 16 | m << 8 | (v & 0xFF);
+                    vm_write32(def + 0x1F0 + 4 * k, d->put[k]);
+                }
+                d->grey = true;
             }
-            d->grey = on;
         }
     }
     if (!gptr(ref) || !vm_base) return;
@@ -1355,6 +1436,56 @@ bool fx_karma(uint32_t type, uint32_t def)
     return (ev >> 24) > ((ev >> 8) & 0xFF) + 0x30 && ((gd >> 8) & 0xFF) > (gd >> 24) + 0x30;
 }
 
+/* The core (2026-12-23, request: "the colored electricity needs to be also changing its core, not just the outline"). An
+ * effect lies in memory as a row: its header (kind 3A5), then its members one behind the other, each as long as its kind.
+ * The hot middle of Cole's shots is a member that is the same for a good and an evil Cole, so the game gives it no pair of
+ * colours and it kept its own: the star at the hand (one 3B7, FFBE3C four times; hidden, the burst was all one colour) and
+ * two white sprites where the bolt hits (3B9). So: in a row with a karma-marked member, every bright colour follows the
+ * lightning colour; dark ones (smoke, dust) keep theirs. A street lamp's or a shop sign's row has no such member. */
+uint32_t fx_size(uint32_t kind) { return kind == 0x3B7u ? 0x270u : kind == 0x3B8u ? 0x1E0u : kind == 0x3B9u ? 0x180u : kind == 0x3BAu ? 0x240u : 0u; }
+uint32_t fx_kind(uint32_t def)   /* 0: no member of an effect there */
+{
+    if (!gptr(def) || !gptr(def + 0x270u)) return 0;
+    const uint32_t k = vm_read32(def);
+    return fx_size(k) && !vm_read32(def + 4) && gptr(vm_read32(def + 8)) ? k : 0u;
+}
+bool fx_in_row(uint32_t def)
+{
+    auto marked = [](uint32_t d, uint32_t k) { return k == 0x3B7u && ((vm_read32(d + 0x260) >> 16) & 0xFF) == 1; };
+    uint32_t d = def, k = fx_kind(def);
+    for (int i = 0; i < 16 && k; i++) { if (marked(d, k)) return true; d += fx_size(k); k = fx_kind(d); }
+    d = def;
+    for (int i = 0; i < 16; i++) {
+        uint32_t p = 0;
+        for (uint32_t q = 0x3B7u; q <= 0x3BAu && !p; q++) if (fx_kind(d - fx_size(q)) == q) p = d - fx_size(q);
+        if (!p) return false;
+        d = p;
+        if (marked(d, vm_read32(d))) return true;
+    }
+    return false;
+}
+bool fx_bright(uint32_t rgba) { return std::max(rgba >> 24, std::max((rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF)) >= 0xB0; }
+/* The particles lie many deep and add up: a pale colour (pink, 1 0.22 0.7) reaches white on every channel after a few of
+ * them, so its own white is taken out first and what clips is the colour itself. Grey and white stay as they are. */
+const float* fx_deep(const float* c, float* b)
+{
+    const float mx = std::max(c[0], std::max(c[1], c[2])), mn = std::min(c[0], std::min(c[1], c[2])), w = 0.9f * mn;
+    if (mx - mn < 0.05f) return c;
+    for (int k = 0; k < 3; k++) b[k] = (c[k] - w) * mx / (mx - w);
+    return b;
+}
+int fx_core_mode()   /* PS3_ARCCOL_CORE=0: the hot middle keeps the game's colour */
+{
+    static const int m = [] { const char* e = getenv("PS3_ARCCOL_CORE"); return e && *e ? atoi(e) : 1; }();
+    return m;
+}
+
+void fxdef_back(FxDef& d)   /* only where our keys still are (the game may have put another definition there) */
+{
+    if (d.def && d.on && vm_read32(fx_key(d.type, d.def, d.tell)) == d.put[d.tell])
+        for (int i = 0; i < fx_keys(d.type); i++) vm_write32(fx_key(d.type, d.def, i), d.orig[i]);
+}
+
 /* Each kick of the fight-effect job (~2000 a second) and each particle draw (any guest thread): the definition's
  * colour keys, once per definition and choice (the game may load another definition at the same place: then its
  * keys are read again). */
@@ -1363,26 +1494,36 @@ void arccol_fx(uint32_t def)
     if (!gptr(def)) return;
     const uint32_t type = vm_read32(def);
     const int n = fx_keys(type);
-    if (!n || (type == 0x3B7u && !fx_karma(type, def))) return;   /* the 3B7 mark stays: no lock for the others */
+    if (!n) return;
+    bool plain = type == 0x3B7u && !fx_karma(type, def);           /* the 3B7 mark stays: no lock for the others */
+    if (plain && !(fx_core_mode() && fx_in_row(def))) return;
     std::unique_lock<std::mutex> lk(s_arccol_mu, std::try_to_lock);
     if (!lk.owns_lock()) return;
     const int in = g_arccol[0].load(std::memory_order_relaxed), out = g_arccol[1].load(std::memory_order_relaxed);
     const int gen = s_arccol_gen.load(std::memory_order_relaxed);
     FxDef* d = nullptr;
     for (FxDef& x : s_arccol_fx) if (x.def == def && x.type == type) { d = &x; break; }
-    const uint32_t now = vm_read32(fx_key(type, def, 0));
-    if (d && d->gen == gen && (d->on ? now == d->put[0] : now == d->orig[0])) return;
-    if (!d || (now != d->orig[0] && !(d->on && now == d->put[0]))) {   /* new, or another definition here now */
-        if (!fx_karma(type, def)) { if (d) d->def = 0; return; }
+    const int tell = d ? d->tell : 0;                              /* the first key we changed says whose these are */
+    const uint32_t now = vm_read32(fx_key(type, def, tell));
+    if (d) d->used = ++s_arccol_use;
+    if (d && d->gen == gen && (d->on ? now == d->put[tell] : now == d->orig[tell])) return;
+    if (!d || !(d->on && now == d->put[tell])) {                   /* new, or the game loaded one here again */
+        if (type == 0x3B9u && !fx_karma(type, def)) {              /* a sprite without the pair: only in Cole's row */
+            if (!(fx_core_mode() && fx_in_row(def))) { if (d) d->def = 0; return; }
+            plain = true;
+        }
         if (!d) {
-            if (!(in || out) || s_arccol_fx.size() >= 512) return;
-            s_arccol_fx.emplace_back(); d = &s_arccol_fx.back(); d->def = def; d->type = type;
+            if (!(in || out)) return;
+            d = arccol_place(s_arccol_fx, 512, fxdef_back); d->def = def; d->type = type; d->used = ++s_arccol_use;
         }
         for (int i = 0; i < n; i++) d->orig[i] = vm_read32(fx_key(type, def, i));
+        d->plain = plain;
     }
     float bi[3], bo[3];
     const float* ci = in ? arccol_rgb(in, 0, bi) : nullptr;
     const float* co = out ? arccol_rgb(out, 1, bo) : nullptr;
+    float di[3], dq[3];
+    if (fx_core_mode()) { if (ci) ci = fx_deep(ci, di); if (co) co = fx_deep(co, dq); }
     if (!out && ci) { for (int k = 0; k < 3; k++) bo[k] = ci[k] * 0.7f; co = bo; }   /* as the arc's outline */
     auto rgb = [](const float* c) {
         uint32_t v = 0;
@@ -1390,32 +1531,35 @@ void arccol_fx(uint32_t def)
         return v;
     };
     for (int i = 0; i < n; i++) {
-        const float* c = fx_core(type, i) ? ci : co;   /* the second colours (the white ones) are the core */
+        const float* c = d->plain ? (fx_bright(d->orig[i]) ? ci : nullptr)
+                       : fx_core(type, i) ? ci : co;       /* the second colours (the white ones) are the core */
         d->put[i] = c ? (rgb(c) << 8 | (d->orig[i] & 0xFF)) : d->orig[i];
         vm_write32(fx_key(type, def, i), d->put[i]);
     }
+    d->tell = 0;
+    for (int i = n - 1; i >= 0; i--) if (d->put[i] != d->orig[i]) d->tell = i;
     d->on = ci || co;
     d->gen = gen;
 }
+/* natives/main's PC version of the kick (PS3_PC_FXKICKS), when it had the slot before the first hooks_update: the
+ * recolouring goes first, then that version instead of the translated one, and the slot goes back to it when off */
+ppu_hook_fn s_fx_kick_native;
+void arccol_fx_gpu(uint32_t def) { if (arccol_any()) arccol_fx(def); }   /* (pc/fx) an emitter on the GPU is not kicked: pc_fx_emitters.c asks here */
 void hook_fx_kick(struct ppu_context* ctx, ppu_hook_body body)
 {
     if (arccol_any()) arccol_fx((uint32_t)ctx->gpr[5] - 0x10u);
-    ppu_hook_call(ctx, body);
+    if (s_fx_kick_native) s_fx_kick_native(ctx, body); else ppu_hook_call(ctx, body);
 }
 
 /* Everything back as the game had it (the choices went back to the game's own; menu thread). */
 void arccol_restore()
 {
     std::lock_guard<std::mutex> lk(s_arccol_mu);
-    for (ArcTex& t : s_arccol_tex)
-        if (vm_base && !t.put.empty() && !memcmp(vm_base + t.ea, t.put.data(), t.len)) arccol_write(t.ea, t.orig.data(), t.len);
+    for (ArcTex& t : s_arccol_tex) arctex_back(t);
     s_arccol_tex.clear();
-    for (ArcDef& d : s_arccol_def)
-        if (d.grey) for (int k = 0; k < 8; k++) vm_write32(d.def + 0x1F0 + 4 * k, d.keys[k]);
+    for (ArcDef& d : s_arccol_def) arcdef_back(d);
     s_arccol_def.clear();
-    for (FxDef& d : s_arccol_fx)   /* only where our keys still are (the game may have put another definition there) */
-        if (d.def && d.on && vm_read32(fx_key(d.type, d.def, 0)) == d.put[0])
-            for (int i = 0; i < fx_keys(d.type); i++) vm_write32(fx_key(d.type, d.def, i), d.orig[i]);
+    for (FxDef& d : s_arccol_fx) fxdef_back(d);
     s_arccol_fx.clear();
     fprintf(stderr, "[arccol] the game's own lightning colours again\n");
 }
@@ -1433,11 +1577,11 @@ void hook_arc_draw(struct ppu_context* ctx, ppu_hook_body body)
         /* every arc: L_'s patch also wanted def+0x11C == 0, but Cole's own bolts have it set (a game 2026-11-20:
          * flag FFFFFFFF, "left as it is"); without that test they turn black too */
         if (gptr(def) && gptr(ref)) {
-            ppu_context x;
-            memcpy(&x, ctx, sizeof x);
-            x.gpr[3] = ref;
-            ppu_hook_call(&x, func_002F96AC);                               /* Resolve(ref) */
-            g = (uint32_t)x.gpr[3];
+            const ppu_context saved = *ctx;
+            ctx->gpr[3] = ref;
+            ppu_hook_call(ctx, func_002F96AC);                              /* Resolve(ref) */
+            g = (uint32_t)ctx->gpr[3];
+            *ctx = saved;
             if (gptr(g)) {
                 n = (int32_t)vm_read32(g + 0x60);
                 if (n > 0) {
@@ -1531,6 +1675,11 @@ void hook_thrust_floor(struct ppu_context* ctx, ppu_hook_body body)
 /* SetHealth: with Invincibility Cole's health never goes down (healing still works). */
 void hook_set_health(struct ppu_context* ctx, ppu_hook_body body)
 {
+    if (s_bench && !s_lab_hurts) {        /* [bench] nobody gets hurt: the same people in every run */
+        const uint32_t ch = (uint32_t)ctx->gpr[3];
+        const float cur = gptr(ch) ? rdf(ch + kHp) : 0.0f;
+        if (ctx->fpr[1] < (double)cur) ctx->fpr[1] = (double)cur;
+    }
     if (g_god.load(std::memory_order_relaxed)) {
         const uint32_t ch = (uint32_t)ctx->gpr[3];
         if (ch && ch == player()) {
@@ -1538,7 +1687,12 @@ void hook_set_health(struct ppu_context* ctx, ppu_hook_body body)
             if (ctx->fpr[1] < (double)cur) { ctx->fpr[1] = (double)cur; s_blocked.fetch_add(1, std::memory_order_relaxed); }
         }
     }
+    const uint32_t me = (uint32_t)ctx->gpr[3];
+    if (!g_inf2_script_mask || !me || me != player()) { ppu_hook_call(ctx, body); return; }
+    const float before = rdf(me + kHp);              /* [script] damaged / healed / died */
     ppu_hook_call(ctx, body);
+    const float after = rdf(me + kHp);
+    if (after != before) inf2_script_on_health(before, after);
 }
 
 /* The damage's source is Cole: the character itself, or an object whose +0x1C is it
@@ -1553,15 +1707,19 @@ bool from_player(uint32_t src, uint32_t c)
 
 /* TakeDamage: with one-hit kills a hit of Cole's on another character is at least that
  * character's health; the damage object is put back afterwards. */
+const bool s_guns_probe = getenv("PS3_PC_GUNS_PROBE") != nullptr;   /* [guns] writes the hits of the game's own powers down */
 void hook_take_damage(struct ppu_context* ctx, ppu_hook_body body)
 {
     const uint32_t victim = (uint32_t)ctx->gpr[3], dmg = (uint32_t)ctx->gpr[4];
     const uint32_t c = player();
     uint32_t old_bits = 0;
     bool boosted = false;
+    const bool tell = (g_inf2_script_mask & INF2_EVM(INF2_EV_HIT)) && c && victim != c && script_hit(ctx, victim, dmg);
+    const float was = tell ? rdf(victim + kHp) : 0.0f;
     if (c && gptr(dmg) && gptr(victim) && victim != c) {
         const uint32_t src = vm_read32(dmg + kDmgSource);
-        const bool mine = from_player(src, c);
+        const bool mine = from_player(src, c) || damage_by_cole(ctx, dmg);   /* the game's own test: melee too (2026-12-14) */
+        if (s_guns_probe && mine) pc_guns_game_damage(victim, dmg);
         if (s_probe && s_dmg_logged.fetch_add(1) < 40) {
             char links[160] = ""; size_t n = 0;
             if (gptr(src))
@@ -1581,6 +1739,10 @@ void hook_take_damage(struct ppu_context* ctx, ppu_hook_body body)
                 vm_read32(dmg + kDmgSource));
     }
     ppu_hook_call(ctx, body);
+    if (tell) {
+        const float now = rdf(victim + kHp);
+        if (now < was) script_hit_done(victim, dmg, was - now, now);
+    }
     if (boosted) vm_write32(dmg + kDmgAmount, old_bits);
     if (boosted && s_probe)
         fprintf(stderr, "[cheats] one-hit: victim %08X health after the hit %g\n", victim, rdf(victim + kHp));
@@ -1693,6 +1855,55 @@ void hook_ring_max_body(struct ppu_context* ctx, ppu_hook_body body)
                 "the game's loop would never end; max of the whole ring %g\n", obj, cut, newest, (int32_t)win, (double)m);
 }
 
+/* [cole] (2026-12-22) the spring-back guard of the sticks (ps3_stick_hold.h has the story): the game's filter func_00198808
+ * (r6 -> x, r7 -> y, r8 -> length, r9 -> the length it remembers; called for the left and the right stick of each pad from
+ * the pad poll 0x001991D8) fades its memory by 0.2 a FRAME, so above ~100 fps a stick let go turned Cole round or pulled
+ * the camera back when it swung past its centre. In frames shorter than 1/60 s the memory fades by time, as at 60 fps;
+ * at 60 fps and below the game's own code runs alone. The frame's length is the real one ([0x00A2C500]: menus and slow
+ * motion do not change it). A right stick the mouse drives has no spring: the game's code. PS3_STICK_HOLD_TIME=0: the
+ * game's code always. */
+constexpr uint32_t kFnStickFilter = 0x00198808, kPads = 0x00A73130, kPadSize = 0x690;
+bool s_stick_hold = true;
+std::atomic<int> s_stick_holds{0};
+void hook_stick_filter(struct ppu_context* ctx, ppu_hook_body body)
+{
+    const uint32_t px = (uint32_t)ctx->gpr[6], py = (uint32_t)ctx->gpr[7], pl = (uint32_t)ctx->gpr[8], ph = (uint32_t)ctx->gpr[9];
+    const float dt = rdf(0x00A2C500u);
+    const bool right = px >= kPads && px < kPads + 16u * kPadSize && (px - kPads) % kPadSize == 0x10u;
+    if (!ps3_stick_hold_wanted(dt) || !gptr(px) || !gptr(py) || !gptr(pl) || !gptr(ph) ||
+        (right && cellPad_host_mouse_stick_axes())) {
+        ppu_hook_call(ctx, body);
+        return;
+    }
+    const float x0 = rdf(px), y0 = rdf(py), h0 = rdf(ph);
+    wrf(ph, 0.0f);                      /* no memory: the game's code gives this frame's stick as it is */
+    ppu_hook_call(ctx, body);
+    float x, y, h;
+    if (!ps3_stick_hold(x0, y0, h0, rdf(pl), dt, &x, &y, &h)) return;
+    wrf(px, x);
+    wrf(py, y);
+    wrf(ph, h);
+    if (s_stick_holds.fetch_add(1, std::memory_order_relaxed) == 0)
+        fprintf(stderr, "[fix] stick let go: its old direction is held by time, as at 60 fps (PS3_STICK_HOLD_TIME)\n");
+}
+
+/* [cole] (2026-12-22) the Ionic Vortex drops what bumps into something. While it carries an object (r3 = its record: +4 since
+ * when, +8 the object, +0x30 the velocity of the last frame, +0x40 the pull it gave it) func_003B1514 compares the pull with
+ * what the velocity did, (v - last v) / frame length, and lets go when they are more than 10000 units/s2 apart (its only
+ * reader of 0x009AD114). A bump changes the velocity in ONE frame, so that is a bump of 333 units/s at the PS3's 30 fps, but
+ * of 33 at 300 fps: there the vortex lost people and cars at a touch. In frames shorter than 1/30 s the limit is raised so that
+ * it takes the same bump. PS3_VORTEX_BUMP=0: the game's. */
+constexpr uint32_t kFnVortexBump = 0x003B1514, kVortexLimit = 0x009AD114;
+bool s_vortex_bump = true;
+void hook_vortex_bump(struct ppu_context* ctx, ppu_hook_body body)
+{
+    const float dt = rdf(0x00A2C508u), limit = rdf(kVortexLimit);
+    if (!(dt >= 0.0001f && dt < 1.0f / 30.5f) || limit != 10000.0f) { ppu_hook_call(ctx, body); return; }
+    wrf(kVortexLimit, limit / (30.0f * dt));    /* 10000 .. 3.4e6 */
+    ppu_hook_call(ctx, body);
+    wrf(kVortexLimit, limit);
+}
+
 /* ---- the mouse camera: direct mode (agent/mouse, 2026-11-11; NOTES.md "Mouse camera") -------------
  * PS3_MOUSE_MODE=direct (cellPad, the default): the camera turns by how far the mouse moved -- no stick
  * in between, so none of the game's stick response (its turn-rate cap: free 3.75 / aim 1.65 rad/s at the
@@ -1771,8 +1982,8 @@ bool s_mt_rate, s_mt_eps;        /* its manual path ran / the epsilon stick was 
 bool s_aim_manual;               /* the aim camera's manual path ran in its previous frame */
 float s_owe_yaw, s_owe_pitch;    /* free camera: the mouse turn not yet put into the target (rad) */
 float s_eps_dx = 1.0f, s_eps_dy; /* free camera: the direction of the last mouse motion (the epsilon stick's) */
-int s_free_hold;                 /* free camera: frames left to keep the manual branch after motion */
-constexpr int kFreeHold = 45;    /* ~0.3-0.7 s: the view catching up with the last of the turn */
+float s_free_hold;               /* free camera: seconds left to keep the manual branch after motion */
+constexpr float kFreeHold = 0.75f; /* the view catching up with the last of the turn (it was 45 frames: 1.5 s at 30 fps, 0.15 s at 300) */
 constexpr float kLead = 0.19f;   /* the target's lead on the view we allow (the game clamps at 0.2) */
 std::atomic<long long> s_mt_frames{0}, s_mt_turns{0}, s_mt_epsn{0};
 /* GitHub #59 (2026-11-17): a fast flick outside aiming was "floaty". The free camera's view follows its target
@@ -1914,7 +2125,7 @@ void tpc_end(const char* why)
 {
     s_tpc_on.store(0, std::memory_order_relaxed);
     s_owe_yaw = s_owe_pitch = 0.0f;
-    s_free_hold = 0;
+    s_free_hold = 0.0f;
     fprintf(stderr, "[cheats] spot: camera turn over (%s) after %.2f s\n", why, now_s() - s_tpc_t0);
 }
 bool tpc_frame(uint32_t d, float y0, float p0, float vy, float vp, bool moved)   /* true: this frame turns */
@@ -1983,7 +2194,7 @@ void hook_free_cam(struct ppu_context* ctx, ppu_hook_body body)
      * all at once came out only partly (runs mouse-t1/t3: 100 counts 50%, 1600 counts 3%; a slow drag
      * 100%). So the turn is carried: each frame as much of it goes into the target as keeps it within
      * 0.19 rad of the view, and the manual branch is kept (the epsilon stick) while some is still owed
-     * and for kFreeHold frames after, until the view has caught up. Nothing is lost; the view turns as
+     * and for kFreeHold seconds after, until the view has caught up. Nothing is lost; the view turns as
      * fast as the game lets its camera follow. Dropped when the free camera stops running (aim).
      * (GitHub #59: that was the "floaty" flick. With the view speed limit lifted for the frame the turn is
      * given whole, below; this carried way is the fallback.) */
@@ -1994,8 +2205,8 @@ void hook_free_cam(struct ppu_context* ctx, ppu_hook_body body)
         s_free_hold = kFreeHold;
         s_eps_dx = s_mt_dx; s_eps_dy = s_mt_dy;
     }
-    const bool keep = (on || tp) && (s_owe_yaw != 0.0f || s_owe_pitch != 0.0f || s_free_hold > 0);
-    if (s_free_hold > 0) s_free_hold--;
+    const bool keep = (on || tp) && (s_owe_yaw != 0.0f || s_owe_pitch != 0.0f || s_free_hold > 0.0f);
+    if (s_free_hold > 0.0f) { const float dt = rdf(0x00A2C500u); s_free_hold -= dt > 0.001f && dt < 0.1f ? dt : dt >= 0.1f ? 0.1f : 0.001f; }   /* real time; it always ends */
     /* GitHub #59 (above kViewRate): the whole turn at once -- with the driver frame's hook there to end the
      * lift; not a saved spot's camera turn (the carried way, as it was) */
     const bool fast = s_mouse_fast && s_in_free_frame && on && !tp && gptr(d) && rdf(kViewRate) > 0.0f;
@@ -2021,7 +2232,7 @@ void hook_free_cam(struct ppu_context* ctx, ppu_hook_body body)
     }
     if (!manual) {
         s_owe_yaw = s_owe_pitch = 0.0f;             /* no player camera control now: as for a stick, nothing */
-        s_free_hold = 0;
+        s_free_hold = 0.0f;
     } else if ((s_owe_yaw != 0.0f || s_owe_pitch != 0.0f) && fast && gptr(out) &&
                vm_read32(out) == vm_read32(d + kDYaw) && vm_read32(out + 4) == vm_read32(d + kDPitch)) {
         /* all of it, into the target and into the solver's copy of it (the same bits: player control) */
@@ -2074,7 +2285,13 @@ void hook_free_cam(struct ppu_context* ctx, ppu_hook_body body)
  * step (same frame): gated on its manual path having run in its previous frame (s_aim_manual, reset by
  * every free camera frame), as a stick's would be; the game then integrates its stick rate on top and
  * keeps the pitch within its limits (the soft limit in func_0008D7C8). */
+void hook_aim_cam_step(struct ppu_context* ctx, ppu_hook_body body);
 void hook_aim_cam(struct ppu_context* ctx, ppu_hook_body body)
+{
+    hook_aim_cam_step(ctx, body);
+    pc_guns_game_view(ctx, 0);            /* [guns] the shots that wait for this frame's camera */
+}
+void hook_aim_cam_step(struct ppu_context* ctx, ppu_hook_body body)
 {
     if (!s_mouse_hook) { fov_mode_body(ctx, body, kModeAim, false); return; }   /* [fov] alone (PS3_MOUSE_CAM_HOOK=0) */
     const uint32_t a = (uint32_t)ctx->gpr[3];
@@ -2082,7 +2299,7 @@ void hook_aim_cam(struct ppu_context* ctx, ppu_hook_body body)
     const bool on = gptr(a) && mouse_take(&sens, &aim);
     const bool moved = on && (s_mt_dx != 0.0f || s_mt_dy != 0.0f);
     s_owe_yaw = s_owe_pitch = 0.0f;  /* the free camera's carried turn ends with it */
-    s_free_hold = 0;
+    s_free_hold = 0.0f;
     if (s_tpc_on.load(std::memory_order_relaxed)) tpc_end("aiming");   /* [spot] the player aims: his camera */
     if (!gptr(a)) { fov_mode_body(ctx, body, kModeAim, false); return; }   /* [fov] its field of view */
     const float y0 = rdf(a + kAYaw), p0 = rdf(a + kAPitch);
@@ -2092,6 +2309,7 @@ void hook_aim_cam(struct ppu_context* ctx, ppu_hook_body body)
         wrf(a + kAPitch, clampf(p0 - s_mt_dy * k, rdf(a + kAPitchMin), rdf(a + kAPitchMax)));
         s_mt_turns.fetch_add(1, std::memory_order_relaxed);
     }
+    { float ty = rdf(a + kAYaw), tp = rdf(a + kAPitch); if (pc_guns_test_aim(a, &ty, &tp)) { wrf(a + kAYaw, wrap_pi(ty)); wrf(a + kAPitch, clampf(tp, rdf(a + kAPitchMin), rdf(a + kAPitchMax))); } }   /* [guns] a test run's own aim */
     const float y1 = rdf(a + kAYaw), p1 = rdf(a + kAPitch);
     s_mt_cam = CAM_AIM;              /* watch for its manual path whether or not the mouse moved */
     s_mt_mask = on && s_mouse_tee ? CAM_AIM : CAM_NONE;
@@ -2963,6 +3181,10 @@ void fov_mode_body(struct ppu_context* ctx, ppu_hook_body body, int m, bool star
     const CamMode& md = s_modes[m];
     const uint32_t self = (uint32_t)ctx->gpr[3];
     const uint32_t cam = start ? (uint32_t)ctx->gpr[4] : (gptr(self) ? vm_read32(self + kModeCam) : 0u);
+    struct BenchCamera {                  /* [bench] the tour's camera goes last, whichever way this returns */
+        struct ppu_context* x; uint32_t cam;
+        ~BenchCamera() { if (cam) bench_camera(x, cam); }
+    } bench_last{ ctx, !start && md.play && gptr(cam) ? cam : 0u };
     fov_first();
     if (!start && s_fov_k.load(std::memory_order_relaxed) > 1.0) {   /* [lod] the field of view fix: whose camera */
         s_lod_play_cam.store(md.play ? cam : 0u, std::memory_order_relaxed);
@@ -3077,6 +3299,7 @@ void hook_cam_update(struct ppu_context* ctx, ppu_hook_body body)
     if (s_fov_probe) fov_tally(5u << 28 | kFnCamUpdate, cam, gptr(cam) ? rdf(cam + kCamFov) : 0.0f);
     ppu_hook_call(ctx, body);
     lod_after_update(cam);                /* [lod] the game's factor is made: Detail distance, the fov fix */
+    pc_guns_game_view(ctx, 1);            /* [guns] the shots that wait for this frame's camera */
 }
 void hook_cam_copy(struct ppu_context* ctx, ppu_hook_body body)
 {
@@ -3091,7 +3314,7 @@ void fov_hooks_update()
     const bool probe = s_fov_hook && s_fov_probe;
     ppu_hook_set(kFnFovNow, map || probe ? hook_fov_now : nullptr);
     ppu_hook_set(kFnFovTarget, map || probe ? hook_fov_target : nullptr);
-    ppu_hook_set(kFnCamUpdate, map || probe || lod_wanted() ? hook_cam_update : nullptr);   /* [lod] also its factor */
+    ppu_hook_set(kFnCamUpdate, map || probe || lod_wanted() || pc_guns_on() ? hook_cam_update : nullptr);   /* [lod] also its factor */
     if (!lod_wanted()) s_ring_want.store(false, std::memory_order_relaxed);               /* [lod] its sampler idles */
     ppu_hook_set(kFnCamCopy, map || probe ? hook_cam_copy : nullptr);
     ppu_hook_set(kFnSetFov, probe ? hook_set_fov : nullptr);
@@ -3697,16 +3920,262 @@ std::atomic<bool> s_crowd_read{false};
 void crowd_first()
 {
     if (s_crowd_read.load(std::memory_order_relaxed) || s_crowd_read.exchange(true)) return;
-    crowd_set(getenv("PS3_CROWD_DENSITY"), "at start");
-    const int e = crowd_pct_of(getenv("PS3_CROWD_EVENTS"));
+    const char* empty = getenv("PS3_BENCH_EMPTY");      /* (benchmark pictures: nobody new on the street) */
+    const bool none = empty && !strcmp(empty, "1");
+    crowd_set(none ? "0" : getenv("PS3_CROWD_DENSITY"), "at start");
+    const int e = none ? 0 : crowd_pct_of(getenv("PS3_CROWD_EVENTS"));
     s_events_pct.store(e);
     if (e < 100) fprintf(stderr, "[crowd] PS3_CROWD_EVENTS: ambient groups at %d%%\n", e);
     ppu_hook_set(kFnCrowdDirector, (e < 100 || s_crowd_log) ? hook_crowd_director : nullptr);
 }
 
-/* Which hooks are needed now: each is set only while a cheat (or a test knob) uses it. */
+/* ---- [script] mods' scripts: the game's side (engine/libs/game/inf2_script.h; docs/SCRIPTING.md) ------------------
+ * What the script host may read and change, and the events the hooks report to it. Everything here runs from Cole's
+ * update hook after the game's body (hook_cole_update -> inf2_script_tick), where the cheats' own game calls run.
+ *
+ * The events come from the game's event bus (found by the MAP agent, work/maps/modding/BOARD.md): RaiseEvent
+ * 0x0030A038(r3 bus, r4 event number 0..109, r5 -> {entries, count}; an entry = u32 kind, u32 value). The hook only
+ * reads the arguments, queues, and runs the game's call unchanged; it is set only while a script listens to one of
+ * the bus's events. Cole's health and his hits come from SetHealth and TakeDamage (the hooks Invincibility and
+ * One-hit kills use). PS3_SCRIPT_PROBE=1 (tests): every bus event, pad button and ground change is logged. */
+constexpr uint32_t kFnRaiseEvent = 0x0030A038;
+constexpr uint32_t kColeGround = 0x3C0;            /* what Cole stands on, 0 = in the air */
+constexpr uint32_t kMission = 0x00B0328C;          /* the mission that runs, 0 = free roam */
+constexpr uint32_t kColePosCopy = 0x1560, kColeVelCopy = 0x1570;
+struct ppu_context* s_sc_ctx;                      /* the tick's registers (guest thread) */
+bool s_sc_probe;
+
+uint32_t sc_player() { return player(); }
+void sc_health(float* cur, float* mx) { const uint32_t c = player(); *cur = rdf(c + kHp); *mx = rdf(c + kHpMax); }
+void sc_energy(float* cur, float* mx) { const uint32_t c = player(); *cur = rdf(c + kEnergy); *mx = rdf(c + kEnergyMax); }
+void sc_set_health(float v)                        /* the game's ApplyHealthDelta, as its own healing and damage go */
+{
+    const uint32_t c = player();
+    const float d = v - rdf(c + kHp);
+    if (d != 0.0f)
+        call_game(s_sc_ctx, func_00363E54, [&](struct ppu_context* x) {
+            x->gpr[3] = c; x->gpr[4] = 0; x->gpr[5] = 0; x->fpr[1] = (double)d; });
+}
+void sc_set_energy(float v) { wrf(player() + kEnergy, v); }
+int sc_position(float p[3], float* facing)
+{
+    const uint32_t c = player();
+    if (cole_world(c, p, facing)) return 1;
+    for (uint32_t k = 0; k < 3; k++) p[k] = rdf(c + kColePosCopy + 4u * k);   /* held by something: the game's own copy */
+    *facing = atan2f(rdf(c + kOWorld + 4u), rdf(c + kOWorld));
+    return 0;
+}
+void sc_velocity(float v[3]) { const uint32_t c = player(); for (uint32_t k = 0; k < 3; k++) v[k] = rdf(c + kColeVelCopy + 4u * k); }
+int sc_in_mission() { return vm_read32(kMission) != 0; }
+int sc_grounded() { return vm_read32(player() + kColeGround) != 0; }
+const char* sc_place(const float p[3], const float* facing)   /* as Go to saved spot: the same refusals, the same guard */
+{
+    const uint32_t c = player();
+    float p0[3], yaw = 0.0f;
+    if (vm_read8(c + kOOff)) return "Cole is in a scripted moment";
+    if (!cole_world(c, p0, &yaw)) return "Cole is holding on to something";
+    if (!(rdf(c + kHp) > 0.0f)) return "Cole is down";
+    if (facing) yaw = *facing;
+    if (!std::isfinite(yaw)) yaw = 0.0f;
+    place(s_sc_ctx, c, p, yaw);
+    if (fabsf(p[0] - p0[0]) + fabsf(p[1] - p0[1]) > 10000.0f) {   /* over 100 m: the ground there may still be loading */
+        s_settle_cole = c; s_settle_t0 = now_s(); memcpy(s_settle_p, p, sizeof s_settle_p); s_settle_yaw = yaw; s_settle_n = 0;
+        s_settle_on.store(true);
+    }
+    return nullptr;
+}
+float sc_karma() { return rdf(kKarma); }
+const char* sc_karma_rank() { return kRankName[rank_of(rdf(kKarma))]; }
+void sc_add_karma(float d)
+{
+    s_karma_bypass = true;
+    call_game(s_sc_ctx, func_0012FC6C, [&](struct ppu_context* x) {
+        x->gpr[3] = kG; x->gpr[5] = (uint64_t)(int64_t)-1; x->fpr[1] = (double)d; });
+    s_karma_bypass = false;
+}
+void sc_xp(uint32_t* avail, uint32_t* earned) { *avail = gptr(s_xp) ? vm_read32(s_xp) : 0; *earned = gptr(s_xp) ? vm_read32(s_xp + 4) : 0; }
+void sc_add_xp(int n) { xp_add(n); }
+int sc_power(int id)
+{
+    if (id < 0 || id >= kNPowers) return -1;
+    const uint32_t w = vm_read32(kPowerWords + 4u * (uint32_t)id);
+    return ((w & 7u) == 7u && !(w & 0x10u)) || (w & 8u);
+}
+const char* sc_set_power(int id, int on)           /* the game's SetPowerState, as Unlock all powers gives them */
+{
+    if (id < 0 || id >= kNPowers) return "there is no such power";
+    const uint32_t skill = hero_powers(s_sc_ctx, player());
+    if (!skill || !gptr(vm_read32(skill + kSkillPowerDefs + 4u * (uint32_t)id))) return "there is no such power";
+    const uint32_t cur = vm_read32(kPowerWords + 4u * (uint32_t)id);
+    if (id == kPwPincer && sc_power(id) != 1) return "its mission gives this power";
+    if (g_pw.load() || (!on && (cur & kPwMark))) return "the Unlock all powers cheat keeps the powers";
+    if ((sc_power(id) == 1) == (on != 0)) return nullptr;
+    set_power(s_sc_ctx, id, on ? ((cur | 7u) & ~0x10u) : (cur & ~(7u | 8u)));
+    return nullptr;
+}
+/* The game's held-button bits (pad 0, [kPadPtr] + 0x1C), read off a run that pressed each button (PS3_SCRIPT_PROBE). */
+uint32_t sc_pad_word() { const uint32_t p = vm_read32(kPadPtr); return gptr(p) ? vm_read32(p + kPadHeld) : 0; }
+uint32_t sc_pad()
+{
+    static const struct { uint32_t game, api; } k[] = {
+        { 0x0001, INF2_PAD_UP }, { 0x0002, INF2_PAD_DOWN }, { 0x0004, INF2_PAD_LEFT }, { 0x0008, INF2_PAD_RIGHT },
+        { 0x0010, INF2_PAD_TRIANGLE }, { kBtnCross, INF2_PAD_CROSS }, { 0x0040, INF2_PAD_SQUARE }, { kBtnCircle, INF2_PAD_CIRCLE },
+        { 0x0100, INF2_PAD_L1 }, { 0x0200, INF2_PAD_L2 }, { 0x0400, INF2_PAD_R1 }, { 0x0800, INF2_PAD_R2 },
+        { 0x4000, INF2_PAD_L3 }, { 0x8000, INF2_PAD_R3 },
+    };
+    const uint32_t w = sc_pad_word();
+    uint32_t r = 0;
+    for (const auto& b : k) if (w & b.game) r |= b.api;
+    return r;
+}
+void sc_message(const char* text, double secs) { ps3_cheats_notice(text, secs); fprintf(stderr, "[script] message: %s\n", text); }
+void sc_want(uint32_t) { hooks_update(); }
+const inf2_script_game kScriptGame = {
+    sc_player, sc_health, sc_energy, sc_set_health, sc_set_energy, sc_position, sc_velocity, sc_grounded, sc_in_mission, sc_place,
+    sc_karma, sc_karma_rank, sc_add_karma, sc_xp, sc_add_xp, sc_power, sc_set_power, sc_pad, sc_message, sc_want };
+
+constexpr uint32_t kBusEvents = INF2_EVM(INF2_EV_DEFEATED) | INF2_EVM(INF2_EV_JUMPED) |
+    INF2_EVM(INF2_EV_POWER_USED) | INF2_EVM(INF2_EV_MISSION_STARTED) | INF2_EVM(INF2_EV_MISSION_FINISHED) |
+    INF2_EVM(INF2_EV_MISSION_FAILED) | INF2_EVM(INF2_EV_CHECKPOINT) | INF2_EVM(INF2_EV_PICKUP) | INF2_EVM(INF2_EV_DIED) |
+    INF2_EVM(INF2_EV_SPAWNED);
+
+/* An NPC (classes 9 and 10, by its vtable), its side and kind; the game's own "this damage is Cole's" 0x000CFBAC(r3
+ * damage): the source's owner chain holds Cole, or the record credits him. In place, with the registers put back: a
+ * game call must never get a copy of the context (the runtime keeps the address of the running one). (All from the MAP agent, checked against the game's script tables.) */
+constexpr uint32_t kNpcVt = 0x009412F8, kBeastVt = 0x00936788, kNpcFaction = 0x12AC, kNpcKind = 0x12B0, kCivilian = 0x2D4;
+constexpr uint32_t kDmgType = 0x78, kDmgMelee = 4;
+bool is_npc(uint32_t o) { if (!gptr(o)) return false; const uint32_t v = vm_read32(o); return v == kNpcVt || v == kBeastVt; }
+bool damage_by_cole(struct ppu_context* ctx, uint32_t dmg)
+{
+    if (!gptr(dmg)) return false;
+    const ppu_context saved = *ctx;                /* as hero_powers; on the stack: this one runs inside other game calls */
+    ctx->gpr[3] = dmg;
+    ppu_hook_call(ctx, func_000CFBAC);
+    const bool mine = (ctx->gpr[3] & 0xFFu) != 0;
+    *ctx = saved;
+    return mine;
+}
+void sc_post(int ev, double a = 0, double b = 0, double c = 0, double d = 0)
+{
+    const inf2_event e = { ev, { a, b, c, d, 0, 0 } };
+    inf2_script_post(&e);
+}
+
+bool script_hit(struct ppu_context* ctx, uint32_t victim, uint32_t dmg) { return is_npc(victim) && damage_by_cole(ctx, dmg); }
+void script_hit_done(uint32_t victim, uint32_t dmg, float amount, float left)
+{
+    sc_post(INF2_EV_HIT, (double)amount, left > 0.0f ? (double)left : 0.0, (vm_read32(dmg + kDmgType) & kDmgMelee) != 0,
+            vm_read32(victim + kNpcFaction) == kCivilian);
+}
+
+/* [guns] 0x00279BFC(r3 world): the world is emptied. Only 0x0037A08C calls it, in each of its modes: a load, a respawn, the way to the title */
+constexpr uint32_t kFnWorldEmptied = 0x00279BFC;
+std::atomic<ppu_hook_fn> s_world_under{nullptr};
+std::atomic<bool> s_bus_ready{false};              /* Cole's first update has come: the module's own hooks are in their slots (see bus_hook_update) */
+void hook_world_emptied(struct ppu_context* ctx, ppu_hook_body body)
+{
+    pc_guns_game_new_world();
+    if (const ppu_hook_fn under = s_world_under.load(std::memory_order_acquire)) under(ctx, body);
+    else ppu_hook_call(ctx, body);
+}
+void world_hook_update()
+{
+    static bool done;                              /* the switch is the start's: put in once, on top of whatever is there */
+    if (done || !pc_guns_on() || !s_bus_ready.load(std::memory_order_acquire)) return;   /* (at the start the module is not loaded: no slot yet, and natives/main's own hook would go over this one) */
+    done = true;
+    s_world_under.store(ppu_hook_get(kFnWorldEmptied), std::memory_order_release);
+    if (!ppu_hook_exists(kFnWorldEmptied) || !ppu_hook_set(kFnWorldEmptied, hook_world_emptied))
+        fprintf(stderr, "[guns] no slot 00279BFC in this build: a loaded game is known by Cole's address only\n");
+}
+
+std::atomic<ppu_hook_fn> s_bus_under{nullptr};     /* the hook that was in the bus's slot before this one */
+void hook_raise_event(struct ppu_context* ctx, ppu_hook_body body)   /* 0x0030A038(r3 bus, r4 event, r5 -> arguments) */
+{
+    const uint32_t ev = (uint32_t)ctx->gpr[4], l = (uint32_t)ctx->gpr[5];
+    const uint32_t n = gptr(l) ? vm_read32(l + 4) : 0, e = n && n <= 8 ? vm_read32(l) : 0;
+    auto arg = [&](uint32_t i) -> uint32_t { return gptr(e) && i < n ? vm_read32(e + 8u * i + 4u) : 0; };
+    if (s_sc_probe) {
+        static int seen[110];
+        if (ev < 110 && seen[ev]++ < 40) {
+            char b[300];
+            size_t w = (size_t)snprintf(b, sizeof b, "[script-probe] bus %u:", ev);
+            for (uint32_t i = 0; gptr(e) && i < n; i++) {
+                const uint32_t k = vm_read32(e + 8u * i), v = vm_read32(e + 8u * i + 4u);
+                if (k == 3) { float f; memcpy(&f, &v, 4); w += (size_t)snprintf(b + w, sizeof b - w, " f%g", (double)f); }
+                else if (k == 6) w += (size_t)snprintf(b + w, sizeof b - w, " b%u", v >> 24);
+                else w += (size_t)snprintf(b + w, sizeof b - w, " %u:%08X", k, v);
+            }
+            fprintf(stderr, "%s (t=%.2f thread %08X)\n", b, now_s(), (uint32_t)(ctx->gpr[13]));
+        }
+    }
+    if (pc_guns_on()) pc_guns_game_event(ctx, ev, arg(0), arg(1));   /* [guns] */
+    switch (ev) {
+    case 12: {                                     /* NPC defeated (once per NPC): the NPC, the damage */
+        if (!(g_inf2_script_mask & INF2_EVM(INF2_EV_DEFEATED))) break;
+        const uint32_t npc = arg(0);
+        const bool ok = is_npc(npc);
+        sc_post(INF2_EV_DEFEATED, damage_by_cole(ctx, arg(1)), ok && vm_read32(npc + kNpcFaction) == kCivilian,
+                ok ? (double)(int32_t)vm_read32(npc + kNpcKind) : -1.0);
+        break;
+    }
+    case 70: if (arg(0) == 0 && n) sc_post(INF2_EV_JUMPED); break;      /* jump state: 0 = the launch (65 also comes for a fall) */
+    case 30: inf2_script_on_died(); break;
+    case 80: sc_post(INF2_EV_POWER_USED, (double)(int32_t)arg(0)); break;
+    case 58: sc_post(INF2_EV_MISSION_STARTED); break;
+    case 59: sc_post(INF2_EV_MISSION_STARTED, 1); break;
+    case 54: sc_post(INF2_EV_MISSION_FINISHED); break;
+    case 57: sc_post(INF2_EV_MISSION_FAILED); break;
+    case 52: sc_post(INF2_EV_MISSION_FAILED, 1); break;
+    case 9:  sc_post(INF2_EV_CHECKPOINT); break;
+    case 10: sc_post(INF2_EV_PICKUP, (double)(int32_t)arg(1)); break;
+    default: break;
+    }
+    if (const ppu_hook_fn under = s_bus_under.load(std::memory_order_acquire)) under(ctx, body);   /* the world clock's */
+    else ppu_hook_call(ctx, body);
+}
+/* The bus's slot has two users: the world clock (inf2_worldclock.c hook_events; it wakes what an event names) and the
+ * scripts. The clock sets its own before the first frame and keeps it, so this one goes on top of whatever is there, calls
+ * it, and leaves it in the slot when no script listens. Not before Cole's first update (s_bus_ready): earlier, the clock
+ * would take this hook for the one before it, and the two would call each other. */
+void hook_lab_events(struct ppu_context* ctx, ppu_hook_body body);   /* [fpslab] the end of this file */
+void bus_hook_update(bool want)
+{
+    if (!s_bus_ready.load(std::memory_order_acquire)) return;
+    const ppu_hook_fn now = ppu_hook_get(kFnRaiseEvent);
+    if (now == hook_lab_events) return;            /* the lab's is on top of this one while it runs; its end calls hooks_update */
+    if (now != hook_raise_event) s_bus_under.store(now, std::memory_order_release);
+    if (want != (now == hook_raise_event))
+        ppu_hook_set(kFnRaiseEvent, want ? hook_raise_event : s_bus_under.load(std::memory_order_relaxed));
+}
+
+void script_probe(uint32_t c)                      /* PS3_SCRIPT_PROBE: the pad word and the ground word when they change */
+{
+    static uint32_t w0 = ~0u, g0 = ~0u;
+    const uint32_t w = sc_pad_word(), g = vm_read32(c + kColeGround) != 0;
+    if (w != w0) { fprintf(stderr, "[script-probe] pad %08X (t=%.2f)\n", w, now_s()); w0 = w; }
+    if (g != g0) {
+        const float z = rdf(c + kColePosCopy + 8), vz = rdf(c + kColeVelCopy + 8);
+        fprintf(stderr, "[script-probe] ground %u z %.0f vz %.0f (t=%.2f)\n", g, (double)z, (double)vz, now_s());
+        g0 = g;
+    }
+}
+void script_tick(struct ppu_context* ctx, uint32_t c)
+{
+    if (!s_bus_ready.load(std::memory_order_relaxed)) { s_bus_ready.store(true, std::memory_order_release); hooks_update(); }
+    if (s_sc_probe) script_probe(c);
+    if (!inf2_script_wanted()) return;
+    if (s_bench) { inf2_script_hold(); return; }    /* the benchmark's tour: no script's work in its numbers, no script moves its Cole */
+    s_sc_ctx = ctx;
+    inf2_script_tick();
+    s_sc_ctx = nullptr;
+}
+
+/* Which hooks are needed now: each is set only while a cheat (or a test knob) uses it. One caller at a time (the menu's
+ * thread and the game's): the last one in reads the newest wishes, so none is lost. */
 void hooks_update()
 {
+    static std::mutex mu;
+    std::lock_guard<std::mutex> one(mu);
     const bool tick = g_god || g_energy || g_ionic || g_xp_pending.load() != 0 || g_refill || s_probe || s_timeline ||
                       !s_env_done || g_karma_add.load() != 0 || g_recompute || s_snap_left > 0 ||
                       g_tp_pending.load() != 0 || s_settle_on.load() || g_krank_pending.load() != 0 ||
@@ -3724,16 +4193,23 @@ void hooks_update()
     ppu_hook_set(kFnPowerKarmaOk, (g_pw_both || g_pw) ? hook_power_karma_ok : nullptr);
     /* L_'s patches: set only while switched on */
     ppu_hook_set(kFnArcDraw, (g_black || g_mods_dark || s_arc_probe || s_arc_skip || s_arc_poke_file || arccol_any()) ? hook_arc_draw : nullptr);
-    ppu_hook_set(kFnFxKick, arccol_any() ? hook_fx_kick : nullptr);   /* [arccol] Cole's power particles */
+    if (const ppu_hook_fn h = ppu_hook_get(kFnFxKick)) if (h != hook_fx_kick) s_fx_kick_native = h;   /* (natives/main's: may come after the first update) */
+    g_pc_fx_def_hook = arccol_fx_gpu;
+    ppu_hook_set(kFnFxKick, arccol_any() ? hook_fx_kick : s_fx_kick_native);   /* [arccol] Cole's power particles (else natives/main's, if any) */
     ppu_hook_set(kFnThrustSpeed, g_tfast ? hook_thrust_speed : nullptr);
     ppu_hook_set(kFnThrustFloor, g_tfly ? hook_thrust_floor : nullptr);
-    ppu_hook_set(kFnSetHealth, g_god ? hook_set_health : nullptr);
-    ppu_hook_set(kFnTakeDamage, (g_onehit || s_probe) ? hook_take_damage : nullptr);
-    ppu_hook_set(kFnAddKarma, (g_kside || g_kmult > 1 || g_kxp > 0) ? hook_add_karma : nullptr);
+    const uint32_t sm = g_inf2_script_mask;          /* [script] the events some mod's script listens to (0 = none on) */
+    bus_hook_update(s_sc_probe || (sm & kBusEvents) || pc_guns_on());
+    world_hook_update();
+    ppu_hook_set(kFnSetHealth, (g_god || s_bench || (sm & (INF2_EVM(INF2_EV_DAMAGED) | INF2_EVM(INF2_EV_HEALED) | INF2_EVM(INF2_EV_DIED)))) ? hook_set_health : nullptr);
+    ppu_hook_set(kFnTakeDamage, (g_onehit || s_probe || s_guns_probe || (sm & INF2_EVM(INF2_EV_HIT))) ? hook_take_damage : nullptr);
+    ppu_hook_set(kFnAddKarma, (g_kside || g_kmult > 1 || g_kxp > 0 || s_bench) ? hook_add_karma : nullptr);
     ppu_hook_set(kFnBatteryBonus, g_maxbat ? hook_battery_bonus : nullptr);
     ppu_hook_set(kFnUpdateGravity, (g_glide > 0 || s_probe) ? hook_update_gravity : nullptr);
     ppu_hook_set(kFnRingMax, s_fix_ring ? hook_ring_max : nullptr);   /* the fix, always */
     ppu_hook_set(kFnRingPush, (s_fix_ring && s_ring_host) ? hook_ring_push : nullptr);   /* (native/frame) the host ring */
+    ppu_hook_set(kFnStickFilter, s_stick_hold ? hook_stick_filter : nullptr);   /* [cole] the sticks' spring-back guard, by time */
+    ppu_hook_set(kFnVortexBump, s_vortex_bump ? hook_vortex_bump : nullptr);   /* [cole] the same bump at any frame rate */
     /* [mouse] the mouse camera's direct mode: always (they write nothing while the mouse is still) */
     ppu_hook_set(kFnFreeCam, s_mouse_hook ? hook_free_cam : nullptr);
     if (ilp_on()) ppu_hook_set(0x0032E030u, hook_ilp_tick);   /* (input064) PS3_INPUT_PROBE: the world tick's bounds */
@@ -4121,18 +4597,29 @@ void timeline_poll(struct ppu_context* ctx, uint32_t c)
             fprintf(stderr, "[mouse] mode %s (turns so far %lld in %lld camera frames)\n", e.v != 0.0 ? "direct" : "stick",
                     s_mt_turns.load(), s_mt_frames.load());
         }
+        else if (!strcmp(e.id, "skin")) {           /* the player skins object: list {name, id, .., ..} at [[+0x14] + 0x98], count +0x9C */
+            const uint32_t o = vm_read32(0x00A9574Cu), d = gptr(o) ? vm_read32(o + 0x14) : 0, n = gptr(d) ? vm_read32(d + 0x9C) : 0;
+            const uint32_t l = n && n <= 64 ? vm_read32(d + 0x98) : 0, k = (uint32_t)e.v;
+            if (!gptr(l) || k >= n) fprintf(stderr, "[cheats] skin: no outfit %u (of %u)\n", k, n);
+            else {
+                fprintf(stderr, "[cheats] skin: %u -> %u, %.40s\n", vm_read32(o + 0xA8), k, (const char*)vm_base + vm_read32(l + 16 * k) + 2);
+                call_game(ctx, func_00162B0C, [&](struct ppu_context* x) { x->gpr[3] = o; x->gpr[4] = vm_read32(l + 16 * k + 4); });
+            }
+        }
+        else if (!strcmp(e.id, "die"))
+            call_game(ctx, func_00363E54, [&](struct ppu_context* x) { x->gpr[3] = c; x->gpr[4] = 0; x->gpr[5] = 0; x->fpr[1] = -10.0 * rdf(c + kHpMax); });
         else if (!strcmp(e.id, "powerdump")) power_dump(ctx, c);   /* the powers, one line each */
         else if (!strcmp(e.id, "pwstrip")) power_strip_test(ctx);  /* #102: the story's take-back, simulated */
         else if (!strcmp(e.id, "kbcall")) {         /* #85: the game's own karmic boost check, boosts 0..5, now */
             char b[64];
             size_t n = 0;
             for (int k = 0; k < kBoosts; k++) {
-                ppu_context x;                       /* on a copy of the registers, as hero_powers */
-                memcpy(&x, ctx, sizeof x);
-                x.gpr[3] = kG;
-                x.gpr[4] = (uint64_t)k;
-                ppu_hook_call(&x, func_0012D5A8);
-                const uint32_t r = (uint32_t)x.gpr[3];
+                const ppu_context saved = *ctx;      /* as hero_powers */
+                ctx->gpr[3] = kG;
+                ctx->gpr[4] = (uint64_t)k;
+                ppu_hook_call(ctx, func_0012D5A8);
+                const uint32_t r = (uint32_t)ctx->gpr[3];
+                *ctx = saved;
                 n += (size_t)snprintf(b + n, sizeof b - n, " %d", (int)(r & 0xFF));
             }
             fprintf(stderr, "[cheats] kbcall: karma %.1f (%s), All karmic boosts %s; boosts 0..5 active:%s\n",
@@ -4329,6 +4816,8 @@ struct Init {
          * that first update every slot is empty again. */
         if (const char* e = getenv("PS3_FIX_RING_LAP")) { s_fix_ring = e[0] != '0'; s_fix_ring_force = !strcmp(e, "force"); }
         if (const char* e = getenv("PS3_PAD_RING_HOST")) s_ring_host = e[0] != '0';   /* (native/frame) */
+        if (const char* e = getenv("PS3_STICK_HOLD_TIME")) s_stick_hold = e[0] != '0';   /* [cole] */
+        if (const char* e = getenv("PS3_VORTEX_BUMP")) s_vortex_bump = e[0] != '0';       /* [cole] */
         if (const char* e = getenv("PS3_MOUSE_CAM_HOOK")) s_mouse_hook = e[0] != '0';   /* [mouse] */
 #ifdef PS3_MOUSE_CAMERA_HAVE_TEE
         if (const char* e = getenv("PS3_MOUSE_TEE")) s_mouse_tee = e[0] != '0';         /* [mouse] GitHub #27 */
@@ -4355,6 +4844,8 @@ struct Init {
         s_crowd_log = getenv("PS3_CROWD_LOG") && getenv("PS3_CROWD_LOG")[0] == '1';     /* [crowd] */
         ps3_setting_register("PS3_CROWD_DENSITY", crowd_apply);   /* the menu's Graphics page (read at the first frame) */
         if (!getenv("PS3_CHEATS")) s_env_done = true;
+        s_sc_probe = getenv("PS3_SCRIPT_PROBE") && getenv("PS3_SCRIPT_PROBE")[0] == '1';   /* [script] */
+        inf2_script_set_game(&kScriptGame);
         hooks_update();
         if (s_probe || s_timeline || !s_env_done)
             fprintf(stderr, "[cheats] test knobs: probe %d, timeline %d entries, PS3_CHEATS %s\n",
@@ -4362,6 +4853,335 @@ struct Init {
     }
 };
 Init s_init;
+
+/* ==== [bench] the benchmark's hands in the game (libs/game/pc_bench.c decides, this does) ====================
+ * From Cole's update: what the game says goes in, and what comes out is done here: Cole's place, the random numbers,
+ * and at the end everything back as it was. The camera: after a player's camera mode has made its frame, the tour's
+ * view is set into the same camera with the game's own calls. */
+constexpr uint32_t kMissionSlot = 0x009AA134u, kMissionOn = 0x7Cu;   /* [slot] + 0x7C != 0: a mission runs (inf2_pop.c) */
+constexpr uint32_t kClockStep = 0x00A2C500u;                         /* this frame's length in seconds */
+constexpr uint32_t kDaySets = 0x00B33860u + 0x30u;                   /* the light of the day: two sets and how far between them */
+constexpr uint32_t kSky = 0x00B33860u;                               /* +0xC f32 the time of day, 0..1; 0x0049A0C8 sets it. More at bench_skies */
+constexpr uint32_t kRandom = 0x00B76350u;                            /* a, b, c, 256 words of state, the index (0x100 = make new ones), 256 results */
+struct BenchKept { uint32_t cole, hp, energy, karma, xp[2], ionic; float p[3], yaw, cyaw, cpitch, day; uint32_t sky; bool placed, day_set; } s_bench_kept;
+double s_bench_home;                            /* > 0: Cole still has to go back (he may hold on to something), until then */
+extern "C" int inf2_frame_loader_busy(void);    /* libs/game/inf2_frame.c */
+extern "C" int ps3_savedata_busy(void);         /* libs/system/cellSaveData.c */
+
+/* a number, or several: one a station, from the front again when there are more stations. -1: not asked for */
+struct BenchList {
+    float v[24]; int n;
+    BenchList(const char* name, float most) : n(0)
+    {
+        for (const char* e = getenv(name); e && *e && n < 24;) {
+            char* end = nullptr;
+            const float f = strtof(e, &end);
+            if (end == e || !(f >= 0.0f && f <= most) || (*end && *end != ',')) { n = 0; return; }
+            v[n++] = f;
+            e = *end ? end + 1 : end;
+        }
+    }
+    float now() const
+    {
+        if (!n) return -1.0f;
+        const int at = n > 1 ? pc_bench_station(nullptr, nullptr) : 0;
+        return v[at > 0 ? at % n : 0];
+    }
+};
+/* PS3_BENCH_DAY=<0..1>[,<0..1> ...]: the time of day while the tour runs (a part of a day: 0 and 1 the lamps are lit, 0.5 they are not), by the
+ * game's own call. It moves the lamps, not the light of the sky: that is PS3_BENCH_SKY. */
+float bench_day_asked() { static const BenchList l("PS3_BENCH_DAY", 24.0f); return l.now(); }
+
+/* PS3_BENCH_SKY=<n>[,<n> ...]: the light of the world while the tour runs. A level has a sky for each part of its story (day, dusk, night), and the
+ * game goes to the one whose number is wanted at the start of its next frame (0x49C698). n counts them in the order the log names them.
+ * The sky list: [kSky] the sky, +4 the number wanted, +0x10 how many chains, +0x14 the chains; a link: +4 the number, +8 the sky, +0xC the next */
+struct BenchSky { uint32_t id, at; };
+int bench_skies(BenchSky* out, int most)
+{
+    const uint32_t chains = vm_read32(kSky + 0x10u), first = vm_read32(kSky + 0x14u);
+    int n = 0;
+    if (!gptr(first) || chains > 4096u) return 0;
+    for (uint32_t i = 0; i < chains; i++) {
+        uint32_t k = vm_read32(first + 4u * i);
+        for (int guard = 0; gptr(k) && guard < 256 && n < most; guard++, k = vm_read32(k + 0xCu)) {
+            const uint32_t at = vm_read32(k + 8u);
+            if (gptr(at)) out[n++] = BenchSky{ vm_read32(k + 4u), at };
+        }
+    }
+    std::sort(out, out + n, [](const BenchSky& a, const BenchSky& b) { return a.id < b.id; });
+    return n;
+}
+void hold_sky(const BenchList& l, bool say)
+{
+    if (!l.n) return;
+    BenchSky sky[64];
+    const int n = bench_skies(sky, 64), want = (int)l.now();
+    const uint32_t now = vm_read32(kSky + 4u);
+    for (int i = 0; say && i < n; i++)
+        fprintf(stderr, "[bench] sky %d: number %u, its time of day %.3f%s\n", i, sky[i].id, (double)rdf(sky[i].at + 0x300u), sky[i].id == now ? " (the save's)" : "");
+    if (want < n && sky[want].id != now) vm_write32(kSky + 4u, sky[want].id);
+}
+void bench_sky(bool say) { static const BenchList l("PS3_BENCH_SKY", 63.0f); hold_sky(l, say); }
+
+/* PS3_SKY=<n>: the same for a whole session of play, to look at a place by night (New Marais: 2, 3, 5 and 13 are nights, 1, 6 and 17 days).
+ * The story's own sky is not touched in a save: the game picks it anew when it loads. */
+void play_sky()
+{
+    static const BenchList l("PS3_SKY", 63.0f);
+    static bool said;
+    hold_sky(l, !said);
+    said = true;
+}
+void bench_day(struct ppu_context* ctx, float t)
+{
+    const uint32_t frame = ((uint32_t)ctx->gpr[1] & ~0xFu) - 0x100u;
+    call_game(ctx, CHEATS_GAME_FN(0x0049A0C8u), [&](struct ppu_context* x) { x->gpr[1] = frame; x->gpr[2] = kToc; x->gpr[3] = kSky; x->fpr[1] = (double)t; });
+}
+void bench_seed(uint32_t v)
+{
+    if (!v) v = 1u;
+    for (uint32_t k = 0; k < 3; k++) vm_write32(kRandom + 4u * k, 0u);
+    for (uint32_t k = 0; k < 256; k++) { v ^= v << 13; v ^= v >> 17; v ^= v << 5; vm_write32(kRandom + 0x0Cu + 4u * k, v); }
+    vm_write32(kRandom + 0x40Cu, 0x100u);
+}
+void bench_turn(float yaw, float pitch)         /* the player's own camera, as Go to saved spot turns it */
+{
+    if (!s_mouse_hook || !ppu_hook_exists(kFnFreeCam)) return;
+    s_tpc_yaw = yaw; s_tpc_pitch = pitch; s_tpc_t0 = now_s(); s_tpc_cancel = false;
+    s_tpc_on.store(1, std::memory_order_release);
+}
+void bench_go_home(struct ppu_context* ctx, uint32_t c)
+{
+    const BenchKept& k = s_bench_kept;
+    float at[3], yaw;
+    if (c != k.cole || now_s() > s_bench_home) { s_bench_home = 0.0; return; }
+    if (vm_read8(c + kOOff) || !cole_world(c, at, &yaw)) return;
+    s_bench_home = 0.0;
+    const float p[3] = { k.p[0], k.p[1], k.p[2] + kSpotLift };
+    place(ctx, c, p, k.yaw);
+    s_settle_cole = c; s_settle_t0 = now_s(); memcpy(s_settle_p, p, sizeof s_settle_p); s_settle_yaw = k.yaw; s_settle_n = 0;
+    s_settle_on.store(true);                    /* the ground there may still have to load: the spots' guard */
+    bench_turn(k.cyaw, k.cpitch);
+}
+float bench_look(uint32_t c, pc_bench_in& in)   /* what the game says; his facing */
+{
+    float yaw = 0.0f;
+    const uint32_t ms = vm_read32(kMissionSlot);
+    in = pc_bench_in{};
+    in.held = cole_world(c, in.pos, &yaw) ? 0 : 1;
+    in.scripted = vm_read8(c + kOOff) != 0;
+#ifdef CHEATS_HAVE_TITLE_VIEW
+    in.gameplay = ps3_title_view_gameplay(ps3_ms_now()) == 1;
+#endif
+    in.mission = gptr(ms) && vm_read32(ms + kMissionOn) != 0;
+    in.down = !(rdf(c + kHp) > 0.0f);
+    in.saving = ps3_savedata_busy() != 0;
+    in.camera_ok = s_fov_hook && ppu_hook_exists(s_modes[0].frame);
+    in.streaming = inf2_frame_loader_busy();
+    in.dt = rdf(kClockStep);
+    { const uint32_t a = vm_read32(kDaySets), b = vm_read32(kDaySets + 4u);   /* as 0x006F02B4 reads it: between two sets */
+      if (gptr(a) && gptr(b)) in.day = rdf(a + 0x150u) + (rdf(b + 0x150u) - rdf(a + 0x150u)) * rdf(kDaySets + 8u); }
+    return yaw;
+}
+void bench_keep(struct ppu_context* ctx, uint32_t c, const pc_bench_in& in, float yaw, const char* what)
+{
+    BenchKept& k = s_bench_kept;
+    k = BenchKept{};
+    k.cole = c; k.hp = vm_read32(c + kHp); k.energy = vm_read32(c + kEnergy);
+    k.karma = vm_read32(kKarma); k.ionic = vm_read32(kIonicCount);
+    if (gptr(s_xp)) for (uint32_t i = 0; i < 2; i++) k.xp[i] = vm_read32(s_xp + 4u * i);
+    memcpy(k.p, in.pos, sizeof k.p); k.yaw = yaw; k.placed = !in.held && std::isfinite(yaw);
+    uint32_t b = s_cam_yaw_bits.load(std::memory_order_relaxed); memcpy(&k.cyaw, &b, 4);
+    b = s_cam_pitch_bits.load(std::memory_order_relaxed); memcpy(&k.cpitch, &b, 4);
+    s_bench = true;
+    k.day = rdf(kSky + 0xCu);
+    k.sky = vm_read32(kSky + 4u);
+    bench_sky(true);
+    k.day_set = bench_day_asked() >= 0.0f && gptr(vm_read32(kSky)) && std::isfinite(k.day);
+    if (k.day_set) {
+        bench_day(ctx, bench_day_asked());
+        fprintf(stderr, "[bench] time of day %.2f -> %.2f (light sets said %.2f)\n", (double)k.day, (double)bench_day_asked(), (double)in.day);
+    }
+    ppu_patch_set(SLOT_NO_ATTACK, 1);
+    hooks_update();
+    fprintf(stderr, "%s begins; Cole goes back to (%.0f %.0f %.0f) after it\n", what, (double)k.p[0], (double)k.p[1], (double)k.p[2]);
+}
+void bench_restore(struct ppu_context* ctx, uint32_t c, const pc_bench_in& in, const char* what)
+{
+    BenchKept& k = s_bench_kept;
+    s_bench = false;
+    if (vm_read32(kSky + 4u) != k.sky) vm_write32(kSky + 4u, k.sky);
+    if (k.day_set) { k.day_set = false; bench_day(ctx, k.day); }
+    ppu_patch_set(SLOT_NO_ATTACK, s_noattack.value != 0.0 ? 1 : 0);
+    hooks_update();
+    vm_write32(kKarma, k.karma); vm_write32(kIonicCount, k.ionic);
+    if (gptr(s_xp)) for (uint32_t i = 0; i < 2; i++) vm_write32(s_xp + 4u * i, k.xp[i]);
+    if (c == k.cole) {                          /* (a load meanwhile made a new Cole: he is where he should be) */
+        if (!in.down) vm_write32(c + kHp, k.hp);
+        vm_write32(c + kEnergy, k.energy);
+        if (k.placed && !in.mission) { s_bench_home = now_s() + 15.0; bench_go_home(ctx, c); }
+    }
+    bench_seed((uint32_t)ps3_ms_now() * 2654435761u);
+    fprintf(stderr, "%s is over; everything is back as it was%s\n", what, c == k.cole ? "" : " (another Cole: only karma and XP)");
+}
+
+/* [fpslab] the frame-rate lab (ps3emu/pc_fpslab.h; libs/game/pc_fpslab.c decides, pc_fpslab_world.c reads): the tour's hands,
+ * the Static Thrusters for the glide (put back after it), a person lifted and killed, the game's events written down. */
+constexpr uint32_t kSkillJump = 408, kPwThrusters = 0x49;
+constexpr uint32_t kColePlaceCopy = 0x1560;
+ppu_hook_fn s_lab_before;                       /* the event hook that was there (the world clock's) */
+constexpr uint32_t kClockTicks = 0x00A2C504u;   /* the world's clock, 1440 a second */
+constexpr uint32_t kComesBack[4] = { 0x1F14u, 0x1F18u, 0x1F20u, 0x1F24u };   /* Cole: his health's coming back (0x156884): state and since when; his energy's (0x155248) */
+uint32_t s_lab_thrusters, s_lab_thing, s_lab_back[4];
+void hook_lab_events(struct ppu_context* ctx, ppu_hook_body body)   /* RaiseEvent(r3 bus, r4 event, r5 -> {entries, count}; entry {kind, value}) */
+{
+    const uint32_t at = (uint32_t)ctx->gpr[5];
+    if (s_lab && ctx->thread_id == 1 && gptr(at)) {
+        const uint32_t list = vm_read32(at), n = vm_read32(at + 4u);
+        if (gptr(list) && n <= 16u) {
+            uint32_t kind[16], value[16];
+            for (uint32_t i = 0; i < n; i++) { kind[i] = vm_read32(list + 8u * i); value[i] = vm_read32(list + 8u * i + 4u); }
+            pc_fpslab_bus((int)(uint32_t)ctx->gpr[4], (int)n, kind, value);
+        }
+    }
+    if (s_lab_before) s_lab_before(ctx, body); else ppu_hook_call(ctx, body);
+}
+void fpslab_tick(struct ppu_context* ctx, uint32_t c)
+{
+    pc_bench_in b;
+    const float yaw = bench_look(c, b);
+    pc_fpslab_in in = {};
+    in.refusal = pc_bench_refusal(&b);
+    in.scripted = b.scripted; in.gameplay = b.gameplay; in.mission = b.mission; in.held = b.held; in.down = b.down; in.streaming = b.streaming;
+    in.day = std::isfinite(b.day) ? b.day : 0.0f; in.yaw = std::isfinite(yaw) ? yaw : 0.0f;
+    for (uint32_t i = 0; i < 3; i++) { const float p = b.held ? rdf(c + kColePlaceCopy + 4u * i) : b.pos[i]; in.pos[i] = std::isfinite(p) ? p : 0.0f; }
+    /* anew every frame: the jump skill is there only while he jumps or falls, and is another object each time */
+    fpl_world_cole(c, find_skill(ctx, c, kSkillJump), hero_powers(ctx, c), &in);
+    if (in.state == 13 || in.state == 14) {     /* the game's own IsOnClimbObject, in the two states it can say yes in */
+        const ppu_context saved = *ctx;
+        ctx->gpr[3] = c;
+        ppu_hook_call(ctx, CHEATS_GAME_FN(0x00158208u));
+        in.climb = (uint32_t)ctx->gpr[3] != 0;
+        *ctx = saved;
+    }
+    if (const int need = pc_fpslab_need()) { in.things = fpl_world_things(need, in.pos, in.thing); if (need == FPL_NEED_CAR) in.driving = fpl_world_driving(in.pos, in.yaw, 2500.0f, 500.0f); }
+    pc_fpslab_out o;
+    pc_fpslab_tick(&in, &o);
+    if (o.keep) {
+        s_lab = true;
+        bench_keep(ctx, c, b, yaw, "[fpslab] the frame-rate lab");
+        for (int i = 0; i < 4; i++) s_lab_back[i] = vm_read32(c + kComesBack[i]);
+        s_lab_thrusters = vm_read32(kPowerWords + 4u * kPwThrusters);
+        if ((s_lab_thrusters & 7u) != 7u) set_power(ctx, (int)kPwThrusters, (s_lab_thrusters | 7u) & ~0x10u);
+        s_lab_before = ppu_hook_get(kFnRaiseEvent);
+        if (!ppu_hook_exists(kFnRaiseEvent) || !ppu_hook_set(kFnRaiseEvent, hook_lab_events)) pc_fpslab_note("events off: no slot 0030A038");
+        pc_fpslab_note("max health %g, max energy %g", (double)in.hp_max, (double)in.energy_max);
+        if (g_god || g_energy || g_glide || g_tfast || g_tfly || g_maxbat || g_ionic) pc_fpslab_note("cheats are on: health, energy or movement are not the game's own");
+    }
+    if (o.seed) bench_seed(o.seed_value);
+    if (o.full) { wrf(c + kHp, in.hp_max); wrf(c + kEnergy, in.energy_max); }
+    if (o.low) {        /* and both begin to come back, as after a blow (state 2: 10 s after it, 9 of them are over) and a drained thing (1) */
+        wrf(c + kHp, 0.4f * in.hp_max); wrf(c + kEnergy, 0.1f * in.energy_max);
+        const uint32_t now = vm_read32(kClockTicks), word[4] = { 2u, now - 9u * 1440u, 1u, now };
+        for (int i = 0; i < 4; i++) vm_write32(c + kComesBack[i], word[i]);
+    }
+    if (o.place && !b.held && !b.scripted) {
+        place(ctx, c, o.pos, o.yaw);
+        if (o.turn) bench_turn(std::remainder(o.yaw + 3.14159265f, 6.28318531f), o.pitch);    /* the camera's own angle goes from Cole to the eye */
+    }
+    if (o.pick) {
+        fpl_thing t = {};
+        const int n = fpl_world_pick(o.pick, o.pos, &t);
+        s_lab_thing = n ? t.key : 0;
+        if (n) pc_fpslab_note("picked %08x class %d at %.0f %.0f %.0f, %d things", t.key, t.cls, (double)t.at[0], (double)t.at[1], (double)t.at[2], n);
+        pc_fpslab_picked(n, t.at);
+    }
+    if (s_lab_thing && gptr(vm_read32(s_lab_thing))) {
+        if (o.lift) place(ctx, s_lab_thing, o.pos, o.yaw);
+        if (o.kill) {
+            const double blow = -2.0 * (double)rdf(s_lab_thing + kHpMax) - 1000.0;
+            s_lab_hurts = true;
+            call_game(ctx, func_00363E54, [&](struct ppu_context* x) { x->gpr[3] = s_lab_thing; x->gpr[4] = 0; x->gpr[5] = 0; x->fpr[1] = blow; });
+            s_lab_hurts = false;
+        }
+        if (o.push) {                           /* a person's body +0xF4: velocity now +0x10, next +0x40 */
+            const uint32_t body = vm_read32(s_lab_thing + 0xF4u);
+            if (gptr(body)) for (uint32_t at : { 0x10u, 0x40u }) for (uint32_t i = 0; i < 2; i++) wrf(body + at + 4u * i, o.speed[i]);
+        }
+    }
+    if (o.restore) {
+        if (ppu_hook_get(kFnRaiseEvent) == hook_lab_events) ppu_hook_set(kFnRaiseEvent, s_lab_before);
+        if ((s_lab_thrusters & 7u) != 7u) set_power(ctx, (int)kPwThrusters, s_lab_thrusters);
+        if (c == s_bench_kept.cole) for (int i = 0; i < 4; i++) vm_write32(c + kComesBack[i], s_lab_back[i]);
+        s_lab = false;
+        bench_restore(ctx, c, b, "[fpslab] the frame-rate lab");
+    }
+    if (const char* why = pc_bench_guest(o.on, o.step, o.buttons, o.sticks)) pc_fpslab_stop(why);
+}
+
+/* PS3_DAY=<0..1> (research, films): the time of day outside the benchmark, as PS3_BENCH_DAY (0 and 1 night, 0.5 day); set again when the game changes it */
+void day_tick(struct ppu_context* ctx)
+{
+    static const float want = [] { const char* e = getenv("PS3_DAY"); const float v = e && *e ? (float)atof(e) : -1.0f; return v >= 0.0f && v <= 1.0f ? v : -1.0f; }();
+    static uint32_t n;
+    if (want < 0.0f || s_bench || ++n % 30 || !gptr(vm_read32(kSky))) return;
+    const float is = rdf(kSky + 0xCu);
+    if (std::isfinite(is) && std::fabs(is - want) > 0.004f) bench_day(ctx, want);
+}
+void bench_tick(struct ppu_context* ctx, uint32_t c)
+{
+    day_tick(ctx);
+    if (!s_bench) play_sky();
+    {   /* [guns] pictures of the gun's pose (libs/game/pc_gun_test.c; tests only) */
+        float y = 0, p = 0, up = 0, at[3], facing;
+        const int k = pc_gun_test_game(&y, &p, &up);
+        if (k && cole_world(c, at, &facing)) {
+            if (k & 1) bench_turn(std::remainder(facing + y + 3.14159265f, 6.28318531f), p);
+            if (k & 2) { at[2] += up; place(ctx, c, at, facing); }
+        }
+    }
+    if (s_bench_home > 0.0) bench_go_home(ctx, c);
+    if (pc_fpslab_asked()) { fpslab_tick(ctx, c); return; }
+    if (!s_bench && !pc_bench_waiting() && !pc_bench_active()) return;
+    pc_bench_in in;
+    const float yaw = bench_look(c, in);
+    pc_bench_out o;
+    pc_bench_tick(&in, &o);
+    if (o.keep) bench_keep(ctx, c, in, yaw, "[bench] the tour");
+    if (!o.restore && pc_bench_active()) bench_sky(false);
+    if (s_bench_kept.day_set && !o.restore && pc_bench_active() && rdf(kSky + 0xCu) != bench_day_asked()) bench_day(ctx, bench_day_asked());   /* a story step moved it */
+    if (o.seed) bench_seed(o.seed_value);
+    if (o.place && !in.held && !in.scripted) {
+        const float p[3] = { o.pos[0], o.pos[1], o.pos[2] + kSpotLift };
+        place(ctx, c, p, o.yaw);
+        if (o.turn) bench_turn(o.yaw, 0.2f);
+    }
+    if (o.restore) bench_restore(ctx, c, in, "[bench] the tour");
+}
+
+/* C = a camera: 0x004818FC(C, v2 eye, v3 look-at, f1 f2 f3 = 0) makes its matrix, 0x0047D8D8(C, f1) sets the field of
+ * view now, 0x0047D320(C, r4 = 1) says the picture was cut (no motion blur, nothing carried over). */
+void bench_camera(struct ppu_context* ctx, uint32_t cam)
+{
+    static bool was;
+    float eye[3], at[3], fov = 0.0f;
+    int cut = 0;
+    if (!pc_bench_camera(eye, at, &fov, &cut)) {
+        if (!was) return;
+        was = false;                            /* the first frame of the player's own camera again */
+        call_game(ctx, CHEATS_GAME_FN(0x0047D320u), [&](struct ppu_context* x) { x->gpr[3] = cam; x->gpr[4] = 1; x->fpr[1] = x->fpr[2] = 0.0; });
+        return;
+    }
+    for (int i = 0; i < 3; i++) if (!std::isfinite(eye[i]) || !std::isfinite(at[i])) return;
+    was = true;
+    const uint32_t frame = ((uint32_t)ctx->gpr[1] & ~0xFu) - 0x100u;
+    call_game(ctx, CHEATS_GAME_FN(0x004818FCu), [&](struct ppu_context* x) {
+        x->gpr[1] = frame; x->gpr[2] = kToc; x->gpr[3] = cam;
+        put_vr(&x->vr[2], eye[0], eye[1], eye[2], 1.0f); put_vr(&x->vr[3], at[0], at[1], at[2], 1.0f);
+        x->fpr[1] = x->fpr[2] = x->fpr[3] = 0.0; });
+    call_game(ctx, CHEATS_GAME_FN(0x0047D8D8u), [&](struct ppu_context* x) { x->gpr[1] = frame; x->gpr[2] = kToc; x->gpr[3] = cam; x->fpr[1] = (double)fov; });
+    if (cut) call_game(ctx, CHEATS_GAME_FN(0x0047D320u), [&](struct ppu_context* x) { x->gpr[3] = cam; x->gpr[4] = 1; x->fpr[1] = x->fpr[2] = 0.0; });
+}
 
 } // namespace
 

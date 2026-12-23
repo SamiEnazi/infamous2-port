@@ -1,7 +1,7 @@
 /* PC renderer: native draw lists (PS3_PC_RENDER bit 4).
  *
  * A producer of draws that knows what it draws -- today our native job 204 (the render-list builder:
- * natives/spu/job204_native_win.c) -- hands the engine a NATIVE LIST instead of PS3 GPU commands for its draws:
+ * engine/libs/spurs/native_jobs/job204.c) -- hands the engine a NATIVE LIST instead of PS3 GPU commands for its draws:
  * per object the state it changes (texture units, constant rows, stencil reference, polygon offset, vertex
  * format, vertex streams) and the draw (index buffer, count). The command block it leaves in the ring holds
  * only a token naming the list, the state the job leaves behind (once per job, so the PS3-side state after the
@@ -37,6 +37,14 @@ enum {
                          * a draw of any primitive / from any first element, drawn the engine's way (inline blocks) */
     PCR_OP_IMM   = 8,   /* (native/gfx stage C) pcr_imm pointer (low, high word), its seq: a whole immediate-mode draw
                          * (BEGIN, its vertex attribute words, END) prepared in PC order in the producer's ring */
+    PCR_OP_POSE  = 9,   /* (pc/skin) PCR_POSE_WORDS words, as struct pcr_pose: the next PCR_OP_DRAW draws the owned mesh
+                         * with its character's poses, which are in the skinning buffer already (pc_skin.h): no matrices here */
+    PCR_OP_SKPAL = 10,  /* (pc/skin) npal, then npal x 12 palette words: after a PCR_OP_SKIN, the palette to use instead of
+                         * the block's (the character's two last poses blended, for a piece that has no owned mesh yet) */
+    PCR_OP_FX    = 11,  /* (pc/fx) handle, start | end << 16: a particle emitter's parts start .. end - 1 (pc_fx.h), its
+                         * vertices and counts on the GPU, with the state of a DRAWX in its place (job 203's lists only) */
+    PCR_OP_CITY  = 12,  /* (city) material, pass: the next PCR_OP_DRAW is of an object the city registry knows (pc_city.h): what
+                         * the backend has bound for it is what the material is on the GPU */
     PCR_OP_END   = 0xFF /* end of the list */
 };
 
@@ -45,6 +53,15 @@ enum {
 uint32_t rsx_pcr_list_submit(const uint32_t* ops, uint32_t nwords, uint32_t ndraws);
 /* (native/lists) the same, the producer hands over its draws {index offset, format, count} too (no second walk of the ops) */
 uint32_t rsx_pcr_list_submit_prep(const uint32_t* ops, uint32_t nwords, uint32_t ndraws, const uint32_t (*loc)[3]);
+/* (gfx2, 2026-12-19) the same, with the state the list leaves behind as ops (PCR_OP_REGS, then PCR_OP_CONST, at most
+ * PCR_FIN_MAX words): kept with the list, applied to the walker's register state where the walk meets the token
+ * (rsx_pcr_token), so the token's block holds only the token and RETURN -- no PS3 register words after it. loc may be
+ * NULL. Engine only (job 204: engine/libs/spurs/native_jobs/job204.c); 0 = refused, write the PS3 words as before. */
+#define PCR_FIN_MAX 2048u
+uint32_t rsx_pcr_list_submit_fin(const uint32_t* ops, uint32_t nwords, uint32_t ndraws, const uint32_t (*loc)[3],
+                                 const uint32_t* fin, uint32_t nfin);
+/* the walker met list id's token (cellGcmSys.c): the list to the draw thread (split) or run here, then its final state */
+void rsx_pcr_token(uint32_t id, int split);
 
 /* (m4, pc-port-design M4) PS3_PC_GPUSKIN: Edge Geometry's skinning on the GPU. The producer (natives/spu/edge223*)
  * keeps the segment's UNSKINNED vertices, bone indexes/weights and matrix palette in a block of its own ring
@@ -78,12 +95,26 @@ typedef struct pcr_mesh {
     uint64_t uid, guid;
     uint32_t refs, pad;
 } pcr_mesh;
+/* (pc/skin) PCR_OP_POSE's words. cur / prev: the two poses' places in the skinning buffer (16-byte rows; equal = one pose),
+ * w: 0 = prev .. 1 = cur; org: what the translations are relative to; move: added to every place;
+ * lcur / lprev / lw / lmove: the same of the last drawn frame (lcur 0 = none). The mesh's vertex rows name their matrices by the bone's number (row 3, z and w: four u16), as the pose
+ * holds every bone of the character; its four index bytes stay the ones of a palette of its own. */
+typedef struct pcr_pose {
+    uint32_t mesh_lo, mesh_hi, key, npal;
+    uint32_t cur, prev; float w;
+    float org[3];
+    uint32_t lcur, lprev; float lw;
+    uint32_t bones;                  /* matrices in each pose */
+    float move[3], lmove[3];
+} pcr_pose;
+#define PCR_POSE_WORDS 20u
 /* The producer's mesh memory: a heap of its own on Windows (its frees never hold the lock the main thread's malloc
  * waits for), and how much of it (old != 0: that much; 0: 1/32 of the PC's RAM, 128 MB .. 1 GB; PS3_PC_GPUSKIN_MB=<n>:
  * n, tests). */
 void* rsx_pcr_mesh_alloc(size_t bytes);
 void rsx_pcr_mesh_free(void* p);
 uint64_t rsx_pcr_mesh_budget(uint64_t old);
+const volatile uint32_t* rsx_pcr_mesh_gen_ptr(void);   /* (models) mesh bytes were replaced in place: compare once */
 
 /* (native/gfx, 2026-12-09) INLINE NATIVE BLOCKS: the game's PPU-side draw submission (engine/libs/game/inf2_gfx.c,
  * PS3_PC_PPU_NATIVE) records its state, constants and draws as ops straight into the command buffer, inside one
@@ -139,6 +170,12 @@ typedef struct pcr_hblk {
 } pcr_hblk;
 /* producer: the next free block (S = 0) and its marker id; NULL = none free (the walker is far behind) */
 pcr_hblk* rsx_pcr_hblk_get(uint32_t* id);
+
+/* (main4, 2026-12-21) the game module's main-thread PC code (natives/main) hands the ops of its own computed state
+ * (PCR_OP_REGS, PCR_OP_CONST) to the PPU submission's recorder (engine/libs/game/inf2_gfx.c) for GCM context ctx, where
+ * its PS3 command words would have gone. need: PS3_PC_PPU_NATIVE bits (1 registers, 2 constants); ps3_words: the command
+ * words this replaces (counted). 1 = recorded; 0 = not: write the PS3 words as before. Main thread (the setters' thread). */
+int inf2_gfx_ops(uint32_t ctx, const uint32_t* ops, uint32_t nwords, uint32_t need, uint32_t ps3_words);
 
 /* The producer's switch: the engine's PS3_PC_RENDER has bit 4 (read through the same import, so the
  * module needs no getenv of its own for it). */

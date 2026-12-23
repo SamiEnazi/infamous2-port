@@ -136,7 +136,11 @@ $list.SetBounds(0, 0, $W, 150); $list.View = "Details"; $list.FullRowSelect = $t
 $listRow.Controls.Add($list)
 
 $goRow = New-Row 34
-$bGo = Add-Button $goRow $(if ($Update) { "Update" } else { "Install" }) 0 0 150 { Start-Work }
+$bGo = Add-Button $goRow $(if ($Update) { "Update" } else { "Install" }) 0 0 150 {
+    # while the shaders are made the install is complete already: this button leaves the rest of them to the game
+    if ($script:shaders -ge 0) { try { [IO.File]::WriteAllText((Join-Path $root "work\skip-shaders"), "") } catch {} } else { Start-Work }
+}
+$script:shaders = -1
 $bGo.Height = 32; $bGo.Font = New-Object System.Drawing.Font("Segoe UI Semibold", 10)
 $bPlay = Add-Button $goRow "Play" 158 0 110 {
     Start-Process $ps -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $(ConvertTo-Arg (Join-Path $PSScriptRoot 'play.ps1'))" -WorkingDirectory $root -WindowStyle Minimized
@@ -158,7 +162,7 @@ $logRow.Controls.Add($log)
 # ---------------------------------------------------------------- what the player chose
 
 function Test-Busy { [bool]($script:proc -and -not $script:proc.HasExited) }
-function Test-Built { -not @(Get-MissingGameFiles $bld).Count }
+function Test-Built { -not @(Get-MissingGameFiles $bld).Count -and (Get-OwnCopy $root) -eq "whole" }
 function Set-KeyNeed([string]$Kind, [string]$Id) {   # "key", "rap" or "" (not needed)
     $keyRow.Visible = [bool]$Kind
     if ($Kind -eq "key") { $lKey.Text = "This disc image is encrypted. If Setup can't find its key in the image or next to it, choose the key file here (.dkey or .ird, made when the disc was dumped)." }
@@ -214,19 +218,20 @@ function Update-Checks {
             $pb = @($rows | Where-Object { $_.Ok -eq $false })[0]
             $gr = @($rows | Where-Object { $_.Name -like "Game folder" -or $_.Name -like "Game disc*" -or $_.Name -like "Game package*" })[0]
             $lGame.Text = if ($gr) { [string]$gr.Detail } else { "" }
+            $script:takes = [string]@($rows | Where-Object { $_.Name -eq "Time" })[0].Detail
             $lGame.ForeColor = if ($gr -and $gr.Ok -eq $false) { [System.Drawing.Color]::Firebrick } else { [System.Drawing.Color]::DarkGreen }
         } else { $lGame.Text = "The disc's files (the folder with PS3_GAME), a disc image, or the PSN version."; $lGame.ForeColor = [System.Drawing.SystemColors]::GrayText }
         Update-Sony
         $status.Text = if (-not $g) { "Choose your game to start." }
                        elseif ($script:blocked) { "$($pb.Name): $($pb.Detail)" }
                        elseif (Test-Built) { "The game is built. Press Play, or Install to build it again." }
-                       else { "Ready. Press Install: it takes about 10 to 40 minutes, once. You can use your PC meanwhile." }
+                       else { "Ready. Press Install: it takes $(if ($script:takes) { $script:takes } else { 'about 5 to 30 minutes' }). You can use your PC meanwhile." }
     } catch { $script:blocked = $true; $status.Text = "The checks did not work: $($_.Exception.Message)" }
     finally { $list.EndUpdate(); $f.UseWaitCursor = $false; Update-Buttons }
 }
 function Update-Buttons {
     $busy = Test-Busy
-    $bGo.Enabled = -not $busy -and ($Update -or -not $script:blocked)
+    $bGo.Enabled = ($busy -and $script:shaders -ge 0) -or (-not $busy -and ($Update -or -not $script:blocked))
     $bPlay.Enabled = -not $busy -and (Test-Built)
     $bLog.Enabled = Test-Path -LiteralPath $logPath
     foreach ($c in $gameRow, $keyRow, $optRow, $rpRow, $sonyRow) { $c.Enabled = -not $busy }
@@ -234,8 +239,11 @@ function Update-Buttons {
 
 # ---------------------------------------------------------------- the work, in its own process; its lines are the log
 
-# how much of the whole each step of setup_build.ps1 is, in percent
-$Weight = @(0, 1, 7, 22, 3, 0, 0, 1, 60, 1, 5)
+# how much of the whole each step of setup_build.ps1 is, in percent, and the copy that goes on beside them
+$Weight = @(0, 1, 8, 17, 1, 0, 0, 0, 69, 2, 2)
+$CopyShare = 0.25; $ShaderShare = 0.05
+# where in the long step 8 each of its parts begins ("[ppu]" ...), and how much of it that part is, in percent
+$Part = @{ inputs = 0, 1; port = 1, 1; firmware = 2, 5; ppu = 7, 13; spu = 20, 2; jobs = 22, 14; compile = 36, 64 }
 
 function Start-Work {
     if (-not $Update) {
@@ -255,6 +263,7 @@ function Start-Work {
     $rp = Get-Rpcs3Pick
     if ($rp) { $a += @("-Rpcs3", $rp) }
     New-Item -ItemType Directory -Force (Split-Path $logPath) | Out-Null
+    $env:PORT_SETUP_LOG = "work\setup.log"
     $bGo.Text = if ($Update) { "Update" } else { "Install" }
     $script:frac = 0.0; $bar.Value = 0; $log.Text = ""; $status.ForeColor = [System.Drawing.SystemColors]::ControlText
     $status.Text = if ($Update) { "Updating..." } else { "Installing..." }
@@ -271,21 +280,31 @@ function Read-Log {
     } catch { @() }
 }
 function Show-Progress($Lines) {
-    $step = 0; $name = ""; $p = 0; $what = ""
+    $step = 0; $name = ""; $p = 0; $what = ""; $copy = -1; $sh = -1; $in = 0, 100
     foreach ($l in $Lines) {
-        if ($l -match '^== \[(\d+)/(\d+)\] (.+?)(\s+\(\d+ min so far\))?$') { $step = [int]$Matches[1]; $name = $Matches[3]; $p = 0; $what = "" }
+        if ($l -match '^== \[(\d+)/(\d+)\] (.+?)(\s+\(\d+ min so far\))?$') { $step = [int]$Matches[1]; $name = $Matches[3]; $p = 0; $what = ""; $in = 0, 100 }
+        elseif ($step -eq 8 -and $l -match '^\s*\[([a-z]+)\]$' -and $Part[$Matches[1]]) { $in = $Part[$Matches[1]]; $p = 0 }
         elseif ($l -match '^== (?!FAILED|done)(.+)$') { $name = $Matches[1]; $p = 0; $what = "" }
         elseif ($l -match '^\s*progress:\s*(\d+)%\s*(.*)$') { $p = [int]$Matches[1]; $what = $Matches[2] }
+        elseif ($l -match '^\s*copy:\s*(\d+)%') { $copy = [int]$Matches[1] }
+        elseif ($l -match '^\s*shaders:\s*(\d+)%\s*(.*)$') { $sh = [int]$Matches[1]; $name = "preparing the game's shaders, so you don't wait for them in the game"; $what = $Matches[2]; $p = $sh }
+        elseif ($l -match '^\s*shaders:') { $sh = -1 }
     }
     $first = if ($Update) { 15 } else { 0 }
     if (-not $step) { $x = $first * $p / 100 }
     else {
         $done = 0; for ($i = 1; $i -lt $step -and $i -lt $Weight.Count; $i++) { $done += $Weight[$i] }
-        $x = $first + (100 - $first) * ($done + $(if ($step -lt $Weight.Count) { $Weight[$step] * $p / 100 } else { 0 })) / 100
+        $x = $first + (100 - $first) * ($done + $(if ($step -lt $Weight.Count) { $Weight[$step] * ($in[0] + $in[1] * $p / 100) / 100 } else { 0 })) / 100
+    }
+    if ($copy -ge 0) { $x = (1 - $CopyShare) * $x + $CopyShare * $copy }
+    $x = if ($sh -ge 0) { 100 - $ShaderShare * (100 - $sh) } else { (1 - $ShaderShare) * $x }
+    if ($sh -ne $script:shaders) {
+        if (($sh -ge 0) -ne ($script:shaders -ge 0)) { $bGo.Text = if ($sh -ge 0) { "Skip" } elseif ($Update) { "Update" } else { "Install" } }
+        $script:shaders = $sh; Update-Buttons
     }
     $script:frac = [Math]::Max($script:frac, $x)
     $bar.Value = [int][Math]::Min(1000, 10 * $script:frac)
-    if ($name) { $status.Text = "$([int]$script:frac)%  $(if ($step) { "Step $step of 10: " })$name$(if ($what) { "`n$what ($p%)" })" }
+    if ($name) { $status.Text = "$([int]$script:frac)%  $(if ($step) { "Step $step of 10: " })$name$(if ($what) { "`n$what ($p%)" })$(if ($copy -ge 0 -and $copy -lt 100) { "`nAt the same time: your game's files into this folder ($copy%)" })" }
 }
 
 $timer = New-Object System.Windows.Forms.Timer
@@ -299,7 +318,7 @@ $timer.Add_Tick({
         Show-Progress $lines
     }
     if (-not $over) { return }
-    $timer.Stop()
+    $timer.Stop(); if ($script:shaders -ge 0) { $script:shaders = -1; $bGo.Text = if ($Update) { "Update" } else { "Install" } }
     $why = @($lines | Where-Object { $_ -like "== FAILED:*" } | Select-Object -Last 1) -replace '^== FAILED:\s*', ''
     if ($script:proc.ExitCode -eq 0 -and (Test-Built)) {
         $bar.Value = 1000
@@ -328,7 +347,9 @@ $tGame.Add_Leave({ if (-not $script:src -or $script:lastGame -ne $tGame.Text) { 
 $f.Add_Activated({ if ($cSony.Checked -and -not (Test-Busy) -and -not $Update) { Update-Sony } })
 $f.Add_FormClosing({
     if (-not (Test-Busy)) { return }
-    if ((Show-Box "It is still working. Stop it?`n`nWhat is done so far is kept; start this again to go on." "YesNo" "Question") -ne "Yes") { $_.Cancel = $true; return }
+    $ask = if ($script:shaders -ge 0) { "Your game is ready. Only its shaders are still being prepared. Stop that?`n`nThe game makes the rest at its first title screen." }
+           else { "It is still working. Stop it?`n`nWhat is done so far is kept; start this again to go on." }
+    if ((Show-Box $ask "YesNo" "Question") -ne "Yes") { $_.Cancel = $true; return }
     # the build and what it started (Python, clang)
     try { & (Join-Path $env:WINDIR "System32\taskkill.exe") /T /F /PID $script:proc.Id | Out-Null } catch {}
 })
@@ -339,7 +360,11 @@ if ($Rpcs3) { $tRp.Text = $Rpcs3; $cRp.Checked = $true }
 $rpRow.Visible = $cRp.Checked
 if ($Update) { foreach ($c in $gameRow, $optRow, $rpRow, $listRow) { $c.Visible = $false } }
 elseif ($Game) { $tGame.Text = $Game }
-elseif (Test-Path -LiteralPath (Join-Path $root "game\disc\PS3_GAME")) { $tGame.Text = Join-Path $root "game\disc" }
+else {   # the copy in this folder; or, after a Setup that was stopped before that copy was whole, the game chosen then
+    $before = Read-SetupPick $root; $had = Get-OwnCopy $root
+    if ($had -eq "whole") { $tGame.Text = Join-Path $root "game\disc" }
+    elseif ($before) { $tGame.Text = $before.Source }
+}
 $script:lastGame = $tGame.Text
 $f.Add_Shown({ $f.Activate(); if ($Update) { Start-Work } else { Update-Checks } })
 [void]$f.ShowDialog()

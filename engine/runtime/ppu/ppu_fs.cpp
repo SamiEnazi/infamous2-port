@@ -13,6 +13,7 @@
  * Context-aware HLE: guest pointers (path, buffers, out params) are read/written
  * through vm_base in big-endian.
  */
+#include "../../include/ps3emu/pc_stats.h"
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
 #ifndef _WIN32
 #include <atomic>
@@ -83,6 +84,7 @@ extern "C" const char* ppu_vfs_root = ".";
 /* PS3_GAME_MODS_DIR: mods in the inFAMOUS Mod Manager's format, served as the
  * loose files the game falls back to (see the header). */
 #include "ppu_fs_mods.h"
+extern "C" { void (*g_ps3_frame_point)(void) = nullptr; }   /* (live mods) between two frames, on the main thread */
 
 /* CELL_FS return / mode / flag constants. */
 #define CELL_OK              0
@@ -245,6 +247,27 @@ static void shd_note_open(const char* hpath)
     for (int i = 0; i < g_shd_nroot; i++) if (g_shd_root[i] == root) return;
     if (g_shd_nroot < 4) g_shd_root[g_shd_nroot++] = root;
 }
+/* (shader-once) --prepare-shaders runs without the game, so nothing opens an archive: the folders are found from the two
+ * the launcher names, PS3_HDD0_ROOT (the HDD install's archives) and PS3_VFS_ROOT (the disc's). Returns how many. */
+extern "C" int ps3_fs_game_shaders_at(const char* hdd0, const char* disc)
+{
+    std::vector<std::string> at;
+    std::error_code ec;
+    if (hdd0 && *hdd0)
+        for (auto it = std::filesystem::directory_iterator(std::string(hdd0) + "/game", ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            const std::string d = fpl::narrow(it->path());
+            if (!d.empty()) at.push_back(d + "/USRDIR/cache/psarc");
+        }
+    if (disc && *disc) at.push_back(std::string(disc) + "/PS3_GAME/USRDIR/cache/psarc");
+    int n = 0;
+    for (const std::string& d : at) {
+        std::error_code e2;
+        if (!std::filesystem::is_directory(d, e2)) continue;
+        shd_note_open((d + "/").c_str());
+        n++;
+    }
+    return n;
+}
 extern "C" int ps3_fs_game_shaders(uint8_t** out, uint32_t* size)
 {
     std::string roots[4];
@@ -396,6 +419,9 @@ static void cellFsOpen(ppu_context* ctx)
         fprintf(stderr,"[USMBT] open '%s' -> fd %d\n", gpath, fd); fflush(stderr);
         ydkj_host_bt("usm-open");
     }
+    {   static uint64_t* n;                        /* pc_stats.h */
+        if (!n) n = pc_stat_slot("Loading", "files opened", "files the game opened", PC_STAT_COUNT);
+        pc_stat_add(n, 1); }
     ctx->gpr[3] = CELL_OK;
 }
 
@@ -527,6 +553,16 @@ static inline void fs_prefault(uint32_t buf, uint64_t len)
 }
 
 extern "C" { extern void (*volatile g_ps3_io_note)(int read_done); }   /* runtime/syscalls/sys_timer.c */
+/* pc_stats.h: the game's reads */
+static void pc_stats_read(uint64_t bytes)
+{
+    static uint64_t *reads, *total;
+    if (!total) {
+        reads = pc_stat_slot("Loading", "file reads", "times the game read from a file", PC_STAT_COUNT);
+        total = pc_stat_slot("Loading", "bytes read", "bytes the game read from files", PC_STAT_COUNT);
+    }
+    pc_stat_add(reads, 1); pc_stat_add(total, bytes);
+}
 static void cellFsRead(ppu_context* ctx)
 {
     int fd          = (int)(uint32_t)ctx->gpr[3];
@@ -550,6 +586,7 @@ static void cellFsRead(ppu_context* ctx)
     if (fsc_n >= 0) { n = (size_t)fsc_n; FS_FSEEK64(g_files[fd], fpos_before + fsc_n, SEEK_SET); }
     else n = fread(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);   /* raw bytes, no swap */
     ps3_gfs_note(n, gfs_t0);
+    pc_stats_read(n);
     fsc::note((int64_t)((ps3_gfs_now() - gfs_t0) / 1000ull), fd, fpos_before, n, (uint64_t)ctx->thread_id);
     if (io_hook) io_hook(buf, (uint32_t)nbytes, 1);
     if (fpos_before >= 0) lang_apply(fd, (uint64_t)fpos_before, vm_base + buf, n);
@@ -1039,6 +1076,7 @@ static void cellFsAioRead(ppu_context* ctx)
         else if (HOST_FSEEK64(g_files[fd], offset) == 0)
             n = fread(vm_base + buf, 1, (size_t)size, g_files[fd]);
         ps3_gfs_note(n, gfs_t0);
+        pc_stats_read(n);
         if (io_hook) io_hook(buf, (uint32_t)size, 1);
         lang_apply(fd, offset, vm_base + buf, n);
         gmods::live_note_read(n);

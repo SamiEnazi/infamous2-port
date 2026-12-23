@@ -70,6 +70,7 @@
 #include "spu_helpers.h"
 
 int spu_native_register(int image_id, uint32_t addr, int (*fn)(spu_context*));
+void spu_native_dead_ls(uint32_t lo, uint32_t hi);          /* job replay: dead after the job, not compared (spu_jobrec.h) */
 void (*spu_lookup(uint32_t addr, int image_id))(spu_context*);
 
 #define J201_IMAGE 201                  /* jobmod_14e77a6441c8_e6ce0 */
@@ -375,6 +376,7 @@ static int j201_entry(spu_context* ctx)
     int why = DECL_NONE;
     if (!j201_core(ctx->gpr, SPU_LS_BASE(ctx), &why)) { ADD(s_st.declined[why], 1); return 0; }
     ADD(s_st.native, 1);
+    spu_native_dead_ls(ctx->gpr[1]._u32[0] - J201_DEAD, ctx->gpr[1]._u32[0]);
     { const int32_t cnt = (int32_t)ctx->gpr[3]._u32[0]; if (cnt > 0) ADD(s_st.recs, (unsigned long long)cnt); }
     return 1;
 }

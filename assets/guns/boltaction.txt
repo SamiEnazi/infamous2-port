@@ -1,0 +1,7 @@
+# Bolt Action. No numbers yet: the built-in ones.
+# The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
+#: name   = Bolt Action
+#: line   = A sniper rifle. One heavy shot, a long way.
+#: order  = 4
+#: ready  = 0
+#: locked = Coming soon.

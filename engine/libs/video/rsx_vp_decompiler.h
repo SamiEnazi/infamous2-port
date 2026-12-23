@@ -65,6 +65,7 @@ typedef struct rsx_vp_const_usage {
 } rsx_vp_const_usage;
 int rsx_vp_analyze_constants(const u8* ucode, u32 max_bytes,
                              rsx_vp_const_usage* usage);
+int rsx_vp_const_mask(const u8* ucode, u32 max_bytes, u64 mask[8]);   /* (pc_draws) */
 
 /* The VP slot the next program decompiled starts at (NV4097 transform
  * program start). Branch targets are absolute slots; this makes them relative

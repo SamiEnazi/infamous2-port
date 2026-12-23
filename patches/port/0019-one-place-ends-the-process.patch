@@ -1,0 +1,32 @@
+Subject: [PATCH] the process ends in one place (fix/exit-crash)
+
+exit() ran the C runtime's own teardown (files closed, locks deleted, DLLs unloaded) while the game's
+threads were still running: one that printed at that moment crashed the closing game (0xC0000409).
+main() registers the engine's last exit handler before anything else (engine/runtime/platform/
+host_exit.cpp), and hands the entry function's status to it. Applies on top of 0018.
+diff --git a/main.cpp b/main.cpp
+--- a/main.cpp
++++ b/main.cpp
+@@ -250,6 +250,7 @@
+ /* The game module (slim split, 2026-11-14): the lifted code is a DLL / .so the engine binds at the
+  * start of main (ps3emu/ps3_module.h); PGO training instruments the module, not the engine. */
+ #include "ps3emu/ps3_module.h"
++#include "ps3emu/ps3_host_exit.h"   /* the one place that ends the process */
+ 
+ static DWORD WINAPI frame_clock(LPVOID)
+ {
+@@ -676,6 +677,7 @@
+ 
+ int main(int argc, char** argv)
+ {
++    ps3_host_exit_arm();   /* before any other atexit: its handler runs last and ends the process */
+ #ifdef _WIN32
+     /* No ELF given: a launcher started the exe itself (bare_start above, GitHub #29). */
+     if (argc < 2 && bare_start(&argc, &argv) < 0)
+@@ -867,5 +869,5 @@
+      * instead, so hand back the status the guest published if it published
+      * one. Returning a hardcoded 0 would report success for a run that never
+      * got anywhere. */
+-    return g_sys_process_exit_called ? (int)g_sys_process_exit_code : 0;
++    ps3_host_end(g_sys_process_exit_called ? (int)g_sys_process_exit_code : 0);
+ }

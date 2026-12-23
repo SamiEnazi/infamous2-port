@@ -31,7 +31,7 @@
 #pragma once
 #include <stdint.h>
 
-#define PS3_MODULE_ABI 3   /* 2: track A (the lean-memory imports, g_ppu_icall_tbl); 3: pcr_mesh has refs / uid (skin-store) */
+#define PS3_MODULE_ABI 15   /* 2: track A (the lean-memory imports, g_ppu_icall_tbl); 3: pcr_mesh has refs / uid (skin-store); 4: ppu_hook_set (natives/main); 5: edge223_register; 6: ppu_hook_get (natives/main checks) or rsx_pcr_list_submit_fin (list final state on the host); 7: both; 8: inf2_gfx_ops (natives/main: ops instead of PS3 words); 9: wc_* (natives/main: the world clock); 10: pc_skin_on / pc_skin_find (pc/skin), inf2_tick_phase (pc/tick); 12: pc_light_gather_wanted (pc/gpu), pc_phys_host_table (pc/phys), wc_steady (11 was one of them on its branch); 13: pc_stat_slot, pc_switch_add (pc_stats.h); 14: pc_pose_host_table (pc/pose); 15: rsx_pcr_mesh_gen_ptr (live model mods) */
 
 /* File names, next to the engine exe (PS3_GAME_MODULE=<path> overrides). */
 #if defined(_WIN32)
@@ -108,9 +108,10 @@ typedef int  (*ps3_mv_put_rsx_hook_fn)(uint32_t ea, uint32_t size);  /* g_spu_pu
 /* The engine functions the module calls (Windows slots, Linux exports), and the C library
  * functions the lifted code calls (the module has no C library of its own on Windows: the
  * engine hands it its own). F(name). */
+#define PS3_MODULE_HAS_WORLDCLOCK 1    /* the wc_* names below: natives/main/space_world.cpp keeps answers by them */
 #define PS3_MODULE_IMPORTS(F) \
     F(lv2_syscall) F(ps3_hle_call) F(ps3_indirect_call) F(ps3_ms_now) \
-    F(ppu_hook_register) F(ppu_patch_register) F(ppu_resv_line_note) F(ppu_stdcx64) F(ppu_stwcx32) \
+    F(ppu_hook_register) F(ppu_hook_set) /* natives/main */ F(ppu_patch_register) F(ppu_resv_line_note) F(ppu_stdcx64) F(ppu_stwcx32) \
     F(ppu_store_coh_notify) F(ppu_store_pm_recheck) F(ppu_timebase_now) F(ppu_toc_fold_register) \
     F(ppu_toc_write_hit) F(prx_static_register) \
     F(ppu_lean_mem_register) F(ppu_lean_st8) F(ppu_lean_st16) F(ppu_lean_st32) F(ppu_lean_st64) \
@@ -128,8 +129,20 @@ typedef int  (*ps3_mv_put_rsx_hook_fn)(uint32_t ea, uint32_t size);  /* g_spu_pu
     F(spu_rdch_raw) F(spu_register_function) F(spu_register_stack_reset_entry) \
     F(spu_resident_slot_stale) F(spu_stop) F(spu_workload_register_img) F(spu_wrch) \
     F(spu_wrch_cmd_fast) F(spu_wrch_raw) F(spu_wrch_tagupd_fast) \
-    F(rsx_pcr_list_submit) F(rsx_pcr_lists_on) F(rsx_pcr_raw_on) \
-    F(rsx_pcr_mesh_alloc) F(rsx_pcr_mesh_free) F(rsx_pcr_mesh_budget)
+    F(rsx_pcr_list_submit) F(rsx_pcr_list_submit_fin) F(rsx_pcr_lists_on) F(rsx_pcr_raw_on) \
+    F(rsx_pcr_mesh_alloc) F(rsx_pcr_mesh_free) F(rsx_pcr_mesh_budget) \
+    F(edge223_register) /* natives/spu/edge223_lists_native.c: job 223's mesh code */ \
+    F(ppu_hook_get) /* natives/main: a check that swaps a hook for one call */ \
+    F(inf2_gfx_ops) /* (ABI 8) natives/main: their computed state as ops to the PPU submission's recorder */ \
+    F(wc_on) F(wc_tier) F(wc_due) F(wc_enter) F(wc_leave) F(wc_promote) F(wc_peek) F(wc_serial) F(wc_alpha) F(wc_forget) F(wc_steady) /* (ABI 9) natives/main: engine/libs/game/inf2_worldclock.h */ \
+    F(inf2_xf_install) /* (ABI 9) natives/main: engine/libs/game/inf2_transforms.h */ \
+    F(inf2_tick_phase) /* (ABI 10) natives/main/phase_lists.cpp: engine/libs/game/inf2_tick.h */ \
+    F(pc_skin_on) F(pc_skin_find) /* (ABI 10) natives/spu/edge223_lists_native.c: a character's poses (pc_skin.h) */ \
+    F(pc_light_gather_wanted) /* (ABI 11) natives/main/effect_kicks.cpp: engine/libs/game/pc_light_kicks.h */ \
+    F(pc_phys_host_table) /* (ABI 11) natives/main/pc_physics*.cpp: batches on the pool, narrow phase, queries (pc_phys_host.h) */ \
+    F(pc_stat_slot) F(pc_switch_add) /* (ABI 13) every system's counters and switches: pc_stats.h */ \
+    F(pc_pose_host_table) /* (ABI 14) natives/main/pose_commands.cpp: a pose without a job (pc_pose_host.h) */ \
+    F(rsx_pcr_mesh_gen_ptr) /* (ABI 15) natives/spu/edge223_lists_native.c: mesh bytes were replaced in place (live model mods) */
 /* What the module has from the C library and the OS (Windows: the engine's own; see
  * ps3_module_libc.c, which also names any extra the shim headers declare). */
 #define PS3_MODULE_LIBC(F) \

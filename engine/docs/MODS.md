@@ -7,14 +7,14 @@ Unlocker, and your game files are never changed.
 ## Using mods
 
 1. Add the mod. Either:
-   - in the game, **F2 > Mods > Add a mod from a zip...**: the page lists the
+   - in the game, **F2 > Mods > Install from a zip**: the page lists the
      zip files in your Downloads folder and in the mods folder, newest first,
      each already checked ("Sasha's Black Tar 2.0 by sweetasnz -> mods/Sasha's
      Black Tar", or why it cannot be installed; a zip with no `mod.json` in it
      at all is only counted). **Install** puts it in the
      mods folder; a mod whose folder is there already shows **Replace**, which
      keeps the old one until the new one is in place. **Choose another
-     file...** opens the Windows file window (over the game; Alt+Tab if it
+     file** opens the Windows file window (over the game; Alt+Tab if it
      stays behind), and the folder you take a zip from is listed from then
      on. After an install the page says what the mod's own checks find, for
      example "15 textures were made for another version of
@@ -32,14 +32,18 @@ Unlocker, and your game files are never changed.
    - pick its options, if the mod has any (`modular.json`: toggles and
      drop-downs), shown under their group's name. A drop-down group, and a
      toggle group whose options all change the same file (one T-shirt
-     texture in seven designs), is one at a time: radio buttons. Other
+     texture in seven designs), is one at a time: one row with choices. Other
      toggle groups (black tar on the sword, the amp and the outfit) are
-     check boxes,
+     switches,
    - choose which mod wins when two clash: **Use this one instead**, on a mod
      left out by a clash, says first what the others lose ("Climbing Gloves
      and Karmic Logo Tshirt will be left out"),
    - switch every mod off at once with **Use mods**,
-   - use **Open the mods folder** and **Look for new mods**.
+   - use **Mods folder** and **Look for new mods**.
+
+   The same rows are in the game's own menu: **Pause > Options > PC SETTINGS >
+   Mods**. What needs more than a row (a zip, a restart, two mods that clash)
+   opens the F2 menu there.
 3. Every change is saved at once, and the page shows at once what the next
    start will do with it: "Used from the next start: changes ...", "Left out
    from the next start: it changes the same files as ...". The game uses the
@@ -170,7 +174,9 @@ A zip is checked whole before anything is written (`runtime/ppu/ppu_fs_mods_zip.
   deflate are refused;
 - one `mod.json`, at the top or one folder down, that names inFAMOUS 2;
 - only mod files are taken out (`json`, `xpps`, `xpp`, `dds`, `bin`, `png`,
-  `jpg`, `jpeg`, `txt`, `md`); others are left out and the page says so;
+  `jpg`, `jpeg`, `txt`, `md`, `lua`); others are left out and the page says so;
+- every `.lua` in the mod must be text of at most 1 MB, never compiled Lua (its
+  first byte is 0x1B), and every script `mod.json` names must be there;
 - every file's CRC is checked as it is unpacked. The mod is unpacked into a
   hidden folder inside the mods folder (`.installing-...`) and only renamed
   into place when all of it is there; nothing outside the mods folder is ever
@@ -208,11 +214,19 @@ its own exe again with the command line, environment and working directory it
 started with (the environment as it was before the menu's settings were
 applied), and the new one waits for the old one to end.
 
+## Making mods
+
+`modkit/` has a tool that makes a texture mod, turns pictures into textures,
+checks a mod by the rules below and packs the zip: `modkit/README.md` (a first
+mod in five steps). `modkit/tests/test_modkit.py` compares its checks with the
+game's own code (`test_game_mods --check <mod folder or zip> [<game folder>]`).
+
 ## The mod format (the Manager's)
 
 ```
 <mod>/mod.json        {"game": "inf2", "name": ..., "author": ..., "version": ...}
-                      port only: "patch_for": [mods] (a merge patch, see Merging)
+                      port only: "patch_for": [mods] (a merge patch, see Merging),
+                      "live", "dev", "scripts" (below)
 <mod>/files/          .xpps files that replace the game's (by file name, any subfolder;
                       a mod with no files/ folder keeps them in the mod folder itself)
 <files>/texture_patches/<target>.xpps/[data]<OFFSET>_..._<W>x<H>_<DXTn>_m<mips>.dds
@@ -254,6 +268,54 @@ then a pass every 4 s (`PS3_GAME_MODS_LIVE_SECS`; ~0.4 s over ~380 MB) also
 patches what the game loads later. The status line counts the places changed.
 Log lines start `[mods] live:`.
 
+Buildings and other things that stand still are kept on the graphics card, so a
+live texture on them shows after one or two seconds, not at once. Cole, people and
+cars show it in the next frames.
+
+A texture made one plain colour has no bytes that could be looked for (they are
+all over the memory). Such a texture is found by the game's own bytes just
+before or after it in the same packed file, which are looked for and never
+written (`live_anchors`).
+
+### Live models (packed-file patches)
+
+A live mod with `xpps_patches` (a character, a prop) is switched another way
+(`runtime/ppu/ppu_fs_mods_place.h`): a model's index lists, vertex streams and
+counts must all change in the same frame, and it holds pointers. The place comes
+from the game's own table of loaded files, and a switch happens on the game's main
+thread between two frames, after the last frame has been drawn: all of it, or, when
+one byte is not what it should be, nothing (the mod's line then says why and the
+menu offers **Restart to apply**). With one drop-down and no other options, every
+choice is prepared when the game starts and kept in memory, so a choice shows
+about a twentieth of a second later (seen in the game, about 50 switches: the
+switch takes 3 to 6 ms of one frame, mostly the wait for the last frame's
+drawing). A choice without folders (`"paths": []`) is the game's own model.
+A part may get another material of the same file: the characters that are in the
+world then keep a row per part with the material to draw with, and those rows
+change with the model (`pl_rows`, `pl_fix_rows`; for the player with his karma
+look). A part must not change its flags, or from some triangles to none.
+`modkit.py join` makes such a mod out of several. Log lines start `[mods] place:`.
+What the port keeps of a model is made again after a switch: the skinned meshes and
+the sun's kept shadow maps at once, a static model that is part of the city by its
+worker a moment later (`pc_city_src_bytes`, log `[city] other bytes in the place of
+a model's`).
+
+Such a mod cannot have karma levels, scripts or `dark_bolts`.
+
+### Live reload, for mod makers
+
+`"dev": true` beside `"live": true`: while the mod is on, the worker looks at its
+files once a second (names, sizes and times of the `json`, `dds`, `bin`, `lua`
+and `xpps` files; not the folder `source`). When one changed and has been still
+for a quarter second, the mods folder is read again as **Look for new mods**
+does, and the new bytes go straight over the old ones, so the game's own picture
+does not show in between; what an edit took out of the mod goes back to the
+game's. A file the game refuses puts the game's own back, with the reason in the
+mod's line on the page and in the log (`[mods] dev:`); the next good save mends
+it, also after a broken `mod.json`. Without a dev mod that is on there is no
+poll. On a mod that is not live, `"dev"` only keeps the page up to date: the new
+files are used from the next start. `modkit.py pack` takes the key out.
+
 ### Karma levels
 
 A live mod can change with Cole's karma level. `karma_levels` names a folder
@@ -283,6 +345,19 @@ textures. It is the same draw swap as Cheats > Lightning colour > Black
 (`cheats/cheats.cpp`, `hook_arc_draw`), switched by the mod. Additive
 glows cannot be black (black adds no light), so a mod made for black
 bolts should give the glows' cores the outside colour instead.
+
+## Scripts (port only)
+
+`"scripts": ["scripts/main.lua"]` names Lua text files inside the mod's folder,
+at most 64, each at most 1 MB, never compiled Lua. The file layer only checks
+them and says which should run (`ps3_game_mods_scripts` in
+`include/ps3emu/ps3_game_mods.h`); the script host runs them. A mod that has
+scripts and changes no game file is on and off at once. At most 32 scripts run,
+of all mods together. A script that fails or takes too long is switched off, and
+the mod's line on the page says why (`docs/SCRIPTING.md`). One that also replaces
+game files runs its scripts only in a session that uses those files. With
+`"dev": true` a saved script is noticed as a saved texture is. Older ports and
+the Manager ignore the key.
 
 ## How it works
 
@@ -328,7 +403,9 @@ was built, what was hidden in which archive, each file served, each install
 Tests: `runtime/ppu/tests/test_game_mods.cpp` (the zip reader and every
 refusal on crafted zips, install and Replace, the clash plan with priorities,
 `mods.ini` old and new, the picture path rules and decoding; with a downloads
-folder and the game, the real community zips and the version check).
+folder and the game, the real community zips and the version check; scripts;
+what each refusal tells the player to do; live reload with the real worker on
+memory made in the test).
 
 Texture packs (PNG/DDS replacements by content, `PS3_MODS`) are a separate,
 port-only feature, also on the Mods page.

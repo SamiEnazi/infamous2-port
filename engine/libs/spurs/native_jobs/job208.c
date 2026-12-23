@@ -31,6 +31,8 @@ typedef struct J {
     wws_njob* nj;
     uint32_t fallback;
     cull_view V;
+    wws_owned_fn owned; uint32_t okey;   /* the draws the renderer makes by itself (cull_core.h cull_owned_for) */
+    cull_psf psf;                        /* a kept sun-shadow map: which draws it holds already */
     cull_out out;
 } J;
 
@@ -56,6 +58,8 @@ static const uint8_t* get_block(J* j, uint32_t ea, uint32_t sz)
 static inline void emit(J* j, uint32_t bucket, uint32_t w2, uint32_t w3)
 {
     cull_out* o = &j->out;
+    if (j->owned && j->owned(w2, j->okey)) return;
+    if (j->psf.f && psf_draw(j->psf.f, j->psf.kind, w2, w3, &j->psf.n)) return;
     o->ib[o->n] = (uint8_t)bucket; o->iw2[o->n] = w2; o->iw3[o->n] = w3;
     o->n++;
     if (o->n == CULL_ITEMS) cull_close_batch(o, 1, &j->fallback);   /* 0x49B8: right after the 1,792nd */
@@ -131,10 +135,15 @@ static void walk(J* j, const uint8_t* H, const uint8_t* ents, uint32_t nent)
 
 static NJ_TLS J* t_j;
 
+static int walk208(wws_njob* nj, J* j);
 static int run208(wws_njob* nj)
 {
-    if (!t_j) { t_j = (J*)calloc(1, sizeof(J)); if (!t_j) { nj->fallback = CF_MEM; return 0; } }
-    J* j = t_j;
+    if (!t_j) { t_j = (J*)calloc(1, sizeof(J)); if (!t_j) { psf_job_unknown(g_psf); nj->fallback = CF_MEM; return 0; } }
+    cull_psf_begin(&t_j->psf);
+    return cull_psf_end(&t_j->psf, walk208(nj, t_j));
+}
+static int walk208(wws_njob* nj, J* j)
+{
     j->nj = nj; j->fallback = 0;
     cull_out_reset(&j->out);
     const wws_nbuf* b1 = &nj->buf[1];
@@ -154,6 +163,7 @@ static int run208(wws_njob* nj)
     if (ne < 1 || esz[0] != 0x50 || (eea[0] & 15)) { nj->fallback = CF_LAYOUT; return 0; }
     const uint8_t* H = nj->read(nj, eea[0], 0x50);
     if (!H) { nj->fallback = CF_EA; nj->bad_ea = eea[0]; nj->bad_size = 0x50; return 0; }
+    cull_psf_view(&j->psf, nj, R32(H + 0x1C), R32(H + 0x20));
     const uint32_t nplanes = R32(H + 0x10), nent = R32(H + 0x14);
     if (!nent) return 1;                                  /* 0x41BC: the output header's words in LS, nothing PUT */
     /* the worker's planes at buffer +0x50, the entry list at align16(+0x50 + 32 x count) */
@@ -164,7 +174,9 @@ static int run208(wws_njob* nj)
     if (!bsp || !ents) { nj->fallback = CF_EA; nj->bad_ea = bsp ? eea[2] : eea[1]; nj->bad_size = bsp ? esz[2] : esz[1]; return 0; }
     const F4 cam = LQ(H), h30 = LQ(H + 0x30), h40 = LQ(H + 0x40);
     if (FBAD(cam, 7) || FBAD(h30, 12) || FBAD(h40, 3)) { nj->fallback = CF_FLOAT; return 0; }
+    j->owned = cull_owned_for(nj, R32(H + 0x1C), &j->okey);
     j->V.cam = cam; j->V.minsize2 = FLANE(h30, 2); j->V.ratio = FLANE(h30, 3);
+    cull_caster_size(&j->V, R32(H + 0x1C));
     j->V.hscale = FLANE(h40, 0); j->V.cliph = FLANE(h40, 1); j->V.clip = H[0x48] != 0;
     j->V.bsp.p = bsp; j->V.bsp.nbytes = esz[1]; j->V.bsp.n = nplanes;
     cull_bsp_prepare(&j->V.bsp);

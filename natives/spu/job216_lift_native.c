@@ -14,18 +14,12 @@
  *           rule of 2026-11-27: the same visible output, not the same bytes); J216L_9DF8_EXACT=1 runs the exact one.
  *   0xFC80  (image 213, jobmod_8fd02a060da4_ef430) push a 3-word item onto a queue block's array; the block's DMA
  *           path (its word at +8236 zero) stays lifted.
- *   (j213-216 natives, 2026-11-28) natives that call other lifted functions, so they take the context (natc):
- *   0x55A0  (image 216) a polygon set's triangle fans, transformed, into a quad buffer (job216_lift_gen216.inc; it
- *           declines the calls that would flush the buffer)
- *   0x7C40  (image 216) the BSP input builder of the light clipper job (transform, facing, polygons and planes, then
- *           the BSP build 0x6B90, lifted) (job216_lift_gen216.inc)
- *   0x103B8 (image 213) the AABB-tree overlap walk of the physics body job (its queue DMA 0xFC80 / 0xFE00, the node
- *           fetch, the pair callback 0x6230 called as in the lift) (job216_lift_gen213.inc)
- *   0x10C88 (image 213) the body job's per-body pass around it (job216_lift_gen213.inc)
- *   Their CHECK (FASTPATH-safe: the lifted TUs address ctx->ls_store, so the native runs on the real local store,
+ *   0x55A0  (image 216; j213-216 natives, 2026-11-28) a polygon set's triangle fans, transformed, into a quad buffer; it
+ *           takes the context (natc) and declines the calls that would flush the buffer
+ *   Its CHECK (FASTPATH-safe: the lifted TUs address ctx->ls_store, so the native runs on the real local store,
  *   saved first and put back for the lifted run) compares the whole LS and the registers a caller can see (r0, r1,
- *   r80..r127, and r3 for 0x103B8 / 0x10C88). The callees run lifted in both runs (J216L natives decline inside), so a
- *   checked call runs them twice: a CHECK run repeats their DMA (the same data to the same addresses).
+ *   r80..r127).
+ *   These run only when the PC versions of jobs 213 and 216 (engine/libs/spurs/native_jobs, the default) are off.
  *
  * Exactness: a native leaves the local store and the registers a caller can see (r0, r1, r3, r80..r127) as the
  * lifted code does; r2 and r4..r79 are volatile (SPU ABI; the job replay compares the ABI-visible ones). Float:
@@ -34,7 +28,7 @@
  * toolkit's own SPU float helpers, so it has their semantics exactly.
  *
  * Switches (read at the first call): PS3_NATIVE_J216L=0 all off; PS3_NATIVE_J216L_<ADDR>=0 one off (e.g.
- * PS3_NATIVE_J216L_4D80=0), =1 one on (0x103B8 and 0x10C88 are off by default: exact, but slower than the lift). Diagnostics (any of them routes calls through the diag path):
+ * PS3_NATIVE_J216L_4D80=0). Diagnostics (any of them routes calls through the diag path):
  *   J216L_CHECK=<n>    every n-th call (1: every call) runs the native on a copy of the LS and registers, then the
  *                      lifted function on the real ones; LS and r3 compared ("[j216l] CHECK 4D80: N compared, M differ,
  *                      K declined"); the other calls run the native.
@@ -350,45 +344,112 @@ void jobmod_9cb47b0cc0eb_e60c0_spu_func_00004D80(spu_context* ctx);
 void jobmod_9cb47b0cc0eb_e60c0_spu_func_00009DF8(spu_context* ctx);
 void jobmod_8fd02a060da4_ef430_spu_func_0000FC80(spu_context* ctx);
 void jobmod_9cb47b0cc0eb_e60c0_spu_func_000055A0(spu_context* ctx);
-void jobmod_9cb47b0cc0eb_e60c0_spu_func_00007C40(spu_context* ctx);
-void jobmod_8fd02a060da4_ef430_spu_func_000103B8(spu_context* ctx);
-void jobmod_8fd02a060da4_ef430_spu_func_00010C88(spu_context* ctx);
 
-/* the natives that take the context (job216_lift_gen*.inc): the LS through `ls`, masked as the lift masks it */
-#define NLQ(a) U(LQV(ls, (uint32_t)(a)))
-#define NSQ(a, v) SQV(ls, (uint32_t)(a), X(v))
-/* their calls of 0xFC80 / 0x9DF8 / 0x4D80 take those natives directly (no registers stored and reloaded) unless the
- * function's switch is off or a CHECK runs (t_inlift: the lifted callee, as in the lifted reference run) */
 static SPU_THREAD_LOCAL int t_inlift;        /* the diag path is running the lifted body: decline */
-static int s_dir_fc80 = 1, s_dir_9df8 = 1, s_dir_4d80 = 1;
-#define J216L_DIRECT(k, a3, a4, a5, a6) j216l_dir_##k(&(a3), a4, a5, a6, ls)
-static inline int j216l_dir_fc80(u128* r3, u128 r4, u128 r5, u128 r6, uint8_t* ls)
+
+/* ------------------------------------------------------------------ 0x55A0, the fast path
+ * 0x55A0(r3 = O, r4 = M, r5 = B): the polygons of O (n = O+56, records at P = O+52, 32 bytes: +16 count, +20 first
+ * index; index words at I = O+44, 8 bytes apart; vertices at V = O+36, 16 bytes) as triangle fans into B's quad
+ * buffer (B word 1 the end, word 2 the write pointer): per triangle (v0, vk, vk-1) three quads {0x000C1500, x, y, z}
+ * of M * (x, y, z, 1) (the lift's fm, fma, fma, fa: the toolkit's lean helpers, bit-exact). The frame, its three
+ * vertex slots (+0x20 v0, +0x30 vk-1, +0x40 vk) and B's write pointer end as the lift leaves them.
+ * It declines (the lifted function runs) when the buffer would fill (0x9C80, the flush callback: ~15% of the calls at
+ * m08) or a read overlaps the output. Phase 1 computes into a host buffer and writes only the frame's register saves,
+ * which the lifted function's prologue then stores again with the same values. */
+#define N55_MAXQ 16384
+static SPU_THREAD_LOCAL uint32_t (*t_o55)[4];
+static SPU_THREAD_LOCAL int t_why55;          /* why the last call declined: 1 room (the flush), 2 layout, 3 overlap */
+static volatile long long s55_slow;           /* calls declined */
+static inline uint32_t LW55(const uint8_t* ls, uint32_t a) { uint32_t v; memcpy(&v, ls + (a & 0x3FFFCu), 4); return __builtin_bswap32(v); }
+static inline void SW55(uint8_t* ls, uint32_t a, uint32_t v) { v = __builtin_bswap32(v); memcpy(ls + (a & 0x3FFFCu), &v, 4); }
+static inline u128 T55(u128 v, u128 m0, u128 m1, u128 m2, u128 m3)
 {
-    (void)r5; (void)r6;
-    if (t_inlift || !s_dir_fc80) return 0;
-    u128 t[5]; t[3] = *r3; t[4] = r4;
-    if (!nfc80(t, ls)) return 0;
-    *r3 = t[3]; return 1;
+    const __m128i x = X(v);
+    const u128 sx = U(_mm_shuffle_epi32(x, 0x00)), sy = U(_mm_shuffle_epi32(x, 0x55)), sz = U(_mm_shuffle_epi32(x, 0xAA));
+    return spu_fa_lean(spu_fma_lean(m2, sz, spu_fma_lean(m1, sy, spu_fm_lean(m0, sx))), m3);
 }
-static inline int j216l_dir_9df8(u128* r3, u128 r4, u128 r5, u128 r6, uint8_t* ls)
+static int n55slow(spu_context* ctx) { (void)ctx; __atomic_add_fetch(&s55_slow, 1, __ATOMIC_RELAXED); return 0; }
+static NOINL int n55a0(spu_context* ctx)
 {
-    if (t_inlift || !s_dir_9df8) return 0;
-    u128 t[7]; t[3] = *r3; t[4] = r4; t[5] = r5; t[6] = r6;
-    if (!n9df8f(t, ls)) return 0;
-    *r3 = t[3]; return 1;
+    t_why55 = 0;
+    u128* const g = ctx->gpr;
+    uint8_t* const ls = ctx->ls;
+    const uint32_t O = g[3]._u32[0], M = g[4]._u32[0], B = g[5]._u32[0], r1 = g[1]._u32[0];
+    if ((O | r1) & 15u) { t_why55 = 2; return n55slow(ctx); }
+    /* the frame, as the lift's prologue stores it */
+    static const int8_t sv[18] = { 93, 94, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 95, 96, 0 };
+    static const int16_t so[18] = { -0xE0, -0xF0, -0x10, -0x20, -0x30, -0x40, -0x50, -0x60, -0x70, -0x80, -0x90, -0xA0, -0xB0,
+                                    -0xC0, -0xD0, -0x100, -0x110, 0x10 };
+    for (int i = 0; i < 18; i++) SQV(ls, r1 + (uint32_t)(int32_t)so[i], X(g[sv[i]]));
+    SQV(ls, r1 - 0x160u, X(g[1]));
+    const uint32_t F = r1 - 352u;                                  /* the new frame */
+    const int32_t n = (int32_t)LW55(ls, O + 56u);
+    if (n <= 0) return 1;
+    if (n > 65536) { t_why55 = 2; return n55slow(ctx); }
+    const uint32_t P = LW55(ls, O + 52u), V = LW55(ls, O + 36u), I = LW55(ls, O + 44u);
+    if (I & 3u) { t_why55 = 2; return n55slow(ctx); }
+    const u128 m0 = U(LQV(ls, M)), m1 = U(LQV(ls, M + 16u)), m2 = U(LQV(ls, M + 32u)), m3 = U(LQV(ls, M + 48u));
+    const uint32_t E = RW(ls, B, 1), W0 = RW(ls, B, 2);
+    if (!t_o55 && !(t_o55 = (uint32_t(*)[4])malloc(sizeof(uint32_t[4]) * N55_MAXQ))) { t_why55 = 2; return n55slow(ctx); }
+    uint32_t (*o)[4] = t_o55;
+    {   /* the room for every triangle first: most of the declined calls stop here, before any work */
+        uint64_t tq = 0;
+        for (int32_t i = 0; i < n; i++) {
+            const int32_t c = (int32_t)RW(ls, P + 32u * (uint32_t)i + 16u, 0);
+            if (c > 2) tq += 3u * (uint64_t)(uint32_t)(c - 2);
+        }
+        if (tq && (uint64_t)W0 + 16u * tq > (uint64_t)E) { t_why55 = 1; return n55slow(ctx); }
+    }
+    uint32_t W = W0, nq = 0;
+    u128 L20 = U(LQV(ls, F + 0x20u)), L30 = U(LQV(ls, F + 0x30u)), L40 = U(LQV(ls, F + 0x40u));
+    int w40 = 0;
+    /* read envelopes, checked against the output range at the end */
+    uint32_t vlo = 0xFFFFFFFFu, vhi = 0, ilo = 0xFFFFFFFFu, ihi = 0;
+#define VTX(idx, dst) do { const uint32_t va_ = ((idx) << 4) + V; vlo = va_ < vlo ? va_ : vlo; vhi = va_ > vhi ? va_ : vhi;   \
+                           dst = T55(U(LQV(ls, va_)), m0, m1, m2, m3); } while (0)
+#define IDX(j, dst) do { const uint32_t ia_ = I + ((j) << 3); ilo = ia_ < ilo ? ia_ : ilo; ihi = ia_ > ihi ? ia_ : ihi;      \
+                         dst = LW55(ls, ia_); } while (0)
+#define EMIT(L) do { if (W + 16u > E || W + 16u < W) { t_why55 = 1; return n55slow(ctx); }                                  \
+                     o[nq][0] = 0x000C1500u; o[nq][1] = (L)._u32[0]; o[nq][2] = (L)._u32[1]; o[nq][3] = (L)._u32[2];    \
+                     nq++; W += 16u; } while (0)
+    for (int32_t i = 0; i < n; i++) {
+        const uint32_t rec = P + 32u * (uint32_t)i;
+        const int32_t cnt = (int32_t)RW(ls, rec + 16u, 0);
+        const uint32_t first = RW(ls, rec + 16u, 1);
+        uint32_t ix;
+        IDX(first, ix); VTX(ix, L20);
+        IDX(first + 1u, ix); VTX(ix, L30);
+        if (!(cnt > 2)) continue;
+        for (int32_t k = 2;; k++) {
+            IDX((uint32_t)k + first, ix); VTX(ix, L40);
+            w40 = 1;
+            EMIT(L20); EMIT(L40); EMIT(L30);
+            L30 = L40;
+            if (!(cnt > k + 1)) break;
+        }
+    }
+#undef VTX
+#undef IDX
+#undef EMIT
+    /* every read outside the output [W0, W) (word stores at & 0x3FFFC): else the lift's interleaved reads could see them */
+    if (nq) {
+        const uint32_t olo = W0 & 0x3FFF0u, ohi = olo + 16u * nq + 16u;
+        if ((W0 & 0x3FFFFu) != W0 || ohi > SPU_LS_SIZE) { t_why55 = 3; return n55slow(ctx); }
+#define OVL(lo, hi) (((lo) & 0x3FFF0u) < ohi && (((hi) & 0x3FFF0u) + 16u) > olo)
+        if (OVL(vlo, vhi) || OVL(ilo, ihi) || OVL(P + 16u, P + 32u * (uint32_t)n) || OVL(O + 32u, O + 48u) || OVL(M, M + 48u) ||
+            OVL(B, B) || OVL(F, r1 + 16u) || (vhi - vlo) > SPU_LS_SIZE || (ihi - ilo) > SPU_LS_SIZE) { t_why55 = 3; return n55slow(ctx); }
+#undef OVL
+        for (uint32_t j = 0; j < nq; j++) {
+            const uint32_t a = W0 + 16u * j;
+            SW55(ls, a, o[j][0]); SW55(ls, a + 4u, o[j][1]); SW55(ls, a + 8u, o[j][2]); SW55(ls, a + 12u, o[j][3]);
+        }
+        SW55(ls, (B & 0x3FFF0u) + 8u, W);
+    }
+    SQV(ls, F + 0x20u, X(L20));
+    SQV(ls, F + 0x30u, X(L30));
+    if (w40) SQV(ls, F + 0x40u, X(L40));
+    return 1;
 }
-static inline int j216l_dir_4d80(u128* r3, u128 r4, u128 r5, u128 r6, uint8_t* ls)
-{
-    (void)r5; (void)r6;
-    if (t_inlift || !s_dir_4d80) return 0;
-    u128 t[5]; t[3] = *r3; t[4] = r4;
-    if (!n4d80(t, ls)) return 0;
-    *r3 = t[3]; return 1;
-}
-#include "job216_lift_gen216.inc"
-#include "job216_lift_gen213.inc"
-#undef NLQ
-#undef NSQ
 
 typedef struct {
     int img;
@@ -399,18 +460,13 @@ typedef struct {
     int on;
     int (*tol)(const uint8_t*, const uint8_t*, const u128*, const u128*, const u128*);   /* CHECK by tolerance, or 0: bytes */
     int (*natc)(spu_context*);               /* a native that takes the context (calls lifted functions), or 0 */
-    int r3res;                               /* natc: r3 is a result (CHECK compares it) */
-    int defoff;                              /* off unless PS3_NATIVE_J216L_<ADDR>=1 (slower than the lift) */
     volatile long long calls, decl, tsc, chk_n, chk_bad, chk_decl, cap_n, chk_tol, chk_flip, tsc_nat;
 } NF;
 static NF s_nf[] = {
     { J216L_IMAGE, 0x4D80u, "4D80", n4d80, jobmod_9cb47b0cc0eb_e60c0_spu_func_00004D80, 1 },
     { J216L_IMAGE, 0x9DF8u, "9DF8", n9df8f, jobmod_9cb47b0cc0eb_e60c0_spu_func_00009DF8, 1, tol9df8 },
     { J213_IMAGE,  0xFC80u, "FC80", nfc80, jobmod_8fd02a060da4_ef430_spu_func_0000FC80, 1 },
-    { J216L_IMAGE, 0x55A0u, "55A0", 0, jobmod_9cb47b0cc0eb_e60c0_spu_func_000055A0, 1, 0, n55a0, 0 },
-    { J216L_IMAGE, 0x7C40u, "7C40", 0, jobmod_9cb47b0cc0eb_e60c0_spu_func_00007C40, 1, 0, p7c40, 0 },
-    { J213_IMAGE,  0x103B8u, "103B8", 0, jobmod_8fd02a060da4_ef430_spu_func_000103B8, 1, 0, p103b8, 1, 1 },
-    { J213_IMAGE,  0x10C88u, "10C88", 0, jobmod_8fd02a060da4_ef430_spu_func_00010C88, 1, 0, p10c88, 1, 1 },
+    { J216L_IMAGE, 0x55A0u, "55A0", 0, jobmod_9cb47b0cc0eb_e60c0_spu_func_000055A0, 1, 0, n55a0 },
 };
 #define NNF ((int)(sizeof s_nf / sizeof s_nf[0]))
 static volatile int s_init = -1;             /* -1 not read, 0 all off, 1 on */
@@ -429,10 +485,9 @@ static void j216l_init(void)
     for (int i = 0; i < NNF; i++) {
         char nm[64]; snprintf(nm, sizeof nm, "PS3_NATIVE_J216L_%s", s_nf[i].tag);
         const char* v = getenv(nm);
-        s_nf[i].on = all && (v ? v[0] != '0' : !s_nf[i].defoff);
+        s_nf[i].on = all && !(v && v[0] == '0');
     }
     e = getenv("J216L_9DF8_EXACT"); s_9df8_exact = e && e[0] == '1';
-    s_dir_4d80 = s_nf[0].on; s_dir_9df8 = s_nf[1].on; s_dir_fc80 = s_nf[2].on;
     if (s_9df8_exact) s_nf[1].tol = 0;
     e = getenv("J216L_CHECK"); s_check = e ? (atoi(e) > 0 ? atoi(e) : 1) : 0;
     e = getenv("J216L_STATS"); s_stats = e ? atoi(e) : 0;
@@ -487,7 +542,6 @@ static NOINL int j216l_diag(spu_context* ctx, NF* f)
         else {
             int rb = -1;
             if (memcmp(&gn[0], &ctx->gpr[0], 32)) rb = memcmp(&gn[0], &ctx->gpr[0], 16) ? 0 : 1;
-            else if (f->r3res && memcmp(&gn[3], &ctx->gpr[3], 16)) rb = 3;
             else for (int k = 80; k < 128; k++) if (memcmp(&gn[k], &ctx->gpr[k], 16)) { rb = k; break; }
             if (rb >= 0 || memcmp(t_ls2, ctx->ls, SPU_LS_SIZE)) {
                 uint32_t a = 0, z = SPU_LS_SIZE, nd = 0;
@@ -575,9 +629,6 @@ static int e4d80(spu_context* ctx) { return j216l_entry(ctx, &s_nf[0]); }
 static int e9df8(spu_context* ctx) { return j216l_entry(ctx, &s_nf[1]); }
 static int efc80(spu_context* ctx) { return j216l_entry(ctx, &s_nf[2]); }
 static int e55a0(spu_context* ctx) { return j216l_entry(ctx, &s_nf[3]); }
-static int e7c40(spu_context* ctx) { return j216l_entry(ctx, &s_nf[4]); }
-static int e103b8(spu_context* ctx) { return j216l_entry(ctx, &s_nf[5]); }
-static int e10c88(spu_context* ctx) { return j216l_entry(ctx, &s_nf[6]); }
 int j216l_run(uint32_t addr, u128* gpr, uint8_t* ls)            /* (the offline bench) */
 {
     for (int i = 0; i < NNF; i++) if (s_nf[i].addr == addr && s_nf[i].nat) return s_nf[i].nat(gpr, ls);
@@ -590,7 +641,4 @@ __attribute__((constructor)) static void j216l_register(void)
     spu_native_register(J216L_IMAGE, 0x9DF8u, e9df8);
     spu_native_register(J213_IMAGE, 0xFC80u, efc80);
     spu_native_register(J216L_IMAGE, 0x55A0u, e55a0);
-    spu_native_register(J216L_IMAGE, 0x7C40u, e7c40);
-    spu_native_register(J213_IMAGE, 0x103B8u, e103b8);
-    spu_native_register(J213_IMAGE, 0x10C88u, e10c88);
 }

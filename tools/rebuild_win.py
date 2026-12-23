@@ -192,13 +192,14 @@ def rpcs3_firmware(rpcs3):
 # Output only: nothing about the build changes (the tools' own output goes to work/logs as before).
 STEP_TEXT = {   # step: (plain words, seconds on the test PC)
     "inputs": ("Checking the game's files", 1), "port": ("Preparing the port's files", 3),
-    "firmware": ("Translating the PS3 system modules", 25), "ppu": ("Translating the game's code", 260),
+    "firmware": ("Translating the PS3 system modules", 25), "ppu": ("Translating the game's code", 30),
     "spu": ("Translating the game's helper programs", 5), "jobs": ("Translating the game's job programs", 35),
     "compile": ("Compiling the game for your PC", 150), "engine": ("Compiling the engine", 60),
     "module": ("Compiling the game for your PC", 150),
 }
 _CUR = {"step": "", "t0": 0.0}
-_RE_FUNCS = re.compile(rb"lifted (\d+)/(\d+) functions")
+_RE_FUNCS = re.compile(rb"lifted (\d+)/(\d+) functions(?: \((\d+)% of the code\))?")
+_RE_WROTE = re.compile(rb"  wrote [^\r\n]*, (\d+)/(\d+) files")
 _RE_KN = re.compile(rb"^\s*\[(\d+)/(\d+)\]", re.M)
 
 
@@ -232,19 +233,24 @@ def heartbeat(log_path, start):
         for m in _RE_FUNCS.finditer(tail):
             pass
         if step == "ppu":
-            # The game's code, on the test PC: the functions translated in the first half minute, then the lifter's
-            # passes over the whole program (about two minutes, no count), then its C++ files written (36 of them).
-            rec = os.path.join(PORT, "recompiled")
-            files = len([x for x in os.listdir(rec) if x.endswith(".cpp")]) if os.path.isdir(rec) else 0
+            # The game's code (ppu_lifter.py): the program read and its functions found by one process (a few seconds:
+            # a fifth of the step with 4 cores, more with many), then all functions translated by all cores (half of
+            # it; counted in functions, the share is the code's, they differ in size), joined up, and the C++ files
+            # written by all cores.
             k, n = (int(m.group(1)), max(1, int(m.group(2)))) if m else (0, 0)
-            if files:
-                frac, detail = 0.62 + 0.36 * min(1.0, files / 37.0), f"writing the translated code, file {files}"
+            w = None
+            for w in _RE_WROTE.finditer(tail):
+                pass
+            if w:
+                k, n = int(w.group(1)), max(1, int(w.group(2)))
+                frac, detail = 0.78 + 0.22 * k / n, f"{k} of {n} files of translated code written"
             elif m and k < n:
-                frac, detail = 0.12 * k / n, f"{k:,} of {n:,} functions"
+                share = int(m.group(3)) / 100.0 if m.group(3) else k / n
+                frac, detail = 0.22 + 0.52 * share, f"{k:,} of {n:,} functions"
+            elif m:
+                frac, detail = 0.76, f"all {n:,} functions translated, now joining them up"
             else:
-                frac = min(0.62, el / max(1.0, typ))
-                if m:
-                    detail = f"all {n:,} functions translated, now joining them up"
+                frac, detail = 0.22 * (1.0 - pow(2.718281828, -el / 5.0)), "finding the functions in it"
         else:
             for m in _RE_KN.finditer(tail):
                 pass
@@ -370,7 +376,7 @@ HELD = os.path.join(LIFT, "prev")         # this run's lift steps' previous outp
 LIFT_DIRS = {"firmware": ("lle", "lle_spu"), "ppu": ("recompiled",), "spu": ("spu",)}
 JOB_OUTPUTS = ("jobmods_register.c", "datamods_register.c", "relocmods_register.c", "jobmods_manifest.json")
 # switches that change the compile, a tool's place or this logic, not what a lift writes
-LIFT_ENV_SKIP = {"PORT_JOBS", "PORT_BUILD", "PORT_PGO", "PORT_PGO_NAMES", "PORT_LIFT_OPT", "PORT_SPU_ARCH", "PORT_MODULE_ISA",
+LIFT_ENV_SKIP = {"PORT_JOBS", "PORT_LIFT_JOBS", "PORT_BUILD", "PORT_PGO", "PORT_PGO_NAMES", "PORT_LIFT_OPT", "PORT_SPU_ARCH", "PORT_MODULE_ISA",
                  "PORT_ENGINE_EXE", "PORT_ENGINE_BUILD", "PORT_ENGINE_PGO",
                  "PORT_LIFT_LTO", "PORT_LIFT_REUSE", "PORT_BUILD_CACHE", "PORT_ONLY_CACHE", "PORT_RPCS3",
                  "PORT_VCVARS", "PORT_NINJA", "PORT_LLVM", "PORT_CMAKE", "PORT_PYTHON", "PORT_MSVC", "PORT_SDK",

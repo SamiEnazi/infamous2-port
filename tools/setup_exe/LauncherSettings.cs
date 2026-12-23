@@ -420,7 +420,15 @@ namespace Inf2Setup
         // a quality row changed by hand: the preset says Custom (F2's rule)
         void ByHand(SRow sr)
         {
-            if (sr.Preset && table.Preset != null) ini.Set(table.Preset.Ini, table.Preset.Custom);
+            if (table.Preset == null) return;
+            if (string.Equals(ini.Get(table.Preset.Ini), "auto", StringComparison.OrdinalIgnoreCase))
+            {   // Auto stays; this row is the player's from now on (the game reads the list)
+                if (!sr.Preset && sr.Key != "soft" && sr.Key != "hdtex") return;
+                string h = ini.Get("PS3_QUALITY_HAND") ?? "";
+                if (("," + h + ",").IndexOf("," + sr.Key + ",", StringComparison.Ordinal) < 0)
+                    ini.Set("PS3_QUALITY_HAND", h.Length == 0 ? sr.Key : h + "," + sr.Key);
+            }
+            else if (sr.Preset) ini.Set(table.Preset.Ini, table.Preset.Custom);
         }
 
         // what a launcher can do for an action row; false = only in the game
@@ -472,6 +480,7 @@ namespace Inf2Setup
             r.Value = delegate
             {
                 int i = level();
+                if (i < 0 && string.Equals(ini.Get(ps.Ini), "auto", StringComparison.OrdinalIgnoreCase)) return "Auto";   // picked at the game's start
                 return i >= 0 && i < sr.Choices.Count ? sr.Choices[i].Label : "Custom";
             };
             r.HelpNow = delegate

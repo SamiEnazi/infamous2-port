@@ -1,24 +1,28 @@
-# The work behind Setup.exe and Setup.cmd (also usable on its own). v0.6.0, the slim Setup:
+# The work behind Setup.exe, Setup.cmd and RecompLauncher.cmd (also usable on its own). v0.6.0, the slim Setup:
 #   1. check this PC and the game                                    (tools\setup_common.ps1)
 #   2. the port's tools: the prebuilt engine, clang + lld, an embeddable Python (and pycryptodome), about 110 MB from
 #      the GitHub release in tools\slim_assets.json, SHA-256 checked, into tools-cache\slim\ (tools\slim_tools.ps1).
 #      The 2 GB build tools of v0.5.x (MSVC, the Windows SDK, CMake, Ninja, full LLVM) are deleted when found.
-#   3. your game INTO the port's folder (game\disc: a copy of the game folder, the disc image extracted, the PSN
-#      package unpacked; tools\game_source.py), so the folder can be moved or copied to another drive or PC and plays;
-#      the game's 1.04 update and the PS3 firmware files into game\: the port's own, else RPCS3's copies when it has
+#      As soon as Python is there, your game starts to go INTO the port's folder (game\disc: a copy of the game folder,
+#      the disc image extracted, the PSN package unpacked; tools\game_source.py), so the folder can be moved or copied
+#      to another drive or PC and plays. That is about 9 GB: it goes on beside steps 2 to 8, which don't need it, and
+#      step 9 waits for the rest of it (tools\setup_copy.ps1). Only a PSN package is waited for before step 4: the
+#      program to translate is in it.
+#   3. the game's 1.04 update and the PS3 firmware files into game\: the port's own, else RPCS3's copies when it has
 #      them, else Sony's own servers, unpacked with tools\ps3tool.py (tools\sony_files.py). The game makes its 2.4 GB
 #      HDD install itself at its first start (RPCS3's copy is used when there is one).
 #   4. decrypt the 1.04 EBOOT (tools\ps3tool.py, else RPCS3, or your own decryptor: tools\decrypt.ps1)
 #                                                                    -> eboot\EBOOT_upd104.elf
 #   5. (the build's Python: the embeddable one from step 2)   6. (SDL3, Vulkan, glslang: not needed, the engine is prebuilt)
-#   7. the shortcut's icon from the player's own ICON0.PNG           -> work\icon\app.ico
+#   7. (the shortcut's icon: in step 9)
 #   8. translate the game and compile it into the game module beside the engine
 #                                                                    -> work\port\build\Infamous2Game.dll (+ the engine)
-#   9. a desktop shortcut
+#   9. the rest of the copy, your DLC, the shortcut's icon from the player's own ICON0.PNG (work\icon\app.ico), a
+#      desktop shortcut
 #  10. with -Cleanup: delete what only this build needed (tools\setup_cleanup.ps1). The port's tools (about 220 MB
 #      unpacked) and the build files stay for the next update: an update that changes a few files then downloads only
-#      a changed tool and rebuilds only what changed, in minutes. -NoBuildCache (or PORT_BUILD_CACHE=0: Setup.exe
-#      --prepare, for RecompLauncher) deletes them too.
+#      a changed tool and rebuilds only what changed, in minutes. -NoBuildCache (or PORT_BUILD_CACHE=0:
+#      tools\recomplauncher.ps1 and Setup.exe --prepare, for RecompLauncher) deletes them too.
 #   tools\setup_build.ps1 -Source <game folder | .iso | .pkg> [-DiscKey <file>] [-Rap <file>] [-Rpcs3 <RPCS3 folder>]
 #                         [-NoShortcut] [-Cleanup] [-NoBuildCache] [-Pgo] [-KeepGameLink] [-NoAsk] [-Jobs <n>]
 # -Disc is the old name of -Source (Setup.exe 0.5.x, which runs this script when it updates an install in place, and
@@ -41,7 +45,8 @@
 # An install of v0.5.x whose game\disc is a link to the player's game folder: the folder is copied in (Setup asks
 # once, shows the size; -NoAsk or PORT_SETUP_NO_ASK=1: copied without asking; -KeepGameLink: the link stays, and the
 # port's folder then still needs the player's game folder where it is). The player's folder is never changed.
-# Lines for Setup.exe: "== [n/10] <step>", "  progress: <n>% <what>", "== FAILED: <why>", "  needs: disc-key" /
+# Lines for the installers and tools\recomplauncher.ps1: "== [n/10] <step>", "  progress: <n>% <what>" (of the step),
+# "  copy: <n>% <what>" (of the game's files, beside the steps), "== FAILED: <why>", "  needs: disc-key" /
 # "  needs: rap <content id>" (Setup asks for that file and runs this again with -DiscKey / -Rap).
 param(
     [string]$Source = "",
@@ -61,16 +66,25 @@ param(
 $ErrorActionPreference = "Stop"
 # Setup.exe reads these lines through a pipe, in UTF-8 (a console keeps its own code page)
 if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = [Text.Encoding]::UTF8 }
-trap { "== FAILED: $_"; exit 1 }   # the reason lands in the log Setup shows
+# the reason lands in the log Setup shows, in words for the player (tools\setup_errors.ps1); the copy beside the build ends
+trap {
+    if (Get-Command Stop-GameCopy -ErrorAction SilentlyContinue) { Stop-GameCopy }
+    if (Get-Command Get-StopLines -ErrorAction SilentlyContinue) { Get-StopLines $_ $script:stepNow $root } else { "== FAILED: $_" }
+    exit 1
+}
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "setup_errors.ps1")
+$stepNow = "before its first step"
 . (Join-Path $PSScriptRoot "setup_common.ps1")
 . (Join-Path $PSScriptRoot "slim_tools.ps1")
 . (Join-Path $PSScriptRoot "shortcut.ps1")
+. (Join-Path $PSScriptRoot "setup_copy.ps1")
+. (Join-Path $PSScriptRoot "setup_shaders.ps1")
 $sw = [Diagnostics.Stopwatch]::StartNew()
 # the training run on this PC only with PORT_TRAIN_PGO=1 (the old way); else the release's shipped module profile
 $trainPgo = $Pgo -and ($env:PORT_TRAIN_PGO -eq "1")
 $nSteps = if ($trainPgo) { 12 } else { 10 }
-function Step([int]$n, [string]$text) { "== [$n/$nSteps] $text   ($([int]$sw.Elapsed.TotalMinutes) min so far)" }
+function Step([int]$n, [string]$text) { $script:stepNow = "in step $n of $nSteps ($($text -replace '\s*[(:].*$', ''))"; "== [$n/$nSteps] $text   ($([int]$sw.Elapsed.TotalMinutes) min so far)" }
 # Native tools (python, robocopy) write progress and warnings to stderr; under "Stop" with the output redirected to
 # Setup's log, Windows PowerShell would turn the first such line into a failure. Run them under "Continue", keep
 # their lines, judge them by exit code.
@@ -81,8 +95,11 @@ function Invoke-Native([scriptblock]$Cmd) {
 function Copy-Tree([string]$Src, [string]$Dst, [string]$What) {
     Remove-Junction $Dst   # an older Setup linked it
     "  copying $What"
-    Invoke-Native { robocopy $Src $Dst /E /NFL /NDL /NJH /NJS /NP } | Out-Null
+    # PARAM.SFO last: it says that the folder is there, also after a stop half-way
+    Invoke-Native { robocopy $Src $Dst /E /XF PARAM.SFO /NFL /NDL /NJH /NJS /NP } | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "copying $Src failed (robocopy $LASTEXITCODE)" }
+    $sfo = Join-Path $Src "PARAM.SFO"
+    if (Test-Path -LiteralPath $sfo) { Copy-Item -LiteralPath $sfo -Destination (Join-Path $Dst "PARAM.SFO") -Force }
 }
 # GitHub #19, #34: a port folder whose name the build tools can't take ("E:\Decomps & Recomps\...", another alphabet,
 # a long path) is built through a junction with a plain name (tools\safe_paths.ps1 Get-BuildRoot): this script runs
@@ -112,7 +129,19 @@ if ($linkTarget) {
     $pj = Get-Item -LiteralPath (Join-Path $linkTarget "PS3_GAME") -Force -ErrorAction SilentlyContinue
     if ((& $nameOf $linkTarget) -and $pj -and ($pj.Attributes -band [IO.FileAttributes]::ReparsePoint) -and @($pj.Target)[0]) { $linkTarget = ([string]@($pj.Target)[0]).TrimEnd('\') }
 }
-if (-not $Source -or (& $nameOf $Source)) { $Source = if ($linkTarget) { $linkTarget } else { $discDir } }
+if (-not $Source -or (& $nameOf $Source)) {
+    $Source = if ($linkTarget) { $linkTarget } else { $discDir }
+    # Setup was stopped (closed, a crash, a power cut) before the game was copied in whole: it goes on with the copy the
+    # player chose then, never with half a game
+    $had = Get-OwnCopy $root; $before = Read-SetupPick $root
+    if ($before -and -not $DiscKey) { $DiscKey = $before.DiscKey }
+    if ($before -and -not $Rap) { $Rap = $before.Rap }
+    if ($had -ne "whole" -and $before) { $Source = $before.Source; "  Setup was stopped before it was done: it goes on with the game you chose, $Source" }
+    elseif ($had -eq "part") {
+        throw ("the copy of your game in the port's folder is not whole: Setup was stopped before it was done, and the game you chose then is not where it was. " +
+               "Choose your game again (its folder, .iso or .pkg). What was copied already is kept")
+    }
+}
 if ((Test-Path -LiteralPath $Source -PathType Container)) { $Source = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\') }
 elseif (Test-Path -LiteralPath $Source -PathType Leaf) { $Source = (Resolve-Path -LiteralPath $Source).Path }
 if ($Rpcs3) {
@@ -152,7 +181,7 @@ $running = @(Get-Process Infamous2Recomp -ErrorAction SilentlyContinue |
 if ($running.Count) { throw "the game is still open from this folder (Infamous2Recomp.exe): close it, then press Try again" }
 foreach ($sub in @(@("engine", "CMakeLists.txt"), @("base", "infamous2-lle\CMakeLists.txt"))) {
     if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $root $sub[0]) $sub[1]))) {
-        throw "$($sub[0])\$($sub[1]) is missing: download the port again with Setup.exe (or 'git clone')"
+        throw "$($sub[0])\$($sub[1]) is missing: download the port again (or 'git clone')"
     }
     "  $($sub[0]): ok"
 }
@@ -161,6 +190,7 @@ foreach ($sub in @(@("engine", "CMakeLists.txt"), @("base", "infamous2-lle\CMake
 "  your game: $Source ($($src.Kind)$(if ($src.Layout) { ', ' + $src.Layout })$(if ($src.Title) { ', ' + $src.Title }))"
 $rows = Get-SetupChecks -Disc $Source -Rpcs3 $Rpcs3 -DiscKey $DiscKey -Rap $Rap
 foreach ($r in $rows) { "  {0,-5} {1}: {2}" -f $(if ($r.Ok -eq $true) { "ok" } elseif ($r.Ok -eq $false) { "MISS" } else { "note" }), $r.Name, $r.Detail }
+"  time: $(($rows | Where-Object { $_.Name -eq 'Time' }).Detail)"   # ("inFAMOUS 2.exe" shows it)
 $miss = @($rows | Where-Object { $_.Ok -eq $false })
 if ($miss | Where-Object { $_.Name -eq "Disc key" }) { "  needs: disc-key" }
 if ($miss | Where-Object { $_.Name -eq "License (.rap)" }) { "  needs: rap $($src.ContentId)" }
@@ -185,12 +215,9 @@ if ($Rpcs3) { $env:PORT_RPCS3 = $Rpcs3 }   # for this build only (tools\rebuild_
 
 Step 2 "the port's tools: the prebuilt engine, clang + lld and Python (about 110 MB, nothing is installed)"
 Remove-OldBuildTools
-Install-SlimTools
-$slim = Get-SlimPaths
-$py = $slim.Python
+Install-SlimTools python, pycrypto
+$py = (Get-SlimPaths).Python
 $crypto = Test-Path -LiteralPath (Join-Path (Get-SlimDir python) "Lib\site-packages\Crypto")
-"  engine: $($slim.Engine)"
-"  clang + lld: $($slim.Llvm)"
 "  Python: $py$(if ($crypto) { ' (with pycryptodome)' } else { ' (no pycryptodome: unpacking Sony''s files takes a few minutes longer)' })"
 # After an update (Setup.exe on this folder, F2 > Update, RecompLauncher): what an older version left that would change
 # how this one builds or plays -- port files it no longer has, the old training's profiles, test lines in settings.ini
@@ -202,7 +229,7 @@ $auArgs = @("--root", $root); if ($Rpcs3) { $auArgs += @("--rpcs3", $Rpcs3) }
 try { & $py -I (Join-Path $PSScriptRoot "after_update.py") @auArgs 2>&1 | ForEach-Object { "$_" } }
 catch { "  after-update: note: not run ($_)" } finally { $ErrorActionPreference = $eap }
 
-Step 3 "your game into the port's folder; the game's update and the PS3 firmware files (from RPCS3 when it has them, else from Sony's servers)"
+# your game's files: everything that can stop the copy before it starts, then the copy, beside all that follows
 # links an older Setup made into an RPCS3 that is gone now (GitHub #89): removed before anything is put there
 foreach ($dl in @(@("dev_hdd0", "game\dev_hdd0"), @("dev_flash", "game\dev_flash"))) { Remove-DeadLink (Join-Path $game $dl[0]) $dl[1] }
 foreach ($dl in @(Get-ChildItem -LiteralPath (Join-Path $game "dev_hdd0\game") -Directory -Force -ErrorAction SilentlyContinue)) { Remove-DeadLink $dl.FullName "game\dev_hdd0\game\$($dl.Name)" }
@@ -221,7 +248,8 @@ if (-not (Test-Path -LiteralPath $ps3tool) -and -not (Test-Path -LiteralPath (Jo
     if (-not $ownTool) {
         throw ("one small file is missing: tools\ps3tool.py, which unpacks and decrypts your game's files. Setup gets it from the port's " +
                "GitHub page, and GitHub could not be reached$(if ($toolWhy) { " ($toolWhy)" }). Check your internet connection (and any VPN, firewall or web filter), " +
-               "then press Try again. Nothing of your game was copied yet.")
+               "then press Try again. Or get the file with your browser from https://github.com/SamiEnazi/infamous2-port/blob/main/tools/ps3tool.py (its button " +
+               "'Download raw file'), put it into the port's folder tools, and press Try again.")
     }
 }
 # Before anything large is copied: can this ps3tool do what this pick needs (tools\setup_common.ps1 Get-Ps3ToolModes)?
@@ -297,20 +325,38 @@ if ($isLink) {
         if (Test-Path -LiteralPath $psnFrame) { Remove-Junction (Join-Path $psnFrame "PS3_GAME"); Remove-Item -LiteralPath $psnFrame -Force -Recurse -ErrorAction SilentlyContinue }
     }
 }
-if (-not ($isLink -and $keep)) {
-    $gsArgs = @("-I", (Join-Path $PSScriptRoot "game_source.py"), "import", $Source, "--game", $game, "--ps3tool", $ps3tool, "--python", $py)
+$hdd = Get-Rpcs3Dir $Rpcs3 "dev_hdd0" "game\$title\PARAM.SFO"
+# The game copies 2.4 GB to the HDD on its first boot (<title>_INSTALL): RPCS3's copy if there is one, else the
+# game does the install itself (about a minute, behind the title screen).
+$instDst = Join-Path $game "dev_hdd0\game\${title}_INSTALL"
+$inst = if ($hdd) { Join-Path $hdd "game\${title}_INSTALL" } else { $null }
+if ($inst -and -not (Test-Path -LiteralPath $inst)) { $inst = $null }
+if (-not $inst -and -not (Test-Path -LiteralPath $instDst)) { "  the game's HDD install (2.4 GB): the game makes it itself at its first start" }
+$copying = -not ($isLink -and $keep)
+$pickFile = Join-Path $root "work\setup-source.txt"
+if ($copying) {
+    if (-not (& $nameOf $Source)) {   # (for the next start, should this one be stopped: Read-SetupPick)
+        New-Item -ItemType Directory -Force (Split-Path -Parent $pickFile) | Out-Null
+        # (paths only: a disc key given as digits is not written down)
+        $keyAt = if ($DiscKey -and (Test-Path -LiteralPath $DiscKey -PathType Leaf)) { $DiscKey } else { "" }
+        [IO.File]::WriteAllLines($pickFile, [string[]]@($Source, $keyAt, $Rap))
+    }
+    $gsArgs = @("-I", "-X", "utf8", (Join-Path $PSScriptRoot "game_source.py"), "import", $Source, "--game", $game, "--ps3tool", $ps3tool, "--python", $py)
     if ($DiscKey) { $gsArgs += @("--disc-key", $DiscKey) }
     if ($Rap) { $gsArgs += @("--rap", $Rap) }
-    $why = $null
-    $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try { & $py @gsArgs 2>&1 | ForEach-Object { $s = "$_"; if ($s -match '^\s*error:\s*(.+)$') { $why = $Matches[1].Trim() }; $s } } finally { $ErrorActionPreference = $eap }
-    if ($LASTEXITCODE) {
-        if ($why -match 'disc key') { "  needs: disc-key" }
-        throw "your game could not be put into the port's folder: $why"
-    }
+    if ($inst) { $gsArgs += @("--install-from", $inst, "--install-to", $instDst) }
+    Start-GameCopy $py ($gsArgs + "--side")
+    # the port's own copy (an update): looked through in a moment, and nothing else touches it meanwhile
+    if (& $nameOf $Source) { Wait-GameCopy }
 }
+Install-SlimTools toolchain, engine
+$slim = Get-SlimPaths
+"  engine: $($slim.Engine)"
+"  clang + lld: $($slim.Llvm)"
+
+Step 3 "the game's update and the PS3 firmware files (from RPCS3 when it has them, else from Sony's servers)"
+Update-GameCopy
 # The update and the firmware files: the port's own copies (an earlier Setup), else RPCS3's, else Sony's servers.
-$hdd = Get-Rpcs3Dir $Rpcs3 "dev_hdd0" "game\$title\PARAM.SFO"
 $updDst = Join-Path $game "dev_hdd0\game\$title"
 $flashDst = Join-Path $game "dev_flash"
 function Test-Update([string]$Dir) {
@@ -324,12 +370,19 @@ function Test-Firmware([string]$Flash) {
 }
 $sony = @()
 $rpUpd = if ($hdd) { Join-Path $hdd "game\$title" } else { $null }
+$updFrom = $updDst   # where the program to translate is read from
 if ($isPsn) {
-    # the PSN copy is its own update (01.03): game_source.py made game\dev_hdd0\game\<ID> from it; an old link install:
-    # its folder, copied
-    if (-not (Test-Update $updDst) -and (Test-Update $Source)) { Copy-Tree $Source $updDst "your PSN copy's own folder as the game's update" }
-    if (-not (Test-Update $updDst)) { throw "the PSN copy is not version 01.03 (the port needs the PSN version's last update)" }
-    "  the PSN copy's update: game\dev_hdd0\game\$title"
+    # the PSN copy is its own update (01.03): game_source.py makes game\dev_hdd0\game\<ID> from it at its end. Until
+    # then the chosen folder has the same files; out of a package they come with the copy. An old link install: its
+    # folder, copied
+    if ($copying) {
+        $own = if ($src.Kind -eq "folder") { Get-GameRoot $Source } else { $null }
+        if ($own -and (Test-Update $own)) { $updFrom = $own }
+        else { "  the program to translate is in your package: waiting until it is unpacked"; Wait-GameCopy }
+    }
+    elseif (-not (Test-Update $updDst) -and (Test-Update $Source)) { Copy-Tree $Source $updDst "your PSN copy's own folder as the game's update" }
+    if (-not (Test-Update $updFrom)) { throw "the PSN copy is not version 01.03 (the port needs the PSN version's last update)" }
+    "  the PSN copy's update: the game's own folder (game\dev_hdd0\game\$title)"
 }
 elseif (Test-Update $updDst) { "  the 1.04 update: already in game\dev_hdd0\game\$title" }
 elseif ($rpUpd -and (Test-Update $rpUpd)) { Copy-Tree $rpUpd $updDst "the 1.04 update from RPCS3 (0.2 GB)" }
@@ -347,50 +400,19 @@ else { $sony += "firmware" }
 if ($sony.Count) {
     "  from Sony's servers: $($sony -join ' and ') (RPCS3 $(if ($Rpcs3) { 'does not have them' } else { 'is not used' }))"
     $what = if ($sony.Count -eq 2) { "all" } else { $sony[0] }
-    $sArgs = @("-I", (Join-Path $PSScriptRoot "sony_files.py"), $what, "--root", $root, "--title", $title)
+    $sArgs = @("-I", "-X", "utf8", (Join-Path $PSScriptRoot "sony_files.py"), $what, "--root", $root, "--title", $title)
     # PORT_SONY_DOWNLOADS=<folder>: Sony's files are looked for there first and kept there (tests, offline installs)
     if ($env:PORT_SONY_DOWNLOADS) { $sArgs += @("--downloads", $env:PORT_SONY_DOWNLOADS, "--keep-downloads") }
     $why = $null
-    $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try { & $py @sArgs 2>&1 | ForEach-Object { $s = "$_"; if ($s -match '^\s*error:\s*(.+)$') { $why = $Matches[1].Trim() }; "  $s" } } finally { $ErrorActionPreference = $eap }
-    if ($LASTEXITCODE) {
+    Invoke-Program $py $sArgs | ForEach-Object { $s = "$_"; if ($s -match '^\s*error:\s*(.+)$') { $why = $Matches[1].Trim() }; "  $s" }
+    if ($script:ProgramExit) {
         throw ("getting the game's $($sony -join ' and ') from Sony's servers failed: $why. Check your internet connection and run " +
                "Setup again: it goes on where it stopped. (Only if Sony's servers can't be reached from your network at all: " +
                "an RPCS3 on this PC that has the game's 1.04 update and firmware 4.93 installed works too, Setup copies them from it.)")
     }
 }
-# DLC (GitHub #48, #56): the game's unlock files (...\USRDIR\dlc\ulf\unlock_*.edat, tools\port_paths.ps1). Copied
-# from RPCS3 when it has them, on a first install and on every later run, wherever the update came from (Sony's
-# update has none), and from the drop folder <port>\dlc (the launcher does that too, at each start). Files only
-# ever get added: the install's dlc folder is never deleted. Nothing here can make Setup fail.
-try {
-    $dlcDst = Join-Path $updDst "USRDIR\dlc"
-    $rpDlcHdd = if ($Rpcs3) { Get-Rpcs3Dir $Rpcs3 "dev_hdd0" "game\$title\USRDIR\dlc" } else { $null }
-    $rpDlc = if ($rpDlcHdd) { Join-Path $rpDlcHdd "game\$title\USRDIR\dlc" } else { $null }
-    $nRp = 0; $nDrop = 0
-    if ($rpDlc -and @(Get-DlcFiles $rpDlc).Count) { $nRp = Copy-DlcTree $rpDlc $dlcDst }
-    $drop = New-DlcDropFolder $root
-    $nDrop = Copy-DlcDrop $drop (Join-Path $dlcDst "ulf")
-    $dlcHave = @(Get-DlcFiles $dlcDst)
-    if ($dlcHave.Count) {
-        $from = @($(if ($nRp) { "$nRp copied from RPCS3 ($rpDlc)" }), $(if ($nDrop) { "$nDrop copied from the dlc folder" })) | Where-Object { $_ }
-        "  DLC: $($dlcHave.Count) unlock file(s) in game\dev_hdd0\game\$title\USRDIR\dlc$(if ($from) { ' (' + ($from -join ', ') + ')' })"
-        $lic = Get-DlcNeedLicense $dlcHave
-        # (GitHub #183) the game only checks that an unlock file is there and opens: a license-bound one unlocks too
-        if ($lic) { "  note: $lic of the DLC files are bound to a license (.rap): they unlock as they are, no need to decrypt them" }
-        $badArc = @(Get-BadUpdateArchives $updDst)
-        if ($badArc.Count) { "  note: game\dev_hdd0\game\$title\USRDIR\patch\psarc lacks a readable $($badArc -join ', '): most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s, so with it missing Cole is invisible in them. Install the game's last update in RPCS3 and run Setup again" }
-    }
-    else { "  DLC: none found (optional: install it in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)" }
-} catch { "  note: the DLC files could not be copied ($_): the game plays without them" }
-# The game copies 2.4 GB to the HDD on its first boot (<title>_INSTALL): RPCS3's copy if there is one, else the
-# game does the install itself (about a minute, behind the title screen).
-$instDst = Join-Path $game "dev_hdd0\game\${title}_INSTALL"
-$inst = if ($hdd) { Join-Path $hdd "game\${title}_INSTALL" } else { $null }
-if ($inst -and (Test-Path -LiteralPath $inst) -and -not (Test-Path -LiteralPath $instDst)) { Copy-Tree $inst $instDst "the game's HDD install from RPCS3 (2.4 GB)" }
-elseif (-not (Test-Path -LiteralPath $instDst)) { "  the game's HDD install (2.4 GB): the game makes it itself at its first start" }
-
 Step 4 "decrypting the game's 1.04 EBOOT (tools\ps3tool.py, else RPCS3, or your own decryptor: tools\decrypt.ps1)"
+Update-GameCopy
 $eb = Join-Path $root "eboot"
 New-Item -ItemType Directory -Force $eb | Out-Null
 $elf = Join-Path $eb "EBOOT_upd104.elf"
@@ -398,11 +420,11 @@ if (-not (Test-Path -LiteralPath $elf)) {
     . (Join-Path $PSScriptRoot "decrypt.ps1")
     $script:DecryptorTemplate = Get-DecryptorTemplate
     $bin = Join-Path $eb "EBOOT_upd104.BIN"
-    Copy-Item -LiteralPath (Join-Path $updDst "USRDIR\EBOOT.BIN") -Destination $bin -Force
+    Copy-Item -LiteralPath (Join-Path $updFrom "USRDIR\EBOOT.BIN") -Destination $bin -Force
     # the content ID the EBOOT's license is named after: the EBOOT's own (its NPD header), else PARAM.SFO's. (GitHub
     # #173 #175: the PSN copy's PARAM.SFO had no CONTENT_ID, the license was copied as ".rap" and ps3tool never saw it)
     $cid = if ($isPsn) { Get-NpdContentId $bin } else { "" }
-    if ($isPsn -and -not $cid) { $cid = [string](Read-Sfo (Join-Path $updDst "PARAM.SFO"))["CONTENT_ID"] }
+    if ($isPsn -and -not $cid) { $cid = [string](Read-Sfo (Join-Path $updFrom "PARAM.SFO"))["CONTENT_ID"] }
     $ex = Join-Path $game "gamedata\dev_hdd0\home\00000001\exdata"
     if ($isPsn -and $Rap) {
         # the player's license, kept where a PS3 (and RPCS3) keeps it: copied as a file under its own name (it may be
@@ -428,7 +450,9 @@ if (-not (Test-Path -LiteralPath $elf)) {
     $firstDefault = @(Get-DefaultDecryptors) | Select-Object -First 1
     $usesRpcs3 = if ($script:DecryptorTemplate) { $script:DecryptorTemplate -match "rpcs3" } else { $null -ne $firstDefault -and $firstDefault -eq "" }
     if ($usesRpcs3 -and (Get-Process rpcs3 -ErrorAction SilentlyContinue)) { throw "close RPCS3 first (it decrypts one file per start)" }
-    try { Invoke-Decryptor -InPath $bin -OutPath $elf }
+    # (under another name until it is whole: a stop half-way leaves no half program that the next start would take)
+    $elfNew = Join-Path $eb "EBOOT_upd104.new.elf"
+    try { Invoke-Decryptor -InPath $bin -OutPath $elfNew; Move-Item -LiteralPath $elfNew -Destination $elf -Force }
     catch {
         if ($isPsn) {
             # a PSN EBOOT (NPDRM) is unlocked only with the player's own license for it (GitHub #40 #173 #175)
@@ -450,10 +474,9 @@ Step 5 "the build's Python"
 Step 6 "SDL3, Vulkan headers and glslang"
 "  not needed: the engine comes prebuilt (tools-cache\slim\engine)"
 
-Step 7 "the shortcut's icon (from your copy's ICON0.PNG)"
-$iconRoot = Get-GameRoot $discDir   # ($null: game\disc holds no game; never a reason to stop here)
-if ($iconRoot) { try { & (Join-Path $PSScriptRoot "make_icon.ps1") -Icon0 (Join-Path $iconRoot "ICON0.PNG") } catch { "  no icon: $_ (the game still builds)" } }
-else { "  no icon: no game found in game\disc (the game still builds)" }
+Step 7 "the shortcut's icon"
+"  later: from your copy's ICON0.PNG, when your game's files are all here"
+Update-GameCopy
 
 # The player's build: the lift and the game module with the slim tools only (no MSVC, CMake or Ninja); the engine is
 # the release's (copied beside the module). With the build files of an earlier build (an update): a translation step
@@ -463,6 +486,8 @@ $env:PORT_ENGINE_EXE = $slim.Engine
 $env:PORT_LLVM = $slim.Llvm
 $env:PORT_PYTHON = $py
 # (specs) compile jobs from the cores and the free memory Windows reports (Get-BuildJobs); -Jobs / PORT_JOBS override
+# PORT_JOBS set by the player (a cooler, slower build; GitHub #139) counts for the translation too, which else takes every thread
+if (-not $env:PORT_LIFT_JOBS) { if ($Jobs -gt 0) { $env:PORT_LIFT_JOBS = "$Jobs" } elseif ($env:PORT_JOBS) { $env:PORT_LIFT_JOBS = $env:PORT_JOBS } }
 $bj = Get-BuildJobs $Jobs
 $env:PORT_JOBS = [string]$bj.Jobs
 "  build jobs: $($bj.Why)"
@@ -472,7 +497,18 @@ $exe = Join-Path $root "work\port\build\Infamous2Recomp.exe"
 $dll = Join-Path $root "work\port\build\Infamous2Game.dll"
 # the game module in a folder: the default (x86-64-v3) one or, on a processor without AVX2, the v2 one (tools\build_module.py --isa)
 function Test-Module([string]$Dir) { (Test-Path -LiteralPath (Join-Path $Dir "Infamous2Game.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "Infamous2Game_v2.dll")) }
-$buildFailed = "the build failed: see work\logs\ (python -I tools\build_errors.py work\logs\module.log)"
+# why the build stopped: what its last lines mean, else its own last word
+$script:buildTail = New-Object System.Collections.Generic.Queue[string]; $script:buildPart = ""
+function Show-Build { process { if ("$_" -match '^\[(\w+)\]$') { $script:buildPart = $Matches[1] }; $script:buildTail.Enqueue("$_"); if ($script:buildTail.Count -gt 150) { [void]$script:buildTail.Dequeue() }; "    $_" } }
+function Get-BuildStop {
+    $t = @($script:buildTail)
+    $why = Get-PlainWhy $t
+    if (-not $why) {
+        $own = @($t | Where-Object { $_ -match '^\s*FAILED: (.+)$' } | ForEach-Object { ($_ -replace '^\s*FAILED: ', '').Trim() }) | Select-Object -Last 1
+        $why = "translating or compiling the game did not work$(if ($own) { " ($own)" })"
+    }
+    "$why. $($script:SetupHelp), or ask on the port's GitHub page and add $(Get-SetupLogName) and the newest file in work\logs"
+}
 $rebuild = Join-Path $PSScriptRoot "rebuild_win.py"
 if (-not $trainPgo) {
     # the release's module profile (text, beside the engine) -> work\pgo-setup\release-<sha>.profdata, the form clang
@@ -495,20 +531,27 @@ if (-not $trainPgo) {
                 Where-Object { $_.FullName -ne $pd } | Remove-Item -Force -ErrorAction SilentlyContinue
         }
     }
-    Step 8 "translating the game and compiling it (the long part: about 10 minutes)"
+    Step 8 "translating the game and compiling it (the long part)"
     "  compile log: work\logs\module.log"
     if ($usePgo) { $env:PORT_PGO = $usePgo }
-    try { Invoke-Native { & $py -I -X utf8 $rebuild --only $playerSteps }; $rc = $LASTEXITCODE }
+    try { Invoke-Program $py @("-I", "-X", "utf8", $rebuild, "--only", $playerSteps) | Show-Build; $rc = $script:ProgramExit }
     finally { Remove-Item env:PORT_PGO -ErrorAction SilentlyContinue }
-    if ($rc -and $usePgo) {   # PGO never makes Setup fail
+    if ($rc -and $usePgo -and $script:buildPart -eq "compile") {   # PGO never makes Setup fail
         "  note: compiling with the release's module profile did not work: compiling the game the normal way"
         $why = "the compile with it failed (work\logs\module.log)"; $usePgo = $null
-        Invoke-Native { & $py -I -X utf8 $rebuild --only compile }; $rc = $LASTEXITCODE
+        Invoke-Program $py @("-I", "-X", "utf8", $rebuild, "--only", "compile") | Show-Build; $rc = $script:ProgramExit
     }
-    if ($rc) { throw $buildFailed }
+    if ($rc) {
+        if ("$($script:buildTail)" -match 'is not the v1\.04 code' -and (Test-Path -LiteralPath (Join-Path $updFrom "USRDIR\EBOOT.BIN"))) {
+            Remove-Item -LiteralPath $elf -Force   # (made again from the update at the next try, instead of stopping here for ever)
+            throw "the game's decrypted program was damaged or of another version. $($script:SetupHelp), or ask on the port's GitHub page and add $(Get-SetupLogName)"
+        }
+        throw (Get-BuildStop)
+    }
     if ($usePgo) { "  pgo: used (the release's profile, trained once on the port's PC; nothing ran here)" }
     else { "  pgo: not used: $why" }
 } else {
+    Wait-GameCopy   # (the training plays the game)
     # rebuild_win.py with PORT_PGO / PORT_BUILD set for this one call; its lines go on to Setup and into $script:rbOut
     function Invoke-Rebuild([string[]]$RbArgs, [string]$PgoMode, [string]$BuildDir) {
         $keep = @{ PORT_PGO = $env:PORT_PGO; PORT_BUILD = $env:PORT_BUILD }
@@ -547,11 +590,11 @@ if (-not $trainPgo) {
             Remove-Item -LiteralPath $kept.FullName -Force -ErrorAction SilentlyContinue; $kept = $null
         }
     }
-    if ($kept) { Step 8 "translating the game, then compiling it with what the last training on this PC learned (about 10 minutes)" }
-    elseif ($why) { Step 8 "translating the game (about 7 minutes)" }
-    else { Step 8 "translating the game, then compiling a training build (about 10 minutes)" }
+    if ($kept) { Step 8 "translating the game, then compiling it with what the last training on this PC learned" }
+    elseif ($why) { Step 8 "translating the game" }
+    else { Step 8 "translating the game, then compiling a training build" }
     Invoke-Native { & $py -I -X utf8 $rebuild --only "inputs,port,firmware,ppu,spu,jobs" }
-    if ($LASTEXITCODE) { throw $buildFailed }
+    if ($LASTEXITCODE) { throw (Get-BuildStop) }
     if ($kept) {
         "  compile log: work\logs\module.log"
         Invoke-Rebuild @("--only", "compile") ("use:" + $kept.FullName) ""
@@ -605,7 +648,7 @@ if (-not $trainPgo) {
                 "  note: Optimise for this PC did not work this time ($why): compiling the game the normal way"
                 "  compile log: work\logs\module.log"
                 Invoke-Rebuild @("--only", "compile") "" ""
-                if ($script:rbRc) { throw $buildFailed }
+                if ($script:rbRc) { throw (Get-BuildStop) }
             }
         }
     }
@@ -626,20 +669,54 @@ function Assert-GameFiles {
 }
 Assert-GameFiles
 
-Step ($nSteps - 1) "desktop shortcut"
+Step ($nSteps - 1) "the rest of your game's files, and the desktop shortcut"
+Wait-GameCopy
+if ($inst -and -not (Test-Path -LiteralPath $instDst)) { Copy-Tree $inst $instDst "the game's HDD install from RPCS3 (2.4 GB)" }   # (an old link install)
+if ($isPsn -and -not (Test-Update $updDst)) { throw "the PSN copy's update folder, game\dev_hdd0\game\$title, is not complete. Press Try again: Setup puts it together again" }
+# DLC (GitHub #48, #56): the game's unlock files (...\USRDIR\dlc\ulf\unlock_*.edat, tools\port_paths.ps1). Copied
+# from RPCS3 when it has them, on a first install and on every later run, wherever the update came from (Sony's
+# update has none), and from the drop folder <port>\dlc (the launcher does that too, at each start). Files only
+# ever get added: the install's dlc folder is never deleted. Nothing here can make Setup fail.
+try {
+    $dlcDst = Join-Path $updDst "USRDIR\dlc"
+    $rpDlcHdd = if ($Rpcs3) { Get-Rpcs3Dir $Rpcs3 "dev_hdd0" "game\$title\USRDIR\dlc" } else { $null }
+    $rpDlc = if ($rpDlcHdd) { Join-Path $rpDlcHdd "game\$title\USRDIR\dlc" } else { $null }
+    $nRp = 0; $nDrop = 0
+    if ($rpDlc -and @(Get-DlcFiles $rpDlc).Count) { $nRp = Copy-DlcTree $rpDlc $dlcDst }
+    $drop = New-DlcDropFolder $root
+    $nDrop = Copy-DlcDrop $drop (Join-Path $dlcDst "ulf")
+    $dlcHave = @(Get-DlcFiles $dlcDst)
+    if ($dlcHave.Count) {
+        $from = @($(if ($nRp) { "$nRp copied from RPCS3 ($rpDlc)" }), $(if ($nDrop) { "$nDrop copied from the dlc folder" })) | Where-Object { $_ }
+        "  DLC: $($dlcHave.Count) unlock file(s) in game\dev_hdd0\game\$title\USRDIR\dlc$(if ($from) { ' (' + ($from -join ', ') + ')' })"
+        $lic = Get-DlcNeedLicense $dlcHave
+        # (GitHub #183) the game only checks that an unlock file is there and opens: a license-bound one unlocks too
+        if ($lic) { "  note: $lic of the DLC files are bound to a license (.rap): they unlock as they are, no need to decrypt them" }
+        $badArc = @(Get-BadUpdateArchives $updDst)
+        if ($badArc.Count) { "  note: game\dev_hdd0\game\$title\USRDIR\patch\psarc lacks a readable $($badArc -join ', '): most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s, so with it missing Cole is invisible in them. Install the game's last update in RPCS3 and run Setup again" }
+    }
+    else { "  DLC: none found (optional: install it in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)" }
+} catch { "  note: the DLC files could not be copied ($_): the game plays without them" }
+$iconRoot = Get-GameRoot $discDir   # ($null: game\disc holds no game; never a reason to stop here)
+if ($iconRoot) { try { & (Join-Path $PSScriptRoot "make_icon.ps1") -Icon0 (Join-Path $iconRoot "ICON0.PNG") } catch { "  no icon: $_ (the game still builds)" } }
+else { "  no icon: no game found in game\disc (the game still builds)" }
+
 if (-not $NoShortcut) {
     # tools\play.ps1 makes it again at each start when the port's folder was moved or copied (work\shortcut.txt)
     $lnkPath = New-PortShortcut $realRoot
     "  $lnkPath"
 } else { "  skipped (-NoShortcut)" }
 
-Step $nSteps "cleaning up"
+Step $nSteps "cleaning up, then the game's shaders"
 if ($Cleanup) { & (Join-Path $PSScriptRoot "setup_cleanup.ps1") -KeepBuildCache:(-not $NoBuildCache -and $env:PORT_BUILD_CACHE -ne "0") }
 else { "  kept the build tools and files (no -Cleanup): tools\setup_cleanup.ps1 deletes them" }
 # (GitHub #40) last: the game is still there a few seconds later (antivirus removes a new program shortly after it is
 # written; Setup said "ready to play" once while it was already gone)
 Start-Sleep -Seconds 5
 Assert-GameFiles
+Remove-Item -LiteralPath $pickFile -Force -ErrorAction SilentlyContinue   # done: nothing to go on with
 "  the game: work\port\build\Infamous2Recomp.exe and its game module are there"
+# from here on the install is complete: stopped, skipped or not possible, the shaders are only a convenience
+Invoke-ShaderStep $root
 "== done in $([int]$sw.Elapsed.TotalMinutes) min: play with the desktop shortcut or 'Play inFAMOUS 2.cmd'. Everything the game needs is in this folder (copy or move it anywhere)."
 exit 0

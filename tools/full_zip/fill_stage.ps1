@@ -1,6 +1,7 @@
 # What the full zip has beyond the repository's files (tools\make_release_zip.ps1 -Full dot-sources this).
-# $Launcher: the folder with "inFAMOUS 2.exe" and SDL3.dll as tools\installer\build.cmd made them ("": a zip without it).
-function Add-FullZipFiles([string]$Stage, [string[]]$From, [bool]$NeedPs3Tool, [string]$Launcher = "") {
+# $Launcher: the folder with "inFAMOUS 2.exe" and SDL3.dll as tools\installer\build.cmd made them ("": a zip without it);
+# $Signed: that exe is signed (make_release_zip.ps1 has checked by whom).
+function Add-FullZipFiles([string]$Stage, [string[]]$From, [bool]$NeedPs3Tool, [string]$Launcher = "", [bool]$Signed = $false) {
     if ($NeedPs3Tool -and -not (Test-Path -LiteralPath (Join-Path $Stage "tools\ps3tool.py"))) { throw "tools\ps3tool.py is not in that commit: make the zip from the public repository's clone (-Repo), or without -WithPs3Tool" }
     $here = Join-Path $Stage "tools\full_zip"
     Copy-Item -LiteralPath (Join-Path $here "Install inFAMOUS 2.cmd"), (Join-Path $here "How to install.txt") -Destination $Stage
@@ -33,6 +34,13 @@ function Add-FullZipFiles([string]$Stage, [string[]]$From, [bool]$NeedPs3Tool, [
             $h = (Get-FileHash -LiteralPath (Join-Path $Stage $f) -Algorithm SHA256).Hash
             $script:LauncherFiles += @{ $f = $h }
             "  ${f}: $((Get-Item -LiteralPath (Join-Path $Stage $f)).Length) bytes, sha256 $($h.ToLower())"
+        }
+        if ($Signed) {   # the guide says it is not signed: not for a signed one
+            $p = Join-Path $Stage "How to install.txt"
+            $t = [IO.File]::ReadAllText($p)
+            $new = [regex]::Replace($t, '(?s)Windows may say it does not know this program:.*?then "Run anyway"\.', "Windows may ask first: the program is new. Click `"More info`". If the publisher`r`n     is `"SignPath Foundation`", who signs this project's programs, click `"Run anyway`". If it is anything else, don't`r`n     run it: download the zip again.")
+            if ($new -eq $t) { throw "How to install.txt has no sentence about the signature any more: change fill_stage.ps1 too" }
+            [IO.File]::WriteAllText($p, $new)
         }
     } else {   # the guide's first way is the launcher
         $p = Join-Path $Stage "How to install.txt"

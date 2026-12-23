@@ -63,6 +63,7 @@ typedef enum {
  * SET_TEXTURE_ADDRESS and SET_TEXTURE_CONTROL0 the way rsx_live_draw.c's
  * decode_sampler (1464-1487) reads them. The wrap fields stay as the guest's
  * own 1..8 codes because that is what both backends already translate. */
+struct pc_city_ahead;
 typedef struct rsx_be_sampler_desc {
     u8  min_linear, mag_linear, mip_linear, mip_present;
     u8  wrap_s, wrap_t, wrap_r;
@@ -230,6 +231,34 @@ extern volatile long g_rsx_hudlog_key;
 /* ---- the backend interface ---------------------------------------------- */
 
 struct rsx_be_raw_attr;   /* (pcr) draw_raw's slots, defined after the backend table */
+struct city_cull_view;    /* (city) pc_city_cull.h */
+struct rsx_be_batch;      /* (pc_draws) draw_batch's argument, the same */
+struct rsx_be_skin;       /* (pc_draws) what skin_take hands over */
+/* (post) one pass of the port's own for transparent effects and post processing (rsx_post.inc, vk_post.inc) */
+enum { RSX_BE_POST_ZDOWN, RSX_BE_POST_LAYER_UP, RSX_BE_POST_BLOOM, RSX_BE_POST_BLUR, RSX_BE_POST_DOF, RSX_BE_POST_COUNT };
+typedef struct rsx_be_post {
+    u32 prog;                           /* RSX_BE_POST_* */
+    u32 out, out_w, out_h;              /* the target (ZDOWN: a depth target) and its picture's size, engine pixels */
+    u32 in[3], in_w[3], in_h[3];        /* what it reads, 0 = nothing; the pictures' sizes, engine pixels */
+    u32 zin;                            /* bit i: in[i] is a depth target */
+    u32 x0, y0, x1, y1;                 /* the part of out it touches, engine pixels; x1 0 = all of it */
+    float c[12][4];
+} rsx_be_post;
+typedef struct rsx_be_post_caps {
+    u32 vram_mb, integrated;
+    const float *scale, *scale_x;       /* image pixels per engine pixel of a screen target, live (they follow the load) */
+} rsx_be_post_caps;
+/* (guns) one pass with the guns' lightning (rsx_guns_fx.inc, vk_guns_fx.inc; pc_guns_fx.h has the vertex and the mark) */
+typedef struct rsx_be_gfx {
+    u32 out, out_w, out_h;              /* the picture and its size, engine pixels */
+    u32 depth;                          /* the scene's depth target; 0 = `out` is the finished picture (what lies on it knows no depth) */
+    const void* v; const u16* ix;       /* the triangles: they stay as they are for five pictures more, a backend's thread may read them later */
+    u32 nv, ni, base;                   /* `base` is taken off every index */
+    float view[4];                      /* 1 / the tangents of half the view, the picture's sub-pixel shift */
+    float time;
+    const void* marks; u32 n_mark;
+} rsx_be_gfx;
+
 typedef struct rsx_draw_backend {
     void* user;
 
@@ -491,6 +520,9 @@ typedef struct rsx_draw_backend {
      * program rsx_vp_apply_skin rewrote): palette rows (3 per matrix) and 4 rows per vertex of the draw (vertex
      * v = rows 4v..4v+3: position, stream A, stream B, bones). Host-order float4 rows, copied at the call. */
     void (*set_skin)(void* user, const float* pal, u32 pal_rows, const float* vtx, u32 vtx_rows);
+    /* Optional (pc/skin, PS3_PC_SKINPOSE): the same with the matrices in the skinning buffer already (pc_skin.h): pose = a
+     * struct pcr_pose (ps3_pcr.h), read at the call. */
+    void (*set_skin_pose)(void* user, const void* pose, const float* vtx, u32 vtx_rows);
     /* Optional (small spoons 2, PS3_PC_NP_SKIN): draw_raw with the indexes in a vbuf_create'd buffer (index_count
      * u32) instead of host memory: the native executor's skinned meshes keep their remapped indexes on the GPU. */
     void (*draw_raw_ib)(void* user, rsx_topology topology, const struct rsx_be_raw_attr* attrs, u32 nattr,
@@ -505,9 +537,80 @@ typedef struct rsx_draw_backend {
                            u32 total_bytes, u32 gen, u32 vbuf, u32 vertex_count, u32 stride, u32 ibuf, u32 index_count);
     /* Optional (native/shadow, [shcache]): depth target `depth`'s top-left gets the R32F texture `tex` (a
      * depth_snapshot of it from an earlier frame) back as its depth, at this point in the stream: the far shadow
-     * cascade's kept map under the casters a reused frame still draws. 0 = done. */
+     * cascade's kept map under the casters a reused frame still draws. 0 = done.
+     * (pc/gpu) tex | 0x80000000: the nearer of the two depths stays, texel by texel (the target's own content is kept
+     * where it is nearer); -1 when the backend has no pass for that. */
     int (*depth_restore)(void* user, u32 depth, u32 tex);
+    /* Optional (city, PS3_PC_CITY): draw the city registry's objects of the pass that is bound now (targets, viewport,
+     * scissor, stencil reference, depth bias, clamp), now: no draw has to follow (rsx_city_mark.inc). What the
+     * engine bound stays bound. */
+    void (*city_draw)(void* user, const struct city_cull_view* v);
+    /* city_learn: the draw made last is one the registry wants to know the material of (its number, the pass): the backend
+     * hands what is bound to pc_city_learned. city_stale: a texture's entry got another picture or left the engine's cache
+     * without a release; with bit 31 (PS3_PC_CITY_KEEP) the same bytes are shown with another picture from now on (a texture
+     * pack, HD textures), ~0: any of them. city_holds (any thread): 1 = a registered material draws with this texture. */
+    void (*city_learn)(void* user, u32 material, u32 pass);
+    void (*city_stale)(void* user, u32 texture);
+    int  (*city_holds)(void* user, u32 texture);
+    /* city_ahead: a material learned without a draw of its own (pc_city.h, AHEAD): what it would bind in units a->mask */
+    void (*city_ahead)(void* user, const struct pc_city_ahead* a, const u32 tex[RSX_BE_MAX_TEXTURES], const rsx_be_sampler_desc samp[RSX_BE_MAX_TEXTURES]);
+    /* Optional (pc_draws, PS3_PC_DRAWS): indexed triangle draws that share everything bound now (pipeline, textures,
+     * fragment constants, dynamic state) and differ in their mesh and vertex constants. For each command in order, for
+     * each of its instances in order, it must draw what bind_vs_constants_range(that instance's rows) +
+     * draw_vbuf_ib_again would. The arrays are read only during the call. */
+    void (*draw_batch)(void* user, const struct rsx_be_batch* b);
+    /* Optional (pc_draws, PS3_PC_DRAWS_SKIN): skinned pieces in batches. out NULL: 1 when draws of this skinning pipeline
+     * can go into a draw_batch now (0: draw them one by one). Else right after set_skin / set_skin_pose: what that call
+     * prepared is taken from "the next draw" into *out, for the batch it will be drawn with (before the next present);
+     * 0: nothing was prepared (the draw is left out, as draw_raw_ib would). */
+    int (*skin_take)(void* user, u32 pipeline, struct rsx_be_skin* out);
+    /* Optional (pc/fx, PS3_PC_FXGPU; both or none): the particle emitters on the GPU (pc_fx.h). fx_run: a struct
+     * pc_fx_packet, read at the call, moves and orders its emitters in this place of the stream; 0 = done. fx_draw: a draw
+     * with the bound state, its vertices, indexes and counts the emitter's parts start .. end - 1 (float4 rows 0, 3, 8, 9, 10
+     * a vertex: `stride`, which must be the bound pipeline's). */
+    int (*fx_run)(void* user, const void* packet);
+    void (*fx_draw)(void* user, u32 handle, u32 start, u32 end, u32 stride);
+    /* Optional (pc/arcs, PS3_PC_ARCS): draw arc record `id` (pc_arcs.h) with everything bound as for draw(). slot[4]: the
+     * layout slots of the position, colour, direction and corner, -1 = the vertex program reads none; nslots of them in
+     * a vertex. The backend makes the vertices itself. NULL: the engine makes them (pc_arcs_eval) and calls draw(). */
+    void (*draw_arcs)(void* user, u32 id, const s8 slot[4], u32 nslots);
+    /* Optional (post). post_caps: once, at the engine's start; makes everything the passes need. 0 = they cannot run
+     * here. post_run: one pass, in order with the draws. */
+    int (*post_caps)(void* user, rsx_be_post_caps* caps);
+    void (*post_run)(void* user, const rsx_be_post* pass);
+    /* Optional (guns, PS3_PC_GUNS). gfx_caps: once, at the engine's start; makes everything the pass needs. 0 = it cannot run here.
+     * gfx_run: one pass, in order with the draws. */
+    int (*gfx_caps)(void* user);
+    void (*gfx_run)(void* user, const rsx_be_gfx* pass);
 } rsx_draw_backend;
+
+/* (pc_draws) a skinned instance: its row in the skinning buffer, and what the motion vectors want of it (id 0: nothing) */
+typedef struct rsx_be_skin { u32 row, pad; u64 id; float org[3]; u32 pad2; } rsx_be_skin;
+/* ... and a skinned command's vertex data as draw_raw_ib takes it: for a draw the batch must record the whole way */
+typedef struct rsx_be_batch_raw { const struct rsx_be_raw_attr* attrs; const void* data; u32 nattr, bytes; } rsx_be_batch_raw;
+
+/* (pc_draws) one draw_batch: `pool` holds every instance's vertex-constant rows (16 bytes each): instance j's rows
+ * first .. first + count - 1 stand at pool + 16 * row[j]. A command's instances are inst0 .. inst0 + ninst - 1.
+ * The PS3 compiler puts a program's own literals at the top of the constant memory (c[467] downwards) and the object's
+ * rows at c[256] upwards: read as one range that is ~180 rows a draw, of which ~13 are used. So the rows from
+ * RSX_BE_VSC_HI on (hi_first .. hi_first + hi_count - 1 at `hi`) are given once for the batch. */
+#define RSX_BE_VSC_HI 440u
+typedef struct rsx_be_batch_cmd { u32 vbuf, vertex_count, stride, ibuf, index_count, inst0, ninst; } rsx_be_batch_cmd;
+typedef struct rsx_be_batch {
+    const rsx_be_batch_cmd* cmd; u32 ncmd;
+    const u8* pool; const u32* row;
+    u32 first, count;                                /* below RSX_BE_VSC_HI: each instance's own */
+    const u8* hi; u32 hi_first, hi_count;            /* from RSX_BE_VSC_HI on: every instance's */
+    const void* tail; u32 tail_bytes, total_bytes;   /* as bind_vs_constants_range takes them, one for the batch */
+    u64 tex_sig;                                     /* the bound textures and samplers as one key (equal: the same handles and states) */
+    u32 same_pipe;                                   /* commands of this pipeline from here on, this batch's included (a size hint) */
+    const rsx_be_skin* skin;                         /* a skinning pipeline's batch: one per instance (as `row`); else NULL */
+    const rsx_be_batch_raw* raw;                     /* ... and one per command */
+} rsx_be_batch;
+/* (pc_draws) vbuf_create's caller: the vertex stride of the data it hands over (0: not vertices). A mesh then starts a
+ * whole number of vertices into its buffer block: every mesh of that stride is drawn from one bound buffer. Set and read
+ * on the thread that creates (vbuf_create runs on its caller's). */
+extern u32 g_rsx_vb_stride;
 
 /* (pcr) one layout slot of a draw_raw: `type` RSX_VTX_TYPE_* (1 snorm16, 2 float32, 3 half, 4 unorm8, 5 sint16,
  * 7 uint8), `size` the components the array holds per vertex (a 3-component 8/16-bit attribute is held as 4,
@@ -626,14 +729,40 @@ typedef struct rsx_eng_harvest rsx_eng_harvest;
 u32  rsx_eng_xlate_size(void);
 rsx_eng_harvest* rsx_eng_harvest_open(const u8* file, u32 size, u32* out_nfp, u32* out_nvp);
 void rsx_eng_harvest_close(rsx_eng_harvest* hv);
+int  rsx_eng_harvest_canon(const rsx_eng_harvest* hv, void* blob, u32 blob_size);   /* (shader-once) as today's draws record it, in place; 0 = a program is not in the file */
+/* (hitch20) What a kept text is found by: the parts of the recipe the text and the backend's split of it are made from
+ * and the settings of this moment (two hashes). 0 = not a recipe of this build. info: the text's constants, the units of
+ * its framebuffer-fetch form. */
+typedef struct { const char* vs; const char* ps; u32 nconst, fbf; } rsx_eng_ready_text;
+int  rsx_eng_text_key(const void* blob, u32 blob_size, u64 key[2]);
+int  rsx_eng_harvest_text_info(const rsx_eng_harvest* hv, const void* blob, u32 blob_size, int no_fbf,
+                               char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, rsx_be_render_state* out_rs, u32 info[2]);
+/* the backend's store of the title's texts; the draw thread asks before it makes one. NULL: none */
+extern int (*g_rsx_eng_ready)(const void* blob, u32 blob_size, rsx_eng_ready_text* out);
+extern int g_rsx_eng_ready_check;  /* 1: every text taken is made as well and compared */
 int  rsx_eng_harvest_text(const rsx_eng_harvest* hv, const void* blob, u32 blob_size, int no_fbf,
                           char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, rsx_be_render_state* out_rs);
+u32  rsx_eng_xlate_kinds(const void* blob, u32 blob_size);   /* (shader-once) the units a recipe says hold a cube or a volume */
+int  rsx_eng_used_units(void);                              /* PS3_PIPE_USED_UNITS */
 /* PS3RECOMP_ENG_GPU_SSAO=<local offset>: hand the engine the SSAO shader
  * constants for this frame (an opaque block for the backend's ssao_pass, at
  * most 512 bytes) and the full/half sizes. Needs PS3RECOMP_ENG_GPU_LIGHT's
  * input copies. Any thread. */
 void rsx_draw_engine_gpu_ssao_data(const void* consts, u32 bytes, u32 full_w, u32 full_h,
                                    u32 half_w, u32 half_h);
+
+/* (hitch20) What decides the sizes and the number of the engine's own targets, as the settings stand now (the backend
+ * makes the world's targets ahead, vk_img_ahead.inc). Scales in quarter steps, 4 = the guest's size. After the engine's
+ * init; any thread. */
+typedef struct {
+    u32 shadow_kq;         /* the sun-shadow maps (PS3RECOMP_SHADOW_RES) */
+    u32 fx_kq;             /* the 512x288 effects targets (PS3RECOMP_FX_RES); 0 = the list of targets is not the port's own */
+    u32 layer_kq;          /* the soft layer over them; 0 = none */
+    int glow;              /* PS3RECOMP_FX_GLOW: 0 scaled, 1 and 2 the guest's size; -1 = the list is not the port's own */
+    int dof;               /* PS3RECOMP_DOF_RES */
+    int light, ssao;       /* the port's own light and occlusion passes run */
+} rsx_eng_target_facts;
+void rsx_draw_engine_target_facts(rsx_eng_target_facts* f);
 
 /* Present whatever the frame has recorded, for a host that drives the flip
  * itself rather than through the FIFO's 0xE944. */
@@ -646,6 +775,7 @@ void rsx_draw_engine_present_buffer(u32 buffer_id);
 /* Draws that ran the guest's OWN programs in the last presented frame. A draw
  * through the built-in pair is not one of them. */
 u32  rsx_draw_engine_guest_draws(void);
+u32  rsx_draw_engine_draws_now(void);   /* (shader-once) the same of the frame being drawn, so far */
 
 /* The centre pixel of the surface the last flip presented, as A8R8G8B8 --
  * the convention the RSX clear colour arrives in, so a host can compare the

@@ -24,11 +24,27 @@
  *   2  0xB1388's clock-stopped mode (30 ms, no early exit) leaves as soon as the queues are empty, like play mode:
  *      the loop's deadline w+8 is set to 0 (the loop's own exit store) at the first usleep that finds them empty.
  * Who runs a step never changes (main, in the game's order); only how main waits between steps.
+ *
+ * PS3_PC_LOAD_ONCE (default 1 since 2026-12-23: flying fast in real time from a cold disk +7 % fps, slowest 1 % +9 %, the same city second by second; 0: as before): in play 0xB1388 looks at the queues once a frame and does not wait for
+ * them. Its steps run as before, with the same deadline for the heavy ones; only the time in which main has nothing to do
+ * but wait for a read or for another thread is given back to the frame (up to 3.3 ms of every frame while anything loads).
+ * Whoever needs a block at once does not come through here with the clock running, so for them nothing changes:
+ *   - a loading screen or a stopped clock: [[0x9A14A4]+0x48] is 0.0 and the game itself asks for the 30 ms slice, or no
+ *     world frame was drawn for 250 ms (inf2_frame_loading): waits as today;
+ *   - missions, spawn lists, a reset after a death: 0xB0644, which has its own loop without a deadline: waits as today.
+ * A package makes about ten round trips (open, header, its chunks in one go, fix-ups, dependencies), so it is ready some
+ * frames later, not some seconds. Below 120 frames a second main still waits, a tenth of the frame's time like the PS3 did
+ * (3.33 of 33 ms): a slow PC looks seldom, and the city must not come later there than it did on the PS3. With a frame cap that leaves the slice's time free anyway, main waits as today.
+ * So it does while the benchmark holds the clock: there 24 s of flight pass in 3 to 7 s, so a load that is "some frames later" is
+ * seconds of game time late, an empty street draws faster, and that leaves the loads still less time (2026-12-23: two of three first
+ * flights went by without the busiest part of the city, at twice the fps).
  * Log: "[iowait]" every 30 s and at exit: waits, ended by a read / by the file thread / by the timer, busy steps
  * (spun as before), clock-stopped slices cut short, time waited.
  */
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
+#include "../../include/ps3emu/inf2_frame.h"
+#include "../../include/ps3emu/pc_bench.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -69,6 +85,12 @@ static __declspec(thread) uint32_t t_w;                /* 0xB1388's w, while ins
 static __declspec(thread) int t_stopped;               /* 0xB1388 in the clock-stopped (30 ms) mode */
 static __declspec(thread) int t_cut;                   /* that slice already cut short */
 static __declspec(thread) LONGLONG t_cut_at;           /* when the last one was */
+static int s_once;                                     /* PS3_PC_LOAD_ONCE */
+static LONGLONG s_once_ticks;                          /* a step shorter than this moved nothing */
+static __declspec(thread) int t_once;                  /* this slice may end at the first step that moves nothing */
+static __declspec(thread) LONGLONG t_budget;           /* ... after waiting this long in it (ticks; 0: at once) */
+static __declspec(thread) LONGLONG t_begin;            /* when it began */
+static volatile long long s_n_once, s_n_once_kept, s_once_left_us;
 static ppu_hook_fn s_prev_slice;
 
 static volatile long long s_n_wait, s_n_read, s_n_moved, s_n_timer, s_n_busy, s_n_cut, s_wait_us;
@@ -106,6 +128,7 @@ static int iow_usleep(ppu_context* c, uint64_t usec)
     const uint32_t lr = (uint32_t)c->lr;
     const int in_b0644 = lr >= IOW_B0644_LO && lr < IOW_B0644_HI;
     const int in_b1388 = !in_b0644 && lr >= IOW_B1388_LO && lr < IOW_B1388_HI && t_w;
+    long long once_us = 0;
     if (!in_b0644 && !in_b1388) return 0;
     const uint32_t w = in_b1388 ? t_w : 0;
     if ((s_mode & 2) && in_b1388 && t_stopped && !t_cut && queues_empty(w)) {
@@ -123,8 +146,24 @@ static int iow_usleep(ppu_context* c, uint64_t usec)
         ppu_lean_st32(w + 8u, 0u); ppu_lean_st32(w + 12u, 0u);
         return 1;
     }
+    if (in_b1388 && t_once) {
+        const LONGLONG at = qpc(), step = at - (t_last_ret ? t_last_ret : t_begin);
+        const LONGLONG room = t_budget - (at - t_begin);
+        if (step <= s_once_ticks && room > s_qpf / 4000) { once_us = room * 1000000 / s_qpf; goto wait; }   /* a slow frame: its share */
+        if (step <= s_once_ticks) {   /* nothing for main to do but wait: the loop's mftb test ends it, the next frame looks again */
+            const uint64_t dl = R64(w + 8u), tb = ppu_timebase_now();
+            if (dl > tb) __atomic_add_fetch(&s_once_left_us, (long long)((double)(dl - tb) / TB_PER_US), __ATOMIC_RELAXED);
+            __atomic_add_fetch(&s_n_once, 1, __ATOMIC_RELAXED);
+            t_once = 0;
+            ppu_lean_st32(w + 8u, 0u); ppu_lean_st32(w + 12u, 0u);
+        }
+        t_last_ret = at;              /* (a step that did something: look again at once, there may be more) */
+        return 1;
+    }
     if (!(s_mode & 1)) return 0;
+wait:;
     const LONGLONG now = qpc();
+    if (once_us) t_last_ret = now;
     if (!t_last_ret || now - t_last_ret > s_busy_ticks) {
         /* the step before this sleep took a while (or a new poll run): main may have work queued; spin as the game did */
         t_last_ret = now; __atomic_add_fetch(&s_n_busy, 1, __ATOMIC_RELAXED);
@@ -135,11 +174,12 @@ static int iow_usleep(ppu_context* c, uint64_t usec)
         t_quiet = 0;
     }
     long long us = s_max_us;
+    if (once_us && once_us < us) us = once_us;
     if (in_b1388) {
         const uint64_t dl = R64(w + 8u), tb = ppu_timebase_now();
-        if (dl <= tb) { t_last_ret = qpc(); return 0; }
+        if (dl <= tb) { t_last_ret = qpc(); return once_us != 0; }
         const long long left = (long long)((double)(dl - tb) / TB_PER_US);
-        if (left < 300) { t_last_ret = qpc(); return 0; }   /* the Windows timer could overshoot the deadline */
+        if (left < 300) { t_last_ret = qpc(); return once_us != 0; }   /* the Windows timer could overshoot the deadline */
         if (left - 250 < us) us = left - 250;
     }
     if (!t_timer) t_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -181,8 +221,19 @@ static void hook_slice_iow(ppu_context* c, ppu_hook_body b)
     t_f_us = t_f_n = t_f_timer = t_f_644 = t_f_stop = 0;
     t_w = guest_ptr(w) ? w : 0;
     t_last_ret = 0;
+    t_once = s_once && t_w && !t_stopped && !inf2_frame_loading();
+    if (t_once && (inf2_frame_slice_free() || pc_bench_clock_held())) { t_once = 0; __atomic_add_fetch(&s_n_once_kept, 1, __ATOMIC_RELAXED); }
+    t_begin = t_once ? qpc() : 0;
+    if (t_once) {
+        /* The PS3 gave the loader 3.33 ms of its 33 ms: a tenth. The same share here, for a PC that draws few frames a second and so
+         * looks seldom; above 120 a second the looks alone are four times the PS3's. */
+        static LONGLONG last;      /* main only */
+        const LONGLONG dt = t_begin - last;
+        last = t_begin;
+        t_budget = dt * 120 < s_qpf ? 0 : dt > s_qpf / 30 ? s_qpf / 300 : dt / 10;
+    }
     if (s_prev_slice) s_prev_slice(c, b); else ppu_hook_call(c, b);
-    t_w = 0;
+    t_w = 0; t_once = 0;
 }
 
 static void print_line(const char* when)
@@ -190,6 +241,8 @@ static void print_line(const char* when)
     fprintf(stderr, "[iowait] %s: waits %lld (ended by a read %lld, by the file thread %lld, by the timer %lld), %.0f ms waited; "
             "busy steps spun %lld, spun with the file thread quiet %lld; clock-stopped slices cut %lld\n", when, s_n_wait, s_n_read, s_n_moved, s_n_timer,
             (double)s_wait_us / 1000.0, s_n_busy, s_n_quiet, s_n_cut);
+    if (s_once) fprintf(stderr, "[iowait] %s: looked once: %lld slices ended with loads still queued, %.0f ms of waiting not done; %lld slices "
+            "waited in time the frame cap leaves free\n", when, s_n_once, (double)s_once_left_us / 1000.0, s_n_once_kept);
 }
 static DWORD WINAPI stats_main(LPVOID a) { (void)a; for (;;) { Sleep(30000); print_line("30s"); } return 0; }
 static void at_exit(void) { print_line("at exit"); }
@@ -206,11 +259,15 @@ void inf2_iowait_install(void)
     if (done) return;
     done = 1;
     s_mode = env_int("PS3_IO_WAIT", 3);
-    if (!s_mode) { fprintf(stderr, "[iowait] PS3_IO_WAIT=0: the game's stream-queue polls spin as on the PS3\n"); return; }
+    s_once = env_int("PS3_PC_LOAD_ONCE", 1) != 0;
+    if (!s_mode && !s_once) { fprintf(stderr, "[iowait] PS3_IO_WAIT=0: the game's stream-queue polls spin as on the PS3\n"); return; }
     if (!(s_ev = CreateEventW(NULL, FALSE, FALSE, NULL))) { fprintf(stderr, "[iowait] no event: off\n"); return; }
     LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_qpf = f.QuadPart;
     int busy = env_int("PS3_IO_WAIT_BUSY_US", 20); if (busy < 1) busy = 1;
     s_busy_ticks = s_qpf * busy / 1000000;
+    s_once_ticks = s_qpf * 50 / 1000000;
+    if (s_once) fprintf(stderr, "[iowait] PS3_PC_LOAD_ONCE=1: in play the loader looks once a frame and does not wait%s\n",
+                        ppu_hook_exists(0x000B1388u) ? "" : " -- NOT applied: this lift has no hook slot 0x000B1388");
     s_max_us = env_int("PS3_IO_WAIT_MAX_US", 250); if (s_max_us < 50) s_max_us = 50; if (s_max_us > 5000) s_max_us = 5000;
     s_prev_slice = ppu_hook_get(0x000B1388u);
     ppu_hook_set(0x000B1388u, hook_slice_iow);

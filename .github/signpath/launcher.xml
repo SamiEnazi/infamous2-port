@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for "inFAMOUS 2.exe" (slug: launcher). Paste it into SignPath: the project >
+  Artifact configurations > Add > Custom. SignPath uses its own copy: a change here has to be made there too.
+
+  What is submitted: the GitHub artifact of .github/workflows/programs.yml, a ZIP with "inFAMOUS 2.exe" and SDL3.dll.
+  Signed: "inFAMOUS 2.exe", this project's own program, and only with this product name and this build's version.
+  Not signed: SDL3.dll (the SDL project's, unchanged). It has no entry here, so it comes back as it went in.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="inFAMOUS 2.exe" product-name="inFAMOUS 2 Native PC Port (unofficial fan project)" product-version="${version}" original-filename="inFAMOUS 2.exe">
+      <authenticode-sign description="inFAMOUS 2 Native PC Port (unofficial fan project)" description-url="https://github.com/SamiEnazi/infamous2-port" />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

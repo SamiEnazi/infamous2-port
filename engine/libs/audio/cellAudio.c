@@ -17,6 +17,7 @@
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
 #include "cellAudio.h"
 #include "../../include/ps3emu/ps3_toggles.h"   /* PS3_AUDIO_VOLUME live (PS3_TOGGLE_FILE) */
+#include "pc_guns_sound.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_read64, vm_write32 */
 #include <stdio.h>
 #include <string.h>
@@ -804,6 +805,13 @@ static inline float ld_be_f32(const float* p)
     return f;
 }
 
+/* [-1, 1]; a sample that is not a number becomes silence (both comparisons with it are false, so a plain clip would
+ * hand it to the sound device). tests/test_audio_nan.c */
+static inline float audio_clip(float v)
+{
+    return v >= -1.0f ? (v <= 1.0f ? v : 1.0f) : v < -1.0f ? -1.0f : 0.0f;
+}
+
 /* Mix one block from all active ports into s_mix_buffer (stereo float) */
 /* Hand one mixed block to the host device. Shared by the Windows and POSIX
  * mixer loops so the debug taps behave the same on both:
@@ -930,11 +938,10 @@ static void audio_mix_one_block(void)
 
     mutex_unlock(&s_audio_mutex);
 
+    pc_guns_sound_mix(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);   /* (guns) PS3_PC_GUNS: Cole's guns, pc_guns_sound.c */
+
     /* Clip to [-1.0, 1.0] */
-    for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) {
-        if (s_mix_buffer[i] > 1.0f) s_mix_buffer[i] = 1.0f;
-        if (s_mix_buffer[i] < -1.0f) s_mix_buffer[i] = -1.0f;
-    }
+    for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) s_mix_buffer[i] = audio_clip(s_mix_buffer[i]);
 }
 
 /* ---------------------------------------------------------------------------

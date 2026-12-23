@@ -439,6 +439,7 @@ std::string Settings::Value(const SettingRow& r) const
         if (r.ini.size() == 1 && r.ini[0] == presetIni && !levels.empty())
         {
             int l = Level();
+            if (l < 0 && Lower(Get(presetIni)) == "auto") return "Auto";   // the game picks the level at its start
             return l >= 0 && l < (int)r.choices.size() ? r.choices[(size_t)l].first : "Custom";
         }
         int i = Index(r);
@@ -520,7 +521,18 @@ void Settings::Step(const SettingRow& r, int dir)
     }
     else if (r.kind == SettingRow::Reset) Put(r.writes);
     else return;
-    if (r.preset) Put(presetIni, presetCustom);   // a quality row changed by hand: the preset says Custom
+    const bool isPresetRow = r.ini.size() == 1 && r.ini[0] == presetIni;
+    if (isPresetRow) Put("PS3_QUALITY_HAND", "");   // a level picked afresh sets everything
+    else if (Lower(Get(presetIni)) == "auto")
+    {   // Auto stays; this row is the player's from now on (the game reads the list)
+        if (r.preset || r.key == "soft" || r.key == "hdtex")
+        {
+            std::string h = Get("PS3_QUALITY_HAND");
+            if (("," + h + ",").find("," + r.key + ",") == std::string::npos)
+                Put("PS3_QUALITY_HAND", h.empty() ? r.key : h + "," + r.key);
+        }
+    }
+    else if (r.preset) Put(presetIni, presetCustom);   // a quality row changed by hand: the preset says Custom
     Save();
 }
 

@@ -108,6 +108,7 @@ RE_CASE = re.compile(r"(?:case\b[^:;{}]*|default\s*):")
 RE_KW = re.compile(r"(if|else|switch|for|while|do|goto|return)\b")
 RE_XFER = re.compile(r"\b\w*func_[0-9A-Fa-f]+\(ctx\)|ps3_indirect_call\(ctx\)|ps3_hle_call\(|"
                      r"lv2_syscall\(ctx\)|g_trampoline_fn\b|\breturn\b|\bgoto\b|DRAIN_TRAMPOLINE")
+RE_BRACKET = re.compile(r"[()\[\]{};]")
 RE_S_GOTO = re.compile(r"goto (loc_[0-9A-Fa-f]{8});$")
 RE_S_RET = re.compile(r"return;$")
 RE_S_CALL = re.compile(r"(?:\w*func_([0-9A-Fa-f]+)\(ctx\)|(ps3_indirect_call)\(ctx\)|"
@@ -178,6 +179,9 @@ def _ctx_note(hist, kind, m, t, a, b):
 
 def _mask(line):
     """The line with comments and string contents blanked, same length."""
+    if "/*" not in line and "//" not in line and '"' not in line:
+        return line
+
     def blank(m):
         return " " * (m.end() - m.start())
     s = RE_STRING.sub(lambda m: '"' + " " * (m.end() - m.start() - 2) + '"', line)
@@ -257,13 +261,16 @@ class Regs:
         n = int(m.group(5))
         return ("c", n) if n in self.crfs else None
 
+    LOCAL = {"g": "r%s", "f": "f%s", "v": "v%s", "s": "%s", "c": "cr%s"}
+    FILE = {"g": "ctx->gpr[%s]", "f": "ctx->fpr[%s]", "v": "ctx->vr[%s]", "s": "ctx->%s"}
+
     @staticmethod
     def local(k):
-        return {"g": "r%s", "f": "f%s", "v": "v%s", "s": "%s", "c": "cr%s"}[k[0]] % (k[1],)
+        return Regs.LOCAL[k[0]] % (k[1],)
 
     @staticmethod
     def file(k):
-        return {"g": "ctx->gpr[%s]", "f": "ctx->fpr[%s]", "v": "ctx->vr[%s]", "s": "ctx->%s"}[k[0]] % (k[1],)
+        return Regs.FILE[k[0]] % (k[1],)
 
     def _load(self, k):
         if k[0] == "c":
@@ -334,7 +341,10 @@ class Regs:
 
     def rename(self, text):
         """ctx->gpr[N] and friends as the locals' names."""
-        return RE_TOK.sub(lambda m: self.local(self.key(m)) if self.key(m) else m.group(0), text)
+        def local(m):
+            k = self.key(m)
+            return self.local(k) if k else m.group(0)
+        return RE_TOK.sub(local, text) if "ctx->" in text else text
 
 
 # The flags apart.
@@ -445,7 +455,20 @@ def split_flags(lines):
     """The body with CR as its fields and XER's carry apart, or None when a
     statement has CR or XER in a form that is not one of the lifter's."""
     out = []
-    for l in lines:
+    for whole in lines:
+        l = whole
+        if "ctx->cr" not in l and "ctx->xer" not in l:
+            out.append(l)
+            continue
+        if l in _SPLIT:
+            l = _SPLIT[l]
+            if l is None:
+                return None
+            out.append(l)
+            continue
+        if len(_SPLIT) > SEEN_MAX:
+            _SPLIT.clear()
+        _SPLIT[whole] = None
         if "ctx->cr" in l:
             l = l.replace(*F_SC_SO).replace(*F_SC).replace(*F_REC).replace(*F_VREC).replace(*F_FREC)
             l = RE_F_FIELD_W.sub(_field_w, l)
@@ -464,8 +487,53 @@ def split_flags(lines):
             l = RE_X_SRA.sub(lambda m: m.group(1) + "&ctx->xca", l)
             if RE_X_LEFT.search(RE_X_SO.sub("", _mask(l))):
                 return None
+        _SPLIT[whole] = l
         out.append(l)
     return out
+
+
+# Most statements of a program are repeated: what has been worked out about a line's text
+# is kept (per process), up to this many lines at a time.
+SEEN_MAX = 30_000
+_SPLIT: dict = {}           # line -> split_flags' line, None = not one of the lifter's forms
+_PARSED: dict = {}          # (all vectors are locals?) -> line -> _Line
+
+
+class _Line:
+    """A line of a body whose every named register is a local (rewrite_function): its
+    masked text, the registers it names, its statements and its renamed text, which then
+    depend on nothing but the line (and on v0-v19 being locals or not)."""
+    __slots__ = ("masked", "keys", "nodes", "bail", "text")
+
+    def __init__(self, line, vrall):
+        self.masked = _mask(line)
+        self.keys = keys = set()
+        for g, f, v, sp, c in RE_TOK.findall(line):
+            if g:
+                keys.add(("g", int(g)))
+            elif f:
+                keys.add(("f", int(f)))
+            elif v:
+                if vrall or int(v) >= 20:
+                    keys.add(("v", int(v)))
+            elif sp:
+                keys.add(("s", sp))
+            else:
+                keys.add(("c", int(c)))
+        self.nodes = self.bail = self.text = None
+
+
+def _line_of(line, vrall):
+    seen = _PARSED.setdefault(vrall, {})
+    r = seen.get(line)
+    if r is None:
+        r = _Line(line, vrall)
+        # a line with a code address is as good as never repeated
+        if "loc_" not in line and "func_" not in line and "ctx->lr = 0x" not in line:
+            if len(seen) > SEEN_MAX:
+                seen.clear()
+            seen[line] = r
+    return r
 
 
 # The prelude's vector helpers: the first argument is the result, the others
@@ -621,13 +689,15 @@ def _stmt(m, i, end, regs):
         return ("block", i, j + 1, _stmts(m, i + 1, j, regs)), j + 1
     if c == ";":
         return ("plain", i, i + 1, EMPTY, 0, 0), i + 1
-    lm = RE_LABEL.match(m, i, end)
-    if lm:
-        return ("label", i, lm.end(), lm.group(1)), lm.end()
-    cm = RE_CASE.match(m, i, end)
-    if cm:
-        return ("case", i, cm.end()), cm.end()
-    km = RE_KW.match(m, i, end)
+    if c == "l":
+        lm = RE_LABEL.match(m, i, end)
+        if lm:
+            return ("label", i, lm.end(), lm.group(1)), lm.end()
+    elif c == "c" or c == "d":
+        cm = RE_CASE.match(m, i, end)
+        if cm:
+            return ("case", i, cm.end()), cm.end()
+    km = RE_KW.match(m, i, end) if c in "iesfwdgr" else None
     kw = km.group(1) if km else None
     if kw == "if":
         j = _ws(m, km.end(), end)
@@ -673,43 +743,43 @@ def _stmt(m, i, end, regs):
     if kw == "else":
         raise Bail("else without if")
     # a simple statement: to the semicolon outside every bracket
-    depth, j = 0, i
-    while j < end:
-        ch = m[j]
+    depth = 0
+    for bm in RE_BRACKET.finditer(m, i, end):
+        ch = bm.group()
         if ch in "([{":
             depth += 1
-        elif ch in ")]}":
+        elif ch != ";":
             depth -= 1
             if depth < 0:
                 raise Bail("unbalanced statement")
-        elif ch == ";" and depth == 0:
+        elif depth == 0:
             break
-        j += 1
-    if j >= end:
+    else:
         raise Bail("statement without a semicolon")
-    text = m[i:j + 1].strip()
-    e = j + 1
-    gm = RE_S_GOTO.match(text)
-    if gm:
-        return ("goto", i, e, gm.group(1)), e
-    if RE_S_RET.match(text):
-        return ("ret", i, e), e
-    cm = RE_S_CALL.match(text)
-    if cm:
-        cls = ("C", int(cm.group(1), 16)) if cm.group(1) else ("I",) if cm.group(2) else ("H",)
-        return ("call", i, e, cls), e
-    if RE_S_SYSC.match(text):
-        return ("sysc", i, e), e
-    if RE_S_DRAIN.match(text):
-        return ("drain", i, e), e
-    tm = RE_S_TRAMP.match(text)
-    if tm:
-        return ("tramp", i, e, ("T", int(tm.group(1), 16))), e
-    rm = RE_S_RESTORE.match(text)
+    e = bm.end()
+    text = m[i:e].strip()
+    if kw:
+        gm = RE_S_GOTO.match(text)
+        if gm:
+            return ("goto", i, e, gm.group(1)), e
+        if RE_S_RET.match(text):
+            return ("ret", i, e), e
+    if RE_XFER.search(text):
+        cm = RE_S_CALL.match(text)
+        if cm:
+            cls = ("C", int(cm.group(1), 16)) if cm.group(1) else ("I",) if cm.group(2) else ("H",)
+            return ("call", i, e, cls), e
+        if RE_S_SYSC.match(text):
+            return ("sysc", i, e), e
+        if RE_S_DRAIN.match(text):
+            return ("drain", i, e), e
+        tm = RE_S_TRAMP.match(text)
+        if tm:
+            return ("tramp", i, e, ("T", int(tm.group(1), 16))), e
+        raise Bail("a transfer inside a statement: " + text[:60])
+    rm = RE_S_RESTORE.match(text) if "= _cs_" in text else None
     if rm and int(rm.group(1)) in regs.gprs:
         return ("restore", i, e, int(rm.group(1)), int(rm.group(2))), e
-    if RE_XFER.search(text):
-        raise Bail("a transfer inside a statement: " + text[:60])
     return ("plain", i, e) + _scan(m, i, e, regs, True), e
 
 
@@ -848,6 +918,8 @@ def _lower(flat):
 
 def _dirty(atoms):
     """The may-dirty set on entry to each atom (None: not reached)."""
+    # Atoms are in program order, so one sweep settles everything but what a jump back
+    # brings: only that asks for another.
     n = len(atoms)
     din = [None] * n
     din[0] = EMPTY
@@ -875,9 +947,11 @@ def _dirty(atoms):
                 old = din[s]
                 if old is None:
                     din[s] = d
-                    changed = True
                 elif not d <= old:
                     din[s] = old | d
+                else:
+                    continue
+                if s <= i:
                     changed = True
     return din
 
@@ -903,6 +977,8 @@ def _live(atoms):
     bl = [0] * n
     bt = [{} for _ in range(n)]
     after = {}
+    # (as in _dirty, backward: another sweep only where something is jumped back to)
+    looped = {s for i in range(n) for s in atoms[i][SUCC] if s <= i}
     changed = True
     rounds = 0
     while changed:
@@ -913,10 +989,14 @@ def _live(atoms):
         for i in range(n - 1, -1, -1):
             at = atoms[i]
             k = at[K]
-            ol, ot = 0, {}
-            for s in at[SUCC]:
-                ol |= bl[s]
-                ot = _merge_t(ot, bt[s])
+            succ = at[SUCC]
+            if len(succ) == 1:
+                ol, ot = bl[succ[0]], bt[succ[0]]
+            else:
+                ol, ot = 0, {}
+                for s in succ:
+                    ol |= bl[s]
+                    ot = _merge_t(ot, bt[s])
             if k == "plain" or k == "branch":
                 must = at[MUST]
                 l = (ol & ~must) | at[USE]
@@ -948,7 +1028,8 @@ def _live(atoms):
                 l, t = ol, ot
             if l != bl[i] or t != bt[i]:
                 bl[i], bt[i] = l, t
-                changed = True
+                if i in looped:
+                    changed = True
     return bl, bt, after
 
 
@@ -1071,7 +1152,7 @@ def _cr_words(atoms, masked, bl):
     out = []
     head = " = " + CR_PACK + ";"
     for i, at in enumerate(atoms):
-        if at[K] != "plain":
+        if at[K] != "plain" or head not in masked[at[LI]]:
             continue
         text = masked[at[LI]][at[A0]:at[A1]].strip()
         if not text.endswith(head) or not text.startswith("ctx->gpr["):
@@ -1254,11 +1335,6 @@ def mem_runs(lines, stats=None):
     return out, "    " + " ".join("PPU_RUN_VARS(%d)" % r for r in regs)
 
 
-RE_ANY_G = re.compile(r"ctx->gpr\[(\d+)\]")
-RE_ANY_F = re.compile(r"ctx->fpr\[(\d+)\]")
-RE_ANY_V = re.compile(r"ctx->vr\[(\d+)\]")
-RE_ANY_S = re.compile(r"ctx->(cr|xer|ctr|xca)\b")
-RE_ANY_C = re.compile(r"ctx->crf\[(\d)\]")
 
 
 def rewrite_function(body_lines, addr, verify=False, stats=None, live=None, split=None):
@@ -1291,22 +1367,11 @@ def rewrite_function(body_lines, addr, verify=False, stats=None, live=None, spli
     run_decl = None
     if RUNS_ON:
         lines, run_decl = mem_runs(lines, stats)
-    gprs, fprs, vrs, sprs, crfs = set(), set(), set(), set(), set()
-    for l in lines:
-        if "ctx->" not in l:
-            continue
-        for m in RE_ANY_G.finditer(l):
-            gprs.add(int(m.group(1)))
-        for m in RE_ANY_F.finditer(l):
-            fprs.add(int(m.group(1)))
-        for m in RE_ANY_V.finditer(l):
-            if vrall or int(m.group(1)) >= 20:
-                vrs.add(int(m.group(1)))
-        for m in RE_ANY_S.finditer(l):
-            sprs.add(m.group(1))
-        for m in RE_ANY_C.finditer(l):
-            crfs.add(int(m.group(1)))
-    regs = Regs(gprs, fprs, vrs, sprs, crfs, did)
+    known = [_line_of(l, vrall) for l in lines]
+    named = {"g": set(), "f": set(), "v": set(), "s": set(), "c": set()}
+    for kind, n in set().union(*[x.keys for x in known]):
+        named[kind].add(n)
+    regs = Regs(named["g"], named["f"], named["v"], named["s"], named["c"], did)
     if CTX_ON and stats is not None:
         regs.hist = stats.setdefault("ctx", {})
     decl = ("    " + regs.decl()) if regs.all else None
@@ -1316,7 +1381,7 @@ def rewrite_function(body_lines, addr, verify=False, stats=None, live=None, spli
         decl += "\n" + run_decl
     try:
         return _rewrite(lines, addr, regs, decl,
-                        regs.reload(vr_mark=live), verify, stats, live)
+                        regs.reload(vr_mark=live), verify, stats, live, known if regs.hist is None else None)
     except Bail as e:
         if stats is not None:
             stats["bail"] = stats.get("bail", 0) + 1
@@ -1353,18 +1418,34 @@ def rewrite(body_lines, addr, gprs, fprs, vrs, sprs, decl_line, reload, verify=F
         return None, (summarize_plain(body_lines) if live else None)
 
 
-def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
+def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live, known=None):
     # Parse. The snapshot lines at the top (`uint64_t _cs_N = ...`) come
     # before the locals and stay as they are.
     first = 0
     while first < len(body_lines) and body_lines[first].strip().startswith("uint64_t _cs_"):
         first += 1
     lines = body_lines[first:]
-    masked = [_mask(l) for l in lines]
+    if known is not None:
+        known = known[first:]
+        masked = [x.masked for x in known]
+    else:
+        masked = [_mask(l) for l in lines]
     flat = []                               # (line index, node), top level, in order
     restore_lines = set()
     for li, m in enumerate(masked):
-        nodes = _stmts(m, 0, len(m), regs)
+        if known is None:
+            nodes = _stmts(m, 0, len(m), regs)
+        else:
+            x = known[li]
+            if x.nodes is None:
+                if x.bail is None:
+                    try:
+                        x.nodes = _stmts(m, 0, len(m), regs)
+                    except Bail as e:
+                        x.bail = str(e)
+                if x.bail is not None:
+                    raise Bail(x.bail)
+            nodes = x.nodes
         for nd in nodes:
             flat.append((li, nd))
             if nd[0] == "restore":
@@ -1384,6 +1465,14 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
                     stale[sx] = True
 
     sites = [i for i in range(n) if atoms[i][K] in ("call", "sysc", "tramp", "ret", "end")]
+    cand_of = {}                            # changed registers -> the CAND among them
+    for i in sites:
+        d = din[i]
+        if d and d not in cand_of:
+            dm = 0
+            for key in d:
+                dm |= CBIT.get(key, 0)
+            cand_of[d] = dm
     summary = None
     if live:
         bl, bt, after = _live(atoms)
@@ -1416,10 +1505,7 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
                 # its "transfers" and what "reads" them mean nothing.
                 ssum.append((("X",), 0, 0, ()))
                 continue
-            dm = 0
-            if d:
-                for key in d:
-                    dm |= CBIT.get(key, 0)
+            dm = cand_of[d] if d else 0
             if k == "call":
                 al, at_ = after[i]
                 ssum.append((at[EXTRA], dm, al, tuple(at_.items())))
@@ -1464,6 +1550,8 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         if regs.vrs:
             stored = set()
             for mline in masked:
+                if "memcpy(vm_base + " not in mline:
+                    continue
                 for sm in RE_VR_STORE.finditer(mline):
                     stored.add(int(sm.group(1)))
             for at in atoms:
@@ -1478,15 +1566,17 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
     all_regs = regs.all
     n_flush = n_points = 0
     ins = {}                                # line -> [(pos, text)]
+    stores = {}                             # changed registers -> the write-backs outside CAND
     tail = None
     for idx, i in enumerate(sites):
         at = atoms[i]
         k = at[K]
         d = din[i] if din[i] is not None else EMPTY
         if live:
-            keep = frozenset(key for key in d if key not in CBIT)
-            text = regs.store(keep)
-            if any(key in CBIT for key in d):
+            text = stores.get(d)
+            if text is None:
+                text = stores[d] = regs.store([key for key in d if key not in CBIT])
+            if d and cand_of[d]:
                 text = (text + " /*@NV%d@*/" % idx).strip()
         else:
             text = regs.store(d)
@@ -1534,7 +1624,13 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
             continue
         li_ins = ins.get(li)
         if not li_ins:
-            out_lines.append(regs.rename(line))
+            if known is None:
+                out_lines.append(regs.rename(line))
+            else:
+                x = known[li]
+                if x.text is None:
+                    x.text = regs.rename(line)
+                out_lines.append(x.text)
             continue
         li_ins.sort(key=lambda t: t[0])
         parts, at0 = [], 0
@@ -1614,103 +1710,122 @@ def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None):
                         why_out.setdefault(Regs.local(k), []).append(f)
                 st["ind_out"] |= al
 
+    # What the other side of a transfer reads while F's caller waits, for the kinds of
+    # transfer (a site's class) where that is no matter of F's: found once, after LiveIn.
+    indirect = st["any_in"] | CTR
+    known_in = {("I",): indirect, ("H",): ARGS, ("R",): 0, ("S",): SYSC}
+
     def val_in(f, cls):
-        """What the other side of a transfer reads while F's caller waits."""
+        v = known_in.get(cls)
+        if v is not None:
+            return v
         c = cls[0]
         if c == "C" or c == "T":
             g = cls[1]
             if g not in summaries:
                 return ALLC                   # not lifted: unknown code
             return live_in[g] | (ARGS if g in hooked else 0)
-        if c == "I":
-            return st["any_in"] | CTR
-        if c == "H":
-            return ARGS
-        if c == "R":
-            return 0
         if c == "E":
             g = fallthrough.get(f)
             if g is None:
                 return 0                      # a return
             return live_in[g] if g in summaries else ALLC
-        if c == "S":
-            return SYSC
         if c == "J" and ends:
-            v = st["any_in"] | CTR
+            v = indirect
             for g in inner.get(f, ()):
                 v |= live_in[g]
             return v
         return ALLC
 
-    def val_full(f, cls):
-        """The same, and what is read once F's caller runs again."""
-        c = cls[0]
-        if c == "R":
-            return live_out[f]
-        if c == "T" or c == "E" or c == "J":
-            return val_in(f, cls) | live_out[f]   # the target returns to F's caller
-        return val_in(f, cls)
-
-    def ev(f, pair, val):
-        l, toks = pair
+    # Both sets are least fixed points of equations that only ever add registers: a
+    # function is looked at again when one it reads from has changed, in any order.
+    # LiveIn does not depend on LiveOut, so it goes first.
+    readers = {a: [] for a in summaries}      # whose LiveIn reads this one's
+    for f, s in summaries.items():
+        for cls, _m in s["in"][1]:
+            c = cls[0]
+            if (c == "C" or c == "T") and cls[1] in readers:
+                readers[cls[1]].append(f)
+            elif c == "E" and fallthrough.get(f) in readers:
+                readers[fallthrough[f]].append(f)
+            elif c == "J" and ends:
+                for g in inner.get(f, ()):
+                    readers[g].append(f)
+    work = list(summaries)
+    queued = set(work)
+    while work:
+        f = work.pop()
+        queued.discard(f)
+        l, toks = summaries[f]["in"]
+        l |= live_in[f]
         for cls, m in toks:
-            l |= m & val(f, cls)
-        return l
+            l |= m & val_in(f, cls)
+        if l != live_in[f]:
+            live_in[f] = l
+            for g in readers[f]:
+                if g not in queued:
+                    queued.add(g)
+                    work.append(g)
+    for a in summaries:
+        known_in["C", a] = known_in["T", a] = live_in[a] | (ARGS if a in hooked else 0)
 
-    def raise_out(g, m):
-        if g in summaries and m | live_out[g] != live_out[g]:
-            live_out[g] |= m
-            return True
-        return False
-
-    rounds = 0
-    changed = True
-    while changed:
-        changed = False
-        rounds += 1
-        for f, s in summaries.items():
-            li = ev(f, s["in"], val_in)
-            if li | live_in[f] != live_in[f]:
-                live_in[f] |= li
-                changed = True
-            if f in callable_addrs and st["ind_out"] | live_out[f] != live_out[f]:
-                live_out[f] |= st["ind_out"]
-                changed = True
-            lo = live_out[f]
-            if s.get("plain"):
-                # It reloads and may read everything after each of its calls.
-                for cls, _m in s["in"][1]:
-                    c = cls[0]
-                    if c == "C":
-                        changed |= raise_out(cls[1], ALLC)
-                    elif c == "J" and st["ind_out"] != ALLC:
-                        st["ind_out"] = ALLC
-                        changed = True
-                    elif c == "T":
-                        changed |= raise_out(cls[1], lo)
-                    elif c == "E" and fallthrough.get(f) is not None:
-                        changed |= raise_out(fallthrough[f], lo)
-                continue
-            for cls, _dm, al, at in s["sites"]:
+    # LiveOut: what F itself reads after a call to G, and, where F may return or jump away
+    # from there with a register not yet overwritten, what is read after F.
+    after = {a: [] for a in summaries}        # F -> [(G, the registers that pass from LiveOut(F))]
+    sites = {}                                # F -> [(what is read at each transfer, + mask & LiveOut(F))]
+    for f, s in summaries.items():
+        if s.get("plain"):
+            # It reloads and may read everything after each of its calls.
+            for cls, _m in s["in"][1]:
                 c = cls[0]
                 if c == "C":
-                    changed |= raise_out(cls[1], ev(f, (al, at), val_full))
+                    if cls[1] in summaries:
+                        live_out[cls[1]] = ALLC
+                elif c == "J":
+                    st["ind_out"] = ALLC
                 elif c == "T":
-                    changed |= raise_out(cls[1], lo)
-                elif c == "E" and fallthrough.get(f) is not None:
-                    changed |= raise_out(fallthrough[f], lo)
-    need = {}
-    for f, s in summaries.items():
-        out = []
+                    if cls[1] in summaries:
+                        after[f].append((cls[1], ALLC))
+                elif c == "E" and fallthrough.get(f) in summaries:
+                    after[f].append((fallthrough[f], ALLC))
+        row = sites[f] = []
         for cls, _dm, al, at in s["sites"]:
             c = cls[0]
-            if c in ("C", "I", "S"):
-                out.append(ev(f, (al, at), val_full) | val_in(f, cls))
-            else:
-                out.append(val_full(f, cls))  # J, T, E, R: nothing of F runs after it
-        need[f] = out
+            if c == "C" or c == "I" or c == "S":
+                mask = 0
+                for cls2, m in at:
+                    v = known_in.get(cls2)
+                    al |= m & (val_in(f, cls2) if v is None else v)
+                    if cls2[0] in "RTEJ":
+                        mask |= m             # the target returns to F's caller
+                if c == "C" and cls[1] in summaries:
+                    live_out[cls[1]] |= al
+                    if mask:
+                        after[f].append((cls[1], mask))
+                row.append((al | val_in(f, cls), mask))
+            else:                             # J, T, E, R: nothing of F runs after it
+                row.append((val_in(f, cls), ALLC if c in "RTEJ" else 0))
+                g = cls[1] if c == "T" else fallthrough.get(f) if c == "E" else None
+                if g in summaries and not s.get("plain"):
+                    after[f].append((g, ALLC))
+    for f in callable_addrs:
+        live_out[f] |= st["ind_out"]
+    work = list(summaries)
+    queued = set(work)
+    while work:
+        f = work.pop()
+        queued.discard(f)
+        lo = live_out[f]
+        for g, m in after[f]:
+            m &= lo
+            if m | live_out[g] != live_out[g]:
+                live_out[g] |= m
+                if g not in queued:
+                    queued.add(g)
+                    work.append(g)
+    need = {f: [v | (m & live_out[f]) for v, m in row] for f, row in sites.items()}
     if log is not None:
-        log.update(rounds=rounds, any_in=st["any_in"], ind_out=st["ind_out"],
+        log.update(any_in=st["any_in"], ind_out=st["ind_out"],
                    live_in=live_in, live_out=live_out, why_any=why_any, why_out=why_out)
     return need
 

@@ -3,8 +3,9 @@
  * to the camera's clip space, through R = inverse(VP_now) * VP_prev (row-vector
  * form, the game's GL clip space), to where it was last frame; out: the screen
  * delta in internal pixels (previous - current, both without this frame's jitter)
- * in an RG16F image. Camera motion only: a moving object or character gets the
- * camera's vector (the temporal upscalers' reactive mask covers those later).
+ * in an RG16F image. Camera motion only: a moving object gets the camera's vector
+ * (the temporal upscalers' reactive mask covers those later); a character drawn
+ * from its poses has its own (vk_skin_motion.h), taken over here.
  *
  * PS3RECOMP_UP_MV_DEBUG=1 (a check, not a feature): the frame shown is replaced by
  * red = |now - last frame moved by the vectors| x 4 and green = |now - last frame
@@ -19,7 +20,7 @@
  *   S      (sx, sy, sz, oz): the viewport epilogue's scales and z offset (xf[0],
  *          xf[1], xf[2], xf[6]): host NDC = GL NDC * S + offset
  *   O      (ox, oy) now, (ox, oy) last frame, both without jitter (xf[4], xf[5])
- *   J      this frame's jitter in host NDC
+ *   J      this frame's jitter in host NDC; w: > 0.5 = check =3, 0.25 = ownTex is there
  *   sz     (w, h, 1/w, 1/h)
  */
 static const char kMvVS[] =
@@ -30,9 +31,11 @@ static const char kMvVS[] =
 static const char kMvFS[] =
     "#version 450\n" VK_MV_PC
     "layout(set = 0, binding = 0) uniform sampler2D depthTex;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D ownTex;\n"
     "layout(location = 0) out vec4 o;\n"
     "void main() {\n"
     "    vec2 px = gl_FragCoord.xy;\n"
+    "    if (pc.J.w > 0.125 && pc.J.w < 0.5) { vec4 c = texelFetch(ownTex, ivec2(px), 0); if (c.w > 0.5) { o = vec4(c.xy, 0.0, 1.0); return; } }\n"   /* (pc/skin) */
     "    float d = texelFetch(depthTex, ivec2(px), 0).r;\n"
     "    if (pc.J.w > 0.5) { float v = 1.0 / max(1.0 - d, 1e-6); o = vec4(fract(log2(v)) * 8.0 - 4.0, clamp(d * 8.0 - 4.0, -4.0, 4.0), 0.0, 1.0); return; }\n"   /* =3: depth bands */
     "    vec2 un = px * pc.sz.zw * 2.0 - 1.0 - pc.J.xy;\n"
@@ -59,12 +62,14 @@ static const char kMvDbgFS[] =
     "    o = vec4(min(abs(L(c) - L(w)) * 4.0, 1.0), min(abs(L(c) - L(u)) * 4.0, 1.0), 0.0, 1.0);\n"
     "}\n";
 
+#define MV_SETS 8u        /* the vectors' and the mask's sets, used in turn: more than the frames in flight can hold (vk_smaat.inc's
+                           * TAA_SETS). With one, a step of the dynamic resolution gave the frame still on the GPU the new step's images. */
 static struct {
     int           tried, ok;
     VkRenderPass  rp_rg16f;
     VkPipelineLayout pl;
     VkDescriptorPool pool;
-    VkDescriptorSet ds_mv, ds_dbg;
+    VkDescriptorSet ds_mv[MV_SETS], ds_dbg;
     VkPipeline    mv, dbg;
     pfx_image     img, prev, out;     /* the vectors; debug: last frame's colour, the debug picture */
     int           prev_ok;
@@ -122,16 +127,17 @@ static int mv_init(void)
                                         .setLayoutCount = 1, .pSetLayouts = &P.dsl,
                                         .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
     if (qvkCreatePipelineLayout(P.dev, &plci, NULL, &M.pl) != VK_SUCCESS) return 0;
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 };
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3u * (MV_SETS + 1u) };
     VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-                                        .maxSets = 2, .poolSizeCount = 1, .pPoolSizes = &ps };
+                                        .maxSets = MV_SETS + 1u, .poolSizeCount = 1, .pPoolSizes = &ps };
     if (qvkCreateDescriptorPool(P.dev, &dpci, NULL, &M.pool) != VK_SUCCESS) return 0;
-    VkDescriptorSetLayout l2[2] = { P.dsl, P.dsl };
-    VkDescriptorSet s2[2];
+    VkDescriptorSetLayout l2[MV_SETS + 1u];
+    VkDescriptorSet s2[MV_SETS + 1u];
+    for (uint32_t k = 0; k <= MV_SETS; k++) l2[k] = P.dsl;
     VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-                                        .descriptorPool = M.pool, .descriptorSetCount = 2, .pSetLayouts = l2 };
+                                        .descriptorPool = M.pool, .descriptorSetCount = MV_SETS + 1u, .pSetLayouts = l2 };
     if (qvkAllocateDescriptorSets(P.dev, &dai, s2) != VK_SUCCESS) return 0;
-    M.ds_mv = s2[0]; M.ds_dbg = s2[1];
+    memcpy(M.ds_mv, s2, sizeof M.ds_mv); M.ds_dbg = s2[MV_SETS];
     if (!(M.mv = mv_pipeline(kMvFS, M.rp_rg16f, "motion vectors"))) return 0;
     M.ok = 1;
     PFX_LOG("[up] camera motion vectors ready (RG16F at the internal size)\n");
@@ -167,10 +173,49 @@ static void mv_copy(VkCommandBuffer cmd, VkImage from, VkImage to, uint32_t w, u
     qvkCmdCopyImage(cmd, from, VK_IMAGE_LAYOUT_GENERAL, to, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
 }
 
+/* [drs] the vectors' image per step (vk_postfx_steps) */
+static pfx_image s_mv_step[PFX_STEPS], s_mv_other;   /* other: any other size */
+static int mv_is_step(void)
+{
+    for (int k = 0; k < PFX_STEPS; k++) if (M.img.img && s_mv_step[k].img == M.img.img) return 1;
+    return 0;
+}
+static void mv_steps_free(void)
+{
+    if (mv_is_step()) M.img = s_mv_other;
+    memset(&s_mv_other, 0, sizeof s_mv_other);
+    for (int k = 0; k < PFX_STEPS; k++) pfx_image_destroy(&s_mv_step[k]);
+    M.prev_ok = 0;
+}
+static void mv_steps_make(VkCommandBuffer cmd)
+{
+    for (int k = 0; k < s_steps.n; k++)
+        if (!s_mv_step[k].img && !pfx_image_make(&s_mv_step[k], VK_FORMAT_R16G16_SFLOAT, s_steps.w[k], s_steps.h[k],
+                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, M.rp_rg16f))
+            pfx_to_general(cmd, s_mv_step[k].img);
+}
+static void mv_step_pick(VkCommandBuffer cmd, uint32_t w, uint32_t h)
+{
+    if (!s_steps.n || (M.img.img && M.img.w == w && M.img.h == h)) return;
+    int at = -1;
+    for (int k = 0; k < s_steps.n; k++) if (s_steps.w[k] == w && s_steps.h[k] == h) at = k;
+    if (at >= 0) {
+        mv_steps_make(cmd);
+        if (!s_mv_step[at].img) return;
+        if (!mv_is_step()) s_mv_other = M.img;
+        M.img = s_mv_step[at];
+        M.prev_ok = 0;
+    } else if (mv_is_step())
+        M.img = s_mv_other;
+}
+
+static VkImageView s_mv_own;                       /* (pc/skin) */
+void vk_postfx_motion_own(VkImageView own) { s_mv_own = own; }
 int vk_postfx_motion(VkCommandBuffer cmd, VkImageView depth, VkImage color, VkImageView color_view,
                      uint32_t w, uint32_t h, const float pc[28], int debug, VkImageView* out_view)
 {
     if (!mv_init() || !depth) return -1;
+    mv_step_pick(cmd, w, h);                      /* [drs] */
     if (M.img.w != w || M.img.h != h) {
         qvkDeviceWaitIdle(P.dev);
         pfx_image_destroy(&M.img); pfx_image_destroy(&M.prev); pfx_image_destroy(&M.out);
@@ -182,10 +227,12 @@ int vk_postfx_motion(VkCommandBuffer cmd, VkImageView depth, VkImage color, VkIm
     float buf[32];
     memcpy(buf, pc, 28u * sizeof(float));
     buf[26] = debug >= 2 ? 1.0f : 0.0f;
-    buf[27] = debug >= 3 ? 1.0f : 0.0f;   /* =3: the depth it reads, as bands (a check) */
+    buf[27] = debug >= 3 ? 1.0f : s_mv_own ? 0.25f : 0.0f;   /* =3: the depth it reads, as bands (a check) */
     buf[28] = (float)w; buf[29] = (float)h; buf[30] = 1.0f / (float)w; buf[31] = 1.0f / (float)h;
-    pfx_write_set(M.ds_mv, depth, P.point, VK_NULL_HANDLE, P.point, VK_NULL_HANDLE, P.point);
-    mv_full_pass(cmd, M.mv, M.rp_rg16f, &M.img, M.ds_mv, buf);
+    const VkDescriptorSet ds = M.ds_mv[M.n % MV_SETS];
+    pfx_write_set(ds, depth, P.point, s_mv_own, P.point, VK_NULL_HANDLE, P.point);
+    s_mv_own = VK_NULL_HANDLE;
+    mv_full_pass(cmd, M.mv, M.rp_rg16f, &M.img, ds, buf);
     if (out_view) *out_view = M.img.view;
     if (M.n++ == 0u) PFX_LOG("[up] motion vectors: first pass %ux%u%s\n", w, h, debug ? " (PS3RECOMP_UP_MV_DEBUG)" : "");
     if (!debug || !color) return 0;

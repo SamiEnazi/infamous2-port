@@ -1,0 +1,6 @@
+# AMP: the game exactly as it is. It has no numbers.
+# The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
+#: name   = AMP
+#: line   = Cole's own bolts and his Amp. Nothing about the game is changed.
+#: order  = 0
+#: ready  = 1

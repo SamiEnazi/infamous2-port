@@ -1,0 +1,8 @@
+{
+  "game": "inf2",
+  "name": "Big landings (script example)",
+  "author": "inFAMOUS 2 port",
+  "version": "1.0",
+  "description": "Counts your air time and gives a little XP for a new record.",
+  "scripts": ["scripts/main.lua"]
+}

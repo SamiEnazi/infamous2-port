@@ -410,7 +410,10 @@ int main(int argc, char** argv)
     if (argc > 2) s_rng = (u32)strtoul(argv[2], NULL, 0);
     { const char* b = getenv("DELTA_BENCH"); s_bench = b ? atoi(b) : 0; }
 #ifdef _WIN32
-    vm_base = (u8*)VirtualAlloc(NULL, GUEST_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    /* a fixed place: the engine's vertex cache mixes the host address into its keys, so a random one made two runs of the
+     * same stream differ in which buffers it keeps */
+    vm_base = (u8*)VirtualAlloc((void*)(uintptr_t)0x300000000ull, GUEST_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!vm_base) vm_base = (u8*)VirtualAlloc(NULL, GUEST_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
     vm_base = (u8*)calloc(1, GUEST_BYTES);
 #endif

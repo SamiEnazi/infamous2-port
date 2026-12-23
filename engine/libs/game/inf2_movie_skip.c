@@ -104,7 +104,8 @@ void inf2_movie_note_open(int fd, const char* gpath, const char* hpath)
     FILE* f = fopen(hpath, "rb");
     if (f) { if (fread(hd, 1, sizeof hd, f) != sizeof hd) memset(hd, 0, sizeof hd); fclose(f); }
     ms_lock();
-    for (int i = 0; i < MS_MAX; i++) {
+    int i = 0;
+    for (; i < MS_MAX; i++) {
         if (s_mv[i].fd != -1) continue;
         ms_movie* m = &s_mv[i];
         memset(m, 0, sizeof *m);
@@ -120,6 +121,7 @@ void inf2_movie_note_open(int fd, const char* gpath, const char* hpath)
         s_nopen++;
         break;
     }
+    if (i == MS_MAX) { static int said; if (!said) { said = 1; fprintf(stderr, "[movie] %d movies open at once: the next ones cannot be skipped\n", MS_MAX); } }
     ms_unlock();
     if (s_refresh) s_refresh();
 }

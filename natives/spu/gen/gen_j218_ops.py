@@ -1,6 +1,7 @@
 """python -I natives/spu/gen/gen_j218_ops.py [ops]  (needs the lift: work/port/spu/...; with ops = a dry run)
 Generate natives/spu/job218_ops_gen.inc: the op handlers of image 218 through inline_lift.py, callees inlined where
-the tool takes them (a refused callee is dropped from the inline set and stays a call)."""
+the tool takes them (a refused callee is dropped from the inline set and stays a call).
+Its output is made from the game's own code: work on it in work/, never commit it (AGENTS.md)."""
 import os, subprocess, sys, re
 WT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..')) + '/'
 LIFT = WT + 'work/port/spu/jobmod_ab654d30fd90_efe70/spu_recomp.c'

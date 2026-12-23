@@ -43,10 +43,12 @@
  *   PS3_D_STATS=<s>          the counters line every <s> seconds (default 5, 0 = never)
  */
 #include "../../runtime/ppu/ppu_context.h"
+#include "inf2_ab.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/crit_probe.h"   /* (critprobe) PS3_CRIT_PROBE: the tick loop's anim probes */
 #include "../../include/ps3emu/ps3_title_view.h"   /* (critcuts) PS3_CRIT_HALFANIM: gameplay or cutscene */
 #include "../../include/ps3emu/inf2_frame.h"       /* (spoons2) */
+#include "inf2_transforms.h"                       /* (pc/tick) C3's transform pass over a tick list */
 
 #include <stdint.h>
 #include <math.h>
@@ -146,6 +148,8 @@ static void tsc_calibrate(void)
 }
 
 /* ---- configuration ------------------------------------------------------------------------------- */
+static int s_ahead = 1;                                /* PS3_D_AHEAD */
+static int s_thru = 0;                                 /* (native/sys3) PS3_PC_ENTITYTICK: the items' vt+8 thunks skipped (S.thru counts) */
 static int s_tick, s_poll, s_qsort, s_memcpy;          /* parts on */
 static int s_tick_chk, s_qsort_chk, s_poll_chk;         /* check modes */
 static int s_stats_s = 5;
@@ -208,15 +212,18 @@ typedef struct {
     volatile uint64_t q_calls, q_native, q_pass, q_elems, q_t_native, q_t_orig, q_chk, q_bad;
     volatile uint64_t m_calls, poll_raced, poll_bad;
     volatile uint64_t oc_lists, oc_hit, oc_rec, oc_miss_list, oc_miss_par, oc_chk_bad, t_ord, oc_nr[4];   /* (native/frame) D_ORDER */
+    volatile uint64_t thru;                                                  /* (native/sys3) ticks called past their thunk */
 } dstats;
 static dstats S;
 static int s_bad_logged;
 static void first_warn(const char* what, uint32_t a, uint32_t b)
 {
     static uint32_t seen[64]; static int n;
-    for (int i = 0; i < n; i++) if (seen[i] == a) return;
-    if (n < 64) seen[n++] = a;
-    fprintf(stderr, "[dlogic] FIRST OCCURRENCE: %s (0x%08X, 0x%08X)\n", what, a, b);
+    for (int i = 0; i < n && i < 64; i++) if (seen[i] == a) return;
+    if (n > 64) return;                                    /* (the addresses are others after a load: no line a call from then on) */
+    if (n < 64) seen[n] = a;
+    n++;
+    fprintf(stderr, "[dlogic] FIRST OCCURRENCE: %s (0x%08X, 0x%08X)%s\n", what, a, b, n > 64 ? "; others are not named any more" : "");
 }
 
 /* ---- digest -------------------------------------------------------------------------------------- */
@@ -296,7 +303,9 @@ static inline uint32_t get_parent(ppu_context* c, uint32_t obj, uint32_t lr)
  * (the entity classes' vtables point at 0x6AA824 / 0x6DA108 = addi r3,r3,-160; b <tick>), with its anim object
  * waiting for a job. Per vtable: the tick's code, which of the two it reaches (0 = neither) and the adjustment. */
 #define VT8_SLOTS 256
-static struct { uint32_t vt; uint32_t code; int32_t adj; int kind; } s_vt8[VT8_SLOTS];
+/* (native/sys3) thru/tadj/tfn: any vt+8 that is such a thunk (addi r3,r3,d; b t), its target, to be called past the thunk
+ * (PS3_PC_ENTITYTICK, below); 0 = not a thunk */
+static struct { uint32_t vt; uint32_t code; int32_t adj; int kind; uint32_t thru; int32_t tadj; gfn tfn; } s_vt8[VT8_SLOTS];
 static inline int tick_kind(uint32_t a) { return a == 0x00323D8Cu ? 1 : a == 0x00462F38u ? 2 : 0; }
 static inline int vt8_slot(uint32_t vt)
 {
@@ -305,16 +314,20 @@ static inline int vt8_slot(uint32_t vt)
     const uint32_t code = R32(R32(vt + 8));
     int kind = tick_kind(code);
     int32_t adj = 0;
+    uint32_t thru = 0; int32_t tadj = 0; gfn tfn = 0;
     if (!kind && code && code < 0x30000000u) {
         const uint32_t w0 = R32(code), w1 = R32(code + 4);
         if ((w0 & 0xFFFF0000u) == 0x38630000u && (w1 & 0xFC000003u) == 0x48000000u) {   /* addi r3,r3,d; b t */
             int32_t li = (int32_t)(w1 & 0x03FFFFFCu);
             if (li & 0x02000000) li -= 0x04000000;
-            kind = tick_kind(code + 4 + (uint32_t)li);
+            const uint32_t t = code + 4 + (uint32_t)li;
+            kind = tick_kind(t);
             if (kind) adj = (int16_t)(w0 & 0xFFFF);
+            if (t && t < 0x30000000u && (tfn = (gfn)ps3_module_ppu_fn(t)) != 0) { thru = t; tadj = (int16_t)(w0 & 0xFFFF); }
         }
     }
     s_vt8[k].vt = vt; s_vt8[k].code = code; s_vt8[k].adj = adj; s_vt8[k].kind = kind;
+    s_vt8[k].thru = thru; s_vt8[k].tadj = tadj; s_vt8[k].tfn = tfn;
     return (int)k;
 }
 static inline uint32_t vt8_code(uint32_t vt) { return s_vt8[vt8_slot(vt)].code; }
@@ -324,6 +337,38 @@ static uint64_t s_vt8_calls[VT8_SLOTS], s_vt8_not2[VT8_SLOTS], s_vt8_skip[VT8_SL
 static inline void th_note(int k, int not2, int skipped)
 {
     s_vt8_calls[k]++; s_vt8_not2[k] += (uint64_t)not2; s_vt8_skip[k] += (uint64_t)skipped;
+}
+/* (pc/tick) C3's transform pass (inf2_transforms.h; inf2_transforms.c comes with their branch). The calls are direct ones
+ * when that file is in the tree: a weak reference would not pull it out of the static library. Without it, or with
+ * PS3_PC_TRANSFORMS=0, begin only marks what is not due and end does nothing, as the header says. */
+#if defined(__has_include)
+#if __has_include("inf2_transforms.c")
+#define TK_HAVE_XF 1
+#endif
+#endif
+#ifndef TK_HAVE_XF
+#define TK_HAVE_XF 0
+#endif
+static int s_xf;                               /* PS3_PC_TRANSFORMS (default 1; the module's group 115 has the same switch) */
+static void tk_xf_begin(inf2_xf_list* l)
+{
+#if TK_HAVE_XF
+    if (s_xf) { inf2_xf_begin(l); return; }
+#endif
+    if (l->due)
+        for (int32_t k = 0; k < l->n; k++) {
+            const int32_t p = l->parents[k];
+            if (!l->due[k] && p >= 0 && p < k && l->due[p]) l->due[k] = 1;
+            if (!l->due[k]) l->done[k] = 1;
+        }
+}
+static void tk_xf_end(inf2_xf_list* l)
+{
+#if TK_HAVE_XF
+    if (s_xf) inf2_xf_end(l);
+#else
+    (void)l;
+#endif
 }
 static int s_timing;   /* PS3_D_TIMING=1: the us/frame counters (rdtsc around every tick call: not free at ~9,000 calls/frame) */
 /* 1 = the game's tick would return 1 and write nothing (its job is still running): skip it.
@@ -564,6 +609,17 @@ static int s_ocache = 1;                       /* 0 off, 1 on, 2 check */
 static uint32_t s_rec_cur[OC_CAP], s_rec_par[OC_CAP];
 static int32_t s_rec_n;
 static int s_rec_on;
+/* (pc/tick) An item's +4 is its slot in the list it is in, and that may be the other one: 0x4A91B8 puts everything it is
+ * asked for into list 0, 0x464134 its class into list 0 or 1. The game reads a parent's +4 as a slot of the list it sorts
+ * whichever list the parent is in, so a child of an object in the other list was placed after, and waited for, an unrelated
+ * item (or a word past the end of the temporaries), and such a list never came out sorted ("reordered 1.0" a frame on the
+ * ORDER line). Here a parent of the other list is no parent in this one: -1. PS3_D_OTHERLIST=0: as the game reads it. */
+static int s_otherlist = 1;
+static inline int in_list(uint32_t items, int32_t n, uint32_t obj)
+{
+    const uint32_t j = R32(obj + 4);
+    return j < (uint32_t)n && R32(items + 4 * j) == obj;
+}
 static inline ocache_t* oc_for(uint32_t L) { return &s_oc[(L / 20u) & 1u]; }   /* the two lists are 20 bytes apart */
 /* 1 = the cached order is this frame's order (getParent is called for each entity, in index order) */
 static int oc_try(ppu_context* c, ocache_t* oc, uint32_t L, int32_t n)
@@ -576,7 +632,8 @@ static int oc_try(ppu_context* c, ocache_t* oc, uint32_t L, int32_t n)
     }
     for (int32_t k = 0; k < n; k++) {
         const uint32_t p = oc->par[k];
-        if (get_parent(c, oc->items[k], 0x0032E464u) != p || (p && (int32_t)R32(p + 4) != oc->opos[k])) {
+        if (get_parent(c, oc->items[k], 0x0032E464u) != p ||
+            (p && (s_otherlist && oc->opos[k] < 0 ? in_list(items, n, p) : (int32_t)R32(p + 4) != oc->opos[k]))) {
             S.oc_miss_par++; oc->valid = 0; return 0;
         }
     }
@@ -593,8 +650,9 @@ static void oc_record(ocache_t* oc, uint32_t L, int32_t n, int ident, uint32_t O
         const uint32_t it = R32(items + 4 * (uint32_t)k), p = s_rec_par[k];
         if (!it || s_rec_cur[k] != it) { S.oc_nr[1]++; return; }
         int32_t j = -1;
-        if (p) {   /* the DFS reads the parent's +4 as a slot of THIS list (also for a parent in the other list):
-                    * already placed (< k) = the identity step; the check compares that +4 each frame */
+        if (p && (!s_otherlist || in_list(items, n, p))) {
+                   /* the DFS reads the parent's +4 as a slot of this list (PS3_D_OTHERLIST=0: also for a parent in the other
+                    * list): already placed (< k) = the identity step; the check compares that +4 each frame */
             j = (int32_t)R32(p + 4);
             if (j < 0 || j >= k) { S.oc_nr[2]++; return; }
         }
@@ -710,7 +768,7 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
             for (;;) {
                 const uint32_t parent = get_parent(c, cur, 0x0032E464u);
                 if (s_rec_on) { if (s_rec_n < OC_CAP) { s_rec_cur[s_rec_n] = cur; s_rec_par[s_rec_n] = parent; } s_rec_n++; }
-                if (parent == 0) break;
+                if (parent == 0 || (s_otherlist && !in_list(items, n, parent))) break;
                 const uint32_t pidx = R32(parent + 4);
                 v21 = (int32_t)R32(P + 4 * pidx);
                 if (v21 >= 0) break;
@@ -806,6 +864,35 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
         for (int32_t k = 0; k < n2; k++) W8(p + cnt + (uint32_t)k, v);
         W32(sp + 0xC0, cnt + (uint32_t)n2);
     }
+    /* (pc/tick) C3's pass takes the items whose whole tick is their transform: marked done here, before the loop */
+    inf2_xf_list xl;
+    int xf = 0;
+    if (s_xf && s_otherlist && n2 > 0) {
+        static struct { uint32_t* items; int32_t* parents; uint8_t* done; int32_t room; } h;
+        if (n2 > h.room) {
+            const int32_t want = n2 + n2 / 2 + 1024;
+            uint32_t* a = (uint32_t*)realloc(h.items, sizeof(uint32_t) * (size_t)want);
+            if (a) h.items = a;
+            int32_t* b = (int32_t*)realloc(h.parents, sizeof(int32_t) * (size_t)want);
+            if (b) h.parents = b;
+            uint8_t* d = (uint8_t*)realloc(h.done, (size_t)want);
+            if (d) h.done = d;
+            if (a && b && d) h.room = want;
+        }
+        if (n2 <= h.room) {
+            const uint32_t its = R32(L + 4), O = Oh ? 0 : R32(sp + 0x7C), F = R32(sp + 0xBC);
+            for (int32_t k = 0; k < n2; k++) {
+                h.items[k] = R32(its + 4 * (uint32_t)k);
+                h.parents[k] = Oh ? Oh[k] : (int32_t)R32(O + 4 * (uint32_t)k);
+            }
+            memset(h.done, 0, (size_t)n2);
+            const inf2_xf_list l = { c, L, h.items, h.parents, NULL, h.done, n2 };
+            xl = l;
+            xf = 1;
+            tk_xf_begin(&xl);
+            for (int32_t k = 0; k < n2; k++) if (h.done[k]) W8(F + (uint32_t)k, 1);
+        }
+    }
     const uint64_t t2 = tsc();
     uint64_t tcalls = 0;
     /* (critprobe) P2 / P3 / P4: pass times, kicks, postponements (PS3_CRIT_PROBE only) */
@@ -829,6 +916,22 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
                 if (p >= 0 && R8(F + (uint32_t)p) == 0) {
                     if (cp) { g_cp_anim.postpones++; if (k < 8192 && !cp_pp[k]) cp_pp[k] = 1; }   /* (critprobe) P4 */
                     goto postpone;
+                }
+                if (s_ahead && k + 2 < n2 && INF2_AB_ON("tick", 28)) {
+                    /* (native/main1) PS3_D_AHEAD: what the next entities' ticks read comes into the cache while this one works
+                     * (prefetches only). The entity object starts 0xA0 before the item: its lines, two ticks ahead; one tick
+                     * ahead what hangs on it: the place of its pivot (+0x14), its parent (+0x1C), its first child (+0x110),
+                     * the animation (+0x230) the poll tests. */
+                    const uint32_t its = R32(L + 4), a1 = R32(its + 4 * (uint32_t)(k + 1)), a2 = R32(its + 4 * (uint32_t)(k + 2));
+                    if (a2) for (uint32_t l = 0; l <= 0x280; l += 0x40) __builtin_prefetch(vm_base + (uint32_t)(a2 - 0xA0u + l));
+                    if (a1) {
+                        const uint32_t e = a1 - 0xA0u, pivot = R32(e + 0x14), parent = R32(e + 0x1C), child = R32(e + 0x110), anim = R32(e + 0x230);
+                        __builtin_prefetch(vm_base + (uint32_t)(pivot + 0x70u));
+                        __builtin_prefetch(vm_base + (uint32_t)(parent + 0xF8u));
+                        __builtin_prefetch(vm_base + child);
+                        __builtin_prefetch(vm_base + (uint32_t)(child + 0x40u));
+                        __builtin_prefetch(vm_base + (uint32_t)(anim + 0x66Cu));
+                    }
                 }
                 const uint32_t vt = R32(item);
                 int32_t res;
@@ -865,8 +968,22 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
                         t_half_item = item; t_half_e = s_vt8[kh].kind ? item + (uint32_t)s_vt8[kh].adj : 0;
                     }
                     const uint64_t tch = __builtin_expect(s_chg, 0) ? tsc() : 0;
-                    c->gpr[3] = item;
-                    gvcall(c, R32(vt + 8), 0x0032E764u);
+                    const int kt = s_thru ? vt8_slot(vt) : 0;
+                    if (s_thru && s_vt8[kt].tfn) {
+                        /* (native/sys3) the thunk is addi r3,r3,d; b t: t called with r3 + d, from the same call site (the
+                         * bctrl's ctr and r2 as the descriptor gives them) */
+                        const uint32_t desc = R32(vt + 8);
+                        c->gpr[3] = (uint32_t)(item + (uint32_t)s_vt8[kt].tadj);
+                        c->ctr = s_vt8[kt].code;
+                        c->gpr[2] = R32(desc + 4);
+                        c->lr = 0x0032E764u;
+                        s_vt8[kt].tfn(c);
+                        c->gpr[2] = TOC;
+                        S.thru++;
+                    } else {
+                        c->gpr[3] = item;
+                        gvcall(c, R32(vt + 8), 0x0032E764u);
+                    }
                     if (__builtin_expect(s_chg, 0) && (uint32_t)c->gpr[3] == 2u) chg_note(item, !s_vt8[vt8_slot(vt)].kind, tsc() - tch);
                     t_half_e = 0;
                     if (s_timing) tcalls += tsc() - tc;
@@ -913,6 +1030,7 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
         }
     }
     __atomic_store_n(&g_wws_crit_window, 0, __ATOMIC_RELAXED);
+    if (xf) tk_xf_end(&xl);
     if (cp && n2 > 0) {   /* (critprobe) P4: the deepest pass a postponed entity ticked in */
         uint32_t mx = 0;
         for (int32_t i = 0; i < n2 && i < 8192; i++) if (cp_pp[i] > mx) mx = cp_pp[i];
@@ -925,6 +1043,9 @@ static void tick_list(ppu_context* c, uint32_t L, int32_t n, uint32_t sp)
     if (!Oh) { c->gpr[3] = sp + 0x7C; gcall(c, F_64C7F0(), 0x0032E820u); }   /* (D_ORDER: not allocated on a hit) */
     c->gpr[3] = alloc0; gcall(c, F_4CF884(), 0x0032E82Cu);           /* pop */
 }
+
+#include "../../include/ps3emu/pc_stats.h"
+#include "inf2_tick_run.h"   /* (pc/tick) the same work with the world clock: only what is due (PS3_PC_TICK) */
 
 static void tick_native(ppu_context* c)
 {
@@ -950,10 +1071,11 @@ static void tick_native(ppu_context* c)
         c->gpr[3] = a1; gcall(c, F_7A1AC(), 0x0032E87Cu);
         c->gpr[3] = R32(0x009AB1FCu); gcall(c, F_1DFE78(), 0x0032E888u);
     }
+    const int due = tkr_ticks(c, a1);
     for (; v6 <= 1; v6++) {
         const uint32_t L = a1 + 51216 + 20 * (uint32_t)v6;
         const int32_t n = (int32_t)R32(L + 8);
-        if (n != 0) tick_list(c, L, n, sp);
+        if (n != 0 && !(due && tkr_list(c, L, v6, sp))) tick_list(c, L, n, sp);
     }
     c->gpr[3] = a1; gcall(c, F_7A1AC(), 0x0032E0E4u);
     if (a2 != 0) {
@@ -1201,8 +1323,13 @@ static int q_prepare(uint32_t base, uint32_t n)
         qkey* k = (qkey*)realloc(s_qk, sizeof(qkey) * cap);
         int32_t* a = (int32_t*)realloc(s_qa, sizeof(int32_t) * cap);
         int32_t* t = (int32_t*)realloc(s_qtmp, sizeof(int32_t) * cap);
+        /* what did grow has moved and its old block is gone: keep each new one, also when another could not grow (the
+         * buffers then hold at least s_qcap still, and the game sorts) */
+        if (k) s_qk = k;
+        if (a) s_qa = a;
+        if (t) s_qtmp = t;
         if (!k || !a || !t) return 0;
-        s_qk = k; s_qa = a; s_qtmp = t; s_qcap = cap;
+        s_qcap = cap;
     }
     for (uint32_t i = 0; i < n; i++) {
         qkey* k = &s_qk[i];
@@ -1329,6 +1456,7 @@ static void stats_loop(void)
                     now.oc_lists > last.oc_lists ? 100.0 * (double)(now.oc_hit - last.oc_hit) / (double)(now.oc_lists - last.oc_lists) : 0.0,
                     PF(oc_rec), PF(oc_miss_list), PF(oc_miss_par), US(t_ord), PF(oc_nr[0]), PF(oc_nr[1]), PF(oc_nr[2]), PF(oc_nr[3]), now.oc_chk_bad ? " -- CHECK MISMATCHES" : "");
         if (s_ocache == 2) fprintf(stderr, " (%llu bad)", (unsigned long long)now.oc_chk_bad);
+        if (s_thru) fprintf(stderr, " | %.0f ticks past their thunk (PS3_PC_ENTITYTICK)", PF(thru));   /* (native/sys3) */
         if (s_tick_chk) fprintf(stderr, " | check %.1f lists/frame, %llu bad, %llu anomalies", PF(chk_lists),
                                 (unsigned long long)now.chk_bad, (unsigned long long)now.chk_anom);
         if (s_poll_chk) fprintf(stderr, " | poll check: %llu raced (finished meanwhile), %llu bad",
@@ -1346,6 +1474,7 @@ static void stats_loop(void)
             lj = j; lns = ns; ll = l;
         }
         fprintf(stderr, " | MEMCPY %.0f native calls/frame\n", PF(m_calls));
+        tkr_report(f);
         {   /* (critcuts) */
             static uint64_t lh[7], lr[3];
             uint64_t r[3]; wws_critcuts_counters(r);
@@ -1415,8 +1544,12 @@ void inf2_dlogic_install(void)
         const char* e = getenv("PS3_D_ORDER_CACHE");
         s_ocache = !e || !*e ? 1 : strcmp(e, "check") == 0 ? 2 : (e[0] == '0' && e[1] == 0) ? 0 : 1;
     }
+    s_otherlist = env_flag("PS3_D_OTHERLIST", 1);
+    s_xf = TK_HAVE_XF && env_flag("PS3_PC_TRANSFORMS", 1);
     s_poll_chk = s_poll && env_flag("PS3_D_POLL_CHECK", 0);   /* (needs the native tick: PS3_D_CHECK runs the game's) */
     s_qsort = all && env_flag("PS3_D_QSORT", 1);
+    s_ahead = env_flag("PS3_D_AHEAD", 1);
+    s_thru = s_tick && env_flag("PS3_PC_ENTITYTICK", 1);   /* (native/sys3) the module's group 40 has the same switch and default */
     s_memcpy = all && env_flag("PS3_D_MEMCPY", 0);   /* default off: see the header */
     s_tick_chk = all && (chk || env_flag("PS3_D_TICK_CHECK", 0));
     s_qsort_chk = all && (chk || env_flag("PS3_D_QSORT_CHECK", 0));
@@ -1438,19 +1571,34 @@ void inf2_dlogic_install(void)
                 sqrt((double)s_half_cm2) / 100.0, s_half4_cm2 < 1.0e38f ? ", every 4th beyond PS3_FAR_WORK_M's far distance" : "",
                 ppu_hook_exists(0x000F3DE8u) ? "" : " -- NOT applied: this lift has no hook slot 0x000F3DE8");
     }
+    tkr_install();
     if (s_tick_chk) ppu_hook_set(0x006AB340u, hook_copy_resize);
     if (s_qsort || s_qsort_chk) ppu_hook_set(0x00629138u, hook_qsort);
     if (s_memcpy) { ppu_hook_set(0x00626900u, hook_memcpy); ppu_hook_set(0x00630538u, hook_memset); }
     inf2_frame_install();       /* (spoons2) the frame clock + the loader slice (inf2_frame.c); the other spoons2 parts chain after it */
     { void inf2_iowait_install(void); inf2_iowait_install(); }   /* (native/main) PS3_IO_WAIT: stream-queue polls wait on the file thread (inf2_iowait.c) */
+    { void inf2_sys5_install(void); inf2_sys5_install(); }   /* (native/sys5) PS3_PC_FRAMEWAIT: end_frame's wait for the RSX without lv2 (inf2_sys5.c) */
     { void inf2_lights_install(void); inf2_lights_install(); }   /* (spoons2) item 7: each lit object its 48 nearest lights + counter (inf2_lights.c) */
     { void inf2_pop_install(void); inf2_pop_install(); }   /* (spoons2) item 10: population follows Detail distance (inf2_pop.c) */
     { void inf2_caps_install(void); inf2_caps_install(); }   /* (native/caps) the game's PS3-sized caps: counters + RAM-sized walker lists (inf2_caps.c) */
+    { void inf2_arcs_install(void); inf2_arcs_install(); }   /* (pc/arcs) PS3_PC_ARCS: lightning arcs (inf2_arcs.c); PS3_PC_TRAILS: trails and streaks (inf2_trails.c) */
+    { void inf2_menu_install(void); inf2_menu_install(); }   /* the PC settings in the game's own Options screen (inf2_menu.c) */
+    { void inf2_guns_page_install(void); inf2_guns_page_install(); }   /* PS3_PC_GUNS: the Weapons tab in the powers menu (inf2_guns_page.c); after inf2_menu: it chains to its hooks */
     inf2_farwork_install();     /* (spoons2 item 9) far work at a lower rate on small CPUs (inf2_farwork.c) */
+    { void pc_skin_install(void); pc_skin_install(); }   /* (pc/skin) PS3_PC_SKINPOSE: a character's pose once on the GPU, blended there (pc_skin.c) */
+    { void inf2_pose_rate_install(void); inf2_pose_rate_install(); }   /* (pc/anim) a character's pose in its own turns (inf2_pose_rate.c); after the world clock */
+    { void inf2_debug_world_install(void); inf2_debug_world_install(); }   /* [debug] F4's look at the world (inf2_debug_world.c); just before the smoothing, whose walk hook calls it */
+    { void pcb_install(void); pcb_install(); }   /* (pc/blend) PS3_PC_BLEND: objects are drawn between their last two updates (pc_blend.c) */
+    { void pc_fx_install(void); pc_fx_install(); }   /* (pc/fx) PS3_PC_FXGPU: the particle emitters on the GPU (pc_fx_emitters.c); after the blend and the render thread */
+    { void pc_pose_host_install(void); pc_pose_host_install(); }   /* (pc/pose) PS3_PC_POSE_HOST: the characters' poses without a job (pose/pose_system.c); after pc_blend: it finishes them before pc_skin_walk looks */
+    { void pc_gun_model_install(void), pc_gun_test_install(void); pc_gun_model_install(); pc_gun_test_install(); }   /* (guns) PS3_PC_GUNS: the gun Cole holds, its pack read now (pc_gun_model.c) */
     inf2_critprobe_install();   /* (critprobe) after the others: its hooks win the shared slots */
-    { void inf2_shadowcache_install(void); inf2_shadowcache_install(); }   /* (native/shadow) the far sun-shadow cascade kept in VRAM (inf2_shadowcache.c); after critprobe: it checks the 0xCDE2C slot is free */
-    fprintf(stderr, "[dlogic] track D: TICK %s, ORDER %s (PS3_D_ORDER_CACHE), POLL %s, HELP %s, QSORT %s, MEMCPY %s%s%s (PS3_D=0: all off)\n",
-            s_tick_chk ? "check" : s_tick ? "on" : "off",
+    { void pc_light_kicks_install(void); pc_light_kicks_install(); }   /* (pc/gpu) PS3_PC_LIGHT_JOBS (pc_light_kicks.c); after the job runner's own hook on 0x350864, which it calls */
+    { int pc_shadow_install(void); void inf2_shadowcache_install(void); if (!pc_shadow_install()) inf2_shadowcache_install(); }   /* (pc/gpu) PS3_PC_SHADOW (pc_shadow.c), else: */   /* (native/shadow) the far sun-shadow cascade kept in VRAM (inf2_shadowcache.c); after critprobe: it checks the 0xCDE2C slot is free */
+    { void pc_city_game_install(void); pc_city_game_install(); }   /* (pc/city) PS3_PC_CITY: what goes into the scene's static lists is the renderer's (pc_city_game.c); after pcb_install: its 0x138288 hook chains to that one */
+    { void pc_walk_install(void); pc_walk_install(); }   /* (pc/walk) PS3_PC_WALK: the scene walk without the city (pc_walk.c); after the shadow cache: its 0x2ED354 hook chains to that one */
+    fprintf(stderr, "[dlogic] track D: TICK %s%s, ORDER %s (PS3_D_ORDER_CACHE), POLL %s, HELP %s, QSORT %s, MEMCPY %s%s%s (PS3_D=0: all off)\n",
+            s_tick_chk ? "check" : s_tick ? "on" : "off", s_thru && !s_tick_chk ? " (items past their thunks: PS3_PC_ENTITYTICK)" : "",
             !(s_tick && !s_tick_chk) ? "-" : s_ocache == 2 ? "check" : s_ocache ? "kept across frames" : "every frame",
             s_tick && !s_tick_chk && s_poll ? (s_poll_chk ? "check" : "on") : "off",
             s_tick && !s_tick_chk && s_poll && inf2_dlogic_help ? "on (job runner)" : "off",

@@ -49,6 +49,7 @@
  * PS3_PC_PPU_NATIVE_S=<s>: the [gfx] counters line every <s> seconds of hook traffic (default 10; 0 = never).
  */
 #include "../../runtime/ppu/ppu_context.h"
+#include "inf2_ab.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/ps3_pcr.h"
 
@@ -235,7 +236,15 @@ static void prof_break(u32 from, u32 to)
 
 /* Append k op words for context ctx; 1 = recorded (the command buffer holds them, current moved), 0 = not (the
  * caller runs the game's function). */
+static u32 s_rec_head, s_rec_head_ctx;   /* (gfx2) the write head right after the last recorded ops (captures start there) */
+static int rec_put0(u32 ctx, const u32* ops, u32 k);
 static int rec_put(u32 ctx, const u32* ops, u32 k)
+{
+    const int r = rec_put0(ctx, ops, k);
+    if (r) { s_rec_head = R32(ctx + 8u); s_rec_head_ctx = ctx; }
+    return r;
+}
+static int rec_put0(u32 ctx, const u32* ops, u32 k)
 {
     imm_guard();
     if (!k || k > PCR_INLINE_MAXOPS) { s_dec[D_SHAPE]++; return 0; }
@@ -732,9 +741,22 @@ static const pcr_vprog* vpc_get(u32 ucode, u32 ninst, u32 load)
         __atomic_thread_fence(__ATOMIC_RELEASE);
         s_vpc[slot].ucode = ucode; s_vpc[slot].ninst = ninst; s_vpc[slot].load = load; s_vpc[slot].rec = r; s_vpc[slot].stamp = stamp;
         s_vpc_bytes += sizeof(pcr_vprog) + 2u * nb; s_vpc_new++;
+    } else {
+        static int said;
+        if (!said) { said = 1; fprintf(stderr, "[gfx] %llu MB of prepared vertex programs: new ones go the game's own way from here on\n", (unsigned long long)(s_vpc_bytes >> 20)); }
     }
     __atomic_store_n(&s_vpc_lock, 0, __ATOMIC_RELEASE);
     return r;
+}
+/* (native/main1) What the next draws will read, from the order of the draws before (it hardly changes between frames):
+ * for a key, the one that came two calls later last time. A wrong one costs a useless prefetch, nothing else. */
+typedef struct { u32 later[2048], last[2], n; } ahead2;
+static inline u32 ahead2_visit(ahead2* t, u32 key)
+{
+    u32* o = &t->last[t->n++ & 1u];
+    t->later[(*o * 2654435761u) >> 21] = key;
+    *o = key;
+    return t->later[(key * 2654435761u) >> 21];
 }
 static void hk_54A770(ppu_context* c, ppu_hook_body body)   /* (ctx, load r4, ninst r5, microcode r6) */
 {
@@ -745,6 +767,19 @@ static void hk_54A770(ppu_context* c, ppu_hook_body body)   /* (ctx, load r4, ni
     if (!ninst || ninst > 544u || load >= 544u || load + ninst > 544u || uc < 0x10000u || uc > 0xF0000000u) { s_dec[D_SHAPE]++; DECLINE(); }
     if (ctx != cur_ctx() || !lists_on()) { s_dec[D_CTX]++; DECLINE(); }
     const pcr_vprog* r = vpc_get(uc, (u32)ninst, load);
+    if (r && c->thread_id == 1 && INF2_AB_ON("gfx", 30)) {   /* the program after the next one: its entry, its record's and its microcode's ends */
+        static ahead2 tu;
+        static struct { u32 uc, nb, h; const void* be; } kept[256];
+        const u32 row = (uc * 2654435761u) >> 24, soon = ahead2_visit(&tu, uc), at = (soon * 2654435761u) >> 24;
+        kept[row].uc = uc; kept[row].nb = 16u * (u32)ninst; kept[row].be = PCR_VPROG_WORDS(r) + 4u * (u32)ninst;
+        kept[row].h = vpc_hash(uc, (u32)ninst, load) & (VPC_N - 1u);
+        if (kept[at].uc == soon && soon) {
+            const char* be = (const char*)kept[at].be;
+            __builtin_prefetch(&s_vpc[kept[at].h]);
+            __builtin_prefetch(be); __builtin_prefetch(be + kept[at].nb - 16);
+            __builtin_prefetch(vm_base + soon); __builtin_prefetch(vm_base + soon + kept[at].nb - 16u);
+        }
+    }
     if (!r) { s_dec[D_SHAPE]++; DECLINE(); }
     const u64 pa = (u64)(uintptr_t)r;
     const u32 ops[3] = { ((u32)PCR_OP_VPROG << 24) | 2u, (u32)pa, (u32)(pa >> 32) };
@@ -843,6 +878,11 @@ static void hk_2FA220(ppu_context* c, ppu_hook_body body)
     const u32 ctx = cur_ctx();
     if (!lists_on()) { s_dec[D_CTX]++; DECLINE(); }
     const u32 v2 = R32(ARG(3) + 8u), lst = v2 + 0x58u, arr = R32(lst), cnt = R32(lst + 4u);
+    if (c->thread_id == 1 && INF2_AB_ON("gfx", 30)) {
+        static ahead2 ta, td;
+        const u32 a = ahead2_visit(&ta, arr), d = (int32_t)cnt > 0 ? ahead2_visit(&td, R32(arr)) : 0;
+        __builtin_prefetch(vm_base + a); __builtin_prefetch(vm_base + d); __builtin_prefetch(vm_base + (u32)(d + 0x40u));
+    }
     u32 mv[2u * 72u], np = 0, mask = 0;
     u64 r3 = c->gpr[3], r10 = c->gpr[10];
     if ((int32_t)cnt > 0) {
@@ -962,7 +1002,7 @@ static void hk_2FDAC4(ppu_context* c, ppu_hook_body body)
     if (!(s_mask & 1024) || !(s_mask & 32) || !(s_mask & 4)) DECLINE();
     const u32 a1 = ARG(3);
     if ((int16_t)R16(a1 + 68u) >= 0 || (int16_t)R16(a1 + 70u) >= 0 || (int16_t)R16(a1 + 84u) >= 0) { s_matb_dec++; DECLINE(); }
-    const u32 v11 = R32(a1 + 16u), v12 = R32(R32(0x009AC798u));
+    const u32 v11 = R32(a1 + 16u), v12 = R32(R32(0x009AA768u) + 0x2030u);   /* the frame's arena */
     if (v11 >= v12 && v12 + 0x480000u > v11) { s_matb_dec++; DECLINE(); }
     const u32 ctx = cur_ctx();
     if (!lists_on()) { s_dec[D_CTX]++; DECLINE(); }
@@ -1041,6 +1081,8 @@ static int raw_put(ppu_context* c, u32 ctx, const u32* w, u32 n)
     }
     return 0;
 }
+/* (pc_walk.c) words of its own at the current write head: whatever is recorded next starts a new block behind them */
+int inf2_gfx_words(ppu_context* c, const u32* w, u32 n) { imm_guard(); return raw_put(c, cur_ctx(), w, n); }
 /* the capture as PS3 words after all: BEGIN, then each attribute command, in order */
 static void imm_abort(ppu_context* c)
 {
@@ -1162,6 +1204,189 @@ static void hk_54A170(ppu_context* c, ppu_hook_body body)   /* attribute r4 = by
 /* a hooked setter other than the attribute ones inside a capture: the capture goes out as PS3 words first */
 static inline void imm_guard(void) { if (__builtin_expect(s_imm.on && s_imm.c, 0)) imm_abort(s_imm.c); }
 
+
+/* ---- (gfx2, 2026-12-19) bit 2048: CAPTURE -- code that writes PS3 words itself, turned into ops after it ran -----------
+ * Some of the submission writes its command words inline, not through a hooked setter: the material switch 0x34E97C
+ * (dispatch_material_shader_table, the hottest PPU function: 12 kinds of shader parameter, a transform constant row
+ * each) and the vertex-shader table 0x34C278 (17 inline constant writers) -- most of the ~270 constant rows a frame
+ * that still reached the walker as words. A capture runs the game's own code (lifted, or a native of it), then reads
+ * back what it wrote at the write head and records the same thing as ops (rec_put), at the same place in the buffer.
+ * Exact by construction: the words are the game's; the ops say the same methods in the same order (registers as
+ * PCR_OP_REGS pairs, 0x1EFC bursts as PCR_OP_CONST rows). Taken only when it is safe to move the write head back:
+ * the same context and buffer segment (no wrap, the callback did not run), no put published meanwhile (the walker
+ * cannot have read the words), nothing but plain register writes / constant bursts / draws in them (no jump, call,
+ * marker or block of a hooked setter, method_ok; draws: cap_decode), only the words after the last ops a hooked
+ * setter recorded meanwhile (cap_end), at most PCR_HBLK_WORDS ops. Anything else: the words stay.
+ * Usable by natives too: inf2_gfx_cap_begin() before the code, inf2_gfx_cap_end(token) after it. */
+static u64 s_cap_n[5];   /* captures, converted, words kept (not convertible / moved), nothing written, words converted */
+typedef struct { u32 ctx, beg, cur, put, ok; u64 rec; } gcap;
+static inline gcap cap_begin(void)
+{
+    gcap t; t.ok = 0;
+    if (!(s_mask & 2048) || s_imm.on || !lists_on()) return t;
+    t.ctx = cur_ctx(); t.beg = R32(t.ctx); t.cur = R32(t.ctx + 8u); t.put = put_now(); t.rec = s_rec_calls; t.ok = 1;
+    return t;
+}
+/* the words [a, b) as ops into o (at most cap words); 0 = not all of them can be */
+static u64 s_cap_draws[3];   /* (gfx2) draws taken in captures: PCR_OP_DRAW, PCR_OP_DRAWX, as their (method, value) pairs */
+/* one (method, value) pair onto the open PCR_OP_REGS (a new one when none is open); 0 = no room */
+static inline int cap_pair(u32* o, u32* n, u32* regs_at, u32 cap, u32 r, u32 v)
+{
+    if (*regs_at == ~0u) {
+        if (*n + 2u > cap) return 0;
+        o[(*n)++] = 0; o[(*n)++] = 0; *regs_at = *n - 1u;
+    }
+    if (*n + 2u > cap) return 0;
+    o[(*n)++] = r; o[(*n)++] = v;
+    o[*regs_at]++;
+    o[*regs_at - 1u] = ((u32)PCR_OP_REGS << 24) | (1u + 2u * o[*regs_at]);
+    return 1;
+}
+static u32 cap_decode(u32 a, u32 b, u32* o, u32 cap)
+{
+    u32 n = 0, regs_at = ~0u;
+    /* (gfx2, 2026-12-19) draws too (the PPU's own mesh draw 0x18358C writes its arrays, index array, BEGIN, batches and
+     * END inline). A plain draw -- BEGIN prim, DRAW_INDEX_ARRAY / DRAW_ARRAYS batches consecutive from one first, END;
+     * inside it only the vertex base offset / index (0x1738 / 0x173C) set before the first batch and, after it, set
+     * again to the value the batches saw, and the vertex cache invalidates (0x1714 / 0x1718: dropped, as the setter
+     * hooks drop them) -- becomes one PCR_OP_DRAW (indexed triangles, base 0: as cellGcmSetDrawIndexArray's hook makes
+     * it) or PCR_OP_DRAWX, after the base registers as they were at the batches. Any other draw of those methods (an
+     * instanced one: 0x18358C sets the base index per instance between the batches of one BEGIN / END) goes as its
+     * own (method, value) pairs in order, through the block's register path (the dispatcher draws it, base per
+     * packet, as from the words). The index array is the one the captured words set. */
+    u32 ixo = 0, ixf = 0, ixk = 0, inb = 0, prim = 0, bm = 0, first = 0, total = 0, bv[2] = { 0, 0 }, bk = 0, simple = 0;
+    u32 st_n = 0, st_ra = ~0u, st_cnt = 0, dn[3] = { 0, 0, 0 };
+    while (a < b) {
+        const u32 w = R32(a); a += 4u;
+        if (!w) continue;                                                     /* NOP word */
+        const u32 type = w >> 29, cnt = (w >> 18) & 0x7FFu, m = w & 0x1FFCu;
+        if ((type != 0u && type != 2u) || (w & 3u) || ((w >> 13) & 7u) || !cnt || a + 4u * cnt > b) return 0;
+        if (m == 0x1EFCu && type == 0u) {                                     /* constant burst: slot, rows */
+            if (inb || cnt < 5u || cnt > 33u || (cnt - 1u) & 3u) return 0;
+            const u32 nvec = (cnt - 1u) / 4u;
+            if (n + 3u + 4u * nvec > cap) return 0;
+            regs_at = ~0u;
+            o[n++] = ((u32)PCR_OP_CONST << 24) | (2u + 4u * nvec);
+            o[n++] = R32(a); o[n++] = nvec;
+            for (u32 i = 0; i < 4u * nvec; i++) o[n++] = R32(a + 4u + 4u * i);
+            a += 4u * cnt;
+            continue;
+        }
+        for (u32 i = 0; i < cnt; i++) {
+            const u32 r = type == 0u ? m + 4u * i : m, v = R32(a + 4u * i);
+            if (r == 0x1808u && v) {                                          /* BEGIN: the draw's pairs from here */
+                if (inb) return 0;
+                inb = 1; prim = v; bm = 0; total = 0; bk = 0; simple = 1;
+                st_n = n; st_ra = regs_at; st_cnt = regs_at != ~0u ? o[regs_at] : 0u;
+            } else if (r == 0x1808u) {                                        /* END */
+                if (!inb || !bm) return 0;
+                inb = 0;
+                if (simple && total) {                                        /* the pairs out again: one draw op */
+                    n = st_n; regs_at = st_ra;
+                    if (regs_at != ~0u) { o[regs_at] = st_cnt; o[regs_at - 1u] = ((u32)PCR_OP_REGS << 24) | (1u + 2u * st_cnt); }
+                    for (u32 q = 0; q < 2u; q++)
+                        if ((bk >> q & 1u) && !cap_pair(o, &n, &regs_at, cap, q ? 0x173Cu : 0x1738u, bv[q])) return 0;
+                    if (n + 6u > cap) return 0;
+                    regs_at = ~0u;
+                    const u64 off2 = (u64)ixo + (u64)first * ((ixf & 0xF0u) == 0x10u ? 2u : 4u);
+                    if (bm == 0x1824u && (ixk & 3u) == 3u && prim == 5u && (ixf & ~0x11u) == 0u && first < 0x01000000u &&
+                        off2 < 0x80000000ull && !bv[0] && !bv[1]) {
+                        o[n++] = ((u32)PCR_OP_DRAW << 24) | 3u; o[n++] = (u32)off2; o[n++] = ixf; o[n++] = total;
+                        dn[0]++;
+                        continue;
+                    }
+                    if (bm == 0x1824u && (ixk & 3u) != 3u) return 0;
+                    o[n++] = ((u32)PCR_OP_DRAWX << 24) | 5u; o[n++] = prim; o[n++] = first; o[n++] = total;
+                    o[n++] = bm == 0x1824u ? ixo : 0u; o[n++] = bm == 0x1824u ? ixf : ~0u;
+                    dn[1]++;
+                    continue;
+                }
+                dn[2]++;
+            } else if (r == 0x1824u || r == 0x1814u) {                        /* batches: first | (count - 1) << 24 */
+                if (!inb) return 0;
+                const u32 f = v & 0x00FFFFFFu, c = (v >> 24) + 1u;
+                if (!bm) { bm = r; first = f; total = 0; }
+                if (bm != r || f != first + total) simple = 0;
+                total += c;
+                if (total > 0x00FFFFFFu) simple = 0;
+            } else if (inb) {
+                if (r == 0x1738u || r == 0x173Cu) {
+                    const u32 q = r == 0x173Cu;
+                    if (!total) { bv[q] = v; bk |= 1u << q; }
+                    else if (!(bk >> q & 1u) || bv[q] != v) simple = 0;       /* another base after a batch: instanced */
+                } else if (r != 0x1714u && r != 0x1718u) return 0;
+            } else {
+                if (r == 0x181Cu) { ixo = v; ixk |= 1u; }
+                if (r == 0x1820u) { ixf = v; ixk |= 2u; }
+                if (!method_ok(r)) return 0;
+            }
+            if (!cap_pair(o, &n, &regs_at, cap, r, v)) return 0;
+        }
+        a += 4u * cnt;
+    }
+    if (inb) return 0;                                                        /* (gfx2) no draw left open */
+    for (int q = 0; q < 3; q++) s_cap_draws[q] += dn[q];
+    return n;
+}
+static u32 s_capw[PCR_HBLK_WORDS];
+static void cap_end(gcap t)
+{
+    if (!t.ok) return;
+    s_cap_n[0]++;
+    if (cur_ctx() != t.ctx) return;
+    const u32 cur1 = R32(t.ctx + 8u);
+    if (cur1 == t.cur) { s_cap_n[3]++; return; }
+    const u32 lim = PCR_HBLK_WORDS < PCR_INLINE_MAXOPS ? PCR_HBLK_WORDS : PCR_INLINE_MAXOPS;
+    /* (gfx2, 2026-12-19) a hooked setter recorded ops meanwhile (the mesh draw 0x18358C binds its material through
+     * one): the words after the last recorded ops are taken (they follow those ops in the buffer and now in the
+     * block); the words before stay as they are. Before: the whole capture kept its words. */
+    u32 from = t.cur;
+    if (s_rec_calls != t.rec) {
+        if (s_rec_head_ctx != t.ctx || s_rec_head < t.cur || s_rec_head > cur1) { s_cap_n[2] += (cur1 - t.cur) / 4u; return; }
+        from = s_rec_head;
+        if (from == cur1) { s_cap_n[3]++; return; }
+    }
+    if (s_imm.on || R32(t.ctx) != t.beg || cur1 < from || cur1 - from > 4u * lim || put_now() != t.put) { s_cap_n[2] += (cur1 - from) / 4u; return; }
+    const u32 k = cap_decode(from, cur1, s_capw, lim);
+    if (!k) { s_cap_n[2] += (cur1 - from) / 4u; return; }
+    W32(t.ctx + 8u, from);                                                    /* the write head back where the words began */
+    if (!rec_put(t.ctx, s_capw, k)) { W32(t.ctx + 8u, cur1); s_cap_n[2] += (cur1 - from) / 4u; return; }   /* the words stand */
+    s_cap_n[1]++; s_cap_n[4] += (cur1 - from) / 4u;
+}
+/* for natives that write PS3 words: the token is opaque (0 = no capture) */
+static gcap s_cap_tok[8]; static u32 s_cap_depth;
+u32 inf2_gfx_cap_begin(void)
+{
+    if (s_cap_depth >= 8u) return 0;
+    s_cap_tok[s_cap_depth] = cap_begin();
+    return ++s_cap_depth;
+}
+void inf2_gfx_cap_end(u32 tok)
+{
+    if (!tok || tok != s_cap_depth) return;
+    cap_end(s_cap_tok[--s_cap_depth]);
+}
+static void hk_cap(ppu_context* c, ppu_hook_body body)
+{
+    const gcap t = cap_begin();
+    ppu_hook_call(c, body);
+    cap_end(t);
+}
+
+/* ---- (main4, 2026-12-21) ops from the game module's PC code (natives/main, PS3_PC_SUBMIT_OPS) ----------------------
+ * The model draws' PC code (model_draws.cpp, vertex_constants.cpp) computes its constants and register values itself;
+ * it hands them here as ops (ps3_pcr.h, host order) instead of writing TRANSFORM_CONSTANT_LOAD packets / calling the
+ * setters through the PPU call layer. need: the PS3_PC_PPU_NATIVE bits the ops stand for (1 registers, 2 constants);
+ * 1 = recorded where the words would have gone, 0 = not (the caller writes the PS3 words as before). ps3_words: how many
+ * command words the caller did not write (counted, per frame in the [gfx] line). Same thread as the setters' hooks. */
+static u64 s_mod_calls, s_mod_ops, s_mod_ps3w, s_mod_dec;
+int inf2_gfx_ops(uint32_t ctx, const uint32_t* ops, uint32_t k, uint32_t need, uint32_t ps3_words)
+{
+    if (!s_mask || (s_mask & (int)need) != (int)need || !rec_put(ctx, ops, k)) { s_mod_dec++; return 0; }
+    s_mod_calls++; s_mod_ops += k; s_mod_ps3w += ps3_words;
+    return 1;
+}
+
 /* ---- counters --------------------------------------------------------------------------------------------------- */
 static void stats_line(void)
 {
@@ -1188,6 +1413,20 @@ static void stats_line(void)
     fprintf(stderr, "[gfx] stage C: %llu immediate draws as one op (%llu words in the ring) | captures written back as PS3 words %llu"
                     " (write head moved %llu, no room %llu)\n", (unsigned long long)s_imm_draws, (unsigned long long)s_imm_pairs,
             (unsigned long long)s_imm_abort, (unsigned long long)s_imm_moved, (unsigned long long)s_imm_lost);
+    fprintf(stderr, "[gfx] captures (bit 2048): %llu runs of code that writes PS3 words, %llu turned into ops (%llu words), %llu wrote"
+                    " nothing, %llu words kept as PS3 words; draws taken: %llu native, %llu the engine's, %llu as their pairs\n", (unsigned long long)s_cap_n[0], (unsigned long long)s_cap_n[1],
+            (unsigned long long)s_cap_n[4], (unsigned long long)s_cap_n[3], (unsigned long long)s_cap_n[2],
+            (unsigned long long)s_cap_draws[0], (unsigned long long)s_cap_draws[1], (unsigned long long)s_cap_draws[2]);
+    {   /* (main4) per frame since the last line: the flips the game asked for */
+        extern u32 cellGcm_flip_request_count(void);
+        static u32 f0; static u64 c0, o0, w0, d0;
+        const u32 f = cellGcm_flip_request_count(), df = f - f0 ? f - f0 : 1u;
+        fprintf(stderr, "[gfx] natives/main ops (PS3_PC_SUBMIT_OPS): %llu hand-overs, %llu op words, %llu PS3 command words not written, %llu refused"
+                        " | per frame (%u frames): %.1f hand-overs, %.1f op words, %.1f PS3 words not written, %.1f refused\n",
+                (unsigned long long)s_mod_calls, (unsigned long long)s_mod_ops, (unsigned long long)s_mod_ps3w, (unsigned long long)s_mod_dec, df,
+                (double)(s_mod_calls - c0) / df, (double)(s_mod_ops - o0) / df, (double)(s_mod_ps3w - w0) / df, (double)(s_mod_dec - d0) / df);
+        f0 = f; c0 = s_mod_calls; o0 = s_mod_ops; w0 = s_mod_ps3w; d0 = s_mod_dec;
+    }
 }
 
 /* ---- (native/gfx textures) 0x2F902C: a texture descriptor copied into a material slot ---------------------------
@@ -1195,13 +1434,15 @@ static void stats_line(void)
  * handle's init callbacks, 0x2FAFB8). The object's 11 descriptor words (at +16) go to the draw engine's background
  * converter (rsx_draw_engine_texprep_note, PS3_PC_TEXPREP), so the texture is ready before its first bind. */
 void rsx_draw_engine_texprep_note(const uint32_t* d);
+void pc_city_src_material(uint32_t block_ea);              /* pc_city.h */
 static int s_texprep;
 static void hk_2F902C(ppu_context* c, ppu_hook_body body)
 {
     PROF_ENTER(0x2F902Cu);
-    const u32 t = ARG(5);
+    const u32 t = ARG(5), m = ARG(3);
     ppu_hook_call(c, body);
     __atomic_fetch_add(&s_load_gen, 1u, __ATOMIC_RELAXED);   /* a package's objects are in: programs checked again */
+    if (m && m < 0xF0000000u) pc_city_src_material(R32(m + 0x20u));      /* the block the texture went into */
     if (!t || t >= 0xF0000000u || !s_texprep) return;
     uint32_t d[11];
     for (u32 i = 0; i < 11u; i++) d[i] = R32(t + 16u + 4u * i);
@@ -1256,7 +1497,7 @@ void inf2_gfx_install(void)
     if (done) return;
     done = 1;
     const char* e = getenv("PS3_PC_PPU_NATIVE");
-    s_mask = (e && *e) ? atoi(e) : 1023;   /* on: ops applied by the walker (ffa5c593) cost less than the PS3 words, flight 5.27 vs 5.35-5.51 ms; 1024 (whole binds) opt-in: measured no gain yet */
+    s_mask = (e && *e) ? atoi(e) : 1023 | 2048;   /* (gfx2) + 2048 captures */   /* on: ops applied by the walker (ffa5c593) cost less than the PS3 words, flight 5.27 vs 5.35-5.51 ms; 1024 (whole binds) opt-in: measured no gain yet */
     { const char* t = getenv("PS3_PC_PPU_NATIVE_S"); if (t && *t) s_stats_s = atoi(t); }
     if (!ppu_hook_exists(0x0054BB60u)) {
         fprintf(stderr, "[gfx] no hook slots for the PPU submission yet (cheats/hooks.txt [gfx]; a lift without them runs none of this)\n");
@@ -1282,10 +1523,18 @@ void inf2_gfx_install(void)
         { 0x00549F10u, hk_549F10 }, { 0x0054A0B0u, hk_54A0B0 }, { 0x0054A170u, hk_54A170 },
         /* whole bind functions */
         { 0x002FDAC4u, hk_2FDAC4 },
+        /* (gfx2) captures: inline writers of PS3 words */
+        { 0x0034E97Cu, hk_cap }, { 0x0034C278u, hk_cap }, { 0x0018358Cu, hk_cap },
     };
-    for (size_t i = 0; i < sizeof H / sizeof H[0]; i++) ppu_hook_set(H[i].a, H[i].f);
+    for (size_t i = 0; i < sizeof H / sizeof H[0]; i++)
+        if (H[i].f == hk_cap && H[i].a != 0x0018358Cu && ppu_hook_get(H[i].a) && ppu_hook_get(H[i].a) != hk_cap)
+            fprintf(stderr, "[gfx] capture 0x%X left to natives/main (PS3_PC_MODELDRAW has its PC code there)\n", (unsigned)H[i].a);
+        else if (H[i].f != hk_2FDAC4 || (s_mask & 1024)) ppu_hook_set(H[i].a, H[i].f);   /* (without bit 1024 it only declines: the slot stays free for natives/main's material_bind) */
     fprintf(stderr, "[gfx] PPU submission as native ops (PS3_PC_PPU_NATIVE=%d: %s%s%s%s%s%s%s%s%s%s), needs the native lists (PS3_PC_RENDER bit 4)\n",
             s_mask, (s_mask & 1) ? "state " : "", (s_mask & 2) ? "constants " : "", (s_mask & 4) ? "textures+fp " : "",
             (s_mask & 8) ? "viewport " : "", (s_mask & 16) ? "mesh-draws " : "", (s_mask & 32) ? "prepared-programs " : "",
             (s_mask & 64) ? "formats+draws " : "", (s_mask & 128) ? "surfaces " : "", (s_mask & 256) ? "immediate-draws " : "", (s_mask & 512) ? "host-blocks" : "");
+    if (s_mask & 2048) fprintf(stderr, "[gfx] + captures (bit 2048): 0x34E97C, 0x34C278 %s; the mesh draw 0x18358C (draws too) %s\n",
+                               ppu_hook_exists(0x0034E97Cu) ? "hooked" : "have no hook slot in this lift (cheats/hooks.txt [gfx]: lift again)",
+                               ppu_hook_exists(0x0018358Cu) ? "hooked" : "has no hook slot in this lift (lift again)");
 }

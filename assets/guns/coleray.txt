@@ -1,0 +1,7 @@
+# ColeRay. No numbers yet: the built-in ones.
+# The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
+#: name   = ColeRay
+#: line   = Fires a slow ball that pulls everything in and then explodes.
+#: order  = 3
+#: ready  = 0
+#: locked = Coming soon.

@@ -12,11 +12,14 @@ Usage:
 """
 
 import argparse
+import bisect
 import json
 import os
+import pickle
 import re
 import sys
 import time
+import zlib
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -803,6 +806,9 @@ _CS_ADDR_OF_RE = re.compile(
     r'ctx->gpr\[\d+\] = ctx->gpr\[1\] \+ \(int64_t\)\((-?0x[0-9A-Fa-f]+|-?\d+)\);')
 
 
+_CS_GPR_SET_RE = re.compile(r'\s*ctx->gpr\[(\d+)\] = ')
+
+
 _CS_CALL_RE = re.compile(r'\bfunc_[0-9A-Fa-f]+\(ctx\)|ps3_indirect_call|ps3_hle_call')
 
 
@@ -1072,6 +1078,14 @@ class LiftedFunction:
     calls: list[int] = field(default_factory=list)  # addresses of bl targets
     fallthrough_to: int = 0  # if it falls off the end, the continuation address
     nv: object = None  # ppu_nv_dirty's liveness summary (PPU_NV_LOCALS=1 lifts)
+    # What a lifted body is kept as until its file is written (_pack_function): the
+    # bodies of a whole program are 300 MB of text, and only the process that writes
+    # a file needs its functions' lines.
+    packed: bytes = b""    # the body's lines, compressed; b"" = body_lines is the body
+    n_def_lines: int = 0   # the lines of its C definition (_definition_lines)
+    n_inlined: int = 0     # PPU_XINLINE sites in it
+    tramp: tuple = ()      # _tramp_facts: may it return with the trampoline set
+    nv_plain: object = None  # nv's stand-in where the body kept the plain form
 
 
 # Lift-time switches of the register-locals codegen (2026-11-08, after soyjxck/ps3recomp,
@@ -1247,22 +1261,28 @@ def _last_line_is_terminator(body_lines: list[str]) -> bool:
     not one: `sc` returns to the next instruction, so a function that ends in `sc`
     must fall through to it."""
     for line in reversed(body_lines):
-        s = line.strip()
-        if not s or s.endswith(":") or s.startswith("loc_") and s.endswith(": ;"):
-            continue
-        if s.endswith(":"):
-            continue
-        t = s.rstrip(";")
-        # A conditional branch (`if (...) goto ...`, bdnz, a conditional
-        # trampoline) falls through when not taken. Treating it as a terminator
-        # dropped the fall-through tail: zlib's build_tree chunk ending in bdnz
-        # returned mid-function with r31 unrestored.
-        if t.startswith("if ("):
-            return False
-        return (t.startswith("return") or "goto " in t or
-                t.startswith("func_") or
-                "{ func_" in t or t.startswith("{ g_trampoline_fn"))
+        r = _line_terminates(line)
+        if r is not None:
+            return r
     return False
+
+
+def _line_terminates(line: str):
+    """_last_line_is_terminator's answer when `line` is the last one that counts;
+    None = it does not count (a label, an empty line), look at the one before."""
+    s = line.strip()
+    if not s or s.endswith(":") or s.startswith("loc_") and s.endswith(": ;"):
+        return None
+    t = s.rstrip(";")
+    # A conditional branch (`if (...) goto ...`, bdnz, a conditional
+    # trampoline) falls through when not taken. Treating it as a terminator
+    # dropped the fall-through tail: zlib's build_tree chunk ending in bdnz
+    # returned mid-function with r31 unrestored.
+    if t.startswith("if ("):
+        return False
+    return (t.startswith("return") or "goto " in t or
+            t.startswith("func_") or
+            "{ func_" in t or t.startswith("{ g_trampoline_fn"))
 
 
 class PPULifter:
@@ -1311,6 +1331,7 @@ class PPULifter:
         # addr(int) -> recovered name label (from Ghidra analysis). Emitted as a
         # comment above func_ADDR so dispatch stays address-based.
         self.name_map: dict[int, str] = {}
+        self._nv_counts: list = [0, 0]    # scratch registers' write-backs: all, the live ones
         # Symbol prefix for every emitted func_* / function_table[] symbol, so
         # a relocated PRX image (e.g. libsre_) can link alongside the main
         # title without func_XXXXXXXX / function_table collisions. Shared types
@@ -1360,6 +1381,49 @@ class PPULifter:
         hi = bisect.bisect_left(addrs, end)
         return ordered[lo:hi]
 
+    def _statements(self) -> dict:
+        """(word, mnemonic, operands) -> its statement, for the words lift_function has met.
+        Every op but a branch lifts to the same text wherever it stands."""
+        memo = getattr(self, "_statement_memo", None)
+        if memo is None or self._statement_toc != self.toc_base or len(memo) > 100_000:
+            memo = self._statement_memo = {}
+            self._statement_toc = self.toc_base      # (`ld r2, N(r1)` names it)
+        return memo
+
+    def _dispatchers_in(self, start: int, end: int) -> list:
+        """The case lists of the jump-table dispatchers in [start, end)."""
+        import bisect
+        jt = self.jump_tables
+        idx = getattr(self, "_jt_index", None)
+        if idx is None or idx[0] is not jt or len(idx[1]) != len(jt):
+            idx = self._jt_index = (jt, sorted(jt))
+        lo = bisect.bisect_left(idx[1], start)
+        return [jt[a] for a in idx[1][lo:bisect.bisect_left(idx[1], end, lo)]]
+
+    def _internal_targets(self, insns, start: int, end: int) -> set:
+        """The branch targets inside [start, end) of its instructions (or only of its
+        branches: nothing else has any)."""
+        internal: set[int] = set()
+        for insn in insns:
+            if insn.mnemonic.startswith("b") and insn.mnemonic not in (
+                    "blr", "bctr", "bctrl", "bl", "blrl"):
+                for op in _parse_operands(insn.operands):
+                    if op.startswith("0x"):
+                        try:
+                            target = int(op, 16)
+                            if start <= target < end:
+                                internal.add(target)
+                        except ValueError:
+                            pass
+
+        # Jump-table cases reached by a `bctr` inside this function are computed
+        # targets (invisible to the b/bc scan above) but ARE in-range blocks --
+        # register them so their `loc_X:` labels are emitted for the bctr's
+        # computed `switch...goto` to land on.
+        for cases in self._dispatchers_in(start, end):
+            internal.update(c for c in cases if start <= c < end)
+        return internal
+
     def lift_function(self, instructions: list[Instruction],
                       start: int, end: int, raw: bool = False) -> LiftedFunction:
         """Lift a range of instructions into a C function. raw=True (PPU_XINLINE): only
@@ -1385,43 +1449,33 @@ class PPULifter:
         # this is O(log N + span) rather than a full O(N) scan per call.
         range_insns = self._range_insns(instructions, start, end)
 
-        # Collect branch targets within the function for labels
-        internal_targets: set[int] = set()
-        for insn in range_insns:
-            if insn.mnemonic.startswith("b") and insn.mnemonic not in (
-                    "blr", "bctr", "bctrl", "bl", "blrl"):
-                ops = _parse_operands(insn.operands)
-                for op in ops:
-                    if op.startswith("0x"):
-                        try:
-                            target = int(op, 16)
-                            if start <= target < end:
-                                internal_targets.add(target)
-                        except ValueError:
-                            pass
+        # Branch targets within the function, for labels
+        internal_targets = self._internal_targets(range_insns, start, end)
 
-        # Jump-table cases reached by a `bctr` inside this function are computed
-        # targets (invisible to the b/bc scan above) but ARE in-range blocks --
-        # register them so their `loc_X:` labels are emitted for the bctr's
-        # computed `switch...goto` to land on.
-        for _disp, _cases in self.jump_tables.items():
-            if start <= _disp < end:
-                for _c in _cases:
-                    if start <= _c < end:
-                        internal_targets.add(_c)
-
+        # PPU_PATCH_FILE: run-time alternatives (ppu_fastpath.patch_line)
+        patches = _PATCHES._patches() if _PATCHES else None
+        memo = self._statements()
+        body = func.body_lines
         emitted_labels: set[int] = set()
         for insn in range_insns:
             # Label
-            if insn.addr in internal_targets:
-                func.body_lines.append(f"loc_{insn.addr:08X}:")
-                emitted_labels.add(insn.addr)
+            addr = insn.addr
+            if addr in internal_targets:
+                body.append(f"loc_{addr:08X}:")
+                emitted_labels.add(addr)
 
-            c_line = self._translate(insn, func)
-            if _PATCHES:   # PPU_PATCH_FILE: run-time alternatives (ppu_fastpath.patch_line)
-                c_line = _PATCHES.patch_line(self, insn, func, c_line)
+            key = (insn.raw, insn.mnemonic, insn.operands)
+            c_line = memo.get(key)
+            if c_line is None:
+                c_line = self._translate(insn, func)
+                c_line = f"    {c_line}" if c_line else ""
+                if not insn.mnemonic.startswith("b"):   # a branch's text depends on where it stands
+                    memo[key] = c_line
+            if patches and addr in patches:
+                c_line = _PATCHES.patch_line(self, insn, func, c_line[4:])
+                c_line = f"    {c_line}" if c_line else ""
             if c_line:
-                func.body_lines.append(f"    {c_line}")
+                body.append(c_line)
 
         # An in-range branch target with no decoded instruction at its address
         # (a branch into a data / undecoded region inside a too-large function
@@ -1463,7 +1517,21 @@ class PPULifter:
         if _xin_on() and getattr(self, "xin_bounds", None):
             self._xin_apply(func)
 
-        # Robust callee-saved-register preservation. The PPC ABI guarantees
+        # Robust callee-saved-register preservation: only where something is restored.
+        rests = [(_i, _m) for _i, _m in ((_i, _CS_REST_RE.search(_l)) for _i, _l in enumerate(func.body_lines)
+                                         if "] = vm_read64(ctx->gpr[1] + " in _l) if _m]
+        if rests:
+            self._callee_saves(func, rests)
+
+        if _nv_on():
+            self._nv_pass(func)
+        self.functions.append(func)
+        return func
+
+    def _callee_saves(self, func, rests) -> None:
+        """Each callee-save restore of the body takes its value from a snapshot made at
+        entry (`rests`: the lines _CS_REST_RE matches, with their matches)."""
+        # The PPC ABI guarantees
         # r14-r31 survive a call; the callee saves them to its frame and restores
         # at the epilogue. But a frame-drift bug (a deeper callee whose stack
         # pointer drifted writes into THIS function's callee-save slot) corrupts
@@ -1504,7 +1572,7 @@ class PPULifter:
         # -> __pow5mult spun forever (vkcube's blank window / any printf("%f")).
         _write_counts = Counter()
         for _l in func.body_lines:
-            _wm = _CS_ANY_STORE_RE.search(_l)
+            _wm = _CS_ANY_STORE_RE.search(_l) if "(ctx->gpr[1] + " in _l else None
             if _wm:
                 _write_counts[_wm.group(1)] += 1
         # A genuine callee-save SAVE stores the CALLER's register value, so it
@@ -1518,7 +1586,7 @@ class PPULifter:
         # saves that precede it.
         _first_def = {}
         for _i, _l in enumerate(func.body_lines):
-            _dm = re.match(r'\s*ctx->gpr\[(\d+)\] = ', _l)
+            _dm = _CS_GPR_SET_RE.match(_l)
             if _dm:
                 _r = int(_dm.group(1))
                 if _r not in _first_def:
@@ -1537,6 +1605,8 @@ class PPULifter:
         # wrong and no PSOne disc would mount.
         _fp = {}
         for _l in func.body_lines:
+            if not _fp and "] = ctx->gpr[1] + (int64_t)(" not in _l:
+                continue        # no frame pointer is held, and none is made here
             _sm = re.search(r'vm_write\d+\(ctx->gpr\[(\d+)\] \+ (-?(?:0x)?[0-9a-fA-F]+)', _l)
             if _sm and int(_sm.group(1)) in _fp:
                 try:
@@ -1557,12 +1627,12 @@ class PPULifter:
                 if _s2 in _fp: _fp[_d] = _fp[_s2]
                 else: _fp.pop(_d, None)
                 continue
-            _dm2 = re.match(r'\s*ctx->gpr\[(\d+)\] = ', _l)
+            _dm2 = _CS_GPR_SET_RE.match(_l)
             if _dm2:
                 _fp.pop(int(_dm2.group(1)), None)
         _saved_slots = set()
         for _i, _l in enumerate(func.body_lines):
-            _m = _CS_SAVE_RE.search(_l)
+            _m = _CS_SAVE_RE.search(_l) if "vm_write64(ctx->gpr[1] + " in _l else None
             if (_m and _write_counts[_m.group(1)] == 1
                     and _i <= _first_def.get(int(_m.group(2)), 1 << 30)):
                 _saved_slots.add((_m.group(1), _m.group(2)))
@@ -1577,7 +1647,7 @@ class PPULifter:
         # of memory on request size -805238272" and a stalled loader.)
         _addr_taken = set()
         for _l in func.body_lines:
-            _am = _CS_ADDR_OF_RE.search(_l)
+            _am = _CS_ADDR_OF_RE.search(_l) if "] = ctx->gpr[1] + (int64_t)(" in _l else None
             if _am:
                 try:
                     _addr_taken.add(int(_am.group(1), 0))
@@ -1604,39 +1674,32 @@ class PPULifter:
         # ECDSA signature the firmware checked failed on that one word.
         _reg_snap = set()        # regs to snapshot from the register at entry
         _mem_snap = {}           # reg -> offset, snapshot from memory at entry
-        for _i, _l in enumerate(func.body_lines):
-            _m = _CS_REST_RE.search(_l)
-            if _m:
-                _reg = int(_m.group(1)); _off = _m.group(2)
-                if (_off, _m.group(1)) in _saved_slots:
-                    _reg_snap.add(_reg)
-                    func.body_lines[_i] = f"    ctx->gpr[{_reg}] = _cs_{_reg};"
-                elif (not _has_stdu and _write_counts[_off] == 0 and not _off_escapes(_off)
-                        and _reg not in _reg_snap
-                        and _is_epilogue_restore(func.body_lines, _i, _reg, _off)
-                        and _mem_snap.setdefault(_reg, _off) == _off):
-                    # pure tail-entry: the save lives in the original function, so
-                    # this body never writes the slot; snapshot from memory at entry.
-                    # (Skip slots whose address escaped to a callee -- see above.)
-                    # Only for a real epilogue restore: a load whose value the body
-                    # still uses is a frame local (see _is_epilogue_restore).
-                    # One snapshot per register: a load of the same register from a
-                    # DIFFERENT slot is a spill reload and stays a real load. Bink's
-                    # plane decoder (GH3 func_00610450) restores r23 from 0x888 and
-                    # reloads its row bound into r23 from 0x918; both became the
-                    # 0x888 value, the row loop never hit zero and the movie froze.
-                    func.body_lines[_i] = f"    ctx->gpr[{_reg}] = _cs_{_reg};"
+        for _i, _m in rests:
+            _reg = int(_m.group(1)); _off = _m.group(2)
+            if (_off, _m.group(1)) in _saved_slots:
+                _reg_snap.add(_reg)
+                func.body_lines[_i] = f"    ctx->gpr[{_reg}] = _cs_{_reg};"
+            elif (not _has_stdu and _write_counts[_off] == 0 and not _off_escapes(_off)
+                    and _reg not in _reg_snap
+                    and _is_epilogue_restore(func.body_lines, _i, _reg, _off)
+                    and _mem_snap.setdefault(_reg, _off) == _off):
+                # pure tail-entry: the save lives in the original function, so
+                # this body never writes the slot; snapshot from memory at entry.
+                # (Skip slots whose address escaped to a callee -- see above.)
+                # Only for a real epilogue restore: a load whose value the body
+                # still uses is a frame local (see _is_epilogue_restore).
+                # One snapshot per register: a load of the same register from a
+                # DIFFERENT slot is a spill reload and stays a real load. Bink's
+                # plane decoder (GH3 func_00610450) restores r23 from 0x888 and
+                # reloads its row bound into r23 from 0x918; both became the
+                # 0x888 value, the row loop never hit zero and the movie froze.
+                func.body_lines[_i] = f"    ctx->gpr[{_reg}] = _cs_{_reg};"
         if _reg_snap or _mem_snap:
             _decls = [f"    uint64_t _cs_{_n} = ctx->gpr[{_n}];"
                       for _n in sorted(_reg_snap)]
             _decls += [f"    uint64_t _cs_{_n} = vm_read64(ctx->gpr[1] + {_off});"
                        for _n, _off in sorted(_mem_snap.items()) if _n not in _reg_snap]
             func.body_lines = _decls + func.body_lines
-
-        if _nv_on():
-            self._nv_pass(func)
-        self.functions.append(func)
-        return func
 
     def _nv_pass(self, func) -> None:
         """PPU_NV_LOCALS=1: the guest registers as C locals (ppu_nv_dirty.py).
@@ -1723,37 +1786,6 @@ class PPULifter:
                 res = _xin_leaf(f, tgt, end, cap)
         _XIN_CACHE[key] = res
         return res
-
-    def xin_relift(self, all_insns) -> int:
-        """PPU_XINLINE, after the mid-function passes: the functions those passes made
-        (a `bl` into the middle of a listed range, a gap entry) were not known to the
-        workers, and most small leaves are such entries. Learn their extents (as emitted),
-        then lift again, the same way, every function with a direct call to one of them
-        that is an inlinable leaf, in its place in the list. Returns how many."""
-        funcs = self._emit_functions()
-        new_bounds = {}
-        for f in funcs:
-            if f.start_addr not in self.xin_bounds:
-                new_bounds[f.start_addr] = max(f.end_addr, new_bounds.get(f.start_addr, 0))
-        if not new_bounds:
-            return 0
-        self.xin_bounds.update(new_bounds)
-        for k in [k for k in _XIN_CACHE if k[0] == self.prefix and k[1] in new_bounds]:
-            del _XIN_CACHE[k]          # cached as "no such function" by the passes' own lifts
-        pos = {id(f): i for i, f in enumerate(self.functions)}
-        n = 0
-        for f in funcs:
-            tgts = {int(m.group(2), 16) for ln in f.body_lines if "DRAIN_TRAMPOLINE" in ln
-                    for m in _RE_XIN_SITE.finditer(ln)}
-            if not any(t in new_bounds and not f.start_addr <= t < f.end_addr and self._xin_body(t) is not None
-                       for t in tgts):
-                continue
-            new = self.lift_function(all_insns, f.start_addr, f.end_addr)
-            if self.functions[-1] is new:
-                self.functions.pop()
-            self.functions[pos[id(f)]] = new
-            n += 1
-        return n
 
     def _xin_expand(self, func, body, tgt, site, lr_stmt) -> list:
         """One inlined site (see _xin_apply). Its labels are loc_C<site:4><n:4>, n the
@@ -4217,7 +4249,7 @@ class PPULifter:
     # Mid-function entry point resolution
     # ------------------------------------------------------------------ #
 
-    def generate_mid_function_entries(self, all_insns: list[Instruction]) -> int:
+    def generate_mid_function_entries(self, lift) -> int:
         """Generate tail-entry functions for branch targets that land inside
         existing function bodies.
 
@@ -4225,6 +4257,10 @@ class PPULifter:
         within [start, end) of an already-lifted function F, X is a
         mid-function entry point.  We generate a new function ``func_X``
         containing the lifted code from address X to F's end.
+
+        lift(start, end) makes the function, appends it to self.functions and adds
+        what it refers to to call_targets / branch_targets (_Plan.function: the text
+        itself is written later, for all functions at once).
 
         Returns the number of tail-entry functions generated.
         """
@@ -4234,29 +4270,6 @@ class PPULifter:
 
         if not all_refs:
             return 0
-
-        # Address-indexed view of all_insns so we can hand lift_function a small
-        # pre-sliced sublist instead of the full instruction stream. Without this,
-        # each lift_function(all_insns, ...) below rescans the entire ~millions-
-        # long instruction list twice (O(N) per target); across thousands of
-        # mid-function/gap targets x up to 25 passes that becomes a multi-O(N^2)
-        # hang on large binaries (observed: ~40 min, no output, on a 96k-function
-        # game EXEC). Slicing makes each lift O(span). Behaviour-preserving:
-        # lift_function already ignores instructions outside [start, end).
-        import bisect
-        _insn_addrs = [ins.addr for ins in all_insns]
-        if all(_insn_addrs[i] <= _insn_addrs[i + 1]
-               for i in range(len(_insn_addrs) - 1)):
-            _base, _base_addrs = all_insns, _insn_addrs
-        else:
-            _order = sorted(range(len(all_insns)), key=lambda i: _insn_addrs[i])
-            _base = [all_insns[i] for i in _order]
-            _base_addrs = [_insn_addrs[i] for i in _order]
-
-        def _insn_slice(a: int, b: int) -> list:
-            lo = bisect.bisect_left(_base_addrs, a)
-            hi = bisect.bisect_left(_base_addrs, b)
-            return _base[lo:hi]
 
         # Build an interval map: sorted list of (start, end) for existing funcs
         func_intervals = sorted((f.start_addr, f.end_addr) for f in self.functions)
@@ -4299,9 +4312,8 @@ class PPULifter:
             # short tail from any interior entry; bounding it keeps the common case
             # exact and turns the pathological case into a harmless truncated stub.
             fend = min(fend, target + _MAX_MID_TAIL)
-            tail_func = self.lift_function(_insn_slice(target, fend), target, fend)
-            # lift_function already appends to self.functions, so it's included
-            # in output. Update defined set so we don't re-generate.
+            tail_func = lift(target, fend)
+            # Update defined set so we don't re-generate.
             defined.add(target)
             count += 1
             # A span-capped tail ends mid-stream on a non-terminator; its
@@ -4330,7 +4342,7 @@ class PPULifter:
                 bound = min(bound, target + _MAX_MID_TAIL)   # cap span (see above)
                 if bound <= target:
                     continue
-                gap_func = self.lift_function(_insn_slice(target, bound), target, bound)
+                gap_func = lift(target, bound)
                 defined.add(target)
                 count += 1
                 # Same dangling-continuation registration as the mid-entry path.
@@ -4629,8 +4641,8 @@ class PPULifter:
                 for f in self._emit_functions():
                     if f.fallthrough_to:
                         continue
-                    if any(("g_trampoline_fn" in l or "ps3_hle_call" in l or "ps3_indirect_call" in l)
-                           for l in f.body_lines):
+                    _pack_function(f, self)
+                    if f.tramp[0] or f.tramp[1]:
                         continue
                     cached.add(f.name)
                 print(f"  drain elision: {len(cached)} of {len(self._emit_functions())} functions "
@@ -4651,14 +4663,12 @@ class PPULifter:
         addr_index = {a: i for i, a in enumerate(sorted_addrs)}
         may, tails = set(), {}
         for f in funcs:
-            text = "\n".join(f.body_lines)
-            if "ps3_hle_call" in text or "ps3_indirect_call" in text:
+            _pack_function(f, self)
+            leaves, _any, other, tail_names = f.tramp
+            if leaves or other:
                 may.add(f.name)
                 continue
-            if "g_trampoline_fn" in _RE_TRAMP_RET.sub(" ", text):
-                may.add(f.name)
-                continue
-            t = {m.group(1) for m in _RE_TRAMP_RET.finditer(text)}
+            t = set(tail_names)
             if f.fallthrough_to:      # the continuation _function_def_lines chains to
                 nxt = func_by_addr.get(f.fallthrough_to)
                 if nxt is None:
@@ -4689,11 +4699,12 @@ class PPULifter:
         if cached == 0:
             cached = None
             funcs = self._emit_functions()
+            for f in funcs:
+                _pack_function(f, self)
             if any(f.nv is not None for f in funcs):
                 nvm = _nv_mod()
                 t0 = time.time()
-                summ = {f.start_addr: (f.nv if f.nv is not None else nvm.summarize_plain(f.body_lines))
-                        for f in funcs}
+                summ = {f.start_addr: (f.nv if f.nv is not None else f.nv_plain) for f in funcs}
                 fall = {f.start_addr: f.fallthrough_to for f in funcs
                         if f.fallthrough_to and f.fallthrough_to in summ}
                 # What a guest function pointer can name: the functions with a
@@ -4709,7 +4720,6 @@ class PPULifter:
                 if not getattr(self, "prefix", ""):
                     hooked = {int(n[5:], 16) for n in ppu_fastpath._hooks()} & set(summ)
                 need = nvm.solve(summ, entries, hooked, fall, ends, log)
-                self._nv_counts = [0, 0]
                 self._nv_summ = summ
                 # r14-r31 are re-read after a direct call to a function that hands
                 # some back changed; v20-v31 after any call if some called function
@@ -4719,7 +4729,7 @@ class PPULifter:
                 _vc = [a for a, v in summ.items() if v.get("vclob") and a in _called]
                 self._nv_vr_reload = bool(_vc)
                 plain = sum(1 for v in summ.values() if v.get("plain"))
-                print(f"  register liveness: {len(summ)} functions ({plain} kept plain), {log['rounds']} rounds, "
+                print(f"  register liveness: {len(summ)} functions ({plain} kept plain), "
                       f"{time.time() - t0:.1f} s; an indirect call's target reads {nvm.names(log['any_in'])}; "
                       f"after it the caller reads {nvm.names(log['ind_out'])}; "
                       f"v20-v31 after a call: {'re-read' if _vc else 'kept'}", flush=True)
@@ -4727,81 +4737,59 @@ class PPULifter:
             self._nv_need_cache = cached
         return cached
 
-    def _function_def_lines(self, func, func_by_addr, sorted_addrs,
-                            addr_index) -> list[str]:
-        """C lines for one lifted function (body + fallthrough trampoline)."""
-        lines: list[str] = []
-        label = self.name_map.get(func.start_addr)
-        if label:
-            lines.append(f"/* {label} */")
-        weak = "__attribute__((weak)) " if getattr(self, "weak_emit", False) else ""
-        lines.append(f"void {weak}{func.name}(ppu_context* ctx) {{")
-        if _mm_on() and any(("vm_read" in l or "vm_write" in l or "PPU_RR" in l) for l in func.body_lines):
-            lines.append("        PPU_MM_SNAP")
+    def _continuation(self, func, func_by_addr, sorted_addrs, addr_index):
+        """The name of the function `func` runs on into where its code does not end in a
+        return or an unconditional branch ("" = there is none), or None if it does.
+
+        If a function doesn't end with blr/b/bctr (a return or unconditional
+        branch), PPC execution falls through to the next address. The lifter
+        may split one logical function into pieces at boundary points, so
+        chain them via the trampoline to avoid deep host call stacks.
+        func.fallthrough_to was set during lift_function iff the last instruction
+        is not a terminator. Chain to the TRUE continuation (end_addr) which was
+        registered for lifting, so the shared frame is restored correctly. Fall
+        back to the next function in address order only if the continuation
+        wasn't emitted (e.g. it was outside the code window)."""
+        if not func.fallthrough_to:
+            return None
+        if func.fallthrough_to in func_by_addr:
+            return func_by_addr[func.fallthrough_to].name
+        addr_idx = addr_index.get(func.start_addr)
+        if addr_idx is not None and addr_idx + 1 < len(sorted_addrs):
+            nxt = func_by_addr[sorted_addrs[addr_idx + 1]]
+            # Chain to the next function in address order ONLY when it
+            # starts exactly at the continuation (a contiguous split).
+            # Anything else teleports execution to an unrelated address
+            # (observed on LBP: span-capped tails chained back into an
+            # interior string-reset join, skipping its cap>15 free-guard
+            # → heap corruption). Halting the thread is strictly safer.
+            if nxt.start_addr == func.fallthrough_to:
+                return nxt.name
+        print(f"  WARNING: {func.name} has no continuation at "
+              f"0x{func.fallthrough_to:08X}; emitting halt", flush=True)
+        return ""
+
+    def _write_jobs(self, funcs) -> tuple:
+        """(jobs, shared): what _definition_lines needs for each function, and the part
+        that is the same for all of them. Whole-program questions (the liveness, which
+        calls need a drain) are answered here; the rest any process can do."""
+        func_by_addr = {f.start_addr: f for f in funcs}
+        sorted_addrs = sorted(func_by_addr)
+        addr_index = {a: i for i, a in enumerate(sorted_addrs)}
         nv = self._nv_needs() if _nv_on() else None
-        nvmod = _nv_mod() if nv is not None else None
         drainless = self._drainless()
-        xtail = _xtail_on()
-        xverify = xtail and _env_on("PPU_XTAIL_VERIFY")
-        # PPU_NV_LOCALS: the CR fusion is the plain form's; the locals form leaves
-        # the compare-and-branch to the compiler, which now sees it.
-        body = func.body_lines if _nv_on() else _fuse_cr(func.body_lines)
-        for bline in body:
-            if nv is not None and "/*@NV" in bline:
-                bline = nvmod.expand(bline, self._nv_summ[func.start_addr], nv[0][func.start_addr], nv[1],
-                                     self._nv_counts, self._nv_vr_reload, self._nv_nvout)
-            if drainless and "DRAIN_TRAMPOLINE" in bline:
-                bline = _RE_CALL_DRAIN.sub(
-                    lambda m: (m.group(0) if m.group(2) not in drainless else
-                               f"{m.group(1)} PPU_DRAIN_CHECK(ctx, 0x{m.group(2)[-8:]}u);" if xverify else
-                               m.group(1)), bline)
-            if xtail and "g_trampoline_fn" in bline:
-                bline = _RE_TRAMP_RET.sub(r"PPU_TAIL(\1);", bline)
-            lines.append(f"    {bline}" if not bline.endswith(":") else bline)
-
-        # If a function doesn't end with blr/b/bctr (a return or unconditional
-        # branch), PPC execution falls through to the next address. The lifter
-        # may split one logical function into pieces at boundary points, so
-        # chain them via the trampoline to avoid deep host call stacks.
-        # func.fallthrough_to was set during lift_function iff the last instruction
-        # is not a terminator. Chain to the TRUE continuation (end_addr) which was
-        # registered for lifting, so the shared frame is restored correctly. Fall
-        # back to the next function in address order only if the continuation
-        # wasn't emitted (e.g. it was outside the code window).
-        if func.fallthrough_to:
-            target = None
-            if func.fallthrough_to in func_by_addr:
-                target = func_by_addr[func.fallthrough_to].name
-            else:
-                addr_idx = addr_index.get(func.start_addr)
-                if addr_idx is not None and addr_idx + 1 < len(sorted_addrs):
-                    nxt = func_by_addr[sorted_addrs[addr_idx + 1]]
-                    # Chain to the next function in address order ONLY when it
-                    # starts exactly at the continuation (a contiguous split).
-                    # Anything else teleports execution to an unrelated address
-                    # (observed on LBP: span-capped tails chained back into an
-                    # interior string-reset join, skipping its cap>15 free-guard
-                    # → heap corruption). Halting the thread is strictly safer.
-                    if nxt.start_addr == func.fallthrough_to:
-                        target = nxt.name
-            if target and xtail:
-                lines.append(f"        {{ PPU_TAIL({target}); }}")
-            elif target:
-                lines.append(f"        {{ g_trampoline_fn = (void(*)(void*)){target}; return; }}")
-            else:
-                print(f"  WARNING: {func.name} has no continuation at "
-                      f"0x{func.fallthrough_to:08X}; emitting halt", flush=True)
-                lines.append(f"        /* missing continuation 0x{func.fallthrough_to:08X}: halt */ return;")
-        # PPU_XTAIL: the drain elision took this function as never returning with the
-        # trampoline set. Every trampoline in it must have become a tail call, or a
-        # caller would skip a pending jump: stop the lift rather than emit that.
-        if xtail and func.name in drainless and any("g_trampoline_fn" in l for l in lines):
-            raise RuntimeError(f"PPU_XTAIL: {func.name} keeps a trampoline the drain elision "
-                               f"took as gone")
-
-        lines.append("}")
-        lines.append("")
-        return lines
+        shared = {"weak": "__attribute__((weak)) " if getattr(self, "weak_emit", False) else "",
+                  "drainless": drainless}
+        if nv is not None:
+            shared.update(verify=nv[1], vr_reload=self._nv_vr_reload, nvout=self._nv_nvout)
+        jobs = []
+        for f in funcs:
+            _pack_function(f, self)
+            a = f.start_addr
+            jobs.append((f.name, self.name_map.get(a), f.packed, f.fallthrough_to,
+                         self._continuation(f, func_by_addr, sorted_addrs, addr_index),
+                         (self._nv_summ[a], nv[0][a]) if nv is not None else None))
+        return jobs, shared
 
     def _table_lines(self) -> list[str]:
         """The exported function table (typedef + extern declaration live in
@@ -4822,67 +4810,184 @@ class PPULifter:
         """Full single-file C source (kept for small binaries and tests; the
         default build path uses write_source_files, which splits the output
         to stay under the MSVC source-line limit)."""
-        emit_funcs = self._emit_functions()
-        func_by_addr = {f.start_addr: f for f in emit_funcs}
-        sorted_addrs = sorted(func_by_addr.keys())
-        addr_index = {a: i for i, a in enumerate(sorted_addrs)}
+        jobs, shared = self._write_jobs(self._emit_functions())
         lines = self._preamble_lines()
-        for func in emit_funcs:
-            lines += self._function_def_lines(func, func_by_addr, sorted_addrs, addr_index)
+        for job in jobs:
+            lines += _definition_lines(job, shared, self._nv_counts)
         import ppu_fastpath   # PPU_TOC_FOLD's image registration (ppu-mem): [] when off
         lines += self._table_lines() + ppu_fastpath.trailer_lines()
         return "\n".join(lines)
 
     def write_source_files(self, out_dir: str, base: str = "ppu_recomp",
-                           ext: str = ".cpp", max_lines: int = 600_000) -> list[str]:
+                           ext: str = ".cpp", max_lines: int = 600_000, pool_map=None) -> list[str]:
         """Write the C source split across chunk files. MSVC refuses sources
         past 16,777,215 lines (C4049/C1088), which a large game exceeds in a
         single file; splitting also lets the build compile chunks in parallel
         and rebuild incrementally. Chunks are cut only at function
-        boundaries. Returns the list of written paths."""
+        boundaries. Each file is one task for `pool_map` (_Pool.map; default: this
+        process, one after the other). Returns the list of written paths."""
+        import ppu_fastpath
         emit_funcs = self._emit_functions()
-        func_by_addr = {f.start_addr: f for f in emit_funcs}
-        sorted_addrs = sorted(func_by_addr.keys())
-        addr_index = {a: i for i, a in enumerate(sorted_addrs)}
-
+        jobs, shared = self._write_jobs(emit_funcs)
         preamble = self._preamble_lines()
-        written: list[str] = []
-        chunk_idx = 0
+        shared.update(preamble="\n".join(preamble), toc=dict(ppu_fastpath._TOC))
+        shared = pickle.dumps(shared, pickle.HIGHEST_PROTOCOL)
 
-        def flush(body_lines: list[str], trailer: list[str] | None = None) -> None:
-            nonlocal chunk_idx
-            path = os.path.join(out_dir, f"{base}_{chunk_idx:03d}{ext}")
-            import ppu_fastpath   # statement fast paths (ppu2): all switches off = unchanged
-            body_lines = ppu_fastpath.rewrite_body(body_lines)
-            with open(path, "w") as f:
-                f.write("\n".join(preamble + body_lines + (trailer or [])))
-            written.append(path)
-            print(f"  wrote {os.path.basename(path)} "
-                  f"({len(preamble) + len(body_lines) + len(trailer or [])} lines)",
-                  flush=True)
-            chunk_idx += 1
-
-        cur: list[str] = []
+        files: list = []
+        cur: list = []
         cur_len = len(preamble)
-        n = len(emit_funcs)
-        for i, func in enumerate(emit_funcs):
-            if i % 10000 == 0:
-                print(f"  ... emitting {i}/{n} functions", flush=True)
-            deflines = self._function_def_lines(func, func_by_addr, sorted_addrs, addr_index)
-            if cur and cur_len + len(deflines) > max_lines:
-                flush(cur)
+        for func, job in zip(emit_funcs, jobs):
+            if cur and cur_len + func.n_def_lines > max_lines:
+                files.append(cur)
                 cur = []
                 cur_len = len(preamble)
-            cur += deflines
-            cur_len += len(deflines)
-
-        # Final chunk carries the function table.
-        import ppu_fastpath   # PPU_TOC_FOLD's image registration (ppu-mem): [] when off
-        flush(cur, self._table_lines() + ppu_fastpath.trailer_lines())
+            cur.append(job)
+            cur_len += func.n_def_lines
+        files.append(cur)
+        paths = [os.path.join(out_dir, f"{base}_{k:03d}{ext}") for k in range(len(files))]
+        # The final chunk carries the function table (and PPU_TOC_FOLD's image registration).
+        trailer = self._table_lines() + ppu_fastpath.trailer_lines()
+        tasks = [(path, cur, trailer if k == len(files) - 1 else [], shared)
+                 for k, (path, cur) in enumerate(zip(paths, files))]
+        print(f"  joined up: {len(jobs)} functions in {len(tasks)} files", flush=True)
+        for done, (path, n_lines, said, counts, stats) in enumerate((pool_map or map)(_write_file, tasks), 1):
+            sys.stdout.write(said)
+            print(f"  wrote {os.path.basename(path)} ({len(preamble) + n_lines} lines), "
+                  f"{done}/{len(tasks)} files", flush=True)
+            self._nv_counts[0] += counts[0]
+            self._nv_counts[1] += counts[1]
+            for k, v in stats.items():
+                ppu_fastpath.STATS[k] = ppu_fastpath.STATS.get(k, 0) + v
         fs = {k: v for k, v in ppu_fastpath.STATS.items() if k.startswith("toc")}
         if fs:
             print("  PPU_TOC_FOLD: folded loads " + ", ".join("%s %d" % kv for kv in sorted(fs.items())), flush=True)
-        return written
+        return paths
+
+
+# ---------------------------------------------------------------------------
+# A function's C definition
+# ---------------------------------------------------------------------------
+
+def _tramp_facts(body_lines) -> tuple:
+    """What PPULifter._drainless asks of a body: (an import stub or indirect call in it?,
+    the trampoline named at all?, a trampoline other than a direct tail jump?, the
+    functions it tail-jumps to)."""
+    text = "\n".join(body_lines)
+    leaves = "ps3_hle_call" in text or "ps3_indirect_call" in text
+    if "g_trampoline_fn" not in text:
+        return leaves, False, False, ()
+    return (leaves, True, "g_trampoline_fn" in _RE_TRAMP_RET.sub(" ", text),
+            tuple(sorted({m.group(1) for m in _RE_TRAMP_RET.finditer(text)})))
+
+
+def _pack_function(f, lifter) -> None:
+    """Put f's body away (LiftedFunction.packed) with the answers the rest of the lift
+    asks of it."""
+    if f.packed:
+        return
+    body = f.body_lines
+    f.tramp = _tramp_facts(body)
+    f.n_inlined = sum(1 for ln in body if "/* PPU_XINLINE " in ln)
+    mm = _mm_on() and any(("vm_read" in l or "vm_write" in l or "PPU_RR" in l) for l in body)
+    if _nv_on():
+        if f.nv is None:
+            f.nv_plain = _nv_mod().summarize_plain(body)
+    else:
+        # The CR fusion is the plain form's; the locals form (PPU_NV_LOCALS) leaves
+        # the compare-and-branch to the compiler, which sees it.
+        body = _fuse_cr(body)
+    f.packed = zlib.compress(("\1" if mm else "\2").encode() + "\0".join(body).encode(), 1)
+    # label, head, the gates' snapshot, body, continuation, "}", ""
+    f.n_def_lines = (bool(lifter.name_map.get(f.start_addr)) + 1 + bool(mm) + len(body)
+                     + bool(f.fallthrough_to) + 2)
+    f.body_lines = []
+
+
+def _definition_lines(job, shared, counts) -> list[str]:
+    """C lines for one lifted function (body + fallthrough trampoline). `job` and
+    `shared`: PPULifter._write_jobs."""
+    name, label, packed, falls_to, cont, nv = job
+    text = zlib.decompress(packed).decode()
+    lines: list[str] = []
+    if label:
+        lines.append(f"/* {label} */")
+    lines.append(f"void {shared['weak']}{name}(ppu_context* ctx) {{")
+    if text[0] == "\1":
+        lines.append("        PPU_MM_SNAP")
+    drainless = shared["drainless"]
+    xtail = _xtail_on()
+    xverify = xtail and _env_on("PPU_XTAIL_VERIFY")
+    if nv is not None:
+        expand = _nv_mod().expand
+        verify, vr_reload, nvout = shared["verify"], shared["vr_reload"], shared["nvout"]
+
+    def drain(m):
+        if m.group(2) not in drainless:
+            return m.group(0)
+        return f"{m.group(1)} PPU_DRAIN_CHECK(ctx, 0x{m.group(2)[-8:]}u);" if xverify else m.group(1)
+
+    for bline in text[1:].split("\0") if len(text) > 1 else []:
+        if nv is not None and "/*@NV" in bline:
+            bline = expand(bline, nv[0], nv[1], verify, counts, vr_reload, nvout)
+        if drainless and "DRAIN_TRAMPOLINE" in bline:
+            bline = _RE_CALL_DRAIN.sub(drain, bline)
+        if xtail and "g_trampoline_fn" in bline:
+            bline = _RE_TRAMP_RET.sub(r"PPU_TAIL(\1);", bline)
+        lines.append(f"    {bline}" if not bline.endswith(":") else bline)
+
+    if cont is not None:      # PPULifter._continuation
+        if cont and xtail:
+            lines.append(f"        {{ PPU_TAIL({cont}); }}")
+        elif cont:
+            lines.append(f"        {{ g_trampoline_fn = (void(*)(void*)){cont}; return; }}")
+        else:
+            lines.append(f"        /* missing continuation 0x{falls_to:08X}: halt */ return;")
+    # PPU_XTAIL: the drain elision took this function as never returning with the
+    # trampoline set. Every trampoline in it must have become a tail call, or a
+    # caller would skip a pending jump: stop the lift rather than emit that.
+    if xtail and name in drainless and any("g_trampoline_fn" in l for l in lines):
+        raise RuntimeError(f"PPU_XTAIL: {name} keeps a trampoline the drain elision "
+                           f"took as gone")
+
+    lines.append("}")
+    lines.append("")
+    return lines
+
+
+_WRITE_SHARED: tuple = (None, None)     # (the pickle, what it holds): the same for every file
+
+
+def _write_file(task) -> tuple:
+    """One source file. Returns (path, its lines after the preamble, what the rewriting
+    passes printed, the write-back counts, ppu_fastpath's counters)."""
+    global _WRITE_SHARED
+    import contextlib
+    import io
+    import ppu_fastpath   # statement fast paths (ppu2): all switches off = unchanged
+    path, jobs, trailer, blob = task
+    if _WRITE_SHARED[0] != blob:
+        _WRITE_SHARED = (blob, pickle.loads(blob))
+    shared = _WRITE_SHARED[1]
+    ppu_fastpath._TOC.clear()
+    ppu_fastpath._TOC.update(shared["toc"])
+    saved = dict(ppu_fastpath.STATS)
+    ppu_fastpath.STATS.clear()
+    counts = [0, 0]
+    said = io.StringIO()
+    try:
+        lines: list[str] = []
+        for job in jobs:
+            lines += _definition_lines(job, shared, counts)
+        with contextlib.redirect_stdout(said):
+            lines = ppu_fastpath.rewrite_body(lines)
+        stats = dict(ppu_fastpath.STATS)
+    finally:
+        ppu_fastpath.STATS.clear()
+        ppu_fastpath.STATS.update(saved)
+    lines += trailer
+    with open(path, "w") as f:
+        f.write("\n".join([shared["preamble"]] + lines))
+    return path, len(lines), said.getvalue(), counts, stats
 
 
 # ---------------------------------------------------------------------------
@@ -5369,36 +5474,141 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
 
 
 # ---------------------------------------------------------------------------
-# Parallel lifting
+# The plan: which functions there are, and where each ends
 #
-# Translation is per-function and self-contained (each function's window of
-# instructions fully determines its C body), so the main lift fans out to a
-# process pool. Workers re-disassemble just their own byte ranges from the
-# raw segment blobs, so the big instruction list never crosses the process
-# boundary. Discovery and emission stay serial in the parent.
+# A function's text says which addresses it calls and jumps to, and every such
+# address needs a function of its own, also in the middle of another one
+# (generate_mid_function_entries). Those functions refer to more addresses, and
+# PPU_XINLINE has to know all of them before it writes the first caller. None of
+# that needs the text: a branch refers to the same address whatever surrounds it,
+# and only the function's range decides whether that is a label in it. So the
+# branches are translated once, the passes run on the ranges alone, and then every
+# function is lifted once, with the whole list known.
 # ---------------------------------------------------------------------------
 
-_WORKER_STATE: dict = {}
+class _Plan:
+    def __init__(self, lifter, insns, segs):
+        """insns: the decoded segments, one after the other; segs: [(address, bytes)]"""
+        self.lifter, self.insns = lifter, insns
+        self.segs, at = [], 0                    # (first address, end, index of the first one)
+        for va, d in segs:
+            n = len(d) // 4
+            self.segs.append((va, va + 4 * n, at))
+            at += n
+        self.probe = _like(lifter)               # translates as `lifter`, collects apart
+        self.branch: list = []                   # the addresses of the branches with a target,
+        self.calls: list = []                    # what each calls,
+        self.jumps: list = []                    # and where each goes (None: neither)
+        nowhere = LiftedFunction(start_addr=1, end_addr=0)     # a range no target is in
+        calls, jumps = self.probe.call_targets, self.probe.branch_targets
+        outside = self.probe.code_hi
+        self.probe.code_hi = None                # (applied in function(): a label is never outside)
+        for insn in insns:
+            mn = insn.mnemonic
+            if mn[0] != "b" or mn in ("blr", "bctr", "bctrl", "blrl"):
+                continue
+            self.probe._translate(insn, nowhere)
+            if calls or jumps:
+                self.branch.append(insn.addr)
+                self.calls.append(calls.pop() if calls else None)
+                self.jumps.append(jumps.pop() if jumps else None)
+        self.probe.code_hi = outside
+        self.patched = _PATCHES._patches() if _PATCHES else {}
+
+    def function(self, start: int, end: int) -> LiftedFunction:
+        """The function [start, end) without its text: named, its fall-through known, what
+        it refers to added to the lifter's targets. PPULifter.lift_function's rules."""
+        L = self.lifter
+        f = LiftedFunction(name=f"{L.prefix}func_{start:08X}", start_addr=start, end_addr=end)
+        L.functions.append(f)
+        first = next((at + (start - lo) // 4 for lo, hi, at in self.segs
+                      if lo <= start and end <= hi and not (start - lo) & 3), None)
+        if first is None or start in L.hle_stub_nids:     # rare: ask lift_function itself
+            r = self.probe.lift_function(self.insns, start, end, raw=True)
+            self.probe.functions.clear()
+            f.fallthrough_to = r.fallthrough_to
+            L.call_targets |= self.probe.call_targets
+            L.branch_targets |= self.probe.branch_targets
+            self.probe.call_targets.clear()
+            self.probe.branch_targets.clear()
+            return f
+        lo = bisect.bisect_left(self.branch, start)
+        hi = bisect.bisect_left(self.branch, end, lo)
+        entries, outside = L.function_entries, L._outside_code
+        for t in self.calls[lo:hi]:
+            if t is not None and not outside(t):
+                L.call_targets.add(t)
+        for t in self.jumps[lo:hi]:
+            if t is None:
+                continue
+            if start <= t < end:
+                if t != start and t in entries:
+                    L.branch_targets.add(t)
+            elif not outside(t):
+                L.branch_targets.add(t)
+        for cases in L._dispatchers_in(start, end):
+            L.branch_targets.update(c for c in cases if not start <= c < end)
+        ends = False
+        for k in range(first + (end - start + 3) // 4 - 1, first - 1, -1):
+            insn = self.insns[k]
+            if insn.addr in self.patched:         # (its alternatives are straight-line code)
+                break
+            ends = _line_terminates(self.probe._translate(insn, f) or "")
+            if ends is not None:
+                break
+        self.probe.call_targets.clear()
+        self.probe.branch_targets.clear()
+        f.calls.clear()
+        if not ends:
+            f.fallthrough_to = end
+        return f
 
 
-def _worker_init(segs, big_endian, name_map, prefix, hle_stub_nids=None,
-                 function_entries=None, code_lo=0, code_hi=None, jump_tables=None,
-                 toc_base=0, xin=None):
-    _WORKER_STATE["segs"] = segs
-    _WORKER_STATE["xin"] = xin   # PPU_XINLINE: ({start: end} of every function, {start: bl sites})
-    _WORKER_STATE["be"] = big_endian
-    _WORKER_STATE["names"] = name_map
-    _WORKER_STATE["prefix"] = prefix
-    _WORKER_STATE["toc_base"] = toc_base
-    _WORKER_STATE["hle_stub_nids"] = hle_stub_nids or {}
-    # Branch-routing context the body lift needs -- previously omitted, so the
-    # parallel path lost the code-window filter (out-of-range branches became
-    # bogus func_XXXX trampolines that fail to link) and the function-entry
-    # tail-call detection. Now threaded through so workers match the serial lift.
-    _WORKER_STATE["function_entries"] = function_entries or set()
-    _WORKER_STATE["code_lo"] = code_lo
-    _WORKER_STATE["code_hi"] = code_hi
-    _WORKER_STATE["jump_tables"] = jump_tables or {}
+_MAX_PASSES = 25
+
+
+def _mid_function_passes(lifter, plan) -> int:
+    """Resolve mid-function entry points: generate tail-entry functions for
+    branch/trampoline targets that land inside existing function bodies.
+    This runs iteratively because newly generated tail-entry functions may
+    themselves contain branches to other mid-function addresses."""
+    total = 0
+    for pass_num in range(1, _MAX_PASSES + 1):
+        n = lifter.generate_mid_function_entries(plan.function)
+        if n == 0:
+            break
+        total += n
+        print(f"  Mid-function pass {pass_num}: generated {n} tail-entry wrappers ({total} total)", flush=True)
+    return total
+
+
+# ---------------------------------------------------------------------------
+# Parallel lifting
+#
+# With the plan made, a function's text needs nothing but its own instructions,
+# the inlinable leaves' and the plan; and a source file, once the whole-program
+# questions are answered, nothing but its functions' texts. So both run in a pool
+# of processes. The workers disassemble their own ranges from the raw segments,
+# and the texts travel compressed (PPULifter's `packed`).
+# ---------------------------------------------------------------------------
+
+_LIKE = ("prefix", "hle_stub_nids", "function_entries", "code_lo", "code_hi", "jump_tables", "toc_base",
+         "name_map", "xin_bounds", "xin_sites", "xin_segs", "xin_be")
+
+
+def _settings(lifter) -> dict:
+    return {k: getattr(lifter, k) for k in _LIKE if hasattr(lifter, k)}
+
+
+def _like(lifter):
+    """A lifter that writes the same text as `lifter`, with nothing lifted yet."""
+    new = PPULifter()
+    for k, v in _settings(lifter).items():
+        setattr(new, k, v)
+    return new
+
+
+_WORKER: dict = {}      # in a worker: "at" = the context file it read, "lifter" = its lifter
 
 
 def _nv_stats_add(st: dict) -> None:
@@ -5412,152 +5622,151 @@ def _nv_stats_add(st: dict) -> None:
             NV_STATS[k] = NV_STATS.get(k, 0) + v
 
 
-def _worker_lift(task):
-    idx0, bounds = task
-    lifter = PPULifter(prefix=_WORKER_STATE.get("prefix", ""))
-    lifter.name_map = _WORKER_STATE["names"]
-    # Import stubs must dispatch as ps3_hle_call in workers too, else the literal
-    # .lib.stub trampoline (which derefs an unpopulated import table) is lifted as
-    # real code and bctrl's to garbage. (Single-threaded lift set this directly.)
-    lifter.hle_stub_nids = _WORKER_STATE.get("hle_stub_nids", {})
-    lifter.function_entries = _WORKER_STATE.get("function_entries", set())
-    lifter.code_lo = _WORKER_STATE.get("code_lo", 0)
-    lifter.code_hi = _WORKER_STATE.get("code_hi", None)
-    lifter.jump_tables = _WORKER_STATE.get("jump_tables", {})
-    lifter.toc_base = _WORKER_STATE.get("toc_base", 0)
-    if _WORKER_STATE.get("xin"):
-        lifter.xin_bounds, lifter.xin_sites = _WORKER_STATE["xin"]
-        lifter.xin_segs, lifter.xin_be = _WORKER_STATE["segs"], _WORKER_STATE["be"]
+def _lift_task(task) -> tuple:
+    """Lift the functions [(index, start, end)] of a task. Returns the bodies, put away,
+    with all that is asked of them later, the targets they refer to and the counters."""
+    context, bounds = task
+    if _WORKER.get("at") != context:
+        with open(context, "rb") as f:
+            segs, big_endian, settings = pickle.load(f)
+        lifter = PPULifter()
+        for k, v in settings.items():
+            setattr(lifter, k, v)
+        lifter.xin_segs, lifter.xin_be = segs, big_endian
+        _XIN_CACHE.clear()
+        _WORKER.update(at=context, lifter=lifter)
+    lifter = _WORKER["lifter"]
     results = []
-    for start, end in bounds:
-        blob = b""
-        for va, d in _WORKER_STATE["segs"]:
-            if va <= start < va + len(d):
-                blob = d[start - va:min(end - va, len(d))]
-                break
-        insns = disassemble_bytes(blob, start, _WORKER_STATE["be"]) if blob else []
+    for index, start, end in bounds:
+        insns = []
+        for va, d in lifter.xin_segs:
+            lo, hi = max(start, va), min(end, va + len(d))
+            if lo < hi:
+                insns += disassemble_bytes(d[lo - va:hi - va], lo, lifter.xin_be)
         f = lifter.lift_function(insns, start, end)
-        results.append((f.name, f.start_addr, f.end_addr, f.body_lines, f.calls,
-                        f.fallthrough_to, f.nv))
-    st = dict(NV_STATS)
+        _pack_function(f, lifter)
+        results.append((index, f.fallthrough_to, f.packed, f.n_def_lines, f.n_inlined, f.tramp, f.nv, f.nv_plain))
+    out = (results, set(lifter.call_targets), set(lifter.branch_targets), dict(NV_STATS))
+    lifter.functions.clear()
+    lifter.call_targets.clear()
+    lifter.branch_targets.clear()
     NV_STATS.clear()
-    return idx0, results, lifter.call_targets, lifter.branch_targets, st
+    return out
 
 
-def _parallel_lift(lifter, func_bounds, segs, big_endian, jobs):
-    import multiprocessing as mp
+class _Pool:
+    """The worker processes, for lifting and for writing the files; none for one job."""
 
-    n = len(func_bounds)
-    chunk = max(50, n // (jobs * 8))
-    tasks = [(i, func_bounds[i:i + chunk]) for i in range(0, n, chunk)]
-    print(f"  parallel lift: {jobs} workers, {len(tasks)} chunks of ~{chunk}", flush=True)
+    def __init__(self, jobs: int):
+        self.pool, self.pids = None, set()
+        if jobs <= 1:
+            return
+        import multiprocessing as mp
+        # A spawned worker runs the main script's file again before anything else.
+        # The tasks name this module's functions, which it imports by itself (compiled).
+        main_vars = sys.modules["__main__"].__dict__
+        main_file = main_vars.pop("__file__", None)
+        try:
+            # "spawn" everywhere, as on Windows: a forked worker would start with the
+            # whole decoded program, and copy it page by page as its reference counts move.
+            self.pool = mp.get_context("spawn").Pool(processes=jobs)
+        finally:
+            if main_file is not None:
+                main_vars["__file__"] = main_file
+        self.pids = {p.pid for p in self.pool._pool}
 
-    results_by_idx = {}
-    done = 0
-    t0 = time.time()
-    # NB: use explicit close()+join() rather than `with mp.Pool() as pool`. The
-    # context manager's __exit__ calls terminate(), which on Windows can hang
-    # indefinitely joining a worker after all results are drained (observed: main
-    # blocked at ~11 CPU-s for minutes post-100%, one idle worker left alive).
-    # close() (no new tasks) + join() (graceful worker exit) avoids the deadlock.
-    pool = mp.Pool(processes=jobs, initializer=_worker_init,
-                   initargs=(segs, big_endian, lifter.name_map, lifter.prefix,
-                             lifter.hle_stub_nids, lifter.function_entries,
-                             lifter.code_lo, lifter.code_hi, lifter.jump_tables,
-                             getattr(lifter, "toc_base", 0),
-                             (lifter.xin_bounds, lifter.xin_sites) if getattr(lifter, "xin_bounds", None) else None))
+    def map(self, fn, tasks):
+        """fn over the tasks, the results as they come."""
+        if self.pool is None:
+            yield from map(fn, tasks)
+            return
+        import multiprocessing as mp
+        it = self.pool.imap_unordered(fn, tasks)
+        while True:
+            try:
+                yield it.next(timeout=5)
+            except StopIteration:
+                return
+            except mp.TimeoutError:
+                # The pool replaces a worker that died (out of memory, killed) but not the
+                # task it had: its result would be waited for forever.
+                if {p.pid for p in self.pool._pool} != self.pids:
+                    raise RuntimeError("a worker process of the lifter ended before its work was done "
+                                       "(out of memory?); --jobs with a smaller number needs less memory")
+
+    def close(self) -> None:
+        # NB: use explicit close()+join() rather than `with mp.Pool() as pool`. The
+        # context manager's __exit__ calls terminate(), which on Windows can hang
+        # indefinitely joining a worker after all results are drained (observed: main
+        # blocked at ~11 CPU-s for minutes post-100%, one idle worker left alive).
+        # close() (no new tasks) + join() (graceful worker exit) avoids the deadlock.
+        if self.pool is not None:
+            self.pool.close()
+            self.pool.join()
+            self.pool = None
+
+    def stop(self) -> None:
+        """After an error: do not wait for the tasks still running."""
+        if self.pool is not None:
+            self.pool.terminate()
+            self.pool.join()
+            self.pool = None
+
+
+def _lift_planned(lifter, pool, jobs: int, segs, big_endian: bool, out_dir: str) -> None:
+    """Lift every function of the plan that a file will hold and that has no body yet."""
+    todo = [(i, f) for i, f in enumerate(lifter._emit_functions()) if not f.packed]
+    funcs = [f for _i, f in todo]
+    n = len(funcs)
+    # tasks of about the same amount of code
+    code = sum(f.end_addr - f.start_addr for f in funcs)
+    share = code // max(1, jobs * 12) + 1
+    tasks, cur, size = [], [], 0
+    for i, f in enumerate(funcs):
+        cur.append((i, f.start_addr, f.end_addr))
+        size += f.end_addr - f.start_addr
+        if size >= share:
+            tasks.append(cur)
+            cur, size = [], 0
+    if cur:
+        tasks.append(cur)
+    print(f"  parallel lift: {jobs} workers, {len(tasks)} tasks", flush=True)
+    # The image and the plan go through a file: as the pool's initargs they would be
+    # written into each worker's start-up pipe in turn, which waits for that worker to
+    # come up and read them -- the workers would start one after the other.
+    context = os.path.join(out_dir, f"{lifter.prefix or 'ppu'}_lift_{os.getpid()}.tmp")
+    done, done_code, t0, shown = 0, 0, time.time(), 0.0
     try:
-        for idx0, results, ct, bt, st in pool.imap_unordered(_worker_lift, tasks):
-            results_by_idx[idx0] = results
+        with open(context, "wb") as f:
+            pickle.dump((segs, big_endian, {k: v for k, v in _settings(lifter).items() if k != "xin_segs"}),
+                        f, pickle.HIGHEST_PROTOCOL)
+        for results, ct, bt, st in pool.map(_lift_task, [(context, t) for t in tasks]):
+            for i, ft, packed, n_lines, n_inlined, tramp, nv, nv_plain in results:
+                f = funcs[i]
+                f.fallthrough_to, f.packed, f.n_def_lines = ft, packed, n_lines
+                f.n_inlined, f.tramp, f.nv, f.nv_plain = n_inlined, tramp, nv, nv_plain
+                done_code += f.end_addr - f.start_addr
             _nv_stats_add(st)
             lifter.call_targets |= ct
             lifter.branch_targets |= bt
             done += len(results)
             elapsed = time.time() - t0
-            eta = elapsed / done * (n - done) if done else 0
-            print(f"  ... lifted {done}/{n} functions ({100 * done // n}%) "
-                  f"elapsed {elapsed / 60:.1f}m eta {eta / 60:.1f}m", flush=True)
-        pool.close()
-        pool.join()
-    except BaseException:
-        pool.terminate()
-        pool.join()
-        raise
-
-    for idx0 in sorted(results_by_idx):
-        for name, s, e, body, calls, ft, nv in results_by_idx[idx0]:
-            lifter.functions.append(LiftedFunction(
-                name=name, start_addr=s, end_addr=e,
-                body_lines=body, calls=calls, fallthrough_to=ft, nv=nv))
+            if elapsed - shown >= 0.5 or done == n:
+                shown = elapsed
+                print(f"  ... lifted {done}/{n} functions ({100 * done_code // max(1, code)}% of the code) "
+                      f"elapsed {elapsed:.0f} s", flush=True)
+    finally:
+        _WORKER.clear()
+        try:
+            os.remove(context)
+        except OSError:
+            pass
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="PPU to C lifter for PS3 recompilation")
-    parser.add_argument("input", help="Input ELF or raw binary")
-    parser.add_argument("--output", "-o", default=".", help="Output directory")
-    parser.add_argument("--header-name", default="ppu_recomp.h", help="Header file name")
-    parser.add_argument("--source-name", default="ppu_recomp.c", help="Source file name")
-    parser.add_argument("--max-chunk-lines", type=int, default=600_000,
-                        help="Split the lifted source into chunks of at most this many lines "
-                             "(smaller chunks compile in parallel)")
-    parser.add_argument("--single-file", action="store_true",
-                        help="Emit one ppu_recomp.c instead of split chunks (for "
-                             "single-file post-processing, e.g. flOw's vmx_splice)")
-    parser.add_argument("--raw", action="store_true", help="Treat input as raw binary")
-    parser.add_argument("--base", type=lambda x: int(x, 0), default=0,
-                        help="Base address (for raw binary)")
-    parser.add_argument("--little-endian", action="store_true")
-    parser.add_argument("--functions", metavar="FILE",
-                        help="JSON file with function list [{start, end}, ...]")
-    parser.add_argument("--names", metavar="FILE", default=None,
-                        help="JSON name map from ghidra_names.py "
-                             "({\"0xADDR\": {\"label\": ...}}); emitted as comments")
-    parser.add_argument("--jobs", "-j", type=int,
-                        default=max(1, os.cpu_count() or 1),
-                        help="Worker processes for the main lift "
-                             "(default: CPU count; 1 = serial)")
-    parser.add_argument("--code-end", type=lambda x: int(x, 0), default=None,
-                        help="Highest valid executable address (exclusive). "
-                             "Branch/call/jump-table targets at or above this are "
-                             "treated as data, not promoted to functions. Use the "
-                             "end of the last .text section to stop .rodata in the "
-                             "R-X segment from exploding into bogus functions.")
-    parser.add_argument("--toc", type=lambda x: int(x, 0), default=None,
-                        help="TOC (r2) value for --raw input. Jump-table "
-                             "dispatchers load their table base TOC-relative, so "
-                             "without this a raw lift (e.g. a relocated PRX) finds "
-                             "no tables at all and every switch becomes an "
-                             "unresolved indirect call. Read it from any export "
-                             "OPD's second word.")
-    parser.add_argument("--symbol-prefix", default="",
-                        help="Prefix for every emitted func_*/function_table "
-                             "symbol (e.g. 'libsre_') so a relocated PRX image "
-                             "links alongside the main title without collisions")
-    parser.add_argument("--weak", action="store_true",
-                        help="Emit lifted function definitions as weak symbols "
-                             "so a port's idiomatic overrides (strong symbols "
-                             "of the same name) shadow them at link time")
-    parser.add_argument("--hle-stubs", metavar="FILE", default=None,
-                        help="EBOOT.imports.json ([{library,nid,stub}]). Each "
-                             "import stub address is lifted as ps3_hle_call(nid) "
-                             "instead of its literal .lib.stub trampoline, and "
-                             "split out as its own 0x20-byte function so direct "
-                             "calls to it dispatch to the HLE handler.")
-    parser.add_argument("--nonvolatile-locals", action="store_true",
-                        help="guest registers as C locals with liveness-based write-backs "
-                             "(= PPU_NV_LOCALS=1; see PPULifter._nv_pass)")
-    args = parser.parse_args()
-    if args.nonvolatile_locals:
-        os.environ["PPU_NV_LOCALS"] = "1"   # before the worker pool: the workers inherit it
-
-    # Load firmware-import stubs (addr -> NID) up front; applied to func_bounds
-    # and the lifter below.
-    hle_stubs: dict[int, int] = {}
-    if args.hle_stubs:
-        with open(args.hle_stubs) as _hf:
-            for _e in json.load(_hf):
-                hle_stubs[int(str(_e["stub"]), 0)] = int(str(_e["nid"]), 0) & 0xFFFFFFFF
-
+def _read_program(args, hle_stubs: dict) -> tuple:
+    """The program and its functions: (its instructions, its code segments [(address,
+    bytes)], big-endian?, the functions' [start, end), the addresses that begin a
+    function, those with a descriptor, the jump tables, the TOC candidates)."""
     with open(args.input, "rb") as f:
         file_data = f.read()
 
@@ -5983,7 +6192,81 @@ def main() -> None:
         print(f"  hle-stubs: {len(hle_stubs)} import stubs -> ps3_hle_call "
               f"(trimmed {trimmed} overlapping function(s))")
 
-    print(f"Lifting {len(func_bounds)} functions...")
+    return (all_insns, seg_blobs, big_endian, func_bounds, _func_entries, _opd_entries, jt_dispatchers,
+            toc_candidates)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="PPU to C lifter for PS3 recompilation")
+    parser.add_argument("input", help="Input ELF or raw binary")
+    parser.add_argument("--output", "-o", default=".", help="Output directory")
+    parser.add_argument("--header-name", default="ppu_recomp.h", help="Header file name")
+    parser.add_argument("--source-name", default="ppu_recomp.c", help="Source file name")
+    parser.add_argument("--max-chunk-lines", type=int, default=600_000,
+                        help="Split the lifted source into chunks of at most this many lines "
+                             "(smaller chunks compile in parallel)")
+    parser.add_argument("--single-file", action="store_true",
+                        help="Emit one ppu_recomp.c instead of split chunks (for "
+                             "single-file post-processing, e.g. flOw's vmx_splice)")
+    parser.add_argument("--raw", action="store_true", help="Treat input as raw binary")
+    parser.add_argument("--base", type=lambda x: int(x, 0), default=0,
+                        help="Base address (for raw binary)")
+    parser.add_argument("--little-endian", action="store_true")
+    parser.add_argument("--functions", metavar="FILE",
+                        help="JSON file with function list [{start, end}, ...]")
+    parser.add_argument("--names", metavar="FILE", default=None,
+                        help="JSON name map from ghidra_names.py "
+                             "({\"0xADDR\": {\"label\": ...}}); emitted as comments")
+    parser.add_argument("--jobs", "-j", type=int,
+                        default=max(1, os.cpu_count() or 1),
+                        help="Worker processes for the main lift "
+                             "(default: CPU count; 1 = serial)")
+    parser.add_argument("--code-end", type=lambda x: int(x, 0), default=None,
+                        help="Highest valid executable address (exclusive). "
+                             "Branch/call/jump-table targets at or above this are "
+                             "treated as data, not promoted to functions. Use the "
+                             "end of the last .text section to stop .rodata in the "
+                             "R-X segment from exploding into bogus functions.")
+    parser.add_argument("--toc", type=lambda x: int(x, 0), default=None,
+                        help="TOC (r2) value for --raw input. Jump-table "
+                             "dispatchers load their table base TOC-relative, so "
+                             "without this a raw lift (e.g. a relocated PRX) finds "
+                             "no tables at all and every switch becomes an "
+                             "unresolved indirect call. Read it from any export "
+                             "OPD's second word.")
+    parser.add_argument("--symbol-prefix", default="",
+                        help="Prefix for every emitted func_*/function_table "
+                             "symbol (e.g. 'libsre_') so a relocated PRX image "
+                             "links alongside the main title without collisions")
+    parser.add_argument("--weak", action="store_true",
+                        help="Emit lifted function definitions as weak symbols "
+                             "so a port's idiomatic overrides (strong symbols "
+                             "of the same name) shadow them at link time")
+    parser.add_argument("--hle-stubs", metavar="FILE", default=None,
+                        help="EBOOT.imports.json ([{library,nid,stub}]). Each "
+                             "import stub address is lifted as ps3_hle_call(nid) "
+                             "instead of its literal .lib.stub trampoline, and "
+                             "split out as its own 0x20-byte function so direct "
+                             "calls to it dispatch to the HLE handler.")
+    parser.add_argument("--nonvolatile-locals", action="store_true",
+                        help="guest registers as C locals with liveness-based write-backs "
+                             "(= PPU_NV_LOCALS=1; see PPULifter._nv_pass)")
+    args = parser.parse_args()
+    if args.nonvolatile_locals:
+        os.environ["PPU_NV_LOCALS"] = "1"   # before the worker pool: the workers inherit it
+
+    # Load firmware-import stubs (addr -> NID) up front; applied to func_bounds
+    # and the lifter below.
+    hle_stubs: dict[int, int] = {}
+    if args.hle_stubs:
+        with open(args.hle_stubs) as _hf:
+            for _e in json.load(_hf):
+                hle_stubs[int(str(_e["stub"]), 0)] = int(str(_e["nid"]), 0) & 0xFFFFFFFF
+
+    insns, segs, big_endian, func_bounds, entries, _opd_entries, jt_dispatchers, toc_candidates = (
+        _read_program(args, hle_stubs))
+
+    print(f"Lifting {len(func_bounds)} functions...", flush=True)
 
     lifter = PPULifter(prefix=args.symbol_prefix, weak_emit=args.weak)
     lifter.header_name = args.header_name
@@ -6005,16 +6288,16 @@ def main() -> None:
         lifter.code_lo = min(s for s, _ in func_bounds)
         lifter.code_hi = max(e for _, e in func_bounds)
     lifter.hle_stub_nids = hle_stubs
-    lifter.function_entries = _func_entries
+    lifter.function_entries = entries
     lifter.opd_entries = _opd_entries
     lifter.jump_tables = jt_dispatchers
     if _xin_on():   # PPU_XINLINE: where each function ends (the widest extent, as emitted)
         lifter.xin_bounds = {}
         for _s, _e in func_bounds:
             lifter.xin_bounds[_s] = max(_e, lifter.xin_bounds.get(_s, 0))
-        lifter.xin_segs, lifter.xin_be = seg_blobs, big_endian
+        lifter.xin_segs, lifter.xin_be = segs, big_endian
         lifter.xin_sites = Counter()     # direct call sites (bl) of each address
-        for _i in all_insns:
+        for _i in insns:
             if _i.mnemonic == "bl":
                 try:
                     lifter.xin_sites[int(_i.operands.split(",")[-1].strip(), 16)] += 1
@@ -6039,55 +6322,64 @@ def main() -> None:
                 loaded += 1
         print(f"  Loaded {loaded} recovered names from {args.names}")
 
-    if args.jobs > 1:
-        _parallel_lift(lifter, func_bounds, seg_blobs, big_endian, args.jobs)
-    else:
-        _t0 = time.time()
-        _n_funcs = len(func_bounds)
-        for _i, (start, end) in enumerate(func_bounds):
-            lifter.lift_function(all_insns, start, end)
-            if (_i + 1) % 1000 == 0 or _i == _n_funcs - 1:
-                _el = time.time() - _t0
-                _eta = _el / (_i + 1) * (_n_funcs - _i - 1)
-                print(f"  ... lifted {_i + 1}/{_n_funcs} functions "
-                      f"elapsed {_el / 60:.1f}m eta {_eta / 60:.1f}m", flush=True)
-
-    # Resolve mid-function entry points: generate tail-entry functions for
-    # branch/trampoline targets that land inside existing function bodies.
-    # This runs iteratively because newly generated tail-entry functions may
-    # themselves contain branches to other mid-function addresses.
-    total_mid = 0
-    max_passes = 25
-    for pass_num in range(1, max_passes + 1):
-        n = lifter.generate_mid_function_entries(all_insns)
-        if n == 0:
-            break
-        total_mid += n
-        print(f"  Mid-function pass {pass_num}: generated {n} tail-entry wrappers ({total_mid} total)")
-    if total_mid:
-        print(f"  Generated {total_mid} mid-function tail-entry wrappers total")
-    if _xin_on() and getattr(lifter, "xin_bounds", None):
-        _t0 = time.time()
-        _nre = lifter.xin_relift(all_insns)
-        for pass_num in range(1, max_passes + 1):   # (their targets exist already: normally 0)
-            n = lifter.generate_mid_function_entries(all_insns)
-            if n == 0:
-                break
-            print(f"  Mid-function pass after the inline re-lift: {n} more tail-entry wrappers")
-        _ef = lifter._emit_functions()
-        _ns = sum(1 for f in _ef for ln in f.body_lines if "/* PPU_XINLINE " in ln)
-        _nf = sum(1 for f in _ef if any("/* PPU_XINLINE " in ln for ln in f.body_lines))
-        print(f"  inline leaves (PPU_XINLINE, max {os.environ.get('PPU_XINLINE_MAX', '48')} statements, "
-              f"{os.environ.get('PPU_XINLINE_FEW', '160')} with <= 3 call sites): {_ns} call sites in {_nf} "
-              f"functions ({_nre} lifted again after the mid-function passes, {time.time() - _t0:.1f} s)",
-              flush=True)
+    jobs = max(1, args.jobs)
+    # A worker takes about 0.1 GB: a limit for PCs with very many threads (and a wait on
+    # Windows takes at most 63 processes).
+    jobs = min(jobs, 32)
+    # a small module (a firmware library) is lifted before many workers have started
+    jobs = min(jobs, 1 + sum(e - s for s, e in func_bounds) // 0x10000)
 
     os.makedirs(args.output, exist_ok=True)
+    pool = _Pool(jobs)
+    try:
+        plan = _Plan(lifter, insns, segs)
+        for start, end in func_bounds:
+            plan.function(start, end)
+        total_mid = _mid_function_passes(lifter, plan)
+        if total_mid:
+            print(f"  Generated {total_mid} mid-function tail-entry wrappers total", flush=True)
+        if _xin_on():   # PPU_XINLINE: ... and the ends of the functions those passes made
+            made = [f for f in lifter._emit_functions() if f.start_addr not in lifter.xin_bounds]
+            lifter.xin_bounds.update((f.start_addr, f.end_addr) for f in made)
 
-    import ppu_fastpath   # PPU_TOC_FOLD (ppu-mem): the TOC proof + image, before the header and chunks
-    ppu_fastpath.toc_setup(0 if args.raw else getattr(lifter, "toc_base", 0), args.input, all_insns,
-                           [(f.start_addr, f.end_addr) for f in lifter.functions])
+        # PPU_TOC_FOLD (ppu-mem): the TOC proof + image, before the header and chunks
+        import ppu_fastpath
+        toc = 0 if args.raw else getattr(lifter, "toc_base", 0)
+        ppu_fastpath.toc_setup(toc, args.input, insns, [(f.start_addr, f.end_addr) for f in lifter.functions])
+        plan = insns = None      # (0.5 GB: not needed any more)
 
+        planned = lifter.call_targets | lifter.branch_targets
+        ends = [f.fallthrough_to for f in lifter.functions]
+        _lift_planned(lifter, pool, jobs, segs, big_endian, args.output)
+        # The plan has the lifter's own rules, so the texts refer to nothing it did not see.
+        # Should they after all: the functions they need are made the same way.
+        for f, end in zip(lifter.functions[len(func_bounds):], ends[len(func_bounds):]):
+            if f.fallthrough_to != end:
+                lifter._register_continuation(f)
+        missed = (lifter.call_targets | lifter.branch_targets) - planned
+        if missed - {f.start_addr for f in lifter.functions}:
+            print(f"  {len(missed)} address(es) the plan did not have: more passes", flush=True)
+            insns = [x for va, d in segs for x in disassemble_bytes(d, va, big_endian)]
+            if _mid_function_passes(lifter, _Plan(lifter, insns, segs)):
+                ppu_fastpath.toc_setup(toc, args.input, insns,
+                                       [(f.start_addr, f.end_addr) for f in lifter.functions])
+                _lift_planned(lifter, pool, jobs, segs, big_endian, args.output)
+            insns = None
+        if _xin_on():
+            _ef = lifter._emit_functions()
+            print(f"  inline leaves (PPU_XINLINE, max {os.environ.get('PPU_XINLINE_MAX', '48')} statements, "
+                  f"{os.environ.get('PPU_XINLINE_FEW', '160')} with <= 3 call sites): "
+                  f"{sum(f.n_inlined for f in _ef)} call sites in {sum(1 for f in _ef if f.n_inlined)} functions",
+                  flush=True)
+        _write_output(args, lifter, pool)
+        pool.close()
+    except BaseException:
+        pool.stop()
+        raise
+
+
+def _write_output(args, lifter, pool) -> None:
+    """The header and the source files."""
     header_path = os.path.join(args.output, args.header_name)
     with open(header_path, "w") as f:
         f.write(lifter.emit_header())
@@ -6114,7 +6406,8 @@ def main() -> None:
         print(f"Wrote {os.path.basename(src_path)}")
     else:
         print("Writing C source (split into chunks)...", flush=True)
-        paths = lifter.write_source_files(args.output, base=base, max_lines=args.max_chunk_lines)
+        paths = lifter.write_source_files(args.output, base=base, max_lines=args.max_chunk_lines,
+                                          pool_map=pool.map)
         print(f"Wrote {header_path}")
         print(f"Wrote {len(paths)} source chunks: "
               f"{os.path.basename(paths[0])} .. {os.path.basename(paths[-1])}")
@@ -6126,10 +6419,11 @@ def main() -> None:
               f"({', '.join(f'{k} {v}' for k, v in sorted(st.get('why', {}).items(), key=lambda x: -x[1])[:6])}); "
               f"write-backs {st.get('stores', 0)} of {st.get('stores_all', 0)} at {st.get('points', 0)} transfers",
               flush=True)
-        if getattr(lifter, "_nv_counts", None):
+        if getattr(lifter, "_nv_summ", None):
             print(f"      of the scratch registers' write-backs {lifter._nv_counts[1]} are live "
                   f"(of {lifter._nv_counts[0]})", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    import ppu_lifter        # by its name, as the worker processes know it (_Pool)
+    ppu_lifter.main()

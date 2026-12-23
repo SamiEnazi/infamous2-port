@@ -62,7 +62,7 @@ static std::string trophy_when(uint64_t unix_secs, bool clock);
 enum { RK_CHOICE, RK_TOGGLE, RK_SLIDER, RK_ACTION, RK_HEAD, RK_INFO };   /* RK_INFO: a line to read (About), vtext at its right */
 enum { WH_NONE, WH_INSTANT, WH_RESTART, WH_PENDING };
 enum { CMP_NONE, CMP_SPLIT, CMP_F3 };
-enum { SUB_NONE, SUB_REMAP, SUB_ZIP, SUB_NOTES };
+enum { SUB_NONE, SUB_REMAP, SUB_ZIP, SUB_NOTES, SUB_BENCH };
 
 struct MRow {
     std::string id, label;
@@ -90,6 +90,7 @@ struct MRow {
     std::function<void(int)> set;        /* choice: index; toggle: 0 / 1 */
     std::function<void(float)> setf;     /* slider value; action amount */
     std::function<void()> press;         /* action */
+    std::function<std::string(float)> fmt;   /* slider: how a value is written (vk_overlay_rows.inc; none = its number and unit) */
 
     MRow& d(const char* s) { desc = s ? s : ""; return *this; }
     MRow& d(const std::string& s) { desc = s; return *this; }
@@ -115,6 +116,9 @@ struct MRow {
     MRow& ex(const char* name) { extra = name; when = ps3_setting_applier(name) ? WH_INSTANT : WH_RESTART; return *this; }
 };
 typedef std::vector<MRow> Rows;
+static void bench_opened(void);           /* [bench] vk_overlay_bench.inc */
+static void bench_rows(Rows& R);
+static float bench_table(ImDrawList* dl, ImVec2 a, float w);
 
 static std::string sfmt(const char* fmt, ...)
 {
@@ -203,12 +207,13 @@ static void menu_sub(int sub)
 {
     if (sub == s_sub) return;
     fprintf(stderr, "[overlay] menu: %s %s\n", grp(s_tab).name, sub == SUB_REMAP ? "> Buttons and keys" : sub == SUB_ZIP ? "> Install from zip"
-                                                               : sub == SUB_NOTES ? "> What's new" : "< back");
+                                                               : sub == SUB_NOTES ? "> What's new" : sub == SUB_BENCH ? "> Benchmark" : "< back");
     const int from = s_sub;
     s_sub = sub;
     s_fi = 0; s_fkey.clear(); s_scroll_focus = true; s_rm_col = 0;
     if (sub == SUB_ZIP) ps3_game_mods_zips_refresh();
-    if (sub == SUB_NONE) s_fkey = from == SUB_REMAP ? "remap" : from == SUB_ZIP ? "zip" : from == SUB_NOTES ? "notes" : "";
+    if (sub == SUB_BENCH) bench_opened();
+    if (sub == SUB_NONE) s_fkey = from == SUB_REMAP ? "remap" : from == SUB_ZIP ? "zip" : from == SUB_NOTES ? "notes" : from == SUB_BENCH ? "bench" : "";
 }
 static void menu_set_tab(int t)
 {
@@ -235,17 +240,18 @@ static void menu_closed(void)
     s_colfocus = true;   /* [menu-g] the groups first, next time */
 }
 
-/* The timed script (PS3RECOMP_OVERLAY_MENU_AT): sub=remap|zip|notes|none, focus=<row id>
+/* The timed script (PS3RECOMP_OVERLAY_MENU_AT): sub=remap|zip|notes|bench|none, focus=<row id>
  * ("#pills", "#footer" too), nav=up|down|left|right|ok|back|l1|r1 (one press, as the pad's),
  * split=<0..1> (the compare line). */
 static void menu_script(const char* w)
 {
     if (!SDL_strncasecmp(w, "sub=", 4)) {
         const char* s = w + 4;
-        s_sub_want = !SDL_strcasecmp(s, "remap") ? SUB_REMAP : !SDL_strcasecmp(s, "zip") ? SUB_ZIP : !SDL_strcasecmp(s, "notes") ? SUB_NOTES : SUB_NONE;
+        s_sub_want = !SDL_strcasecmp(s, "remap") ? SUB_REMAP : !SDL_strcasecmp(s, "zip") ? SUB_ZIP : !SDL_strcasecmp(s, "notes") ? SUB_NOTES : !SDL_strcasecmp(s, "bench") ? SUB_BENCH : SUB_NONE;
         if (s_sub_want == SUB_REMAP) s_tab_want = grp_of_page(3);
         else if (s_sub_want == SUB_ZIP) s_tab_want = grp_of_page(TAB_MODS);
         else if (s_sub_want == SUB_NOTES) s_tab_want = grp_of_page(TAB_UPDATE);
+        else if (s_sub_want == SUB_BENCH) s_tab_want = grp_of_page(1);
     } else if (!SDL_strncasecmp(w, "focus=", 6)) { s_focus_req = w + 6; s_colfocus = false; }
     else if (!SDL_strncasecmp(w, "nav=", 4)) { snprintf(s_nav_script, sizeof s_nav_script, "%s", w + 4); s_nav_script_n = 1; }
     else if (!SDL_strncasecmp(w, "split=", 6)) { const float f = (float)atof(w + 6); s_split = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f; }
@@ -478,12 +484,13 @@ static std::string up_fps_note()
  * The row shows that level while every [P] row still has its value; Custom once one differs, or once
  * the player changes one of them by hand (that saves "custom"). Nothing saved: the level the rows
  * match, if any. kPreset's values: a choice's index, or a slider's value. */
-enum { QP_LOW, QP_MEDIUM, QP_HIGH, QP_ULTRA, QP_CUSTOM, QP_LEVELS = 4 };
-static const char* const kQualityName[QP_CUSTOM + 1] = { "Low", "Medium", "High", "Ultra", "Custom" };
-static const char* const kQualityVal[QP_CUSTOM + 1]  = { "low", "medium", "high", "ultra", "custom" };
+enum { QP_LOW, QP_MEDIUM, QP_HIGH, QP_ULTRA, QP_CUSTOM, QP_AUTO, QP_LEVELS = 4 };
+static const char* const kQualityName[QP_AUTO + 1] = { "Low", "Medium", "High", "Ultra", "Custom", "Auto" };
+static const char* const kQualityVal[QP_AUTO + 1]  = { "low", "medium", "high", "ultra", "custom", "auto" };
 static const struct { int page; const char* id; float v[QP_LEVELS]; } kPreset[] = {
     /*  page  row          Low   Medium High  Ultra */
     { 1, "res",       {   0,    1,    1,    2 } },   /* 720p, 1080p, 1080p, 1440p */
+    { 1, "drs",       {   1,    1,    1,    0 } },   /* Dynamic resolution: on; Ultra off (MSAA: it cannot run) */
     { 1, "uptech",    {   0,    0,    0,    0 } },   /* Auto */
     { 1, "upmode",    {   0,    0,    0,    0 } },   /* Off: drawn at the internal resolution (upscalers add no fps when the CPU is the limit) */
     { 1, "aa",        {   1,    2,    2,    4 } },   /* FXAA, SMAA, SMAA, SMAA + MSAA 2x */
@@ -495,12 +502,13 @@ static const struct { int page; const char* id; float v[QP_LEVELS]; } kPreset[] 
     { 5, "ao",        {   0,    1,    2,    2 } },   /* PS3, Full, Full high, Full high */
     { 6, "fxres",     {   0,    1,    2,    2 } },   /* As game, High, Full, Full */
 };
-static const char* const kQualitySays[QP_CUSTOM + 1] = {
+static const char* const kQualitySays[QP_AUTO + 1] = {
     "Low: 720p, FXAA, 4x filtering, 70% detail, 50% crowd, reduced far shadows, the PS3's shadows, AO and effects. For 4-core PCs and GTX 1050-class cards.",
     "Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Full AO, High effects.",
     "High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).",
     "Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.",
     "Custom: your own mix. Pick a level to set them all.",
+    "Auto: the level for this PC, from its graphics memory, graphics type, processor cores and screen. A setting you change stays yours.",
 };
 static bool s_qp_eval;        /* building the [P] rows for the preset: page_graphics leaves the preset row out */
 static int  s_qp_want = -1;   /* the timed script's quality=<level>, applied at the next menu frame */
@@ -531,7 +539,10 @@ static int qp_match(QpRows& q)
 {
     for (int l = 0; l < QP_LEVELS; l++) {
         bool all = true;
-        for (const auto& p : kPreset) { const MRow* r = qp_find(q, p.page, p.id); all = all && r && qp_is(*r, p.v[l]); }
+        for (const auto& p : kPreset) {
+            if (!strcmp(p.id, "drs") && !getenv(kVar[V_DRS])) continue;   /* never chosen: settings from before it */
+            const MRow* r = qp_find(q, p.page, p.id); all = all && r && qp_is(*r, p.v[l]);
+        }
         if (all) return l;
     }
     return -1;
@@ -540,21 +551,26 @@ static int qp_stored(void)   /* -1 = nothing saved */
 {
     const char* e = getenv(kVar[V_QUALITY]);
     if (!e || !*e) return -1;
-    for (int l = 0; l < QP_CUSTOM; l++) if (!SDL_strcasecmp(e, kQualityVal[l])) return l;
+    for (int l = 0; l <= QP_AUTO; l++) if (!SDL_strcasecmp(e, kQualityVal[l])) return l;
     return QP_CUSTOM;
 }
 static int qp_shown(QpRows& q)
 {
     const int s = qp_stored(), m = qp_match(q);
-    if (s == QP_CUSTOM) return QP_CUSTOM;
+    if (s == QP_CUSTOM || s == QP_AUTO) return s;
     if (s >= 0) return s == m ? s : QP_CUSTOM;
     return m >= 0 ? m : QP_CUSTOM;
 }
 static void quality_preset_set(int l)
 {
-    if (l < 0 || l > QP_CUSTOM) return;
+    if (l < 0 || l > QP_AUTO) return;
     apply_setting(V_QUALITY, kQualityVal[l]);
+    extra_set("PS3_QUALITY_HAND", "");              /* a level picked afresh sets everything */
+    ps3_setting_setenv("PS3_QUALITY_HAND", "");
+    const int picked = l;
+    if (l == QP_AUTO) l = auto_level();
     if (l == QP_CUSTOM) { fprintf(stderr, "[overlay] quality preset: custom (the rows as they are)\n"); return; }
+    pc_ls_preset(l);                                /* lights and shadows: how often, how far (PC_LS_LOW .. PC_LS_ULTRA = QP_LOW .. QP_ULTRA) */
     QpRows q;
     qp_rows(q);
     int changed = 0;
@@ -570,25 +586,41 @@ static void quality_preset_set(int l)
     qp_rows(after);
     bool pending = false;
     for (const auto& p : kPreset) { const MRow* r = qp_find(after, p.page, p.id); pending = pending || (r && r->when == WH_PENDING); }
-    fprintf(stderr, "[overlay] quality preset: %s (%d row(s) changed)%s\n", kQualityVal[l], changed, pending ? ", some at the next start" : "");
-    notice_for(sfmt("Quality: %s%s", kQualityName[l], pending ? " (some changes apply at the next start)" : "").c_str(), 5.0);
+    fprintf(stderr, "[overlay] quality preset: %s (%d row(s) changed)%s\n", kQualityVal[picked], changed, pending ? ", some at the next start" : "");
+    notice_for(sfmt("Quality: %s%s", kQualityName[picked], pending ? " (some changes apply at the next start)" : "").c_str(), 5.0);
 }
 static void quality_preset_script(const char* level)
 {
-    for (int l = 0; l <= QP_CUSTOM; l++) if (!SDL_strcasecmp(level, kQualityVal[l])) s_qp_want = l;
+    for (int l = 0; l <= QP_AUTO; l++) if (!SDL_strcasecmp(level, kQualityVal[l])) s_qp_want = l;
     set_open(1);
 }
 /* A [P] row the player changes by hand: the preset is Custom from then on. */
-static void qp_custom(void)
+static void qp_custom(const std::string& id)
 {
     const char* e = getenv(kVar[V_QUALITY]);
+    if (e && !SDL_strcasecmp(e, "auto")) {          /* Auto stays; the row is the player's from now on */
+        if (!auto_hand(id.c_str())) {
+            const char* h = getenv("PS3_QUALITY_HAND");
+            const std::string v = h && *h ? std::string(h) + "," + id : id;
+            extra_set("PS3_QUALITY_HAND", v.c_str());
+            ps3_setting_setenv("PS3_QUALITY_HAND", v.c_str());
+        }
+        return;
+    }
     if (!e || SDL_strcasecmp(e, "custom")) apply_setting(V_QUALITY, "custom");
 }
 static void qp_watch(int page, MRow& r)
 {
-    if (s_qp_eval || !qp_member(page, r.id)) return;
-    if (r.set) { std::function<void(int)> f = r.set; r.set = [f](int i) { f(i); qp_custom(); }; }
-    if (r.setf) { std::function<void(float)> f = r.setf; r.setf = [f](float v) { f(v); qp_custom(); }; }
+    if (s_qp_eval) return;
+    const bool member = qp_member(page, r.id);
+    if (!member && !(page == 5 && r.id == "soft") && !(page == 1 && r.id == "hdtex")) return;   /* Auto sets these too */
+    const std::string id = r.id;
+    if (!member) {                                  /* not the preset's: noted under Auto only */
+        const char* e = getenv(kVar[V_QUALITY]);
+        if (!e || SDL_strcasecmp(e, "auto")) return;
+    }
+    if (r.set) { std::function<void(int)> f = r.set; r.set = [f, id](int i) { f(i); qp_custom(id); }; }
+    if (r.setf) { std::function<void(float)> f = r.setf; r.setf = [f, id](float v) { f(v); qp_custom(id); }; }
 }
 static void row_preset(Rows& R)
 {
@@ -603,9 +635,9 @@ static void row_preset(Rows& R)
     }
     const bool cmp = s_lfx.comparing;
     const std::string pc = lowend_status();
-    MRow& r = mrow_choice(R, "preset", "Quality preset", vs(kQualityName, QP_CUSTOM + 1), shown, [](int i) { quality_preset_set(i); });
+    MRow& r = mrow_choice(R, "preset", "Quality preset", vs(kQualityName, QP_AUTO + 1), shown, [](int i) { quality_preset_set(i); });
     r.d("Sets resolution, anti-aliasing, texture filtering, detail, crowd, shadows, AO and effects together. Change one of them: Custom.")
-     .c(shown < QP_CUSTOM ? shown : -1).var(V_QUALITY).wh(pending ? WH_PENDING : WH_INSTANT).off(cmp)
+     .c(shown < QP_CUSTOM ? shown : shown == QP_AUTO ? auto_level() : -1).var(V_QUALITY).wh(pending ? WH_PENDING : WH_INSTANT).off(cmp)
      .st(cmp ? std::string("Showing the PS3 look: press F3 for yours.") : std::string(kQualitySays[shown]), cmp);
     if (!pc.empty()) r.nt("This PC: " + pc + ".");
 }
@@ -620,6 +652,19 @@ static void page_graphics(Rows& R)
       r.d("The game's resolution: what it is drawn at. Lower = faster, higher = sharper.").c(3).live(V_RENDER_SCALE)
        .st(sfmt(ps3_setting_applier(kVar[V_RENDER_SCALE]) ? "Instant (a short reload). Now %u x %u." : "Now %u x %u. A restart is needed to see a change.",
                 (unsigned)(1280.0f * rs * vk_postfx_aspect_k() + 0.5f), (unsigned)(720.0f * rs + 0.5f))); }
+    /* [drs] PS3_PC_DRS (vk_drs.inc): the size follows the load, up to the setting above */
+    { const char* e = getenv(kVar[V_DRS]);
+      const bool msaa = aa_choice_get() > AA_TEMPORAL;     /* (it cannot run then: show it off, not "on" doing nothing) */
+      const bool on = e && e[0] == '1' && !msaa;
+      MRow& t = mrow_toggle(R, "drs", "Dynamic resolution", on, [](bool v) { apply_setting(V_DRS, v ? "1" : "0"); })
+          .d("Lowers the game's resolution while the graphics card cannot keep the frame rate, and raises it again after. "
+             "The HUD and menus stay sharp. Not with MSAA or a wide picture.").c(1).live(V_DRS).off(msaa);
+      if (msaa) t.st("Off: not with MSAA anti-aliasing.");
+      const char* f = getenv(kVar[V_DRS_FLOOR]);
+      const int fl = f && *f ? atoi(f) : 67;
+      mrow_slider(R, "drsmin", "Lowest resolution", (float)fl, 50.0f, 90.0f, 1.0f, sfmt("%d%%", fl),
+                  [](float v) { char b[16]; snprintf(b, sizeof b, "%d", (int)(v + 0.5f)); apply_setting(V_DRS_FLOOR, b); })
+          .d("How far dynamic resolution may go down, as a share of the internal resolution.").c(0).live(V_DRS_FLOOR).off(!on); }
     /* [up] PS3RECOMP_UPSCALE_MODE (vk_upscale.inc) */
     { MRow& r = mrow_choice(R, "upmode", "Upscaler quality", vs({ "Off", "DLAA / native (100%)", "Ultra Quality", "Quality", "Balanced", "Performance" }), s_ui.upmode,
                             [](int i) { s_ui.upmode = i; apply_setting(V_UPSCALE_MODE, kUpMode[i]); });
@@ -681,7 +726,7 @@ static void page_graphics(Rows& R)
     { MRow& r = mrow_choice(R, "up", "Upscaling", vs({ "FSR 1", "CAS", "Bilinear" }), s_ui.upscale,
                             [](int i) { s_ui.upscale = i; apply_setting(V_UPSCALE, kUp[i]); });
       int ww = 0, wh = 0;   /* the swapchain's pixels (the window's size x its scale) */
-      if (!s_census) { const ImGuiIO& io = ImGui::GetIO();
+      if (!s_census && ImGui::GetCurrentContext()) { const ImGuiIO& io = ImGui::GetIO();
                        ww = (int)(io.DisplaySize.x * io.DisplayFramebufferScale.x + 0.5f); wh = (int)(io.DisplaySize.y * io.DisplayFramebufferScale.y + 0.5f); }
       const float rs = vk_postfx_render_scale();
       const bool used = ww > (int)(1280.0f * rs * vk_postfx_aspect_k() + 0.5f) && wh > (int)(720.0f * rs + 0.5f);
@@ -696,6 +741,12 @@ static void page_graphics(Rows& R)
     mrow_choice(R, "shlod", "Far shadow detail", vs({ "Full", "Reduced" }), s_ui.shadow_lod, [](int i) {
         s_ui.shadow_lod = i; apply_setting(V_SHADOW_LOD, i ? "20" : "1"); })
         .d("Reduced: small far objects cast no distant shadow (graphics thread ~12% lighter).").c(0).live(V_SHADOW_LOD);
+    /* vk_threaded_rec.h: the driver's recording cost on a worker thread (default per CPU: vk_tq_default_on) */
+    mrow_toggle(R, "vkthr", "Multithreaded rendering", s_ui.vk_threaded, [](bool on) {
+        s_ui.vk_threaded = on; apply_setting(V_VK_THREADED, on ? "1" : "0"); })
+        .d("Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.")
+        .c(0).start(V_VK_THREADED)
+        .st(sfmt("Now: %s (default for this PC: %s).", vk_tq_running() ? "on" : "off", vk_tq_default_on() ? "on" : "off"));
     /* [lod] the game's level-of-detail distances (the title's cheats.cpp; GitHub #42) */
     { const bool have = ps3_setting_applier(kVar[V_DETAIL]) != NULL;
       /* a slider since the idea came in (OutlawsProductions, GitHub EddyGameDev): any point between Low and Ultra, 5% steps; saved as
@@ -741,6 +792,8 @@ static void row_hdtex(Rows& R)
                  : sfmt("This PC: %s No pack in %s (run Setup.exe: its \"add its zip\" puts the pack there).",
                         why, rsx_hdtex_dir()), v == 0 || !files)
        .nt("Smaller video cards load each texture at a lower size from the same pack."); }
+    mrow_action(R, "bench", "Benchmark", "Open", [] { s_sub_want = SUB_BENCH; })
+        .d("A fixed tour of the city, the same on every PC: how fast this PC is, how much work a frame is, and what limits it.").wh(WH_NONE);
 }
 
 /* ---- Audio: volume and the languages (the lists are this disc's) ---- */
@@ -850,19 +903,19 @@ static void page_controls(Rows& R)
       const bool ready = cellPad_host_mouse_direct_ready() != 0;
       mrow_choice(R, "mouse", "Mouse camera", vs({ "Like a stick", "Direct" }), pick,
                   [](int i) { cellPad_host_set_mouse_mode(i); extra_set("PS3_MOUSE_MODE", i ? "direct" : "stick"); })
-          .d("Direct turns the camera by how far the mouse moves.").c(0).ex("PS3_MOUSE_MODE")
+          .d("Direct turns the camera by how far the mouse moves.").c(0).ex("PS3_MOUSE_MODE").wh(WH_INSTANT)
           .st(!on ? "The mouse camera is off (PS3_MOUSE=0 or input.toml)." : pick && !ready ? "Direct needs this build's camera hook: like a stick until then." : "",
               !on || (pick && !ready));
       mrow_slider(R, "sens", "Mouse sensitivity", sens * 100.0f, 10.0f, 500.0f, 10.0f, sfmt("%.0f%%", sens * 100.0f), [ix, iy](float v) {
           cellPad_host_set_mouse_settings(v / 100.0f, ix, iy); char b[16]; snprintf(b, sizeof b, "%.2f", v / 100.0f); extra_set("PS3_MOUSE_SENS", b); })
-          .d("Camera speed.").c(0).ex("PS3_MOUSE_SENS");
+          .d("Camera speed.").c(0).ex("PS3_MOUSE_SENS").wh(WH_INSTANT);
       /* (GitHub #91) input.toml's [mouse] invert_y, live; saved as PS3_MOUSE_INVERT_Y, which wins over input.toml */
       mrow_toggle(R, "invy", "Invert mouse up / down", iy != 0, [sens, ix](bool b) {
           cellPad_host_set_mouse_settings(sens, ix, b ? 1 : 0); extra_set("PS3_MOUSE_INVERT_Y", b ? "1" : "0"); })
-          .d("Moving the mouse up looks down.").c(0).ex("PS3_MOUSE_INVERT_Y");
+          .d("Moving the mouse up looks down.").c(0).ex("PS3_MOUSE_INVERT_Y").wh(WH_INSTANT);
       mrow_slider(R, "aim", "Aiming sensitivity", aim * 100.0f, 10.0f, 500.0f, 10.0f, sfmt("%.0f%%", aim * 100.0f), [](float v) {
           cellPad_host_set_mouse_aim_sens(v / 100.0f); char b[16]; snprintf(b, sizeof b, "%.2f", v / 100.0f); extra_set("PS3_MOUSE_AIM_SENS", b); })
-          .d("Camera speed while aiming (Direct).").c(0).ex("PS3_MOUSE_AIM_SENS").off(!pick); }
+          .d("Camera speed while aiming (Direct).").c(0).ex("PS3_MOUSE_AIM_SENS").wh(WH_INSTANT).off(!pick); }
     /* [map] the World Map's panning (cheats.cpp: the title scales the stick its map script reads; the alternate
      * mode gives the map the mouse and wheel, cellPad_host_map_claim) */
     { auto pct = [](const char* var) { const char* e = getenv(var); float v = e && e[0] ? (float)atof(e) * 100.0f : 100.0f;
@@ -917,6 +970,9 @@ static void page_hud(Rows& R)
         .d("A line that shows hitches.").c(0).var(V_HUD_GRAPH);
     mrow_toggle(R, "cpu", "CPU use", s_hud_cpu, [](bool on) { s_hud_cpu = on; set_value(V_HUD_CPU, "%d", on ? 1 : 0); })
         .d("Per-thread load.").c(0).var(V_HUD_CPU).st(cpu);
+    mrow_action(R, "debug", "Debug tool (F4)", s_dbg ? "Close" : "Open", [] { const int to = s_dbg ? DBG_OFF : DBG_USE; set_open(0); dbg_set(to); })   /* [debug] */
+        .d("Shows what the game is doing: what limits the frame rate, freezes and their causes, every part of the PC version with its switch.")
+        .st("F4 opens it over the game, F4 again gives it the mouse, once more closes it. Ctrl+F4 saves a report.");
 }
 
 static void page_lighting(Rows& R)
@@ -1051,13 +1107,14 @@ static void page_mods(Rows& R)
         const bool who = m.author[0] && strcmp(m.author, "unknown");
         std::string by = sfmt("%s%s%s%s", ver ? "v" : "", ver ? m.version : "", who ? (ver ? " by " : "By ") : "", who ? m.author : "");
         const bool good = m.active && m.on && m.next;
-        const bool bad = !m.for_game || !strncmp(m.status, "Not used", 8) || (m.on && !m.next && !m.live);
+        const bool bad = !m.for_game || !strncmp(m.status, "Not used", 8) || !strncmp(m.status, "Script off", 10) || (m.on && !m.next && !m.live);
         MRow& r = mrow_toggle(R, ("mod:" + std::string(m.folder)).c_str(), m.name, m.on != 0, [i](bool on) { ps3_game_mods_set_on(i, on ? 1 : 0); if (on) mods_conflict_open(i, true); });
         r.d(by.empty() ? sfmt("Folder: %s", m.folder) : by).st(m.status, bad).off(!m.for_game)
          .wh(m.live ? WH_INSTANT : (m.on != 0) != (m.active != 0) ? WH_PENDING : WH_RESTART);
-        if (m.live) r.nt(sfmt("Live mod: %d texture patch(es), %d xpps patch(es), on and off at once", m.n_tex, m.n_xpps));
+        if (m.n_scripts && m.live && !m.n_tex && !m.n_xpps) r.nt(sfmt("Script mod: %d script(s), on and off at once", m.n_scripts));
+        else if (m.live) r.nt(sfmt("Live mod: %d texture patch(es), %d xpps patch(es), on and off at once", m.n_tex, m.n_xpps));
         else r.nt(sfmt("%d file(s), %d texture patch(es), %d xpps patch(es)%s", m.n_files, m.n_tex, m.n_xpps, good ? ", in use now" : ""));
-        r.pic = pic_for(i, m);
+        if (!s_rows_only) r.pic = pic_for(i, m);
         if (m.conflicts && m.on && m.for_game)
             mrow_action(R, ("conflict:" + std::string(m.folder)).c_str(), "Combine with the mods it conflicts with", "Combine",
                         [i] { mods_conflict_open(i, false); })
@@ -1079,7 +1136,7 @@ static void page_mods(Rows& R)
                 if (o[k].dropdown || o[k].group_id[0]) continue;
                 const int kk = k;
                 mrow_toggle(R, sfmt("opt:%s:%s", m.folder, o[k].id).c_str(), o[k].name, o[k].picked != 0,
-                            [i, kk](bool on) { ps3_game_mods_pick(i, kk, on ? 1 : 0); }).d(sfmt("An option of %s.", m.name)).ind().wh(WH_RESTART);
+                            [i, kk](bool on) { ps3_game_mods_pick(i, kk, on ? 1 : 0); }).d(sfmt("An option of %s.", m.name)).ind().wh(m.live ? WH_INSTANT : WH_RESTART);
             }
             for (int k = 0; k < got; k++) {
                 if (!o[k].dropdown && !o[k].group_id[0]) continue;
@@ -1094,13 +1151,13 @@ static void page_mods(Rows& R)
                     if (sel < 0) sel = 0;
                     mrow_choice(R, sfmt("grp:%s:%s", m.folder, o[k].group_id).c_str(), gname, names, sel,
                                 [i, idx](int c) { ps3_game_mods_pick(i, idx[(size_t)c], 1); })
-                        .d(o[k].single ? "One at a time: they all change the same texture." : "Pick one.").ind().wh(WH_RESTART);
+                        .d(o[k].single ? "One at a time: they all change the same texture." : "Pick one.").ind().wh(m.live ? WH_INSTANT : WH_RESTART);
                 } else {
                     for (int j = k; j < got; j++) {
                         if (strcmp(o[j].group_id, o[k].group_id)) continue;
                         const int jj = j;
                         mrow_toggle(R, sfmt("opt:%s:%s", m.folder, o[j].id).c_str(), sfmt("%s: %s", gname, o[j].name), o[j].picked != 0,
-                                    [i, jj](bool on) { ps3_game_mods_pick(i, jj, on ? 1 : 0); }).d(sfmt("An option of %s.", m.name)).ind().wh(WH_RESTART);
+                                    [i, jj](bool on) { ps3_game_mods_pick(i, jj, on ? 1 : 0); }).d(sfmt("An option of %s.", m.name)).ind().wh(m.live ? WH_INSTANT : WH_RESTART);
                     }
                 }
             }
@@ -1262,6 +1319,7 @@ static void page_cheats(Rows& R)
                 const float step = c->kind == PS3_CHEAT_INT ? (span <= 40.0f ? 1.0f : floorf(span / 40.0f)) : span / 50.0f;
                 r = &mrow_slider(R, id.c_str(), c->name, (float)c->value, (float)c->min, (float)c->max, step, cheat_val(c, c->value),
                                  [c](float v) { vk_overlay_cheat_change(c, v); });
+                r->fmt = [c](float v) { return cheat_val(c, v); };
                 break; }
             case PS3_CHEAT_ACTION: {
                 const char* lab = c->button ? c->button : c->name;
@@ -1921,7 +1979,7 @@ static void remap_page(ImDrawList* dl, ImVec2 a, float w, float h, double now, b
             if (hb && ImGui::IsMouseClicked(0) && s_rm.state == RM_IDLE) { s_rm.state = RM_RESET; s_rm.modal_cancel = false; s_rm.open_reset = true; }
             if (focus) { cd.title = "Reset to defaults"; cd.desc = "Every key, mouse button and controller button back to the defaults.";
                          cd.status = "Esc is Pause (START) and Enter is free. Esc cancels a key change, so only this Reset brings it back. "
-                                     "F1-F3, F7, F9, F11 and the Windows key stay the window's. Alt binds; Alt+Enter, Alt+Tab and Alt+F4 still work."; }
+                                     "F1-F4, F7, F9, F11 and the Windows key stay the window's. Alt binds; Alt+Enter, Alt+Tab and Alt+F4 still work."; }
             continue;
         }
         const PrmRow& r = prm_rows[i];
@@ -2033,6 +2091,7 @@ static void draw_menu(double now)
     if (s_sub == SUB_REMAP && tab_page(s_tab) != 3) s_sub = SUB_NONE;
     if (s_sub == SUB_ZIP && tab_page(s_tab) != TAB_MODS) s_sub = SUB_NONE;
     if (s_sub == SUB_NOTES && tab_page(s_tab) != TAB_UPDATE) s_sub = SUB_NONE;
+    if (s_sub == SUB_BENCH && tab_page(s_tab) != 1) s_sub = SUB_NONE;
     if (s_sub) s_colfocus = false;
 
     const bool modal = menu_modal();
@@ -2042,8 +2101,9 @@ static void draw_menu(double now)
     /* the rows of the page (or sub-page) */
     static Rows R;
     R.clear();
-    const bool list_page = s_sub == SUB_NONE || s_sub == SUB_ZIP;
+    const bool list_page = s_sub == SUB_NONE || s_sub == SUB_ZIP || s_sub == SUB_BENCH;
     if (s_sub == SUB_ZIP) page_zip(R);
+    else if (s_sub == SUB_BENCH) bench_rows(R);
     else if (s_sub == SUB_NONE) group_rows(s_tab, R);
     const int n = (int)R.size();
     /* [preset] the Low-end PC / Standard pills that stood here are the Quality page's preset row now */
@@ -2178,7 +2238,7 @@ static void draw_menu(double now)
     const float cx = S(L_COLX), cw = S(L_COLW);
     float y = S(L_TOP);
     { std::string small = "SETTINGS", big = grp(s_tab).name;
-      if (s_sub) { small = grp(s_tab).name; big = s_sub == SUB_REMAP ? "Buttons and keys" : s_sub == SUB_ZIP ? "Install from a zip" : "What's new"; }
+      if (s_sub) { small = grp(s_tab).name; big = s_sub == SUB_REMAP ? "Buttons and keys" : s_sub == SUB_ZIP ? "Install from a zip" : s_sub == SUB_BENCH ? "Benchmark" : "What's new"; }
       for (char& ch : small) ch = (char)toupper((unsigned char)ch);
       for (char& ch : big) ch = (char)toupper((unsigned char)ch);
       txt_spaced(dl, f_semi(), 12, ImVec2(cx, y), C_MUTED, small.c_str(), 3);
@@ -2236,6 +2296,7 @@ static void draw_menu(double now)
             }
             off += rh + S(L_ROWGAP);
         }
+        if (s_sub == SUB_BENCH) off += S(6) + bench_table(rl, ImVec2(base.x, base.y + off + S(6)), cw);   /* the runs, under the rows */
         if (s_scroll_focus && (s_fi < 0 || s_fi >= n)) { ImGui::SetScrollY(s_fi < 0 ? 0.0f : off); s_scroll_focus = false; }
         ImGui::Dummy(ImVec2(cw, off > 0 ? off : 1.0f));
         const float maxs = ImGui::GetScrollMaxY();
