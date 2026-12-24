@@ -2,8 +2,14 @@
  *
  * PC_ARC_SRC(...) is set by the includer: GLSL text (vulkan/rsx_vk_arcs_glsl.h) or C++ (pc_arcs.cpp, inside a struct with
  * GLSL's vector types). So: only what both languages read the same way -- no swizzles, no out parameters, no directives,
- * floats with an f. The includer supplies  vec4 R(uint row)  (a row of the record), arc_walk() (arc_walk_make or a copy
- * kept from before) and arc_put() (a joint's two vertices).
+ * floats with an f. The includer supplies
+ *   vec4 R(uint row)        a row of the record
+ *   arc_walk(), arc_joint() the zigzag's length along x, then its joints in order (arc_walk_step makes them one by one)
+ *   arc_path(), arc_seek()  the path's length, then where on it a length lies (0 .. 1)
+ *   arc_put()               a joint's two vertices
+ * NO ARRAYS in this text: the GPU's side must not need private memory. NVIDIA's Windows drivers of 2026 (seen on RTX 40
+ * cards) lose the device when a pipeline with private memory runs after one with more of it was made; the thread is
+ * forums.developer.nvidia.com/t/383848. The CPU's side may keep tables behind the four functions.
  *
  * What it computes is job 217's (native_jobs/job217.c): 0x6740 the zigzag, 0x5E58 the path, 0x46D0 the ribbon. Changed:
  *  - the random numbers come from a hash of (seed, counter) instead of a generator run from the start: any joint of any arc
@@ -38,30 +44,24 @@ vec3 arc_near(vec3 a, vec3 b, float c) {
     float t = arc_01((c - d) / max(1.0f - d, 1e-4f));
     return arc_unit(a + (b - a) * t, b);
 }
-float arc_walk_make(uint seed, uint n, bool whole, float cone, float lo, float span) {
-    vec3 sum = vec3(0.0f, 0.0f, 0.0f);
-    vec3 prev = vec3(1.0f, 0.0f, 0.0f);
-    g_pos[0] = sum;
-    for (uint i = 0u; i < n; i++) {
-        float left = 1.0f / float(n - i);
-        vec3 st = whole ? vec3((100.0f - sum.x) * left, -sum.y * left, -sum.z * left) : vec3(100.0f / float(n), 0.0f, 0.0f);
-        float len2 = dot(st, st);
-        float len = len2 > 1e-30f ? sqrt(len2) : 0.0f;
-        vec3 d = vec3(arc_rnd(seed, i * 4u) + 1e-4f, arc_rnd(seed, i * 4u + 1u) * 2.0f - 1.0f, arc_rnd(seed, i * 4u + 2u) * 2.0f - 1.0f);
-        d = arc_near(arc_unit(d, prev), arc_unit(st, prev), cone);
-        prev = arc_near(d, prev, cone);
-        sum = sum + prev * (len * (lo + span * arc_rnd(seed, i * 4u + 3u)));
-        g_pos[i + 1u] = sum;
-    }
-    return sum.x;
+void arc_walk_start() { g_sum = vec3(0.0f, 0.0f, 0.0f); g_prev = vec3(1.0f, 0.0f, 0.0f); }
+void arc_walk_step(uint seed, uint n, bool whole, float cone, float lo, float span, uint i) {
+    float left = 1.0f / float(n - i);
+    vec3 st = whole ? vec3((100.0f - g_sum.x) * left, -g_sum.y * left, -g_sum.z * left) : vec3(100.0f / float(n), 0.0f, 0.0f);
+    float len2 = dot(st, st);
+    float len = len2 > 1e-30f ? sqrt(len2) : 0.0f;
+    vec3 d = vec3(arc_rnd(seed, i * 4u) + 1e-4f, arc_rnd(seed, i * 4u + 1u) * 2.0f - 1.0f, arc_rnd(seed, i * 4u + 2u) * 2.0f - 1.0f);
+    d = arc_near(arc_unit(d, g_prev), arc_unit(st, g_prev), cone);
+    g_prev = arc_near(d, g_prev, cone);
+    g_sum = g_sum + g_prev * (len * (lo + span * arc_rnd(seed, i * 4u + 3u)));
 }
-)
-
-PC_ARC_SRC(
 vec3 arc_along(vec3 p0, vec3 span, vec3 d0, vec3 d1, float t) {
     float u = 1.0f - t;
     return p0 + span * (t * t * (3.0f * u + t)) + d0 * (t * u * u) - d1 * (t * t * u);
 }
+)
+
+PC_ARC_SRC(
 vec3 arc_slope(vec3 span, vec3 d0, vec3 d1, float t) {
     float t2 = t * t;
     return span * ((t - t2) * 6.0f) + d0 * (1.0f - 4.0f * t + 3.0f * t2) + d1 * (3.0f * t2 - 2.0f * t);
@@ -87,17 +87,7 @@ vec3 arc_ribbon(uint at, vec3 p0, uint stop, bool put) {
     float length_ = sqrt(max(dot(span, span), 0.0f));
     if (whole) {
         dir = arc_unit(d0, dir);
-        vec3 last = p0;
-        float s = 0.0f;
-        g_tab[0] = 0.0f;
-        for (uint i = 1u; i < 32u; i++) {
-            vec3 q = arc_along(p0, span, d0, d1, float(i) * (1.0f / 31.0f));
-            vec3 e = q - last;
-            s += sqrt(max(dot(e, e), 0.0f));
-            g_tab[i] = s;
-            last = q;
-        }
-        length_ = s;
+        length_ = arc_path(p0, span, d0, d1);
     }
     vec3 up = arc_square(dir);
     vec3 side = cross(up, dir);
@@ -105,19 +95,15 @@ vec3 arc_ribbon(uint at, vec3 p0, uint stop, bool put) {
     uint jseed = arc_jseed(seed, floatBitsToUint(h0.w));
     uint ncol = uint(h4.w);
     float zig = length_ * 0.01f;
-    uint seen = 0u;
     vec3 pt = p0;
     for (uint i = 0u; i <= stop; i++) {
-        vec3 w = g_pos[i];
+        vec3 w = arc_joint(seed, n, whole, h1.w, h2.x, h2.y, i);
         float t = arc_01(w.x * tmul);
         float u = arc_01(w.x * per);
         float env = min(u * h3.y + h3.z, 1.0f) * zig;
         if (whole) env = env * min(u * h3.w + h4.x, 1.0f);
         if (whole) {
-            float d = u * length_;
-            while (seen > 0u && g_tab[seen] > d) seen--;
-            while (seen < 30u && d > g_tab[seen + 1u]) seen++;
-            float s = (arc_inv(g_tab[seen + 1u] - g_tab[seen]) * (d - g_tab[seen]) + float(seen)) * (1.0f / 31.0f);
+            float s = arc_seek(p0, span, d0, d1, u * length_);
             pt = arc_along(p0, span, d0, d1, s);
             dir = arc_unit(arc_slope(span, d0, d1, s), dir);
             side = arc_unit(cross(up, dir), vec3(0.0f, 1.0f, 0.0f));

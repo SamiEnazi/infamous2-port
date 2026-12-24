@@ -419,6 +419,9 @@ static void on_gpu(const style* s)
     printf("the compute pass\n");
     if (!device()) return;
     if (!vk_arc_init()) { CHECK(0, "vk_arc_init"); return; }
+    const long long priv = pass_private_memory();
+    if (priv < 0) printf("  [SKIP] the driver does not tell the pass's private memory\n");
+    else CHECK(priv == 0, "the pass needs no private memory (%lld bytes a thread)", priv);
     enum { NODES = 20 };
     static float rec[NODES][PC_ARC_RECROWS(PC_ARC_MAX)][4], v[PC_ARC_MAX * PC_ARC_WVERTS * 6 * 4];
     static const s8 slot[4] = { 0, 2, 1, 5 };                                  /* slots 3 and 4: an attribute the arcs do not have */

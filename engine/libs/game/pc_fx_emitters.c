@@ -230,6 +230,8 @@ static int slot_make(uint32_t e, uint32_t node, int32_t rec)
 typedef struct {
     uint32_t node, def, start, owner;                 /* whose it is; node 0 = free */
     int32_t last, until;                              /* its last turn; the tick its births reach to (pc_fx_births) */
+    int32_t took;                                     /* its last step: the game itself gives some owners a turn only every 144 ticks */
+    int32_t one_end;                                  /* watch_one: when its last particle dies */
     uint32_t flags, seen;                             /* as asked for last; the frame it was asked for */
     int32_t next;
     uint8_t hold, out1, out2;                         /* it may be left out between its turns, and what it answered */
@@ -354,6 +356,70 @@ static void at_the_gun(uint8_t* S, uint32_t def, uint32_t owner, uint32_t e, con
     int k = 0; while (k < n && seen[k] != def) k++;
     if (log && k == n && n < 16) { seen[n++] = def; fprintf(stderr, "[guns] the game's glow at the gun hand drawn at %.2f: effect %08X, %.0f cm from it, %s, colours %08X %08X\n", left, def, sqrtf(d2), R32(owner + 0x180u) ? "hangs on it" : "loose", R32(def + 0x144u), R32(def + 0x184u)); }
 }
+/* PS3_PC_FXGPU_LOG=1: every kind of emitter once a place, with its script, its rate and its particles' life; =<id, hex>: each turn of the kind at
+ * that address (its def) */
+static uint32_t s_log;
+static int s_even = 1;                                /* PS3_PC_FXGPU_EVEN=0: births as v0.7.0 had them, up to a turn late */
+static void log_emitter(uint32_t node, uint32_t def, uint32_t owner, uint32_t e, int32_t step, int32_t next, int32_t until)
+{
+    const uint32_t blk = R32(e + 0x134u), id = R32(def), n = R16(e + 0xD4u);
+    if (s_log != 1u) {
+        if (def != s_log) return;
+        fprintf(stderr, "[fxlog] %08X node %08X now %d step %d next %d until %+d births %u first %+.1f every %.1f alive %u frac %.3f\n", id, node, s_now, step, next, until - s_now, n,
+                gok(blk) ? RF(blk + 0xE0u) * 1440.0f : 0.0f, gok(blk) ? RF(blk + 0xE4u) * 1440.0f : 0.0f, R32(e + 0xD0u), RF(node + 0x44u));
+        return;
+    }
+    if (!gok(blk)) return;
+    static uint32_t seen[4096]; static uint32_t lines;
+    const uint32_t key = (def * 2654435761u) ^ ((uint32_t)(int32_t)(RF(blk + 0x30u) / 400.0f) * 73856093u) ^ ((uint32_t)(int32_t)(RF(blk + 0x34u) / 400.0f) * 19349663u);
+    uint32_t h = key >> 20;
+    for (int k = 0; k < 8 && seen[h]; k++, h = (h + 1u) & 4095u) if (seen[h] == key) return;
+    if (seen[h] || lines >= 3000u) return;
+    seen[h] = key; lines++;
+    char t[400]; int at = 0;
+    const uint32_t st = R32(def + 0xB0u), ns = R32(def + 0xB4u);
+    t[0] = 0;
+    for (uint32_t i = 0; i < ns && i < 8u && gok(st) && at < 320; i++)
+        at += snprintf(t + at, sizeof t - (size_t)at, " %u(%.4g %.4g %.4g)", R32(st + 20u * i), RF(st + 20u * i + 4u), RF(st + 20u * i + 8u), RF(st + 20u * i + 12u));
+    fprintf(stderr, "[fxlog] id %08X def %08X life %.4g..%.4g rate %.4g x life %.3g, births %u first %.4g every %.4g, size %.4g..%.4g, loop %u, at %.0f %.0f %.0f parent %08X own space %u, step %d next %d; script%s\n",
+            id, def, RF(def + 0x6Cu), RF(def + 0x70u), RF(node + 0x48u), RF(node + 0x48u) * RF(def + 0x70u), n, RF(blk + 0xE0u), RF(blk + 0xE4u), RF(def + 0x74u), RF(def + 0x78u),
+            R8(node + 0x55u), RF(blk + 0x30u), RF(blk + 0x34u), RF(blk + 0x38u), R32(owner + 0x180u), !vm_base[blk + 0xF8u], step, next, t);
+}
+/* PS3_PC_FXGPU_WATCH=1 (tools/fault_checks.py): the effects that show one particle at a time (a mission's sign: the next is born
+ * as the last one dies). How much of the time did they show none, or two? Said every 5 seconds; should be near 0 for each */
+static int s_watch;
+typedef struct one_def { uint32_t def; float x, y, z, life; double time, none, two; uint32_t births, unseen; } one_def;
+static one_def s_one[64];
+static int32_t s_one_said;
+static void watch_one(uint32_t node, uint32_t def, uint32_t e, int32_t rec, const pc_fx_src* q)
+{
+    const uint32_t blk = R32(e + 0x134u), n = R16(e + 0xD4u);
+    const float life = RF(def + 0x70u) * 1440.0f, many = RF(node + 0x48u) * RF(def + 0x70u);
+    if (rec <= 0 || !n || !gok(blk) || !(many > 0.97f && many < 1.03f) || !(RF(def + 0x6Cu) > 0.97f * RF(def + 0x70u))) return;
+    const float first = RF(blk + 0xE0u) * 1440.0f, every = RF(blk + 0xE4u) * 1440.0f;
+    if (!(every < 0.0f)) return;
+    one_def* o = NULL;
+    for (int i = 0; i < 64 && !o; i++) if (s_one[i].def == def || !s_one[i].def) o = &s_one[i];
+    if (!o) return;
+    if (!o->def) { o->def = def; o->x = RF(blk + 0x30u); o->y = RF(blk + 0x34u); o->z = RF(blk + 0x38u); o->life = life; }
+    int32_t end = s_rec[rec].one_end;
+    for (uint32_t i = n < 64u ? n : 64u; i-- > 0;) {                 /* (the game's first is the youngest) */
+        const float at = pc_fx_birth(q, first + (float)i * every);
+        const int32_t b = s_now + (int32_t)(at < 0.0f ? at - 0.5f : at + 0.5f), seen = b > s_now ? b : s_now, gap = seen - end;
+        const int32_t over = b + (int32_t)(life + 0.5f);
+        if (over <= seen) { o->unseen++; continue; }                 /* gone before a picture had it */
+        if (end && gap > -720 && gap < 720) { o->time += over - end; if (gap > 0) o->none += gap; else o->two -= gap; o->births++; }
+        end = over ? over : 1;
+    }
+    s_rec[rec].one_end = end;
+    if (s_now - s_one_said > 5 * 1440 || s_now < s_one_said) {
+        s_one_said = s_now;
+        for (int i = 0; i < 64 && s_one[i].def; i++) if (s_one[i].births + s_one[i].unseen)
+            fprintf(stderr, "[fxone] def %08X at %.0f %.0f %.0f, one at a time for %.3f s: %u births, %u never seen, none %.1f %%, two %.1f %% of the time\n",
+                    s_one[i].def, s_one[i].x, s_one[i].y, s_one[i].z, s_one[i].life / 1440.0f, s_one[i].births + s_one[i].unseen, s_one[i].unseen,
+                    s_one[i].time > 0.0 ? 100.0 * s_one[i].none / s_one[i].time : 100.0, s_one[i].time > 0.0 ? 100.0 * s_one[i].two / s_one[i].time : 0.0);
+    }
+}
 static int node_update(ppu_context* c, uint32_t node, int32_t rec, int32_t step, int32_t next)
 {
     /* whose is it? */
@@ -452,7 +518,15 @@ static int node_update(ppu_context* c, uint32_t node, int32_t rec, int32_t step,
     memset(&in, 0, sizeof in);
     in.S = S; in.coll = coll; in.motion = motion;
     in.dt = (float)(step > 0 ? step : 1) * (1.0f / (float)PER_S);
-    if (rec) pc_fx_births(&in, &s_rec[rec].until, s_now, step, next);
+    if (rec) {
+        /* two long steps one after the other: the next will be as long, whatever was planned */
+        const int32_t was = s_rec[rec].took, both = was < step ? was : step;
+        s_rec[rec].took = step;
+        pc_fx_births(&in, &s_rec[rec].until, s_now, step, s_even && both > next ? both : next, s_step);
+    }
+    if (__builtin_expect(!s_even, 0) && rec) { int32_t l = next - (int32_t)in.birth_at; if (l < step / 4 + 1) l = step / 4 + 1; in.birth_scale = (float)l / (float)(step > 0 ? step : 1); in.birth_step = 0.0f; s_rec[rec].until = s_now + (int32_t)in.birth_at + l; }
+    if (__builtin_expect(s_log != 0, 0)) for (int i = 0; i < n; i++) log_emitter(node, def, owner, list[i], step, next, rec ? s_rec[rec].until : s_now);
+    if (__builtin_expect(s_watch, 0)) watch_one(node, def, list[0], rec, &in);
     const uint32_t mesh = R32(def + 0xD0u);
     if (gok(mesh) && R16(def + 0x9Cu) && gok(R32(mesh)) && gok(R32(mesh + 8u))) { in.pts = vm_base + R32(mesh); in.tri = vm_base + R32(mesh + 8u); }
 
@@ -766,6 +840,9 @@ void pc_fx_install(void)
     const char* e = getenv("PS3_PC_FXGPU");
     if (e && *e && atoi(e) == 0) { pc_switch_add("PS3_PC_FXGPU", "Effects", kWhat, 0, NULL); fprintf(stderr, "[fxgpu] PS3_PC_FXGPU=0: the particles stay on the CPU\n"); return; }
     if ((e = getenv("PS3_PC_FXGPU_RATE")) && *e) s_rate = atoi(e) != 0;
+    if ((e = getenv("PS3_PC_FXGPU_EVEN")) && *e) s_even = atoi(e) != 0;
+    if ((e = getenv("PS3_PC_FXGPU_LOG")) && *e) s_log = (uint32_t)strtoul(e, NULL, 16);
+    if ((e = getenv("PS3_PC_FXGPU_WATCH")) && *e) s_watch = atoi(e) != 0;
     static const struct { uint32_t at; ppu_hook_fn fn; ppu_hook_fn* was; const char* what; } H[] = {
         { 0x002BE9E8u, hook_frame, &s_was_frame, "a frame of the effects" }, { 0x002C31F0u, hook_step, &s_was_step, "a node's step" },
         { 0x002C7068u, hook_update, &s_was_update, "an emitter's update" },  { 0x002C4DA8u, hook_idle, &s_was_idle, "an emitter while the world stands" },

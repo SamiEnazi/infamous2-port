@@ -20,7 +20,7 @@ console window of their own (minimized to the taskbar, not hidden), and shows wh
 The program itself writes one file, `settings.ini` in the port's folder (and, for *Skip* while the shaders are prepared,
 the empty file `work/skip-shaders`, which the script looks for). It downloads and unpacks nothing, needs no
 administrator rights, doesn't touch the registry or the "downloaded from the internet" marks, and makes no copy of
-itself. It is not packed or obfuscated. Up to v0.7.0 it is not signed (below). Closing it while it installs
+itself. It is not packed or obfuscated. Up to v0.7.1 it is not signed (below). Closing it while it installs
 asks first, then stops the script and everything the script started. The next start goes on from there, with the game
 that was chosen (`work/setup-source.txt`, deleted when the install is done).
 

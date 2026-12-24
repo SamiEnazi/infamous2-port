@@ -807,6 +807,7 @@ engine/libs/video/rsx_shadow_cache.inc
 engine/libs/video/rsx_shadow_res.inc
 engine/libs/video/rsx_split.c
 engine/libs/video/rsx_split.h
+engine/libs/video/rsx_steps.inc
 engine/libs/video/rsx_tc.c
 engine/libs/video/rsx_tc.h
 engine/libs/video/rsx_test_programs.h
@@ -939,6 +940,7 @@ engine/libs/video/vk_bindless.inc
 engine/libs/video/vk_bindless_hlsl.h
 engine/libs/video/vk_city.inc
 engine/libs/video/vk_city_rec.inc
+engine/libs/video/vk_crashinfo.inc
 engine/libs/video/vk_debug_sample.inc
 engine/libs/video/vk_dlss.cpp
 engine/libs/video/vk_dlss.h

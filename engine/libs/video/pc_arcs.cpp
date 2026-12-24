@@ -62,6 +62,8 @@ struct Eval {
     vec3 g_pos_own[22];
     vec3* g_pos;
     float g_tab[32];
+    uint g_seen;
+    vec3 g_sum, g_prev;
     float g_param;
     uint g_base;
     uint g_fade;
@@ -84,6 +86,35 @@ struct Eval {
 #include "pc_trail_eval.h"
 #undef PC_ARC_SRC
 
+    float arc_walk_make(uint seed, uint n, bool whole, float cone, float lo, float span)
+    {
+        arc_walk_start();
+        g_pos[0] = g_sum;
+        for (uint i = 0; i < n; i++) { arc_walk_step(seed, n, whole, cone, lo, span, i); g_pos[i + 1u] = g_sum; }
+        return g_sum.x;
+    }
+    vec3 arc_joint(uint, uint, bool, float, float, float, uint i) const { return g_pos[i]; }
+    float arc_path(vec3 p0, vec3 span, vec3 d0, vec3 d1)
+    {
+        vec3 last = p0;
+        float s = 0.0f;
+        g_tab[0] = 0.0f; g_seen = 0;
+        for (uint i = 1u; i < 32u; i++) {
+            const vec3 q = arc_along(p0, span, d0, d1, float(i) * (1.0f / 31.0f)), e = q - last;
+            s += sqrt(max(dot(e, e), 0.0f));
+            g_tab[i] = s;
+            last = q;
+        }
+        return s;
+    }
+    float arc_seek(vec3, vec3, vec3, vec3, float d)
+    {
+        uint k = g_seen;
+        while (k > 0u && g_tab[k] > d) k--;
+        while (k < 30u && d > g_tab[k + 1u]) k++;
+        g_seen = k;
+        return (arc_inv(g_tab[k + 1u] - g_tab[k]) * (d - g_tab[k]) + float(k)) * (1.0f / 31.0f);
+    }
     float arc_walk(uint seed, uint n, bool whole, float cone, float lo, float span)
     {
         if (!walks) { g_pos = g_pos_own; return arc_walk_make(seed, n, whole, cone, lo, span); }

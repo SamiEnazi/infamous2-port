@@ -117,6 +117,9 @@ static int vk_arc_init(void)
         bad = s_arc_ccp(s_vk.device, VK_ARC_PIPE_CACHE, 1, &cci, NULL, &s_arc.pipe) != VK_SUCCESS;
     }
     pvkDestroyShaderModule(s_vk.device, m, NULL);
+#ifndef VK_ARC_TEST
+    if (!bad) vk_ci_name((u64)s_arc.pipe, "lightning arcs");
+#endif
     for (u32 f = 0; f < VK_FIF_MAX && !bad; f++) {
         const VkDescriptorSetAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = s_arc.pool,
                                                  .descriptorSetCount = 1, .pSetLayouts = &s_arc.dsl };
@@ -133,16 +136,15 @@ static int vk_arc_init(void)
 }
 
 /* ---- the pass at the front of a command buffer ---- */
-typedef struct { VkCommandBuffer cb; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSet set; VkBuffer in; u32 chunk, job; } vk_arc_args;
+typedef struct { VkCommandBuffer cb; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSet set; VkBuffer in; u32 pc[4]; } vk_arc_args;
 static void vk_arc_pass_run(const u8* p)
 {
     vk_arc_args a;
     memcpy(&a, p, sizeof a);
-    const u32 pc[4] = { a.chunk, a.job, 0, 0 };
     (pvkCmdBindPipeline)(a.cb, VK_PIPELINE_BIND_POINT_COMPUTE, a.pipe);
     (pvkCmdBindDescriptorSets)(a.cb, VK_PIPELINE_BIND_POINT_COMPUTE, a.lay, 0, 1, &a.set, 0, NULL);
-    (pvkCmdPushConstants)(a.cb, a.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
-    s_arc_dispatch(a.cb, a.in, (VkDeviceSize)a.chunk * 16u);
+    (pvkCmdPushConstants)(a.cb, a.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof a.pc, a.pc);
+    s_arc_dispatch(a.cb, a.in, (VkDeviceSize)a.pc[0] * 16u);
     const VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT };
     (pvkCmdPipelineBarrier)(a.cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 }
@@ -164,7 +166,8 @@ static void vk_arc_done(void) { s_arc.rewind = 1; s_arc.chunk = -1; s_arc.n_rece
 static void vk_arc_open(VkCommandBuffer cb)
 {
     s_arc.chunk = -1;
-    if (s_arc.rewind && !s_arc.hold) {
+    if (s_arc.rewind && s_arc.hold) s_arc.rewind = 0;         /* the draws of a record go on: not later in this frame either, what is submitted by then still reads the buffers */
+    if (s_arc.rewind) {
         s_arc.rewind = 0;
         s_arc.n_chunk = s_arc.n_job = s_arc.n_row = s_arc.n_vert = s_arc.n_recent = s_arc.fade_id = 0;
         if (s_arc.state > 0 && s_arc.armed) (void)vk_arc_slot_make(s_fif_cur);             /* larger, when a frame lacked room */
@@ -177,7 +180,8 @@ static void vk_arc_open(VkCommandBuffer cb)
     row[0] = 0; row[1] = 1; row[2] = 1; row[3] = 0;
     s_arc.chunk = (int)c;
     s_arc.chunk_job = s_arc.n_job;
-    const vk_arc_args a = { cb, s_arc.pipe, s_arc.lay, s_arc.set[f], s_arc.in[f].buf, c, VK_ARC_CHUNKS + s_arc.n_job };
+    const vk_arc_args a = { cb, s_arc.pipe, s_arc.lay, s_arc.set[f], s_arc.in[f].buf,
+                            { c, VK_ARC_CHUNKS + s_arc.n_job, s_arc.verts[f], VK_ARC_CHUNKS + s_arc.jobs[f] + s_arc.rows[f] - 1u } };
     vk_arc_record(&a);
 }
 /* once a frame */

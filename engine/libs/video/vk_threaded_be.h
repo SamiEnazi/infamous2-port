@@ -338,6 +338,17 @@ static void bt_clear_color(void* u, u32 surface, const float rgba[4])
     if (!a) { s_bt_real.clear_color(s_bt_real.user, surface, rgba); return; }
     a->surface = surface; memcpy(a->rgba, rgba, sizeof a->rgba); bt_commit(a);
 }
+/* (#194) */
+typedef struct { u32 dst, src; } bt_a_ccopy;
+static void bt_x_color_target_copy(const u8* p) { BT_A(bt_a_ccopy, p); s_bt_real.color_target_copy(s_bt_real.user, a->dst, a->src); }
+static void bt_color_target_copy(void* u, u32 dst, u32 src)
+{
+    (void)u;
+    bt_forget();
+    bt_a_ccopy* a = (bt_a_ccopy*)bt_rec(bt_x_color_target_copy, sizeof *a);
+    if (!a) { s_bt_real.color_target_copy(s_bt_real.user, dst, src); return; }
+    a->dst = dst; a->src = src; bt_commit(a);
+}
 /* (post) the pass is copied into the ring: it runs in order, nothing waits */
 static void bt_x_post_run(const u8* p) { BT_A(rsx_be_post, p); s_bt_real.post_run(s_bt_real.user, a); }
 static void bt_post_run(void* u, const rsx_be_post* pass)
@@ -738,6 +749,7 @@ static const rsx_draw_backend* vk_bt_install(const rsx_draw_backend* real)
     BT_SET(depth_target_create) BT_SET(depth_target_release) BT_SET(depth_snapshot) BT_SET(color_snapshot)
     BT_SET(depth_restore)   /* (native/shadow) [shcache] */
     BT_SET(post_caps) BT_SET(post_run)   /* (post) */
+    BT_SET(color_target_copy)            /* (#194) */
     BT_SET(gfx_caps) BT_SET(gfx_run)     /* (guns) */
     BT_SET(color_target_create_guest) BT_SET(color_reduce)   /* (fx12) */
     BT_SET(depth_snapshot_rgba8) BT_SET(pipeline_create) BT_SET(pipeline_release)

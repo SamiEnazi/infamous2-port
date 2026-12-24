@@ -582,6 +582,10 @@ typedef struct rsx_draw_backend {
      * gfx_run: one pass, in order with the draws. */
     int (*gfx_caps)(void* user);
     void (*gfx_run)(void* user, const rsx_be_gfx* pass);
+    /* Optional (GitHub #194, rsx_steps.inc). color_target_copy: dst's picture becomes src's, in order with the draws; both
+     * of one format and size. rt_steps_wanted: 1 = this card should get an image for each step of a small target. */
+    void (*color_target_copy)(void* user, u32 dst, u32 src);
+    int (*rt_steps_wanted)(void* user);
 } rsx_draw_backend;
 
 /* (pc_draws) a skinned instance: its row in the skinning buffer, and what the motion vectors want of it (id 0: nothing) */

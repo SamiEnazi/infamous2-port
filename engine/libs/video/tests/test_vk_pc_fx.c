@@ -8,6 +8,7 @@
  *      (births follow each other without a gap), and the same with the frame length in the manager's copy (S + 0x124) wrong:
  *      only the emitter's own step may count
  *   3. extremes: NaN, infinity, huge and zero words in the particles, the emitter and the globals: no bad vertex comes out
+ *   5. effects of one particle at a time (a mission's sign): its turns and the frames of differing length, one alive in every frame
  *   4. the cuts: the 17 parts of a draw are the whole, in order, at the right distances
  *     python -I test_vk_pc_fx_win.py
  */
@@ -258,7 +259,7 @@ static void make(u32 type, u32 spin, u32 kind, u32 n, u32 nborn)
     for (int k = 0; k < 3; k++) wf(W.blk + 48 + 4 * k, at[k]);
     memcpy(W.blk + 0x40, G, 0);
     for (int k = 0; k < 4; k++) { wf(W.blk + 0x40 + 20 * k, 1.0f); wf(W.blk + 0x80 + 20 * k, 1.0f); }
-    if (nborn) { wf(W.blk + 0xD0, 0.02f); wf(W.blk + 0xE4, dt / (float)nborn); }
+    if (nborn) { wf(W.blk + 0xD0, 0.02f); wf(W.blk + 0xE0, -0.3f * dt / (float)nborn); wf(W.blk + 0xE4, -dt / (float)nborn);   /* (negative: the moments lie in the step that has passed) */ }
     wf(W.blk + 0xF4, 1.1f);
     PF(0x178 + 0x20, 0.6f); PF(0x19C, 0.4f); PF(0x1A0, 1.5f); PF(0x1A4, 0.4f); PF(0x1A8, 1.2f);
     if (kind & K_MESH) {
@@ -428,10 +429,10 @@ static Cloud run(u32 type, u32 kind, int step, int frame, int poison, int by_job
         const float V[3][4] = { { 1 + drag * own, 0, 0, 0 }, { 0, 1 + drag * own, 0, grav * own }, { 0, 0, 1 + drag * own, 0 } }, motion[8] = { 0, grav, 0, drag, 0, 1, 0, 0 };
         rowsf(S + 0x330, V);
         PF(0x124, poison ? 7.7f : own);
-        wf(W.blk + 0xE0, 0.0f); wf(W.blk + 0xE4, nb ? own / (float)nb : 0.0f); wf(W.blk + 0xD0, 0.0f);
+        wf(W.blk + 0xE0, -(float)(owed / 240.0)); wf(W.blk + 0xE4, nb ? -1.0f / 240.0f : 0.0f); wf(W.blk + 0xD0, 0.0f);   /* as the game gives them */
         if (by_job) { if (due) { seed++; next = now + step; } drawn = job(); continue; }
         packet(0);
-        fxg_em* e = &P.em[P.n_em]; pc_fx_src q = source(); q.dt = own; q.motion = motion; if (due) { static const int w3[4] = { 48, 96, 192, 20 }; wait = jitter ? w3[ri(4)] : step; pc_fx_births(&q, &until, now, took, wait); }
+        fxg_em* e = &P.em[P.n_em]; pc_fx_src q = source(); q.dt = own; q.motion = motion; if (due) { static const int w3[4] = { 48, 96, 192, 20 }; wait = jitter ? w3[ri(4)] : step; pc_fx_births(&q, &until, now, took, wait, frame); }
         uint32_t* const b = P.data + P.n_words;
         const int got = pc_fx_build(&q, e, NULL, b);
         if (got < 0) die("run: not built");
@@ -448,6 +449,7 @@ static Cloud run(u32 type, u32 kind, int step, int frame, int poison, int by_job
     Cloud c; memset(&c, 0, sizeof c); c.n = drawn;
     for (u32 i = 0; i < drawn; i++) for (u32 k = 0; k < 3; k++) c.mean[k] += (by_job ? rf(G + EA_VTX + 36u * i + 4 * k) : vf(i * 4, 0, k)) / (double)drawn;
     for (u32 i = 0; i < drawn; i++) { double d = 0; for (u32 k = 0; k < 3; k++) { const double v = (by_job ? rf(G + EA_VTX + 36u * i + 4 * k) : vf(i * 4, 0, k)) - c.mean[k]; d += v * v; } c.spread += sqrt(d) / drawn; }
+    for (u32 i = 1; i < nbirths; i++) for (u32 k = i; k && births[k] < births[k - 1]; k--) { const int x = births[k]; births[k] = births[k - 1]; births[k - 1] = x; }   /* (a step's youngest is its first) */
     for (u32 i = 1; i < nbirths; i++) up(&c.gap, abs(births[i] - births[i - 1]));
     return c;
 }
@@ -461,6 +463,37 @@ static Cloud runs(u32 rng, u32 type, int step, int frame, int poison, int by_job
         for (int q = 0; q < 3; q++) a.mean[q] += c.mean[q] / 24; a.spread += c.spread / 24; a.n += c.n / 24; if (c.gap > a.gap) a.gap = c.gap;
     }
     return a;
+}
+/* ---- 5. one at a time: `rate` a second that live for the time between two; how many are alive in the frames ---- */
+static void singles(double rate, int period, int even, double share[4])
+{
+    make(0, 0, 0, 0, 0); memset(s_off, 0, sizeof s_off);
+    static int b[100000], known[100000]; u32 n = 0; memset(share, 0, 4 * sizeof *share);
+    const int life = (int)(1440.0 / rate + 0.5), t0 = (int)r32(S + 0x120);
+    int now = t0, last = t0, frame = 12, wait = period; int32_t until = 0; float frac = 0; u32 frames = 0, lo = 0;
+    PF(0x19C, 1.0f / (float)rate); PF(0x1A0, 0.0f);
+    while (now < t0 + 60 * 1440) {
+        frame = 9 + (int)ri(7); now += frame;                                                  /* 95 to 160 frames a second */
+        const int el = now - last;
+        if (el + frame / 2 >= period) {
+            float acc = frac + (float)rate * ((float)el / 1440.0f); const u32 nb = (u32)acc; frac = acc - (float)nb;
+            last = now; wait = period > frame ? (period - frame / 2 + frame - 1) / frame * frame : frame;
+            w32(S + 0x120, (u32)now); w16(S + 0x3B4, nb);
+            wf(W.blk + 0xE0, -frac / (float)rate); wf(W.blk + 0xE4, -1.0f / (float)rate);
+            packet(0);
+            fxg_em* e = &P.em[0]; pc_fx_src q = source(); q.dt = (float)el / 1440.0f;
+            pc_fx_births(&q, &until, now, el, wait, frame); if (!even) { int l = wait - (int)q.birth_at; if (l < el / 4 + 1) l = el / 4 + 1; q.birth_scale = (float)l / (float)el; q.birth_step = 0.0f; until = now + (int)q.birth_at + l; }   /* v0.7.0's */
+            const int got = pc_fx_build(&q, e, NULL, P.data);
+            if (got != (int)nb) die("singles: not built");
+            for (int i = got; i-- > 0 && n < 100000;) { known[n] = now; b[n++] = (int)P.data[9 * i + 3]; }
+        }
+        if (now < t0 + 1440) continue;
+        u32 alive = 0;
+        while (lo < n && b[lo] + life < now - 1440) lo++;
+        for (u32 i = lo; i < n; i++) alive += known[i] <= now && b[i] <= now && b[i] + life > now;
+        share[alive < 3 ? alive : 3] += 1; frames++;
+    }
+    for (int k = 0; k < 4; k++) share[k] *= 100.0 / (frames ? frames : 1);
 }
 static u32 bits(void) { const u32 r = ri(12); return r == 0 ? 0x7FC00000u : r == 1 ? 0xFF800000u : r == 2 ? 0x7F800000u : r == 3 ? 0xFFFFFFFFu : r == 4 ? 0x7F7FFFFFu : r == 5 ? 0x00000001u : r == 6 ? 0u : r == 7 ? 0x80000000u : r == 8 ? 0x60000000u : (ri(65536) << 16 | ri(65536)); }
 int main(int argc, char** argv)
@@ -514,6 +547,20 @@ int main(int argc, char** argv)
             fails += fail;
             if (fail || type == 0) printf("%-4s running, type %u, %-32s drawn %3.0f (job %3.0f), middle off by %.3f, spread %.3f (job %.3f), longest gap between births %.0f ticks\n",
                                           fail ? "FAIL" : "ok", type, R[r].n, g.n, j.n, d, g.spread, j.spread, g.gap);
+        }
+    }
+    /* ---- 5. one at a time ---- */
+    {
+        static const double rate[] = { 60, 45, 30, 20, 15, 10, 5, 2, 1 }; static const int period[] = { 0, 48, 96, 192 };
+        for (u32 p = 0; p < 4; p++) {
+            double worst = 0, was = 0; char t[300]; int at = 0; t[0] = 0;
+            for (u32 k = 0; k < sizeof rate / sizeof rate[0]; k++) {
+                double a[4], o[4]; s_rng = 99; singles(rate[k], period[p], 1, a); s_rng = 99; singles(rate[k], period[p], 0, o);
+                up(&worst, 100 - a[1]); up(&was, 100 - o[1]);
+                at += snprintf(t + at, sizeof t - (size_t)at, " %g:%.0f(%.0f)", rate[k], 100 - a[1], 100 - o[1]);
+            }
+            const int fail = worst > 6.0; fails += fail;
+            printf("%-4s one at a time, a turn every %3d ticks: frames with none or two %.1f %% at the worst (as v0.7.0 had it %.0f %%);%s\n", fail ? "FAIL" : "ok", period[p], worst, was, t);
         }
     }
     /* ---- 3. extremes ---- */

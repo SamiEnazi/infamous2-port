@@ -64,6 +64,8 @@ int      pc_fx_publish(void);                     /* the frame's packet to the d
  * squared distance in *dist. PC_FX_WHOLE = none. *start may be moved to PC_FX_WHOLE: not in the packet, nothing to draw. */
 uint32_t pc_fx_cut(uint32_t handle, uint32_t start, float next, float* dist);
 int      pc_fx_there(uint32_t handle);            /* it is in its frame's packet */
+/* the squared distances it lies between, on the lines all emitters share: what the order goes by. 0 = not in the packet */
+int      pc_fx_range(uint32_t handle, float* far2, float* near2);
 void     pc_fx_refused(void);                     /* the draw list was not taken: this frame's emitters are missing */
 
 /* ---- the draw thread ---- */

@@ -14,11 +14,15 @@ typedef struct pc_fx_src {
                                     * effects manager's copy of the frame's length (0xA7FA80 + 0x1B4), written once for all
                                     * emitters, and wc_enter does not replace it: it is not read here. 0 = take that copy
                                     * (a recorded job, the tests) */
-    /* When its new particles are born. The job lays them over the step to come, now .. now + dt; with steps of differing length
-     * that leaves gaps and clumps. Here they go on where the emitter's last ones ended and reach to its next expected turn:
-     * birth = now + birth_at + (the job's birth - now) * birth_scale. At a constant rate that is 0 and 1, the job's own times;
-     * birth_scale 0 = the job's. (pc_fx_births works the two out) */
-    float birth_at, birth_scale;
+    /* When its new particles are born. The game counts them (n = whole part of what was left + rate x step) and gives each the
+     * moment its count passed a whole number: now - (left + i) x T, T = the time between two (block +0xE0 = -left x T, +0xE4 = -T:
+     * both negative). Those moments are T apart whatever the steps, but they lie in the step that has passed: with a turn every
+     * frame a particle shows a frame late, with one every 48 to 192 ticks that much late, and the one before it may be gone by
+     * then. A mission's sign (one at a time, for 0.1 s) was missing half of the time, more the further away it was (v0.7.0).
+     * So the step's births are laid over the time to come, in their order and as far apart:
+     * birth = now + birth_at + (the game's moment - now + birth_step) x birth_scale; at a steady rate of turns the scale is 1.
+     * birth_scale 0 = the game's moments. (pc_fx_births works them out) */
+    float birth_at, birth_scale, birth_step;
     /* An emitter that comes from the CPU: its living particles as job 201 left them (guest memory, 32 bytes each), standing at
      * tick old_at. They come behind the new ones in births[], where and as fast as they are. */
     const uint8_t* old; uint32_t n_old; int32_t old_at;
@@ -30,17 +34,27 @@ void pc_fx_build_globals(const uint8_t* S, fxg_globals* g);
 int pc_fx_build(const pc_fx_src* in, fxg_em* e, float* coll, uint32_t* births);
 /* lm (rows; the particles' space -> the world) and its inverse alone. 0 = not a usable matrix. */
 int pc_fx_build_matrices(fxg_em* e, const float lm_rows[3][4], const double* org);
-/* *until = the tick the emitter's births reach to (0 = its first turn); now, its own step and its expected next step in ticks */
-static inline void pc_fx_births(pc_fx_src* q, int32_t* until, int32_t now, int32_t step, int32_t next)
+/* A birth, in ticks from now: its moment = the game's, in ticks from now (0 or less) */
+static inline float pc_fx_birth(const pc_fx_src* q, float moment) { return q->birth_at + (moment + q->birth_step) * q->birth_scale; }
+/* *until = the tick the emitter's births reach to (0 = its first turn); now, its own step and its expected next step in ticks,
+ * and a frame's. The births of a step of n ticks fill n ticks, so none comes early or late for a turn that did; they reach a
+ * frame further than the next turn is expected. Only when that is not so (the first turn, another rate of turns) they are
+ * spread or drawn together */
+static inline void pc_fx_births(pc_fx_src* q, int32_t* until, int32_t now, int32_t step, int32_t next, int32_t frame)
 {
     if (step < 1) step = 1;
     if (next < 1) next = step;
+    if (frame < 1) frame = 1;
+    if (frame > next) frame = next;
     int32_t from = *until ? *until - now : 0;
     if (from < -720 || from > 720) from = 0;                 /* the clock was put back, or it slept: start again */
-    int32_t len = next - from;                               /* at least a quarter of its time, at most eight times */
-    if (len < step / 4 + 1) len = step / 4 + 1;
-    if (len > 8 * step) len = 8 * step;
-    q->birth_at = (float)from; q->birth_scale = (float)len / (float)step;
+    int32_t len = step;
+    if (from + step < next || from + step > next + 3 * frame) {
+        len = next + frame - from;                           /* at least three quarters of its time, at most eight times */
+        if (len < step - step / 4) len = step - step / 4;
+        if (len > 8 * step) len = 8 * step;
+    }
+    q->birth_at = (float)from; q->birth_scale = (float)len / (float)step; q->birth_step = (float)step;
     *until = now + from + len;
     if (!*until) *until = 1;
 }

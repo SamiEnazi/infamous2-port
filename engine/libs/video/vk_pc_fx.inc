@@ -109,6 +109,9 @@ static int vk_fx_init(void)
     const VkResult r = s_fx_ccp(s_vk.device, VK_FX_PCACHE, 1, &ci, NULL, &s_fx.pipe);
     pvkDestroyShaderModule(s_vk.device, m, NULL);
     if (r != VK_SUCCESS) { VK_LOG("particles: the compute pipeline failed (%d)\n", (int)r); return -1; }
+#ifndef VK_PC_FX_TEST
+    vk_ci_name((u64)s_fx.pipe, "particles");
+#endif
     s_fx.ok = 1;
     return 0;
 }

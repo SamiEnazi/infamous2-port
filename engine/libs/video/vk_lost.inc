@@ -18,9 +18,10 @@ static DWORD WINAPI vk_lost_box(LPVOID unused)
     snprintf(msg, sizeof msg,
              "The graphics driver of this PC stopped working, so the game can no longer draw anything and has to close.\n\n"
              "Graphics: %s\nDriver: %s\n\n"
-             "An old graphics driver is the usual reason: install the newest one from the maker's own site (Intel, AMD or "
-             "NVIDIA). If you overclock the graphics card, try it without.\n\n"
-             "If it happens again, please report it with the game's stderr.log.",
+             "The driver may be old, or the port has a fault that this graphics card trips over. If your driver is not the "
+             "newest, install the newest one from the maker's own site (Intel, AMD or NVIDIA). If you overclock the "
+             "graphics card, try it without.\n\n"
+             "If it happens again, please report it with the game's stderr.log: it says what the graphics card was doing.",
              s_lost.gpu[0] ? s_lost.gpu : "(unknown)", s_lost.drv[0] ? s_lost.drv : "(unknown)");
     MessageBoxA(NULL, msg, "inFAMOUS 2 port", MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
     return 0;
@@ -53,6 +54,7 @@ static void vk_lost(VkResult r, const char* what)
             what, (int)r, r == VK_ERROR_DEVICE_LOST ? " (device lost)" : "",
             s_lost.gpu[0] ? s_lost.gpu : "unknown", s_lost.drv[0] ? s_lost.drv : "unknown");
     fflush(stderr);
+    if (r == VK_ERROR_DEVICE_LOST) vk_ci_report();
     const char* e = getenv("PS3_VK_LOST");
     if (e && *e == '0') return;
 #ifdef _WIN32

@@ -166,6 +166,9 @@ int pc_fx_build(const pc_fx_src* in, fxg_em* e, float* coll, uint32_t* fresh_out
     if (nborn && births(j, nborn, in->blk, in->pts, in->tri, j->born)) got = nborn;
     if (ntrail && in->trail_bytes % 48u == 0 && trail(j, in->trail, in->trail_bytes, j->born + 32u * got, ntrail) == ntrail) got += ntrail;
     uint32_t n = 0;
+    /* when the new ones are born (pc_fx_build.h). All at once (a burst: no time between them) is at once */
+    const float every = nborn && in->blk ? BF(R32(in->blk + 0xE4)) : 0.0f;
+    const int spread = in->birth_scale > 0.0f && every < 0.0f;
     for (uint32_t k = 0; k < got; k++) {
         const uint8_t* p = j->born + 32u * k;
         uint32_t* w = fresh_out + FXG_BIRTH_WORDS * n;
@@ -174,8 +177,8 @@ int pc_fx_build(const pc_fx_src* in, fxg_em* e, float* coll, uint32_t* fresh_out
         if (!fx_finite(q, 3)) continue;
         memcpy(w, q, 12);
         for (int c = 3; c < 8; c++) w[c] = R32(p + 4 * c);
-        if (k < nborn && in->birth_scale > 0.0f) {           /* (a trail's particle is born where and when its parent was) */
-            const float at = in->birth_at + (float)(int32_t)(w[3] - j->W[0x120 >> 2]) * in->birth_scale;
+        if (k < nborn && spread) {                           /* (a trail's particle is born where and when its parent was) */
+            const float at = pc_fx_birth(in, (float)(int32_t)(w[3] - j->W[0x120 >> 2]));
             w[3] = j->W[0x120 >> 2] + (uint32_t)(int32_t)(at > -1440.0f ? at < 1440.0f ? at + (at < 0.0f ? -0.5f : 0.5f) : 1440.0f : -1440.0f);
         }
         w[8] = n++;

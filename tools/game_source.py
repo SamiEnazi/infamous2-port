@@ -574,10 +574,41 @@ def copy_tree(src, dst, prog, resume=False):
             copy_file(os.path.join(dp, f), os.path.join(out, f), prog, resume)
 
 
+def same_bytes(a, b, prog):
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(1 << 22), fb.read(1 << 22)
+            if x != y:
+                return False
+            if not x:
+                return True
+            prog.add(len(x))
+
+
+def one_file(s, d, prog):
+    """d, a second copy of s, becomes a link to it: only when every byte is the same, and in one step, so that d is there
+    at any moment. False = left as it is (they differ, the drive has no links, or the file is in use)"""
+    tmp = d + ".port-link"
+    try:
+        if os.path.lexists(tmp):        # (stopped right here the last time)
+            os.remove(tmp)
+        os.link(s, tmp)
+    except OSError:
+        return False
+    try:
+        if same_bytes(s, d, prog):
+            os.replace(tmp, d)
+            return True
+    except OSError:
+        pass
+    os.remove(tmp)
+    return False
+
+
 def link_tree(src, dst):
     """dst gets src's files as hard links (the same file twice, no second copy on the disk); a copy where the drive
-    can't link"""
-    n = 0
+    can't link. A copy that is there already (a PSN install made before v0.6.0 has one) is turned into links too"""
+    n, twice = 0, []
     for dp, _dn, fn in os.walk(src):
         rel = os.path.relpath(dp, src)
         out = dst if rel == "." else os.path.join(dst, rel)
@@ -587,7 +618,10 @@ def link_tree(src, dst):
                 continue
             s, d = os.path.join(dp, f), os.path.join(out, f)
             if os.path.isfile(d):
+                if os.path.samefile(s, d):
+                    continue
                 if same_file(s, d):
+                    twice.append((s, d))
                     continue
                 os.remove(d)
             try:
@@ -595,6 +629,12 @@ def link_tree(src, dst):
             except OSError:
                 shutil.copy2(s, d)
             n += 1
+    total = sum(os.path.getsize(s) for s, _d in twice)
+    if total > 1 << 28 and one_file(*twice[0], Progress(total, "looking at the second copy of your game")):
+        say(f"  your game is on this disk twice ({gb(total)} each, an older Setup did that): the second copy becomes links")
+        prog = Progress(total, "freeing the second copy of your game")
+        freed = os.path.getsize(twice[0][0]) + sum(os.path.getsize(s) for s, d in twice[1:] if one_file(s, d, prog))
+        say(f"  {gb(freed)} of disk space freed")
     return n
 
 

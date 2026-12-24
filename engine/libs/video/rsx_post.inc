@@ -38,7 +38,7 @@ int (*g_rsx_post_ext)(u32 vertex_address, u32 count, const rsx_fx_view* v, rsx_f
 typedef struct { u32 loc, off, fmt, w, h, frame; u8 ok, mips; rsx_fx_texstat m[12]; } po_tex;
 #define PO_TEX 96u
 #define PO_BLURS 12u
-typedef struct { u32 loc, s, t; u16 w, h; u32 clean, frame; u8 live, dead, half; } po_blur;
+typedef struct { u32 loc, s, t; u16 w, h; u32 clean, frame, src; u8 live, dead, half; } po_blur;
 static struct {
     int   have;                         /* the backend has the passes */
     rsx_be_post_caps caps;
@@ -117,17 +117,23 @@ static void po_gone_read(u32 slot)
 }
 
 /* A pass that reaches every pixel of its target, and only by its colour: what the merged passes assume. */
-static int po_whole(void)
+static int po_whole_but_alpha(void)
 {
     const u32 sh = PO_REG(M_SCISSOR_HORIZONTAL), sv = PO_REG(M_SCISSOR_VERTICAL), rh = PO_REG(0x0200u), rv = PO_REG(0x0204u);
     const u32 w = rh >> 16, h = rv >> 16;
     rsx_dsp_viewport vp;
     if ((rh | rv) & 0xFFFFu || (sh | sv) & 0xFFFFu || (sh >> 16) < w || (sv >> 16) < h || !w || !h) return 0;
     rsx_dsp_get_viewport(&g.rsx, &vp);
-    return !PO_REG(M_STENCIL_TEST_ENABLE) && !PO_REG(M_ALPHA_TEST_ENABLE) && !PO_REG(M_DEPTH_BOUNDS_ENABLE) && !PO_REG(0x0374u) &&
+    return !PO_REG(M_STENCIL_TEST_ENABLE) && !PO_REG(M_DEPTH_BOUNDS_ENABLE) && !PO_REG(0x0374u) &&
            (!PO_REG(M_DEPTH_TEST_ENABLE) || PO_REG(M_DEPTH_FUNC) == 0x0207u) &&
            2.0f * fabsf(vp.scale[0]) == (float)w && 2.0f * fabsf(vp.scale[1]) == (float)h;
 }
+#ifdef ST_STALE_TEST
+static int st_no_alpha_test(void);
+static int po_whole(void) { return st_no_alpha_test() && po_whole_but_alpha(); }     /* the test build merges in the city too */
+#else
+static int po_whole(void) { return !PO_REG(M_ALPHA_TEST_ENABLE) && po_whole_but_alpha(); }
+#endif
 /* few enough vertices to be a full-screen triangle or quad */
 static int po_small(void)
 {
@@ -503,6 +509,10 @@ static int po_in(u32 slot, const rsx_dsp_texture* t)
     if (s_po_gone >> i & 1u) { po_gone_read((u32)i); return 0; }        /* another chain did not make it */
     const u32 q = g.surfaces[i].kq > 4u ? g.surfaces[i].kq : 4u;
     s_po.run.in[slot] = g.surfaces[i].handle;
+#ifdef ST_STALE_TEST
+    s_po.run.in[slot] = st_stale_read(s_po.run.in[slot], 1);
+#endif
+    s_st_read |= 1ull << i;                                             /* (#194) */
     s_po.run.in_w[slot] = eng_fxres_px(g.surfaces[i].w, q); s_po.run.in_h[slot] = eng_fxres_px(g.surfaces[i].h, q);
     return 1;
 }
@@ -542,10 +552,12 @@ static int po_step(int i, int at, const eng_fp_memo* fp)
     return 1;
 #undef PO_FC
 }
+static void st_swap(u32 a, u32 b);          /* (#194) rsx_steps.inc */
 static void po_run_pass(u32 slot)
 {
     rsx_be_post* p = &s_po.run;
     const u32 q = g.surfaces[slot].kq > 4u ? g.surfaces[slot].kq : 4u;
+    if (ST_ON) st_write(slot, 1);           /* (#194) */
     p->out = g.surfaces[slot].handle;
     p->out_w = eng_fxres_px(g.surfaces[slot].w, q); p->out_h = eng_fxres_px(g.surfaces[slot].h, q);
     pcd_be()->post_run(g.be->user, p);
@@ -575,10 +587,15 @@ static int po_blur_draw(const rsx_dsp_surface* sf, u32 slot, int on)
             b->frame = g.frames;
             if (!b->live) { if (b->clean < 1000000u) b->clean++; po_gone((u32)in, who); return 0; }
             memcpy(s_po.run.c[5], t, sizeof t);
-            po_run_pass((u32)in);                   /* T, reading S (kept from the first half) */
-            const u32 hd = g.surfaces[in].handle;
-            g.surfaces[in].handle = g.surfaces[slot].handle; g.surfaces[slot].handle = hd;
-            s_surf_gen++;
+            if (s_st_on) st_write(slot, 1);         /* (#194) S has another image for this step: no change of places */
+            if (g.surfaces[slot].handle != b->src) po_run_pass(slot);
+            else {
+                po_run_pass((u32)in);               /* T, reading S (kept from the first half) */
+                const u32 hd = g.surfaces[in].handle;
+                g.surfaces[in].handle = g.surfaces[slot].handle; g.surfaces[slot].handle = hd;
+                if (s_st_on) st_swap((u32)in, slot);
+                s_surf_gen++;
+            }
             po_gone((u32)in, who);
             s_po.n_run[2]++;
             return 1;
@@ -604,6 +621,7 @@ static int po_blur_draw(const rsx_dsp_surface* sf, u32 slot, int on)
     memset(&s_po.run, 0, sizeof s_po.run);
     s_po.run.prog = RSX_BE_POST_BLUR;
     if (!po_in(0, &u[0])) { b->live = 0; return 0; }
+    b->src = g.surfaces[in].handle;
     memcpy(s_po.run.c[0], t, sizeof t);
     return 1;
 }

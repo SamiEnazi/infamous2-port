@@ -383,7 +383,8 @@ static void batches(J* j, const uint8_t* H, uint32_t n)
         /* the rest of it, nearer now: back into the order */
         const Batch v = *b;
         uint32_t k = i;
-        while (k + 1 < n && j->b[k + 1].dist > v.dist) { j->b[k] = j->b[k + 1]; k++; }
+        while (k + 1 < n && (j->b[k + 1].dist > v.dist || (fx && j->b[k + 1].dist == v.dist && j->b[k + 1].mat != 0xFFFFFFFFu &&
+                                                           j->b[k + 1].sprites >= PC_FX_HANDLE && j->b[k + 1].number > v.number))) { j->b[k] = j->b[k + 1]; k++; }
         j->b[k] = v;
     }
 }
@@ -583,7 +584,7 @@ static int run_job(wws_njob* nj)
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t* p = H + 0x200 + 32 * i;
         j->b[i] = (Batch){ RF(p), RF(p + 4), (int32_t)R32(p + 8), R32(p + 12), R16(p + 16), R16(p + 18), R32(p + 20), R32(p + 24) };
-        j->nfx += j->b[i].sprites >= PC_FX_HANDLE;
+        if (j->b[i].sprites >= PC_FX_HANDLE && j->b[i].mat != 0xFFFFFFFFu) { j->nfx++; pc_fx_range(j->b[i].sprites, &j->b[i].dist, &j->b[i].nearest); }
     }
     sort_batches(j->b, j->tmp, n);
     batches(j, H, n);

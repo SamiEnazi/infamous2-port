@@ -23,6 +23,18 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
+## New in v0.7.1: quick fixes
+
+- **GeForce RTX 40 cards:** the lightning is made in a new way that avoids a bug in NVIDIA's driver. It could close the
+  game seconds after the city appeared.
+- **Mission signs shine steadily**, near and far. In v0.7.0 they flickered or were missing.
+- **Digital (PSN) copy, first installed before v0.6.0?** Updating can free up to 16 GB: an old Setup may have stored your
+  game twice, and now it is kept once.
+- **Older AMD cards:** a fix for the white layer over the picture.
+- **Linux:** setup uses the speed profile again. v0.7.0 left it out by mistake.
+
+Already playing? Press **F2 → Updates and About → Update**. Your saves and settings come along.
+
 ## New in v0.7.0: New Marais, unleashed
 
 **The biggest update this port has ever had.** Up to **56% more frames**. No more waiting for shaders. Mods that put a new
@@ -894,7 +906,7 @@ This port stands on other people's work:
 
 ## Code signing policy
 
-**No program of this project is signed today** (v0.7.0 and older). We have asked
+**No program of this project is signed today** (v0.7.1 and older). We have asked
 [SignPath Foundation](https://signpath.org/), which signs open-source projects for free, and they are still reviewing the
 project. If they agree, a later release will have a signed **`inFAMOUS 2.exe`**, the installer and launcher in the
 Windows-full zip (source: `tools/installer`), built by GitHub Actions from this repository

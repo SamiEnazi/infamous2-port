@@ -1604,6 +1604,17 @@ static int eng_dofc_keep_off(u32 offset, u32 w, u32 h)
     return eng_dofres_on() > 0 && eng_dofc_find(~0u, offset, w, h) >= 0;
 }
 
+static int s_st_on;            /* (#194) rsx_steps.inc: an image for each step of a small target */
+static u64 s_st_read;           /* ... the targets read since they were last drawn into, one bit a target */
+static void st_drop(u32 slot);
+static void st_write(u32 slot, int whole);
+#ifdef ST_STALE_TEST
+static u32 st_stale_read(u32 handle, int small);
+#define ST_ON 1
+#else
+#define ST_ON s_st_on
+#endif
+
 /* The colour target for this (location, offset), created or reallocated when
  * the size or format moved. Returns a slot index, or ENG_INVALID.
  * rsx_live_draw.c's surface_get (2605-2690). force_kq: the effects scale
@@ -1703,6 +1714,7 @@ static u32 eng_surface_get_kq(u32 location, u32 offset, u32 want_w, u32 want_h,
     }
 
     eng_surface* s = &g.surfaces[slot];
+    if (s_st_on) st_drop(slot);          /* (#194) */
     if (s->handle) pcd_be()->color_target_release(g.be->user, s->handle);
     s_surf_gen++;                            /* eng_surface_maybe's filter */
     s->location = location; s->offset = offset;
@@ -9715,6 +9727,10 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
         if (sampled >= 0) {
             if (__builtin_expect((s_po_gone >> sampled & 1u) != 0, 0)) po_gone_read((u32)sampled);   /* (post) */
             u32 src = g.surfaces[sampled].handle;
+            s_st_read |= 1ull << sampled;   /* (#194) */
+#ifdef ST_STALE_TEST
+            src = st_stale_read(src, n_targets && g.surfaces[target_slots[0]].w <= 320u && g.surfaces[target_slots[0]].h <= 180u);
+#endif
             if (__builtin_expect(dof_blend | dof_into, 0)) {   /* (dofres) */
                 const eng_surface* ss = &g.surfaces[sampled];
                 if (eng_dofc_size(ss->w, ss->h) && (dof_into || u == 2u || u == 3u))
@@ -10783,6 +10799,7 @@ static int s_pcr_hud_v = -1; static u32 s_pcr_hud_w;
 #include "rsx_draw_arcs.inc"   /* (pc/arcs) a draw whose vertices are an arc record */
 #include "rsx_post_table.h"
 #include "rsx_post.inc"            /* (post) PS3_PC_POST: soft effects at a smaller size, unseen draws, merged post passes */
+#include "rsx_steps.inc"           /* (#194) PS3_RT_STEPS: an image for each step of a small target */
 #include "rsx_guns_fx.inc"         /* (guns) PS3_PC_GUNS: the lightning of Cole's guns */
 /* (hitch20) see rsx_draw_engine.h */
 void rsx_draw_engine_target_facts(rsx_eng_target_facts* f)
@@ -10820,6 +10837,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     const u32 prim = g.rsx.current_primitive;
     if (__builtin_expect(s_gfx.phase, 0)) gfx_pre();   /* (guns) */
     if (__builtin_expect(s_post_on, 1) && post_pre()) return;   /* (post) nothing of it is needed, or a merged pass did it */
+    if (ST_ON) st_draw();   /* (#194) a small target that was read goes on in another image */
     /* (rnd1) PS3RECOMP_ENG_DELTA: the parts of the previous draw's work that
      * still hold for this one (dl_use), or, verifying, which to compare (dl_chk) */
     u32 dl_chk = 0;
@@ -12315,7 +12333,8 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
          * whole G-buffer in one CLEAR_SURFACE, and B, C and D would otherwise
          * keep whatever the last frame left in them. */
         for (u32 i = 0; i < n_targets; i++)
-            pcd_be()->clear_color(g.be->user, g.surfaces[targets[i]].handle, rgba);
+            { if (ST_ON) st_write(targets[i], 1);   /* (#194) the backend clears all of it, every channel */
+              pcd_be()->clear_color(g.be->user, g.surfaces[targets[i]].handle, rgba); }
     }
     if (mask & (RSX_CLEAR_DEPTH | RSX_CLEAR_STENCIL)) {
         rsx_dsp_surface sf;
@@ -12521,6 +12540,7 @@ static void eng_present(u32 buffer_id)
     }
     g.last_present_surface = target;
     if (s_post_on) post_present(target);   /* (post) */
+    if (s_st_on) st_present();   /* (#194) */
     if (__builtin_expect(s_gfx.on, 0)) gfx_present();   /* (guns) */
     /* PS3RECOMP_ENG_PRESENT_OFFSET=<hex>: present the registered surface at
      * that offset instead (as it stands at the end of the frame), to look
@@ -12813,6 +12833,7 @@ int rsx_draw_engine_init(u32 width, u32 height)
     rsx_tc_banner();
     s_vpgen_memo = NULL;   /* PS3RECOMP_ENG_VP_GEN: vp_gen starts over */
     post_install();   /* (post) rsx_post.inc */
+    st_install();     /* (#194) rsx_steps.inc */
     gfx_install();    /* (guns) rsx_guns_fx.inc */
     /* The game's post effects the PC menu turns off (ENG_DOF_BLEND_FP). */
     ps3_setting_register("PS3RECOMP_DOF", eng_fx_dof_apply);
@@ -12868,6 +12889,7 @@ void rsx_draw_engine_shutdown(void)
         if (g.textures[i].handle) pcd_be()->texture_release(g.be->user, g.textures[i].handle);
     for (u32 i = 0; i < g.n_pipelines; i++)
         if (g.pipelines[i].handle) pcd_be()->pipeline_release(g.be->user, g.pipelines[i].handle);
+    for (u32 i = 0; i < ENG_MAX_SURFACES; i++) st_drop(i);   /* (#194) */
     for (u32 i = 0; i < g.n_surfaces; i++)
         if (g.surfaces[i].handle) pcd_be()->color_target_release(g.be->user, g.surfaces[i].handle);
     for (u32 i = 0; i < g.n_zdepths; i++)

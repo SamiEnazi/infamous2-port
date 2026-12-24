@@ -51,6 +51,7 @@ typedef struct {
     float    own;                                /* its particles' own size, a running mean */
     float    reach;                              /* the largest speed of its births, cm/s */
     int      visible;
+    u32      grid; int32_t grid_at;              /* its distance lines are GRID << grid cm apart; when it last needed that */
 } fx_slot;
 
 static struct {
@@ -70,7 +71,7 @@ static struct { float at[FXG_MAX_PER][4]; u32 per; } s_corner[2];              /
 /* between the threads */
 static u32 s_pub, s_done, s_ran;                 /* the last serial handed over, given back, run */
 static int s_gpu_ready, s_lists_bad;
-typedef struct { u32 serial; uint8_t in[PC_FX_SLOTS]; float edge[PC_FX_SLOTS][FXG_EDGES]; } fx_order;
+typedef struct { u32 serial; uint8_t in[PC_FX_SLOTS]; float edge[PC_FX_SLOTS][FXG_EDGES], nearest[PC_FX_SLOTS]; } fx_order;
 static fx_order* s_order;                        /* ORDERS */
 /* the measurements: one writer (the draw thread), one reader (main) */
 #define RES 8u
@@ -348,17 +349,48 @@ static float typical(const fx_slot* s)
     most *= s->own * s->em.mixb[2];
     return most > 0.0f ? most < 1e5f ? most : 1e5f : 0.0f;
 }
-static void distances(const fx_slot* s, float mid, float half, float* dn, float* df)
+static void distances(const fx_slot* s, const fxg_globals* g, float mid, float half, float* dn, float* df)
 {
     float n = mid - half, f = mid + half;
-    if (s->has_d && !s->n_born) {                                    /* as measured, moved by what the centre moved since */
-        const float by = mid - s->d_mid, a = s->d_near + by, b = s->d_far + by;
-        if (a > n) n = a;
-        if (b < f) f = b;
+    if (s->has_d) {                                                  /* as measured, moved by what the centre moved since */
+        const float by = mid - s->d_mid;
+        float a = s->d_near + by, b = s->d_far + by;
+        int in = 1;
+        for (u32 k = 0; k < s->n_born && in; k++) {                  /* and the new ones, if they are born among the others */
+            const born_box* o = &s->born[k];
+            float d2 = 0, h2 = 0;
+            for (int c = 0; c < 3; c++) in &= o->lo[c] >= s->lo[c] - 1.0f && o->hi[c] <= s->hi[c] + 1.0f;
+            for (int r = 0; r < 3 && in; r++) {
+                const float* m = s->em.lm[r];
+                float w = m[3] - g->eye[r], x = 0;
+                for (int c = 0; c < 3; c++) { w += m[c] * (0.5f * (o->lo[c] + o->hi[c]) - (float)s->org[c]); x += fabsf(m[c]) * 0.5f * (o->hi[c] - o->lo[c]); }
+                d2 += w * w; h2 += x * x;
+            }
+            if (!in || !(d2 < 1e30f) || !(h2 < 1e30f)) { in = 0; break; }
+            const float d = sqrtf(d2), h = sqrtf(h2);
+            if (d - h < a) a = d - h;
+            if (d + h > b) b = d + h;
+        }
+        if (in && a > n) n = a;
+        if (in && b < f) f = b;
     }
     if (!(n > 0.0f)) n = 0;
     if (!(f > n + 1.0f)) f = n + 1.0f;
     *dn = n; *df = f;
+}
+/* The distances an emitter may be cut at are lines all emitters share: whole multiples of GRID << k cm. Two of them at the same
+ * place (a mission's sign is two: the ring and its shine) then lie between the same two lines in every frame, and which one is
+ * drawn first is the game's own rule for the same distance, the batch's number (job203.c). Cut at distances of its own, each came
+ * first in some frames: the sign flashed ten times a second. k grows at once and shrinks after a second, so that it stands still. */
+#define GRID 8.0f
+static float lines(fx_slot* s, int32_t now, float n, float f, float* top)
+{
+    u32 k = 0;
+    while (k < 40u && ((f - n) > (float)(FXG_EDGES - 2u) * GRID * (float)(1ull << k) || f > 4.0e6f * GRID * (float)(1ull << k))) k++;
+    if (k >= s->grid || now - s->grid_at > 1440 || now < s->grid_at) { s->grid = k; s->grid_at = now; }
+    const float by = GRID * (float)(1ull << s->grid);
+    *top = ceilf(f / by) * by;
+    return by;
 }
 void pc_fx_look(int slot, pc_fx_view* v)
 {
@@ -371,7 +403,7 @@ void pc_fx_look(int slot, pc_fx_view* v)
     pc_fx_box bx;
     v->visible = s->visible = seen_box(s, &open_packet()->g, &mid, &half, &bx);
     if (!bounds(s, v->lo, v->hi)) return;
-    distances(s, mid, half, &n, &f);
+    distances(s, &open_packet()->g, mid, half, &n, &f);
     v->near2 = n * n; v->far2 = f * f;
 }
 
@@ -524,12 +556,16 @@ int pc_fx_publish(void)
         memcpy(e->mask, s->mask, sizeof e->mask);
         bx.size = typical(s); bx.live = s->live;
         p->box[p->n_em] = bx;
-        distances(s, mid, half, &n, &f);
-        n *= 0.98f; f = f * 1.02f + 1.0f;
-        for (u32 k = 0; k < FXG_EDGES; k++) {
-            const float d = f - (f - n) * ((float)(k + 1u) / (float)(FXG_EDGES + 1u));
-            o->edge[i][k] = e->edge[k >> 2][k & 3u] = d * d;
+        distances(s, &p->g, mid, half, &n, &f);
+        const float moved = 0.07f * s->reach;                        /* (measured some frames ago; what stands still needs no room) */
+        n = n > moved ? n - moved : 0.0f; f += moved;
+        float top;
+        const float by = lines(s, M.now, n, f, &top);
+        for (u32 k = 0; k < FXG_EDGES; k++) {                        /* the first: nothing of it is farther */
+            const float d = top - (float)k * by;
+            o->edge[i][k] = e->edge[k >> 2][k & 3u] = d > 0.0f ? d * d : 0.0f;
         }
+        { const float d = floorf(n / by) * by; o->nearest[i] = d * d; }
         s->last = M.now; s->ran = 1;
         p->where[i] = (uint16_t)p->n_em;
         o->in[i] = (uint8_t)s->visible;
@@ -575,6 +611,14 @@ static const fx_order* order_of(uint32_t handle, u32* slot)
     return LOAD(&o->serial) == pub - back && o->in[*slot] ? o : NULL;
 }
 int pc_fx_there(uint32_t handle) { u32 i; return order_of(handle, &i) != NULL; }
+int pc_fx_range(uint32_t handle, float* far2, float* near2)
+{
+    u32 i;
+    const fx_order* o = order_of(handle, &i);
+    if (!o) return 0;
+    *far2 = o->edge[i][0]; *near2 = o->nearest[i];
+    return 1;
+}
 uint32_t pc_fx_cut(uint32_t handle, uint32_t start, float next, float* dist)
 {
     u32 i;

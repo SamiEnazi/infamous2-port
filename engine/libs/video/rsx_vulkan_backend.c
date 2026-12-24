@@ -901,6 +901,7 @@ static struct {
     u32              n_dead_vb, cap_dead_vb;
     vk_dead_arenas   dead_ar;               /* (render spoons 2) */
 } s_fif_bs[VK_FIF_MAX];                         /* a parked slot's batch resources */
+static void vk_ci_report(void);   /* vk_crashinfo.inc */
 #include "vk_lost.inc"   /* (#201) vk_dev, vk_dev_submit: the graphics driver stopped */
 static int vk_fif_on(void)
 {
@@ -1030,14 +1031,61 @@ static int vk_load_wsi_instance_functions(void)
 static volatile u64 s_vk_made;
 static PFN_vkCreateGraphicsPipelines s_vk_real_gp;
 static PFN_vkCreateComputePipelines s_vk_real_cp;
+/* PS3_VK_PIPESTATS=1 (a check, off for players): asks the driver of every program it finishes how much private memory a thread of it
+ * needs. A program of ours that needs any is a risk: NVIDIA's Windows driver loses the device on RTX 40 cards when a compute step with a
+ * private array runs after a larger one was made (their bug 6822663, 2026-09). Compute steps must say 0; tools/fault_checks.py reads the log */
+static int s_vk_ps;                                                  /* 1 = the device was made with the extension */
+static PFN_vkGetPipelineExecutablePropertiesKHR s_vk_pep;
+static PFN_vkGetPipelineExecutableStatisticsKHR s_vk_pes;
+static volatile u32 s_vk_ps_n[2], s_vk_ps_bad[2];
+static void vk_ps_look(VkDevice d, VkPipeline p, int compute)
+{
+    if (!s_vk_pes) {
+        s_vk_pep = (PFN_vkGetPipelineExecutablePropertiesKHR)pvkGetDeviceProcAddr(d, "vkGetPipelineExecutablePropertiesKHR");
+        s_vk_pes = (PFN_vkGetPipelineExecutableStatisticsKHR)pvkGetDeviceProcAddr(d, "vkGetPipelineExecutableStatisticsKHR");
+        if (!s_vk_pep || !s_vk_pes) { s_vk_ps = 0; return; }
+    }
+    VkPipelineExecutablePropertiesKHR ep[8]; u32 ne = 8;
+    const VkPipelineInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, .pipeline = p };
+    memset(ep, 0, sizeof ep);
+    for (u32 i = 0; i < 8u; i++) ep[i].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR;
+    if (s_vk_pep(d, &pi, &ne, ep) < 0) return;
+    const u32 no = __atomic_add_fetch(&s_vk_ps_n[compute], 1u, __ATOMIC_RELAXED);
+    for (u32 k = 0; k < ne && k < 8u; k++) {
+        const VkPipelineExecutableInfoKHR ei = { .sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = p, .executableIndex = k };
+        VkPipelineExecutableStatisticKHR st[32]; u32 n = 32;
+        memset(st, 0, sizeof st);
+        for (u32 i = 0; i < 32u; i++) st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR;
+        if (s_vk_pes(d, &ei, &n, st) < 0) continue;
+        for (u32 i = 0; i < n && i < 32u; i++) {
+            if (st[i].format != VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR || !(strstr(st[i].name, "ocal Memory") || strstr(st[i].name, "cratch"))) continue;
+            const u32 bytes = (u32)st[i].value.u64;                  /* (NVIDIA: another number in the upper half) */
+            if (bytes) __atomic_add_fetch(&s_vk_ps_bad[compute], 1u, __ATOMIC_RELAXED);
+            if (bytes || compute) fprintf(stderr, "[pipestats] %s program %u, %s: %u bytes private memory a thread\n", compute ? "compute" : "graphics", no, ep[k].name, bytes);
+        }
+    }
+    if (no % 500u == 0u) fprintf(stderr, "[pipestats] so far: compute %u, with private memory %u; graphics %u, with private memory %u\n", s_vk_ps_n[1], s_vk_ps_bad[1], s_vk_ps_n[0], s_vk_ps_bad[0]);
+}
 static VKAPI_ATTR VkResult VKAPI_CALL vk_made_graphics(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo* ci, const VkAllocationCallbacks* cb, VkPipeline* out)
 {
     __atomic_add_fetch(&s_vk_made, (u64)n, __ATOMIC_RELAXED);
+    if (__builtin_expect(s_vk_ps, 0) && n == 1u) {
+        VkGraphicsPipelineCreateInfo x = *ci; x.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+        const VkResult r = s_vk_real_gp(d, c, 1, &x, cb, out);
+        if (r == VK_SUCCESS) vk_ps_look(d, *out, 0);
+        return r;
+    }
     return s_vk_real_gp(d, c, n, ci, cb, out);
 }
 static VKAPI_ATTR VkResult VKAPI_CALL vk_made_compute(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo* ci, const VkAllocationCallbacks* cb, VkPipeline* out)
 {
     __atomic_add_fetch(&s_vk_made, (u64)n, __ATOMIC_RELAXED);
+    if (__builtin_expect(s_vk_ps, 0) && n == 1u) {
+        VkComputePipelineCreateInfo x = *ci; x.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+        const VkResult r = s_vk_real_cp(d, c, 1, &x, cb, out);
+        if (r == VK_SUCCESS) vk_ps_look(d, *out, 1);
+        return r;
+    }
     return s_vk_real_cp(d, c, n, ci, cb, out);
 }
 static PFN_vkVoidFunction vk_made_fn(VkDevice d, const char* name)     /* the counted one of a creating function's name; NULL = another function */
@@ -1120,6 +1168,7 @@ static int vk_has_device_extension(VkPhysicalDevice pd, const char* name)
     free(e);
     return found;
 }
+#include "vk_crashinfo.inc"      /* PS3_VK_CRASHINFO: what the card was doing when its driver stopped */
 
 static int vk_pick_device(void)
 {
@@ -2236,6 +2285,14 @@ static void vk_barrier_all_at(const char* file, int line)
     s_hz_cb = s_vk.cmd; s_hz_bar_gen = s_hz_gen; hz_mark_ref();
 }
 #define vk_barrier_all() vk_barrier_all_at(__FILE__, __LINE__)
+
+/* PS3RECOMP_VK_BARRIER_MODE for a pass into a w x h target (see the engine's pass start): 0 = as it should be */
+static int vk_test_nowait(u32 w, u32 h)
+{
+    static int m = -1;
+    if (__builtin_expect(m < 0, 0)) { const char* e = getenv("PS3RECOMP_VK_BARRIER_MODE"); m = e ? atoi(e) : 0; }
+    return m != 3 ? m : w <= 320u && h <= 180u ? 2 : 0;
+}
 
 /* Order this command buffer's use of an image after everything submitted
  * before it; from UNDEFINED it is also the one-time move to GENERAL. */
@@ -4803,6 +4860,7 @@ static void vk_window_drop(const char* why)
     if (why) VK_LOG("window disabled, continuing headless: %s\n", why);
     if (s_vk.device && pvkDeviceWaitIdle) {
         pvkDeviceWaitIdle(s_vk.device);
+        vk_ci_exit();
         vk_overlay_shutdown();               /* [overlay] its views of the swapchain images first */
         for (u32 i = 0; i < 8; i++)
             if (s_vk.sc_done[i]) {
@@ -12337,9 +12395,9 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
          * everything recorded before it (it may sample what that rendered).
          * Either way the image barriers order the surfaces it draws into. */
         /* PS3RECOMP_VK_BARRIER_MODE (measurement only, not correct rendering): 1 = no global
-         * barrier at an engine pass start, 2 = and no per-target barriers either. */
-        static int bm = -1;
-        if (bm < 0) { const char* e = getenv("PS3RECOMP_VK_BARRIER_MODE"); bm = e ? atoi(e) : 0; }
+         * barrier at an engine pass start, 2 = and no per-target barriers either, 3 = 2 at small targets
+         * only (#194: a card that reads a glow step too early). */
+        const int bm = vk_test_nowait(w, h);
         if (__builtin_expect(s_hz_on < 0, 0)) {
             const char* e = getenv("PS3_VK_PASSDEP"); s_hz_on = !(e && *e == '0');
             fprintf(stderr, "[RSX vulkan] engine pass starts with no dependency on the work since the last full barrier skip it: %s (PS3_VK_PASSDEP)\n",
@@ -13698,6 +13756,36 @@ static u32 vk_eng_color_snapshot(void* user, u32 surface)
     return vk_submit_and_wait() ? 0 : dst;
 }
 
+/* (#194) rsx_draw_backend.color_target_copy: dst's picture becomes src's (rsx_steps.inc), in order with the draws */
+static void vk_eng_color_target_copy(void* user, u32 dst, u32 src)
+{
+    (void)user;
+    const vk_eng_obj *s = vk_eng_get(src, VK_ENG_COLOR), *d = vk_eng_get(dst, VK_ENG_COLOR);
+    if (!s || !d || src == dst || s->fmt != d->fmt || s->w != d->w || s->h != d->h || vk_begin()) return;
+    vk_drs_touch(src, 0); vk_drs_touch(dst, 1);   /* [drs] */
+    const int chained = s_batch.recording && vk_bb_chain_ok(s->im.img, d->im.img);
+    if (!chained) {
+        if (s_batch.recording) vk_barrier_all();
+        vk_barrier_image(s->im.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+        vk_barrier_image(d->im.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+    }
+    VkImageCopy r = { .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                      .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                      .extent = { s->w, s->h, 1 } };
+    pvkCmdCopyImage(s_vk.cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, d->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    hz_stamp_after(chained, dst, src);
+    if (s_batch.recording) { vk_bb_chain_add2(s->im.img, d->im.img); return; }
+    vk_submit_and_wait();
+}
+/* ... an AMD card, whatever its driver (the fault was seen on a GCN 1 card with AMD's 20.10.44; it costs nothing elsewhere) */
+static int vk_eng_rt_steps_wanted(void* user)
+{
+    (void)user;
+    VkPhysicalDeviceProperties p;
+    pvkGetPhysicalDeviceProperties(s_vk.phys, &p);
+    return p.vendorID == 0x1002u;
+}
+
 /* ---- (fx12) rsx_draw_backend.color_reduce: PS3RECOMP_FX_GLOW ---------------
  * A pass of the game's glow chain (kept at the guest's size) that samples a
  * target drawn larger -- the lit picture at the internal resolution, the
@@ -14733,6 +14821,8 @@ static const rsx_draw_backend s_vk_engine_backend = {
     .fx_draw              = vk_eng_fx_draw,
     .post_caps            = vk_eng_post_caps,       /* (post) vk_post.inc */
     .post_run             = vk_eng_post_run,
+    .color_target_copy    = vk_eng_color_target_copy,                /* (#194) */
+    .rt_steps_wanted      = vk_eng_rt_steps_wanted,
     .gfx_caps             = vk_eng_gfx_caps,        /* (guns) vk_guns_fx.inc */
     .gfx_run              = vk_eng_gfx_run,
     .color_snapshot       = vk_eng_color_snapshot,
@@ -14951,6 +15041,7 @@ static void vk_driver_check(void)
  * before every try, unless it is still in the chain. */
 static VkResult vk_create_device_with(VkDeviceCreateInfo* dci, void* s)
 {
+    vk_ci_chain(dci);                /* PS3_VK_CRASHINFO's */
     if (s) {
         const VkBaseInStructure* b = (const VkBaseInStructure*)dci->pNext;
         while (b && b != (const VkBaseInStructure*)s) b = b->pNext;
@@ -15030,6 +15121,16 @@ static int vk_init_all(u32 width, u32 height, const char* title)
       } }
     for (u32 k = 0; k < niext && props2 == 1; k++)
         if (!strcmp(iexts[k], VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) props2 = 2;   /* already asked for */
+    int dbg_utils = 0;                       /* PS3_VK_CRASHINFO=2: the addresses' owners come as messages */
+    if (vk_ci_inst_ext()) {
+        u32 n = 0;
+        VkExtensionProperties* e = NULL;
+        if (pvkEnumerateInstanceExtensionProperties(NULL, &n, NULL) == VK_SUCCESS && n && (e = (VkExtensionProperties*)malloc(n * sizeof *e)) &&
+            pvkEnumerateInstanceExtensionProperties(NULL, &n, e) == VK_SUCCESS)
+            for (u32 k = 0; k < n && !dbg_utils; k++) dbg_utils = !strcmp(e[k].extensionName, vk_ci_inst_ext());
+        free(e);
+        if (dbg_utils) iexts[niext++] = vk_ci_inst_ext();
+    }
     if (props2 == 1) iexts[niext++] = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
     /* [up] PS3RECOMP_UP_DLSS=1: the instance extensions NGX asks for (vk_dlss.cpp), those the loader has */
     if (vk_dlss_wanted()) {
@@ -15263,6 +15364,10 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     /* NV4097_SET_ZMIN_MAX_CONTROL: a draw the RSX clamps at the near/far
      * planes instead of clipping (eng_apply_depth_clip). */
     want.depthClamp = have.depthClamp;
+    /* PS3_VK_ROBUST=1: a read outside a vertex, index, uniform or storage buffer gives a value (0 or one from inside the
+     * buffer) and a write there is dropped. Without it such an access may stop the driver (a lost device). */
+    { const char* e = getenv("PS3_VK_ROBUST");
+      if (e && *e == '1' && have.robustBufferAccess) { want.robustBufferAccess = VK_TRUE; VK_LOG("accesses outside a buffer are caught (PS3_VK_ROBUST)\n"); } }
     if (dmg_dic || city_mdi) {   /* (drawmerge) (city) */
         if (have.multiDrawIndirect && have.drawIndirectFirstInstance) { want.multiDrawIndirect = VK_TRUE; want.drawIndirectFirstInstance = VK_TRUE; }
         else dmg_dic = city_dic = city_mdi = 0;
@@ -15336,6 +15441,8 @@ static int vk_init_all(u32 width, u32 height, const char* title)
       }
       VK_LOG("[bindless] %s\n", why ? why : "descriptor indexing on (PS3_VK_BINDLESS)"); }
     s_vk.bc_ok = have.textureCompressionBC ? 1 : 0;
+    u32 n_ci = vk_ci_want(dev_exts, ndext, props2 || s_vk.inst_api >= VK_API_VERSION_1_1, dbg_utils);   /* PS3_VK_CRASHINFO: last in the list */
+    ndext += n_ci;
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
                                .enabledExtensionCount = ndext,
@@ -15347,6 +15454,14 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     const void** chain_rest = &dci.pNext;
     if (ffx_head) { *ffx_tail = (void*)dci.pNext; dci.pNext = ffx_head; chain_rest = (const void**)ffx_tail; }
     VkResult dr_ = vk_create_device_with2(&dci, sbl, dif);
+    if (dr_ != VK_SUCCESS && n_ci) {       /* never fail over the crash report's extensions */
+        VK_LOG("[crashinfo] the device would not take its extensions (%d): off\n", (int)dr_);
+        vk_ci_drop(&dci);
+        ndext -= n_ci; n_ci = 0;
+        dci.enabledExtensionCount = ndext;
+        dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
+        dr_ = vk_create_device_with2(&dci, sbl, dif);
+    }
     if (dr_ != VK_SUCCESS && n_ilp_ext) {  /* (input064) never fail over the probe (added after DLSS's: drop it first) */
         memmove(dev_exts + ilp_ext_at, dev_exts + ilp_ext_at + 2, (ndext - ilp_ext_at - 2) * sizeof dev_exts[0]);
         ndext -= 2; n_ilp_ext = 0;
@@ -15418,6 +15533,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     s_bl.dev = dif != NULL;   /* (gfx2) PS3_VK_BINDLESS */
     if (n_dlss) vk_dlss_init(s_vk.instance, s_vk.phys, s_vk.device, pvkGetInstanceProcAddr, pvkGetDeviceProcAddr);   /* [up] */
     if (vk_ffxup_wanted()) vk_ffxup_init(s_vk.phys, s_vk.device, pvkGetDeviceProcAddr);   /* [up] AMD FSR 3.1 / 4 */
+    vk_ci_install();                       /* PS3_VK_CRASHINFO: from here on its marks go with the calls */
     { VkPhysicalDeviceProperties dp;   /* [up] the version the device may use */
       pvkGetPhysicalDeviceProperties(s_vk.phys, &dp);
       const u32 dv = VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(dp.apiVersion), VK_API_VERSION_MINOR(dp.apiVersion), 0);

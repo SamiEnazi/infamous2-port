@@ -261,7 +261,7 @@ static void vk_eng_post_run(void* user, const rsx_be_post* p)
                                             .pImageInfo = &ii[i] };
     }
     pvkUpdateDescriptorSets(s_vk.device, 1 + VK_PASS_TEXTURES, wr, 0, NULL);
-    vk_barrier_all();
+    if (vk_test_nowait(w, h) != 2) vk_barrier_all();   /* (#194) the test switch */
     VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = rp, .framebuffer = fb, .renderArea = sc };
     vk_gprof_stamp(GP_BGAP, w, h);
     pvkCmdBeginRenderPass(s_vk.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
