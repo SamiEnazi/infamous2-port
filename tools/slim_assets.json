@@ -1,8 +1,8 @@
 {
  "format": 1,
- "made": "2026-12-24 02:47:41",
- "release": "v0.7.1",
- "engine_kit": "60cf6c7fdba7",
+ "made": "2026-12-24 04:30:25",
+ "release": "v0.7.2",
+ "engine_kit": "950dab7314c5",
  "module": {
   "abi": 15,
   "layout": [
@@ -92,7 +92,7 @@
     "Infamous2Game.proftext"
    ],
    "files_sha256": {
-    "Infamous2Recomp.exe": "AB968BA084D479A373FFF1C2179D2D1CA97D559E39AD59A2390AF87BAED2FA52",
+    "Infamous2Recomp.exe": "8318768987DEE303BA7C70FC1A7305C02BB62E42570E20E58F544E42E0C3AFA1",
     "SDL3.dll": "6CFFCF8ABEA2D0368AC7685E1E9BDF02A4F8D02BC33F623801F5898DE70C9AA1",
     "nvngx_dlss.dll": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E",
     "amd_fidelityfx_loader_vk.dll": "38A56A01FB3565C0757D9F5C1E4E69DE4B65E5F2E5769B323B200DC1F142BAB9",
@@ -101,9 +101,9 @@
     "amd_fidelityfx_LICENSE.md": "410F9C138E766E846ACF2DC93DB768198DEF0293A017D7E3296815B451688DBE",
     "Infamous2Game.proftext": "357C1D3CF93059A58296F30B709D4B5230615882893E57E1402289F71CC0CBAF"
    },
-   "release": "v0.7.1",
-   "size": 71759654,
-   "sha256": "D33D02BC8EE5B8D0BFE5AD422262BE645F77CDCF00904DBA6A8686A863D689CC"
+   "release": "v0.7.2",
+   "size": 71763675,
+   "sha256": "55A5534DB267222FB6F7D6C6859ECAA131E43A0B44E7D88D043CF8B4A9CEED00"
   }
  ],
  "release_note": "each asset names the release that holds it (\"release\"): the engine is new in v0.6.3, the compiler is v0.6.1's, Python and pycryptodome are v0.6.0's",
@@ -112,6 +112,6 @@
   "size": 1055264,
   "sha256": "CDE8E60FAE200D8BAC52D2CC3805679419AA2027D3067EB1A49B92FA72461DD1",
   "use": "tools/setup.sh: tools/module_profile.py prepare --abi itanium, then the module's -fprofile-use",
-  "release": "v0.7.1"
+  "release": "v0.7.2"
  }
 }

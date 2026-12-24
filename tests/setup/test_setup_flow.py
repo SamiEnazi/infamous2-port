@@ -495,9 +495,30 @@ def run_shaders(r, top):
     for code in (5, 7):      # (no Vulkan, some could not be made)
         r.start(FAKE_GAME=new, FAKE_SHADERS=f"code{code}", **fast).finish()
         r.check(r.at("not all of them (A sentence for the player)") > -1 and r.at("== done in") > -1, f"code {code}: said, and the install is good", "\n".join(r.lines[-5:]))
-    for code in (2, 3):               # the steps before went wrong
-        r.start(FAKE_GAME=new, FAKE_SHADERS=f"code{code}", **fast).finish(1)
-        r.check(any(l.startswith("== FAILED: the game was built, but it can't start: A sentence for the player.") for l in r.lines), f"code {code}: Setup says it", "\n".join(r.lines[-5:]))
+    r.start(FAKE_GAME=new, FAKE_SHADERS="code3", **fast).finish(1)      # no game module: the steps before went wrong
+    r.check(any(l.startswith("== FAILED: the game was built, but it can't start: A sentence for the player.") for l in r.lines), "code 3: Setup says it", "\n".join(r.lines[-5:]))
+    # the program finds no shader file in the game's archives, and the game is there: a good install (v0.7.1 undid it)
+    r.start(FAKE_GAME=new, FAKE_SHADERS="code2", **fast).finish()
+    r.check(r.at("not all of them (A sentence for the player)") > -1 and r.at("The install is complete") > -1 and r.at("== done in") > -1, "code 2 with the game there: the install is good", "\n".join(r.lines[-5:]))
+    # a copy unpacked for mods: infamous1/2 moved away, their files loose in USRDIR; and one that is only incomplete
+    ps = f". '{REPO}\\tools\\setup_common.ps1'; . '{REPO}\\tools\\setup_shaders.ps1'; "
+    def ask(cmd):
+        p = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps + cmd], capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        return p.stdout.strip() + p.stderr.strip()
+    port = os.path.join(top, "unpacked")
+    disc = make_disc(os.path.join(port, "game", "disc"))
+    usr = os.path.join(disc, "PS3_GAME", "USRDIR")
+    q = f"Get-GameFileProblems '{disc}' 'BCES01143'; Test-UnpackedCopy '{port}\\game'; Test-MainArchive '{port}'"
+    r.check(ask(q).split() == ["False", "True"], "a whole copy is fine", ask(q))
+    for n in ("install1/infamous1.psarc_s", "install2/infamous2.psarc_s"):
+        os.remove(os.path.join(usr, "cache", "psarc", *n.split("/")))
+    said = ask(q)
+    r.check("missing some of the game's files (install1\\infamous1.psarc_s, install2\\infamous2.psarc_s" in said, "archives gone and nothing in their place: said", said)
+    put(os.path.join(usr, "all_shaders.xpps"), b"PACK")
+    r.check(ask(q).split() == ["True", "True"], "unpacked: a good copy", ask(q))
+    put(os.path.join(usr, "cache", "psarc", "core.psarc"), b"????")
+    said = ask(q)
+    r.check("can't be read" in said and said.split()[-1] == "False", "its main archive scrambled: said, and code 2 counts again", said)
     r.start(FAKE_GAME=new, FAKE_SHADERS="slow", **fast)
     r.check(r.until("less than a minute left"), "how long it still takes")
     r.check(not os.path.exists(os.path.join(r.root, "work", "setup-source.txt")), "the install counts as complete by then")

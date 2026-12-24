@@ -1,7 +1,9 @@
 # The last thing an install does: the game's shaders are made for this PC's graphics card now, so that nobody waits for
 # them in the game. Dot-sourced by tools\setup_build.ps1, after the game is built and its files are in place:
-#   Invoke-ShaderStep <port folder>    its lines for the log. It throws only when the game program says that the steps
-#                                      before went wrong (2: no game files, 3: no game module); else the install is good
+#   Invoke-ShaderStep <port folder>    its lines for the log. It throws only when the steps before went wrong: 3, no game
+#                                      module, or 2, no game files, and the game's main archive is not there either. The
+#                                      game plays from more kinds of copies than this step reads: its word alone (2) has
+#                                      stopped a good install once (v0.7.1, a copy unpacked for mods)
 # It starts "Infamous2Recomp.exe --prepare-shaders" (patches\port\0020-prepare-shaders-once.patch): every core, no window,
 # the shader cache of the game itself, the variables of a game start (it asks tools\play.ps1 -Prepare for them). Its lines:
 # "SHADERS <done> <total>"; when it could not, the last line says why. Its log: work\prepare-shaders.log. It can be stopped
@@ -24,6 +26,16 @@ function Test-ShaderMode([string]$Exe) {
         } finally { $fs.Close() }
     } catch {}
     $false
+}
+
+# The game's main archive (no copy plays without it) is there and readable
+function Test-MainArchive([string]$Root) {
+    $h = New-Object byte[] 4
+    try {
+        $s = [IO.File]::OpenRead((Join-Path $Root "game\disc\PS3_GAME\USRDIR\cache\psarc\core.psarc"))
+        try { [void]$s.Read($h, 0, 4) } finally { $s.Close() }
+    } catch { return $false }
+    [Text.Encoding]::ASCII.GetString($h) -eq "PSAR"
 }
 
 function Invoke-ShaderStep([string]$Root) {
@@ -68,7 +80,7 @@ function Invoke-ShaderStep([string]$Root) {
             $rc = $p.Proc.ExitCode
             if ($rc -eq 0) { "  progress: 100% the game's shaders are ready"; "  shaders: done"; return }
             $why = if ($last) { $last.TrimEnd('.') } else { "the game program ended with code $rc" }
-            if ($rc -eq 2 -or $rc -eq 3) { $broken = $why }
+            if ($rc -eq 3 -or ($rc -eq 2 -and -not (Test-MainArchive $Root))) { $broken = $why }
         }
         "  shaders: not all of them ($why): $script:ShadersLater. $(if (-not $broken) { 'The install is complete' })".TrimEnd()
     } catch { "  shaders: not all of them ($($_.Exception.Message)): $script:ShadersLater. The install is complete" }

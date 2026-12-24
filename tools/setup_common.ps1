@@ -360,7 +360,8 @@ function Get-GameFileProblems([string]$Disc, [string]$Title) {
     $where = if ($gr -eq $Disc) { "USRDIR\cache\psarc" } else { "PS3_GAME\USRDIR\cache\psarc" }
     $need = @("core.psarc", "music.psarc")
     $opt = @("install1\infamous1.psarc_s", "install2\infamous2.psarc_s")
-    if ($Title -like "BC*") { $need += $opt; $opt = @() }
+    # (a copy the Ability Manager's "Unlocker" has unpacked has these two moved away and their files loose in USRDIR)
+    if ($Title -like "BC*" -and -not (Test-Path -LiteralPath (Join-Path $gr "USRDIR\all_shaders.xpps") -PathType Leaf)) { $need += $opt; $opt = @() }
     $missing = @(); $bad = @()
     foreach ($f in $need + $opt) {
         $p = Join-Path $dir $f

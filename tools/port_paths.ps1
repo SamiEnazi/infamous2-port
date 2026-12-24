@@ -149,6 +149,16 @@ function Get-DlcTitleDirs([string]$Game) {
         Where-Object { $_.Name -notlike "*_INSTALL" -and (Test-Path -LiteralPath (Join-Path $_.FullName "USRDIR\EBOOT.BIN")) }
 }
 
+# A copy a mod tool has unpacked (the inFAMOUS 2 Ability Manager's "Unlocker"): the big archives, infamous1/2 and
+# patch1/3/4 .psarc_s, are moved away and their files lie loose under USRDIR. The game plays from those files, so a
+# missing archive is no fault there. (all_shaders.xpps comes out of infamous1.psarc_s; no other copy has it loose.)
+function Test-UnpackedCopy([string]$Game) {
+    $dirs = @((Join-Path $Game "disc\PS3_GAME")) +
+            @(Get-ChildItem -LiteralPath (Join-Path $Game "dev_hdd0\game") -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    foreach ($d in $dirs) { if (Test-Path -LiteralPath (Join-Path $d "USRDIR\all_shaders.xpps") -PathType Leaf) { return $true } }
+    $false
+}
+
 # (GitHub #183) The skins' models are in the game's archives, not in the DLC: Kessler and the gold amp in
 # install1, Kevin Butler, Reaper and the Samurai sword / Caveman club / Sly cane amps in the update's patch1.psarc_s.
 # With the unlock file there but patch1 missing (or not a PSARC: still encrypted, cut short) the skin row offers

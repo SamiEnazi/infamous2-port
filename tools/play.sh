@@ -195,6 +195,7 @@ for td in "$game"/dev_hdd0/game/*/; do
     for n in patch1 patch3 patch4; do
         [ "$(head -c 4 "$td/USRDIR/patch/psarc/$n.psarc_s" 2>/dev/null)" = PSAR ] || bad="${bad:+$bad, }$n.psarc_s"
     done
+    ls "$game"/disc/PS3_GAME/USRDIR/all_shaders.xpps "$game"/dev_hdd0/game/*/USRDIR/all_shaders.xpps 2>/dev/null | grep -q . && bad=""   # (unpacked for mods)
     if [ $have -gt 0 ] && [ -n "$bad" ]; then
         echo "DLC: game/dev_hdd0/game/$(basename "$td")/USRDIR/patch/psarc lacks a readable $bad: the game's update is incomplete." \
              "Most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s; picked without it, Cole is invisible." \

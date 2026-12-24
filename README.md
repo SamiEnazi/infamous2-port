@@ -23,8 +23,10 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
-## New in v0.7.1: quick fixes
+## New in v0.7.1 and v0.7.2: quick fixes
 
+- **Game folder unpacked for mods?** (The Ability Manager's Unlocker does that.) It installs and updates like any other
+  now, and its shaders are prepared too. The update to v0.7.1 stopped at the very end for such a copy.
 - **GeForce RTX 40 cards:** the lightning is made in a new way that avoids a bug in NVIDIA's driver. It could close the
   game seconds after the city appeared.
 - **Mission signs shine steadily**, near and far. In v0.7.0 they flickered or were missing.
@@ -906,7 +908,7 @@ This port stands on other people's work:
 
 ## Code signing policy
 
-**No program of this project is signed today** (v0.7.1 and older). We have asked
+**No program of this project is signed today** (v0.7.2 and older). We have asked
 [SignPath Foundation](https://signpath.org/), which signs open-source projects for free, and they are still reviewing the
 project. If they agree, a later release will have a signed **`inFAMOUS 2.exe`**, the installer and launcher in the
 Windows-full zip (source: `tools/installer`), built by GitHub Actions from this repository

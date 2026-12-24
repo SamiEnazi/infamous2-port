@@ -325,7 +325,7 @@ try {
             $(if ($dlcLic) { " ($dlcLic bound to a license (.rap): they unlock as they are, no need to decrypt them)" })
         # (GitHub #183) the skins' models are in the update's archives: without them a picked skin is invisible
         $badArc = @(Get-BadUpdateArchives $td.FullName)
-        if ($dlcHave.Count -and $badArc.Count) {
+        if ($dlcHave.Count -and $badArc.Count -and -not (Test-UnpackedCopy $game)) {
             "DLC: game\dev_hdd0\game\$($td.Name)\USRDIR\patch\psarc lacks a readable $($badArc -join ', '): the game's update is " +
                 "incomplete. Most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s; picked without it, Cole is " +
                 "invisible. Install the game's last update (RPCS3: File > Install Packages) and run Setup again."

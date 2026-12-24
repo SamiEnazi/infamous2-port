@@ -764,6 +764,8 @@ if [ "$n_dlc" -gt 0 ]; then
     for n in patch1 patch3 patch4; do
         [ "$(head -c 4 "$game/dev_hdd0/game/$title/USRDIR/patch/psarc/$n.psarc_s" 2>/dev/null)" = PSAR ] || bad="${bad:+$bad, }$n.psarc_s"
     done
+    # (a copy the Ability Manager's "Unlocker" has unpacked: the archives moved away, their files loose in USRDIR)
+    ls "$game"/disc/PS3_GAME/USRDIR/all_shaders.xpps "$game"/dev_hdd0/game/*/USRDIR/all_shaders.xpps 2>/dev/null | grep -q . && bad=""
     [ -n "$bad" ] && echo "  note: game/dev_hdd0/game/$title/USRDIR/patch/psarc lacks a readable $bad: most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s, so with it missing Cole is invisible in them. Install the game's last update in RPCS3 and run setup again"
 else
     echo "  DLC: none found (optional: install it in RPCS3 and run setup again, or put its unlock files, *.edat, in the port's dlc folder)"
@@ -1226,8 +1228,8 @@ g="$(gone_files)"
 [ -z "$g" ] || fail "the game was built, but $g is missing or empty in work/port/build: something removed it (a security tool, or a disk that is full or failing). Allow the port's folder ($root) in that tool, check the disk, then run ./setup.sh again"
 echo "  the game: work/port/build/Infamous2Recomp and its game module are there"
 # The game's shaders are made now, so nobody waits for them in the game (tools/play.sh --prepare; Windows:
-# tools/setup_shaders.ps1). Only its codes 2 and 3 say that the install went wrong (no game files, no game module);
-# else what is missing is made at the game's first title screen. PORT_PREPARE_SHADERS=0: not now.
+# tools/setup_shaders.ps1). Only code 3 (no game module), and code 2 (no game files) when the game's main archive is not
+# there either, say that the install went wrong; else what is missing is made at the game's first title screen. PORT_PREPARE_SHADERS=0: not now.
 if [ "${PORT_PREPARE_SHADERS:-1}" != 0 ] && grep -qa -e --prepare-shaders "$exe"; then
     echo "  preparing the game's shaders, so you don't wait for them in the game (Ctrl+C: not now, the game makes the rest at its first title screen)"
     said="$root/work/shaders-said.txt"; rc=0; trap ':' INT
@@ -1241,6 +1243,7 @@ if [ "${PORT_PREPARE_SHADERS:-1}" != 0 ] && grep -qa -e --prepare-shaders "$exe"
     wait $shpid || rc=$?
     trap - INT
     why="$(grep -v '^SHADERS ' "$said" | tail -n 1)"; rm -f "$said"
+    [ $rc != 2 ] || [ "$(head -c 4 "$game/disc/PS3_GAME/USRDIR/cache/psarc/core.psarc" 2>/dev/null | tr -d '\0')" != PSAR ] || rc=20
     case $rc in
         0) echo "  shaders: done" ;;
         2|3) fail "the game was built, but it can't start: ${why:-a part of it is missing}" ;;

@@ -229,8 +229,10 @@ static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir 
  * read from the player's own game files with the mod manager's PSARC reader (TOC + zlib blocks, ppu_fs_mods.h) and
  * handed over inflated. The archive folder is learnt from the game's own opens (the first read-only open of a file
  * under .../cache/psarc/), so nothing here knows where the game is installed.
+ * A copy whose archives a mod tool has unpacked (the Ability Manager's "Unlocker": infamous1.psarc_s moved away, its
+ * files loose under USRDIR) has it as USRDIR/all_shaders.xpps: the game reads that one, and so does this.
  * ps3_fs_game_shaders: 1 = *out (malloc'd, the caller frees it) and *size; 0 = the game has not opened an archive
- * yet (ask again); -1 = no archive there has the file. Any thread. */
+ * yet (ask again); -1 = neither an archive nor the folder has the file. Any thread. */
 static std::mutex  g_shd_mu;
 static std::string g_shd_root[4];
 static int         g_shd_nroot = 0;
@@ -305,6 +307,19 @@ extern "C" int ps3_fs_game_shaders(uint8_t** out, uint32_t* size)
         if (!m) return -1;
         memcpy(m, b.data(), b.size());
         *out = m; *size = (uint32_t)b.size();
+        return 1;
+    }
+    for (int i = 0; i < n; i++) {               /* unpacked: <USRDIR>/cache/psarc -> <USRDIR>/all_shaders.xpps */
+        FILE* f = fopen((roots[i] + "/../../all_shaders.xpps").c_str(), "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        const long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        uint8_t* m = sz >= 48 && sz <= (64l << 20) ? (uint8_t*)malloc((size_t)sz) : nullptr;
+        const bool ok = m && fread(m, 1, (size_t)sz, f) == (size_t)sz;
+        fclose(f);
+        if (!ok) { free(m); continue; }
+        *out = m; *size = (uint32_t)sz;
         return 1;
     }
     return -1;

@@ -693,7 +693,7 @@ try {
         # (GitHub #183) the game only checks that an unlock file is there and opens: a license-bound one unlocks too
         if ($lic) { "  note: $lic of the DLC files are bound to a license (.rap): they unlock as they are, no need to decrypt them" }
         $badArc = @(Get-BadUpdateArchives $updDst)
-        if ($badArc.Count) { "  note: game\dev_hdd0\game\$title\USRDIR\patch\psarc lacks a readable $($badArc -join ', '): most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s, so with it missing Cole is invisible in them. Install the game's last update in RPCS3 and run Setup again" }
+        if ($badArc.Count -and -not (Test-UnpackedCopy (Join-Path $root "game"))) { "  note: game\dev_hdd0\game\$title\USRDIR\patch\psarc lacks a readable $($badArc -join ', '): most DLC skins (Kevin Butler, Reaper, the amps) are in patch1.psarc_s, so with it missing Cole is invisible in them. Install the game's last update in RPCS3 and run Setup again" }
     }
     else { "  DLC: none found (optional: install it in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)" }
 } catch { "  note: the DLC files could not be copied ($_): the game plays without them" }
