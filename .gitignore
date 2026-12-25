@@ -16,6 +16,9 @@ recomp_achievements*.json
 *.prx
 *.psarc*
 *.pkg
+# tools/appimage: the packed game
+*.AppImage
+*.AppImage.new
 *.rap
 *.log
 __pycache__/

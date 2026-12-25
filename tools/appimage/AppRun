@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# inFAMOUS 2 PC port: AppRun of a personal AppImage (made by build-appimage.sh).
+# Inside (read-only): the player's own game and the finished build. Outside, in the data folder (writable): saves,
+# settings, mods, trophies, the shader cache and the logs.
+#   Data folder: $INFAMOUS2_DATA, else ~/.local/share/infamous2
+#   Options: those of tools/play.sh (--fullscreen, --fps N, --volume N, --no-hud, --wayland, --help)
+set -u
+here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+port="$here/port"
+data="${INFAMOUS2_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/infamous2}"
+tell() {
+    printf '%s\n' "$1" >&2
+    [ -t 2 ] && return 0
+    if command -v kdialog >/dev/null 2>&1; then kdialog --title "inFAMOUS 2" --error "$1" 2>/dev/null
+    elif command -v zenity >/dev/null 2>&1; then zenity --error --title="inFAMOUS 2" --text="$1" 2>/dev/null; fi
+}
+mkdir -p "$data" && data="$(cd "$data" && pwd)" && [ -w "$data" ] || { tell "Can't write to the data folder: $data"; exit 1; }
+
+# one session at a time: the links below belong to the running one
+exec 9>"$data/.lock"
+flock -n 9 || { tell "inFAMOUS 2 is already running."; exit 1; }
+
+# the mount point is another one at every start: everything goes through this link
+ln -sfn "$port" "$data/.port"
+B="$data/.port"
+mkdir -p "$data"/{game/dev_hdd0,game/gamedata,work/port,tools,engine/docs,mods,dlc,play,hdtex}
+
+# first start: the player's files as they were when the AppImage was made. Never touched again.
+if [ ! -f "$data/.seeded" ]; then
+    cp -rn --no-preserve=ownership "$port/seed/." "$data/" && date '+%F %T' > "$data/.seeded" \
+        || { tell "Copying the first settings to $data failed"; exit 1; }
+fi
+
+# an AppImage of another version brings its own prepared shaders (nothing else of the player's is touched)
+if ! cmp -s "$port/port-version.txt" "$data/.shaders-version"; then
+    mkdir -p "$data/work/shader_cache"
+    cp -rf --no-preserve=ownership "$port/seed/work/shader_cache/." "$data/work/shader_cache/" && cp -f "$port/port-version.txt" "$data/.shaders-version"
+fi
+
+# the port's files that don't change while playing
+ln -sfn "$B/game/disc" "$data/game/disc"
+ln -sfn "$B/game/dev_flash" "$data/game/dev_flash"
+ln -sfn "$B/work/port/build" "$data/work/port/build"
+ln -sfn "$B/work/EBOOT.elf" "$data/work/EBOOT.elf"
+ln -sfn "$B/work/fw" "$data/work/fw"
+ln -sfn "$B/engine/docs/input.example.toml" "$data/engine/docs/input.example.toml"
+for f in supporters.json port-version.txt; do ln -sfn "$B/$f" "$data/$f"; done
+cp -rf --no-preserve=ownership "$port/tools/." "$data/tools/"     # copies: play.sh finds its folder from its real path
+
+# the PS3's hard disk: real folders (the game makes files there), big files linked, small ones copied
+(cd "$port/game/dev_hdd0" && find . -type d -print0) | (cd "$data/game/dev_hdd0" && xargs -0 mkdir -p)
+while IFS= read -r -d '' f; do ln -sfn "$B/game/dev_hdd0/$f" "$data/game/dev_hdd0/$f"
+done < <(cd "$port/game/dev_hdd0" && find . -type f -size +1024k -printf '%P\0')
+while IFS= read -r -d '' f; do [ -e "$data/game/dev_hdd0/$f" ] || cp --no-preserve=ownership "$port/game/dev_hdd0/$f" "$data/game/dev_hdd0/$f"
+done < <(cd "$port/game/dev_hdd0" && find . -type f -size -1025k -printf '%P\0')
+
+# session logs are big: the newest 5 stay
+ls -1d "$data"/play/[0-9]*/ 2>/dev/null | sort -r | tail -n +6 | while IFS= read -r d; do rm -rf -- "$d"; done
+
+# read the game's files straight from the AppImage: no 2.4 GB copy at the first start (port versions after v0.7.2)
+export PS3_INSTALL_COPY="${PS3_INSTALL_COPY:-0}"
+export PS3_HDTEX_DIR="${PS3_HDTEX_DIR:-$data/hdtex}" PS3_BENCH_DIR="${PS3_BENCH_DIR:-$data/work/benchmarks}"
+cd "$data" || exit 1
+bash "$data/tools/play.sh" "$@" 9>&-

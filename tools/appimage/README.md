@@ -1,0 +1,33 @@
+# Your own AppImage (Linux)
+
+Packs **your own** finished build of the port into one AppImage. There are no game files here.
+
+> **Never share the AppImage you make.** It holds the whole game and its translated code. It is for your own PCs. Share the port's link instead.
+
+## Use
+
+1. Install the port with its own Setup, from your own copy of the game.
+2. Get [appimagetool](https://github.com/AppImage/appimagetool) and put it in your `PATH`.
+3. In the port's folder, run:
+
+```bash
+./tools/appimage/build-appimage.sh
+```
+
+The AppImage is written to the current folder and is about 15 GB. Add `--with-saves` to put your saves and trophies in it.
+To pack a port in another folder, add its path at the end.
+
+To update the port and pack again: `./tools/appimage/update.sh` (`--rebuild` compiles the same version again).
+
+## How it works
+
+- Inside, read-only: the game, the build and the prepared shaders.
+- Outside, in `~/.local/share/infamous2` (or `$INFAMOUS2_DATA`): saves, settings, mods, shader cache, logs. A new AppImage keeps them.
+- `AppRun` makes that folder look like the port's folder, with links into the AppImage, and starts the port's own `tools/play.sh`.
+- `AppRun` sets `PS3_INSTALL_COPY=0`, so that the game reads its files from the AppImage and doesn't copy 2.4 GB at the first start. Start it with `PS3_INSTALL_COPY=1` to override that.
+
+## Limits
+
+- Tested on one PC only: port v0.7.2, US disc version, CachyOS, AMD integrated graphics. `PS3_INSTALL_COPY=0` is not tested yet: it needs a version after v0.7.2.
+- A build with AVX2 needs a CPU with AVX2. Other systems need glibc 2.35 or newer and a Vulkan driver.
+- The in-game updater can't change an AppImage: use `update.sh`.
