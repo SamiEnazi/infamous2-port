@@ -33,7 +33,7 @@ $script:KnownTitles = @{
 }
 # Players have built and played these (README: EU disc, US disc, Turkey disc, the PSN version 01.03); the others
 # have the same code but nobody has reported on them yet.
-$script:TestedTitles = @("BCES01143", "BCES01229", "BCUS98125", "NPUA80638")
+$script:TestedTitles = @("BCES01143", "BCES01229", "BCUS98125", "BCAS20181", "NPUA80638")
 # The discs whose update packages tools\sony_files.py knows (it downloads them from Sony's servers when RPCS3 has none).
 $script:SonyUpdates = @("BCES01143", "BCES01144", "BCES01229", "BCUS98125", "BCAS20181")
 
@@ -75,43 +75,152 @@ function Read-SetupPick([string]$Root) {
     @{ Source = $l[0]; DiscKey = $k[0]; Rap = $k[1] }
 }
 
-# Download a file: progress lines ("  progress: 45% <what> (12 of 27 MB)"), retried once, checked
-# against a SHA-256 when one is given (then a download that was stopped goes on where it stopped). Only what Windows has
-# (.NET's HttpWebRequest).
+# What is wrong with a request that failed: Kind = "line" (no connection: waiting helps), "server" (it answers, but not
+# now: waiting helps too), "safe" (no safe connection: hardly), "range" (the part that is there does not fit any more),
+# "file" (a file on this PC), "no" (waiting changes nothing); Text = for the player, when there is something to say.
+function Get-NetFault($Err, [string]$What) {
+    $x = $Err.Exception; $web = $null
+    for ($i = $x; $i; $i = $i.InnerException) { if ($i -is [Net.WebException]) { $web = $i } }
+    if (-not $web) {
+        $b = $x.GetBaseException()
+        if ($b.HResult -in -2147024784, -2147024857) {   # 0x80070070, 0x80070027
+            return @{ Kind = "no"; Text = "the drive is full: there is no room for $What. Free some space on it, then press Try again: what is done so far is kept" }
+        }
+        # an IOException with a Win32 error number (0x8007....) is about a file, one without about the connection
+        if ($b -is [Net.Sockets.SocketException] -or ($b -is [IO.IOException] -and ($b.HResult -band 0xFFFF0000L) -ne 0x80070000L)) { return @{ Kind = "line" } }
+        return @{ Kind = "file" }
+    }
+    if ($web.Status -in "TrustFailure", "SecureChannelFailure") {
+        return @{ Kind = "safe"; Text = "Windows could not make a safe connection for $What. Are the PC's date and time right? If they are, try another internet connection, then press Try again" }
+    }
+    if (-not $web.Response) { return @{ Kind = "line" } }
+    $c = [int]$web.Response.StatusCode; $site = $web.Response.ResponseUri.Host
+    if ($c -eq 416) { return @{ Kind = "range" } }
+    if ($c -in 408, 429 -or $c -ge 500) { return @{ Kind = "server"; Text = "$site has a problem ($c)" } }
+    if ($web.Response.Headers["X-RateLimit-Remaining"] -eq "0") {
+        $m = 60
+        try { $m = [Math]::Max(1, [Math]::Ceiling(([long]$web.Response.Headers["X-RateLimit-Reset"] - ([DateTime]::UtcNow - [DateTime]"1970-01-01").TotalSeconds) / 60)) } catch {}
+        return @{ Kind = "no"; Text = "GitHub has answered too many questions from this internet connection. Try again in $m minutes" }
+    }
+    if ($c -in 404, 410) {
+        return @{ Kind = "no"; Text = "$What is not on $site any more ($c). Get the newest version of the port from https://github.com/SamiEnazi/infamous2-port/releases" }
+    }
+    @{ Kind = "no"; Text = "$site does not give out $What ($c). If this is a school's or company's internet connection, try another one, then press Try again" }
+}
+
+# How long to wait before the next try: 3 s, then longer each time up to 30 s; 0 = that was enough. $Passed: the seconds
+# since the last new bytes, $Tries: how often it was tried since then, $Seconds: how long in all.
+function Get-NetWait([double]$Passed, [int]$Tries, [double]$Seconds) {
+    $wait = [Math]::Min(30, 3 * [Math]::Pow(2, $Tries - 1))
+    if ($Passed -lt $Seconds) { return [Math]::Max(0.2, [Math]::Min($Seconds - $Passed, $wait)) }
+    if ($Seconds -ge 300 -and $Tries -le 5) { return $wait }   # (the PC slept for an hour: that was no trying)
+    0
+}
+# 10 minutes without a connection, then it gives up (PORT_NET_WAIT_S: tests only)
+function Get-NetPatience { if ($env:PORT_NET_WAIT_S) { [double]$env:PORT_NET_WAIT_S } else { 600 } }
+
+# Download a file: progress lines ("  progress: 45% <what> (12 of 27 MB)"), checked against a SHA-256 when one is given
+# (then a download that was stopped goes on where it stopped). When the connection is lost it waits for it, up to 10
+# minutes from the last new byte ("  waiting: no internet connection, trying again (3)"), and goes on. What waiting does
+# not cure (not there any more, a full drive, damaged twice) ends it at once, in words for the player. Only what Windows
+# has (.NET's HttpWebRequest).
 function Save-Url([string]$Url, [string]$Out, [string]$What, [string]$Sha256 = "", [long]$Size = 0) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    for ($try = 1; $try -le 2; $try++) {
+    $patience = Get-NetPatience; $quiet = [Diagnostics.Stopwatch]::StartNew()
+    $tries = 0; $most = 0L; $damaged = 0; $fileFaults = 0
+    while ($true) {
+        $req = $null
         try {
             $req = [Net.HttpWebRequest]::Create($Url)
-            $req.UserAgent = "inFAMOUS2-port-setup"; $req.Timeout = 60000; $req.ReadWriteTimeout = 120000
+            $req.UserAgent = "inFAMOUS2-port-setup"; $req.Timeout = 60000; $req.ReadWriteTimeout = 60000
             $had = if ($Sha256 -and (Test-Path -LiteralPath "$Out.part")) { (Get-Item -LiteralPath "$Out.part").Length } else { 0L }
             if ($had -and (-not $Size -or $had -lt $Size)) { $req.AddRange($had) } else { $had = 0L }
             $resp = $req.GetResponse()
             if ([int]$resp.StatusCode -ne 206) { $had = 0L }   # (this server sends it all again)
             $total = if ($resp.ContentLength -gt 0) { $had + $resp.ContentLength } else { $Size }
-            $in = $resp.GetResponseStream(); $fs = [IO.File]::Open("$Out.part", $(if ($had) { "Append" } else { "Create" }), "Write")
+            $in = $resp.GetResponseStream(); $fs = $null
             try {
+                $fs = [IO.File]::Open("$Out.part", $(if ($had) { "Append" } else { "Create" }), "Write")
                 $buf = New-Object byte[] 1048576; $done = $had; $last = Get-Date
                 while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
                     $fs.Write($buf, 0, $n); $done += $n
+                    if ($done -gt $most) { $most = $done; $tries = 0; $quiet.Restart() }
                     if (((Get-Date) - $last).TotalSeconds -ge 1) {
                         $last = Get-Date
                         if ($total -gt 0) { "  progress: {0}% {1} ({2:N0} of {3:N0} MB)" -f [int][Math]::Min(99, 100 * $done / $total), $What, ($done / 1MB), ($total / 1MB) }
                         else { "  {0}: {1:N0} MB" -f $What, ($done / 1MB) }
                     }
                 }
-            } finally { $fs.Close(); $in.Close(); $resp.Close() }
+            } finally { if ($fs) { $fs.Close() }; $req.Abort(); $in.Close(); $resp.Close() }
+            # (a connection that is cut can look like the end of the file)
+            if ($resp.ContentLength -gt 0 -and $done -lt $total) { throw (New-Object Net.WebException "the connection was cut after $done of $total bytes") }
             if ($Sha256) {
                 $h = (Get-FileHash -LiteralPath "$Out.part" -Algorithm SHA256).Hash
-                if ($h -ne $Sha256) { Remove-Item -LiteralPath "$Out.part"; throw "$What has the wrong SHA-256 ($h)" }
+                if ($h -ne $Sha256) {
+                    Remove-Item -LiteralPath "$Out.part"
+                    if (++$damaged -ge 2) { break }
+                    "  ${What}: arrived damaged (SHA-256 $h), downloading it once more"
+                    $most = 0L; continue
+                }
             }
             Move-Item -Force -LiteralPath "$Out.part" -Destination $Out
             return
         } catch {
-            if ("$($_.Exception.GetBaseException().Message)" -match '\(416\)') { Remove-Item -LiteralPath "$Out.part" -ErrorAction SilentlyContinue }
-            if ($try -eq 2) { throw "downloading $What failed: $($_.Exception.Message). Check the internet connection and try again." }
-            "  ${What}: $($_.Exception.Message) -- trying once more"
-            Start-Sleep -Seconds 3
+            if ($req) { $req.Abort() }
+            $f = Get-NetFault $_ $What; $why = $_.Exception.GetBaseException().Message.Trim().TrimEnd('.')
+            $tries++; $wait = Get-NetWait $quiet.Elapsed.TotalSeconds $tries $patience
+            if ($f.Kind -eq "range") { Remove-Item -LiteralPath "$Out.part" -ErrorAction SilentlyContinue; if ($tries -le 2) { continue }; $f.Kind = "server"; $f.Text = "$What can't be continued" }
+            if ($f.Kind -eq "file") {
+                if (++$fileFaults -ge 3) { throw "$What could not be written ($why). Is the port's folder one of your own (not Program Files), and is there room on the drive? Then press Try again" }
+                "  ${What}: $why -- trying once more"
+                Start-Sleep -Seconds 3
+                continue
+            }
+            if ($f.Kind -eq "no" -or ($f.Kind -eq "safe" -and $tries -ge 3)) { "  details: $why ($Url)"; throw $f.Text }
+            if (-not $wait) {
+                "  details: $why ($Url)"
+                $so = if ($most) { ", after $([int][Math]::Floor($most / 1MB)) MB of it" } else { "" }
+                if ($f.Kind -eq "server") { throw "$($f.Text), so $What could not be downloaded. Wait a while, then press Try again: what is done so far is kept" }
+                throw "no internet connection for $([Math]::Max(1, [int]($patience / 60))) minutes while downloading $What$so. Check the connection, then press Try again: what is done so far is kept"
+            }
+            if ($tries -eq 1) { "  ${What}: $why" }
+            "  waiting: $(if ($f.Kind -eq 'server') { $f.Text } else { 'no internet connection' }), trying again ($tries)"
+            Start-Sleep -Milliseconds ([int](1000 * $wait))
+        }
+    }
+    throw "$What arrived damaged twice, so it is not used. Something on the way changes it. Try again later, or with another internet connection"
+}
+
+# The text at an address (GitHub's list of releases), with the same patience: $Seconds in all without a connection.
+# Returns only the text; the "waiting:" lines go to the window and the log with Write-Host. $Accept: that header.
+function Get-UrlText([string]$Url, [string]$What = "the answer from GitHub", [double]$Seconds = 0, [string]$Accept = "") {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ($Seconds -le 0) { $Seconds = Get-NetPatience }
+    $quiet = [Diagnostics.Stopwatch]::StartNew()
+    for ($tries = 1; ; $tries++) {
+        $req = $null
+        try {
+            $req = [Net.HttpWebRequest]::Create($Url)
+            $req.UserAgent = "inFAMOUS2-port-setup"
+            if ($Accept) { $req.Accept = $Accept }
+            $req.Timeout = [int](1000 * [Math]::Max(1, [Math]::Min(30, $Seconds))); $req.ReadWriteTimeout = $req.Timeout
+            $resp = $req.GetResponse()
+            $m = New-Object IO.MemoryStream
+            try { $resp.GetResponseStream().CopyTo($m) } finally { $resp.Close() }
+            if ($resp.ContentLength -gt 0 -and $m.Length -lt $resp.ContentLength) { throw (New-Object Net.WebException "the connection was cut") }
+            return [Text.Encoding]::UTF8.GetString($m.ToArray())
+        } catch {
+            if ($req) { $req.Abort() }
+            $f = Get-NetFault $_ $What; $why = $_.Exception.GetBaseException().Message.Trim().TrimEnd('.')
+            $wait = Get-NetWait $quiet.Elapsed.TotalSeconds $tries $Seconds
+            if ($f.Kind -in "no", "range" -or ($f.Kind -eq "safe" -and $tries -ge 3)) { Write-Host "  details: $why ($Url)"; throw $(if ($f.Text) { $f.Text } else { "$What could not be read ($why)" }) }
+            if (-not $wait) {
+                Write-Host "  details: $why ($Url)"
+                if ($f.Kind -eq "server") { throw "$($f.Text). Wait a while, then press Try again" }
+                throw "$(([Uri]$Url).Host) could not be reached: there is no internet connection. Check it, then press Try again"
+            }
+            Write-Host "  waiting: $(if ($f.Kind -eq 'server') { $f.Text } else { 'no internet connection' }), trying again ($tries)"
+            Start-Sleep -Milliseconds ([int](1000 * $wait))
         }
     }
 }
@@ -175,7 +284,15 @@ function Resolve-GameFolder([string]$Path, [string]$Rpcs3 = "") {
     $hdd = Get-Rpcs3Dir $p "dev_hdd0"
     if ($hdd) { foreach ($id in $ids) { $c = Join-Path $hdd "game\$id"; if (Get-GameRoot $c) { return $c } } }
     try {
-        foreach ($d in Get-ChildItem -LiteralPath $p -Directory -ErrorAction Stop) { if (Get-GameRoot $d.FullName) { return $d.FullName } }
+        # (a folder of many games: inFAMOUS 2 when it is among them, else the first)
+        $first = ""
+        foreach ($d in Get-ChildItem -LiteralPath $p -Directory -ErrorAction Stop) {
+            $g = Get-GameRoot $d.FullName
+            if (-not $g) { continue }
+            try { if ($script:KnownTitles[[string](Read-Sfo (Join-Path $g "PARAM.SFO"))["TITLE_ID"]]) { return $d.FullName } } catch {}
+            if (-not $first) { $first = $d.FullName }
+        }
+        if ($first) { return $first }
     } catch {}
     $p
 }
@@ -524,8 +641,8 @@ function Get-DriveKind([string]$Path) {
     try {
         $l = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)).Substring(0, 1)
         $ns = "root\Microsoft\Windows\Storage"
-        $n = @(Get-CimInstance -Namespace $ns -ClassName MSFT_Partition -ErrorAction Stop | Where-Object { "$($_.DriveLetter)" -eq $l })[0].DiskNumber
-        $m = @(Get-CimInstance -Namespace $ns -ClassName MSFT_PhysicalDisk -ErrorAction Stop | Where-Object { $_.DeviceId -eq "$n" })[0].MediaType
+        $n = @(Get-CimInstance -Namespace $ns -ClassName MSFT_Partition -OperationTimeoutSec 20 -ErrorAction Stop | Where-Object { "$($_.DriveLetter)" -eq $l })[0].DiskNumber
+        $m = @(Get-CimInstance -Namespace $ns -ClassName MSFT_PhysicalDisk -OperationTimeoutSec 20 -ErrorAction Stop | Where-Object { $_.DeviceId -eq "$n" })[0].MediaType
         if ($m -eq 3) { return "a hard disk" } elseif ($m -eq 4) { return "an SSD" }
     } catch {}
     ""
@@ -538,7 +655,7 @@ function Get-DriveKind([string]$Path) {
 $script:FixedMinutes = 2; $script:TranslateCoreMinutes = 5; $script:CompileCoreMinutes = 28; $script:Fastest = 0.8; $script:Slowest = 1.6
 function Get-SetupTime([string]$Root, [string]$Source) {
     $cores = 0
-    try { $cores = [int](@(Get-CimInstance Win32_Processor -ErrorAction Stop) | Measure-Object NumberOfCores -Sum).Sum } catch {}
+    try { $cores = [int](@(Get-CimInstance Win32_Processor -OperationTimeoutSec 20 -ErrorAction Stop) | Measure-Object NumberOfCores -Sum).Sum } catch {}
     if ($cores -le 0) { $cores = [math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
     $t = $script:FixedMinutes + $script:TranslateCoreMinutes / $cores + $script:CompileCoreMinutes / (Get-BuildJobs).Jobs
     $from = [math]::Max(3, [math]::Floor($t * $script:Fastest)); $to = [math]::Ceiling($t * $script:Slowest)
@@ -566,7 +683,7 @@ function Get-SetupChecks([string]$Disc, [string]$Rpcs3, [string]$DiscKey = "", [
     $avx2 = [PortSetup.Cpu]::IsProcessorFeaturePresent(40)
     $sse42 = [PortSetup.Cpu]::IsProcessorFeaturePresent(38)
     Add $(if ($avx2) { $true } else { $null }) "Processor" $(if ($avx2) { "AVX2: yes" } elseif ($sse42) { "no AVX2: Setup builds the version for older processors (slower, but it plays)" } else { "Windows does not report SSE4.2 or AVX2 here: the game checks the processor itself when it starts (it needs SSE4.2: Intel Core from 2009 / AMD from 2011 or newer)" })
-    $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+    $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20).TotalPhysicalMemory / 1GB)
     Add $(if ($ram -ge 16) { $true } else { $null }) "Memory" "$ram GB$(if ($ram -lt 16) { ' (16 GB or more recommended: the build is large)' })"
     try { Add $true "Time" (Get-SetupTime $root $Disc) } catch {}
     $drive = (Get-Item -LiteralPath $root).PSDrive
@@ -759,9 +876,9 @@ function Get-BuildJobs([int]$Override = 0) {
     if ($Override -gt 0) { return @{ Jobs = $Override; Why = "$Override (-Jobs)" } }
     if ($env:PORT_JOBS -and [int]$env:PORT_JOBS -gt 0) { return @{ Jobs = [int]$env:PORT_JOBS; Why = "$($env:PORT_JOBS) (PORT_JOBS set)" } }
     $cores = 0; $freeMb = 0; $totMb = 0; $kind = "free"
-    try { $cores = [int](@(Get-CimInstance Win32_Processor -ErrorAction Stop) | Measure-Object NumberOfCores -Sum).Sum } catch {}
+    try { $cores = [int](@(Get-CimInstance Win32_Processor -OperationTimeoutSec 20 -ErrorAction Stop) | Measure-Object NumberOfCores -Sum).Sum } catch {}
     if ($cores -le 0) { $cores = [math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
-    try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $freeMb = [int]($os.FreePhysicalMemory / 1024); $totMb = [int]($os.TotalVisibleMemorySize / 1024)
+    try { $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20 -ErrorAction Stop; $freeMb = [int]($os.FreePhysicalMemory / 1024); $totMb = [int]($os.TotalVisibleMemorySize / 1024)
           $canMb = [int]($os.FreeVirtualMemory / 1024); if ($canMb -gt 0 -and $canMb -lt $freeMb) { $freeMb = $canMb; $kind = "free with the page file" } } catch {}
     $ramJobs = if ($freeMb -gt 0) { [math]::Max(1, [math]::Floor(($freeMb - $reserveMb) / $perJobMb)) } else { 4 }
     $jobs = [int][math]::Max(1, [math]::Min($cores, $ramJobs))

@@ -2,6 +2,9 @@
  * effects; and the keys F8 (the next gun) and F9 (the next bullet), until there is a Weapons page. Included by vk_overlay.cpp.
  * PS3_PC_GUNS_LINES=0: no lines (the effects track draws them). Nothing here runs while PS3_PC_GUNS is off. */
 #include "../game/pc_guns_game.h"
+#include "../game/pc_fp.h"
+#include "../../include/ps3emu/ps3_pad_icons.h"
+extern "C" unsigned long long ps3_ms_now(void);
 extern "C" int pc_dbg_shown_camera(pc_dbg_camera* out);
 
 static pc_shot s_gun_shot[PC_SHOTS_MAX];
@@ -18,9 +21,30 @@ static int guns_drawn(double now)                        /* how many there are t
     if (f != s_gun_frame) { s_gun_frame = f; s_gun_t = now; }
     return n && now - s_gun_t < 0.15;
 }
+static void fp_poll(void)                                /* [first person] R3 or T changed it: the settings file remembers */
+{
+    static int was = -1;
+    if (!pc_fp_on()) return;
+    const int is = pc_fp_wanted();
+    if (was >= 0 && is != was) set_value(V_FP, "%d", is);
+    was = is;
+    /* once, some time into playing: how it is reached. The file then has a value and this never comes again (not when a script plays) */
+    static int hint = -1; static double since, next;
+    if (hint < 0) hint = !s_saved[V_FP][0] && !getenv(kVar[V_FP]) && !getenv("PS3_PC_FP") && !getenv("PAD_SCRIPT") && !getenv("PS3_PAD_FILE");
+    const double t = now_s();
+    if (!hint || t < next) return;
+    next = t + 0.5;
+    if (is) { hint = 0; return; }
+    if (ps3_title_view_gameplay(ps3_ms_now()) != 1 || s_open) { since = 0.0; return; }
+    if (!(since > 0.0)) { since = t; return; }
+    if (t - since < 25.0) return;
+    hint = 0; set_value(V_FP, "%d", 0);
+    notice_for(g_ps3_pad_icons.source > 0 ? "New: first person. Click the right stick." : "New: first person. Press T.", 9.0);
+}
 static void guns_poll(double now)                        /* the window's thread, all the time */
 {
     static int was;
+    fp_poll();
     if (!pc_guns_on()) return;
     const int is = guns_drawn(now);
     if (is) __atomic_or_fetch(&g_pc_debug_world, 4, __ATOMIC_ACQ_REL);        /* the picture's camera is kept (vk_upscale.inc) */
@@ -29,7 +53,8 @@ static void guns_poll(double now)                        /* the window's thread,
 }
 static bool guns_key(int k, bool press)
 {
-    if ((k != SDLK_F8 && k != SDLK_F9) || !pc_guns_on()) return false;
+    static int keys = -1; if (keys < 0) { const char* e = getenv("PS3_PC_GUNS_KEYS"); keys = e && *e == '1'; }     /* (tests: a player has the page and L1 with the D-pad) */
+    if ((k != SDLK_F8 && k != SDLK_F9) || !keys || !pc_guns_on()) return false;
     if (press) { char s[80]; pc_guns_key(k == SDLK_F9, s, sizeof s); vk_overlay_notice(s); }
     return true;
 }

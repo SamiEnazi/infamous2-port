@@ -15,6 +15,8 @@
 # own installer and launcher in, as the first thing to click. With it goes one of these, or both:
 #   -RequireSigned              the signed exe of .github\workflows\programs.yml (its artifact launcher-signed, unpacked)
 #   -LauncherSha256 <SHA-256>   exactly this exe, the scanned one: another one is refused
+#   -SameLauncher               it is the last release's program, unchanged. Else its version has to be this release's:
+#                               an update keeps the program with the higher version (tools\launcher.ps1)
 # Without -Launcher the zip has only the script way.
 # no Setup.exe ("Install inFAMOUS 2.cmd" opens tools\setup.ps1, a script), and the four tool files of
 # tools\slim_assets.json are inside, in setup-files\, as published (size and SHA-256 checked here and again on the
@@ -35,6 +37,7 @@ param(
     [switch]$WithPs3Tool,
     [string]$Launcher = "",
     [string]$LauncherSha256 = "",
+    [switch]$SameLauncher,
     [string]$Repo = (Split-Path -Parent $PSScriptRoot),
     [string]$Commit = "HEAD",
     [string]$Out = ""
@@ -66,6 +69,8 @@ if ($Launcher) {
     $h = (Get-FileHash -LiteralPath $lexe -Algorithm SHA256).Hash
     if ($LauncherSha256 -and $h -ne $LauncherSha256) { throw "inFAMOUS 2.exe in $Launcher is not the scanned one: it has SHA-256 $($h.ToLower()), not $($LauncherSha256.ToLower())" }
     $launcherSig = Test-Program $lexe
+    $lv = (Get-Item -LiteralPath $lexe).VersionInfo.FileVersion
+    if (-not $SameLauncher -and $lv -ne $Version -and $lv -notmatch ('^' + [regex]::Escape($Version) + '\.\d+$')) { throw "inFAMOUS 2.exe says version $lv, not $($Version): installs that have an older one would keep it. Set tools\installer\version.h and build again (-SameLauncher: it is the last release's program, unchanged)" }
 }
 if ($Full -and $SetupExe) { throw "-Full makes a zip without Setup.exe: no -SetupExe" }
 
@@ -88,8 +93,8 @@ function Unpack([string]$Dir, [string]$Rev, [string]$Dst, [string]$What) {
 
 $script:sha = (GitOut $Repo @("rev-parse", "$Commit^{commit}")).Trim()
 # the numbers of Cole's guns: the game reads them from assets\guns above the program (engine\libs\game\pc_guns.c)
-$guns = @("glock", "zap", "pinball", "tripwire" | ForEach-Object { "assets/guns/$_.txt" })
-foreach ($f in "recomplauncher.json", "tools/recomplauncher.ps1", "tools/rl_zip/RecompLauncher.cmd", "tools/saves_backup.ps1",
+$guns = @("amp", "short_fuse", "m16hz", "coleray", "boltaction", "zap", "pinball", "tripwire" | ForEach-Object { "assets/guns/$_.txt" }) + "assets/guns/short_fuse.gunpack"
+foreach ($f in "recomplauncher.json", "tools/recomplauncher.ps1", "tools/launcher.ps1", "tools/update_port.ps1", "tools/run_steps.ps1", "tools/check_game.ps1", "tools/add_hdtex.ps1", "tools/report.ps1", "tools/rl_zip/RecompLauncher.cmd", "tools/saves_backup.ps1",
                "tools/inf2.ps1", "tools/inf2_cli.json", "AGENTS.md", "docs/CLI.md", "docs/cli-output.schema.json", "supporters.json", "tools/setup_common.ps1", "tools/setup_checks.ps1", "tools/setup_build.ps1", "tools/setup_copy.ps1", "tools/setup_errors.ps1", "tools/setup_shaders.ps1", "tools/play.ps1",
                "engine/CMakeLists.txt", "engine/LICENSE", "base/LICENSE", "base/infamous2-lle/CMakeLists.txt" + $guns) {
     # Windows PowerShell turns a native program's stderr into an error under "Stop"

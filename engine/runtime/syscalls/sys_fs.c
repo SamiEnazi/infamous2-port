@@ -309,6 +309,10 @@ void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_
  * r6 = mode (permissions, ignored on Windows)
  * r7 = arg (unused)
  * -----------------------------------------------------------------------*/
+/* (runtime/ppu/ppu_fs_install.h) the game's HDD install without the copy: another host file for a guest path that is
+ * opened to read or asked for its size. Null in a program without ppu_fs. */
+void (*g_ps3_fs_install)(const char* guest, char* host, size_t cap) = NULL;
+
 int64_t sys_fs_open(ppu_context* ctx)
 {
     atomic_fetch_add_explicit(&s_gfs_tot[3], 1, memory_order_relaxed);   /* (freeze-events) PS3_SLOWFRAME */
@@ -323,6 +327,8 @@ int64_t sys_fs_open(ppu_context* ctx)
     const char* ps3_path = (const char*)vm_to_host(path_addr);
     char host_path[1024];
     sys_fs_translate_path(ps3_path, host_path, sizeof(host_path));
+    if (g_ps3_fs_install && (flags & CELL_FS_O_ACCMODE) == 0 && !(flags & (CELL_FS_O_CREAT | CELL_FS_O_TRUNC | CELL_FS_O_APPEND)))
+        g_ps3_fs_install(ps3_path, host_path, sizeof(host_path));
 
     { extern char* getenv(const char*); if (getenv("FLOW_TITLEOPEN") && ps3_path && strstr(ps3_path, "Titles")) {
         size_t _l = strlen(ps3_path);
@@ -743,6 +749,7 @@ int64_t sys_fs_stat(ppu_context* ctx)
     const char* ps3_path = (const char*)vm_to_host(path_addr);
     char host_path[1024];
     sys_fs_translate_path(ps3_path, host_path, sizeof(host_path));
+    if (g_ps3_fs_install) g_ps3_fs_install(ps3_path, host_path, sizeof(host_path));
 
     struct stat st;
 #ifdef _WIN32

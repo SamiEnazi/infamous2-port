@@ -79,6 +79,7 @@
 #include "ps3emu/ps3_settings.h"       /* [fov] PS3_FOV: the menu's Display page > Camera, live */
 #include "../game/inf2_script.h"       /* [script] mods' scripts (engine/libs/game; found from engine/libs/video) */
 extern "C" int pc_gun_test_game(float* yaw, float* pitch, float* lift);
+#include "../game/pc_fp.h"              /* [first person] (PS3_PC_FP; engine/libs/game) */
 #include "../game/pc_guns_game.h"      /* [guns] Cole's guns (PS3_PC_GUNS; engine/libs/game) */
 #include "../game/inf2_guns_page.h"
 #if defined(__has_include)
@@ -143,6 +144,7 @@ extern "C" void ps3_hud_world_ticked(void);   /* engine/libs/video/rsx_draw_engi
 extern "C" unsigned long long ps3_ms_now(void);   /* [fov] libs/video/cellGcmSys.c: the renderer's clock */
 extern "C" volatile uint32_t g_inf2_ped_mgr;      /* [crowd] (critcuts) libs/game/inf2_dlogic.c: the pedestrian manager */
 extern "C" int inf2_dlogic_half_on(void);         /* [crowd] (critcuts) PS3_CRIT_HALFANIM reads the walker list */
+extern "C" volatile uint32_t g_pc_gfx_tint;           /* libs/game/pc_guns_fx.h: the colour of our own electricity */
 extern "C" void (*g_pc_fx_def_hook)(uint32_t def); /* [arccol] (pc/fx) libs/game/pc_fx_emitters.c: before it reads an emitter's definition */
 
 namespace {
@@ -314,6 +316,7 @@ extern "C" void (*g_mods_dark_bolts_hook)(int on);   /* ppu_fs_mods.h calls it w
 static const bool s_mods_dark_reg = (g_mods_dark_bolts_hook = mods_dark, true);
 void spot_tick(struct ppu_context* ctx, uint32_t c);
 void krank_tick(struct ppu_context* ctx, uint32_t c);
+void arc_tint_tick();                                     /* below, with the lightning colours */
 void power_tick(struct ppu_context* ctx, uint32_t c);
 void script_tick(struct ppu_context* ctx, uint32_t c);   /* [script] below */
 bool script_hit(struct ppu_context* ctx, uint32_t victim, uint32_t dmg);
@@ -453,7 +456,9 @@ void hook_cole_update(struct ppu_context* ctx, ppu_hook_body body)
         power_tick(ctx, c);                         /* Unlock all powers (after the game's own update) */
     if (s_snap_left > 0) snap_write(c);
     script_tick(ctx, c);                            /* [script] mods' scripts: one call when none is on */
+    arc_tint_tick();                                /* our own electricity (hands, guns) in his lightning's colour */
     pc_guns_game_frame(ctx, c);                     /* [guns] Cole's guns (libs/game/pc_guns_game.c): one test when off */
+    pc_fp_frame(ctx, c);                            /* [first person] what he is doing (libs/game/pc_fp.c): one test when off */
     pc_guns_page_play(ctx);                         /* [guns] next gun / next bullet (libs/game/inf2_guns_page.c) */
     if (s_timeline) timeline_poll(ctx, c);
     if (s_probe) { probe_tick(c); glide_probe(c); }
@@ -964,6 +969,27 @@ const float* arccol_rgb(int idx, int part, float* buf)
 }
 std::atomic<int> g_arccol[2];             /* the arc (the white part), the outline (choice index; 0 = the game's own) */
 std::atomic<int> s_arccol_gen{1};         /* bumped by a change: every texture is looked at again */
+/* The electricity the port draws itself (first person's hands, the guns: libs/game/pc_guns_fx.c) goes with it: the outline's colour,
+ * else the arc's, else the game's own side: 0x0012D53C, good keeps our blue, infamous is red-orange; neutral: the side he was on last. */
+void arc_tint_tick()
+{
+    const int in = g_arccol[0].load(std::memory_order_relaxed), out = g_arccol[1].load(std::memory_order_relaxed);
+    float buf[3]; const float* t = nullptr;
+    static const float evil[3] = { 1.0f, 0.26f, 0.07f }, black[3] = { 0.42f, 0.03f, 0.10f };
+    const auto seen = [](int k) { return k > 0 && k != 11 && k != kArcColBlack; };
+    if (seen(out)) t = arccol_rgb(out, 1, buf);
+    else if (seen(in)) t = arccol_rgb(in, 0, buf);
+    else if (in == kArcColBlack || out == kArcColBlack) t = black;
+    else if (in || out) t = kArcCol[11];                 /* invisible */
+    else {
+        const uint32_t table = vm_read32(0x009A335Cu); const int r = rank_of(rdf(kKarma));      /* (as 0x0012D4F8 reads it) */
+        const uint32_t side = table >= 0x10000u && table < 0x02000000u ? vm_read32(table + 0x210u + 4u * (uint32_t)r) : 2u;
+        if (side == 0u || (side == 1u && !vm_read32(kG + 0x2Cu))) t = evil;
+    }
+    uint32_t v = 0;
+    if (t) { v = 0x01000000u; for (int k = 0; k < 3; k++) v |= (uint32_t)(t[k] * 255.0f + 0.5f) << (16 - 8 * k); }
+    if (v != g_pc_gfx_tint) { g_pc_gfx_tint = v; fprintf(stderr, "[guns] own electricity: %s %06X\n", v ? "colour" : "blue", v & 0xFFFFFFu); }
+}
 struct ArcTex { uint32_t ea = 0, len = 0; std::vector<uint8_t> orig, put; int in = 0, out = 0, gen = 0; double when = 0; };
 struct ArcDef { uint32_t def = 0; uint32_t keys[8] = {}, put[8] = {}; bool grey = false; uint64_t used = 0; };
 /* Cole's power particles (2026-11-24, a memscan hook at 0x2C7C8C in a powers run): the fight-effect emitters (SPU
@@ -1563,8 +1589,13 @@ void arccol_restore()
     s_arccol_fx.clear();
     fprintf(stderr, "[arccol] the game's own lightning colours again\n");
 }
+const bool s_fp_say = [] { const char* e = std::getenv("PS3_PC_FP_LOG"); return e && std::atoi(e) > 1; }();
 void hook_arc_draw(struct ppu_context* ctx, ppu_hook_body body)
 {
+    /* [first person] what the game draws behind the Amp in a blow (its ribbons, 0x2D6FEC and 0x2D4D20, and its flat pieces of light, 0x2CD590): it hangs
+     * where another player sees the Amp */
+    if (g_pc_fp_body && ((uint32_t)ctx->lr == 0x002D722Cu || (uint32_t)ctx->lr == 0x002CD6DCu || (uint32_t)ctx->lr - 0x002D4D20u < 0x444u) && pc_fp_ribbon((uint32_t)ctx->gpr[3], (uint32_t)ctx->lr, (uint32_t)ctx->gpr[8])) return;
+    if (g_pc_fp_body && s_fp_say) { static uint32_t had[16]; static int n; const uint32_t lr = (uint32_t)ctx->lr; int k = 0; while (k < n && had[k] != lr) k++; if (k == n && n < 16) { had[n++] = lr; std::fprintf(stderr, "[first-person] an effect drawn from %08X\n", lr); } }
     if (s_arc_probe) arc_probe(ctx);
     if ((g_black.load(std::memory_order_relaxed) || g_mods_dark.load(std::memory_order_relaxed)) &&
         (uint32_t)ctx->lr == kLrArcSite) {
@@ -2164,6 +2195,11 @@ static void hook_ilp_tick(struct ppu_context* ctx, ppu_hook_body body)   /* 0x00
 void hook_free_cam(struct ppu_context* ctx, ppu_hook_body body)
 {
     ilp_camera();   /* (input064) the probe: which frame the camera step runs in */
+    struct FpTurn {                       /* [first person] the player's own yaw and pitch go in, what he turned comes out */
+        uint32_t cam; int aim;
+        FpTurn(uint32_t c, int a) : cam(c), aim(a) { pc_fp_turn(cam, aim, 0); }
+        ~FpTurn() { pc_fp_turn(cam, aim, 1); }
+    } fp_turn((uint32_t)ctx->gpr[3], 0);
     if (ilp_on()) {   /* (input064) the probe: who runs the camera step (guest back chain, PPC64 ABI: LR at 16(sp)) */
         static int said;
         if (said < 2) {
@@ -2288,7 +2324,10 @@ void hook_free_cam(struct ppu_context* ctx, ppu_hook_body body)
 void hook_aim_cam_step(struct ppu_context* ctx, ppu_hook_body body);
 void hook_aim_cam(struct ppu_context* ctx, ppu_hook_body body)
 {
+    const uint32_t a = (uint32_t)ctx->gpr[3];
+    pc_fp_turn(a, 1, 0);
     hook_aim_cam_step(ctx, body);
+    pc_fp_turn(a, 1, 1);
     pc_guns_game_view(ctx, 0);            /* [guns] the shots that wait for this frame's camera */
 }
 void hook_aim_cam_step(struct ppu_context* ctx, ppu_hook_body body)
@@ -3177,10 +3216,11 @@ void fov_conj_restore(uint32_t cam)   /* the true value back before the game's o
 void fov_mode_body(struct ppu_context* ctx, ppu_hook_body body, int m, bool start)
 {
     lod_first();                          /* [lod] the settings file's value, once the game runs */
-    if (!s_fov_hook) { ppu_hook_call(ctx, body); return; }
     const CamMode& md = s_modes[m];
     const uint32_t self = (uint32_t)ctx->gpr[3];
     const uint32_t cam = start ? (uint32_t)ctx->gpr[4] : (gptr(self) ? vm_read32(self + kModeCam) : 0u);
+    if (gptr(cam)) pc_fp_put_back(ctx, cam);   /* [first person] the game's own camera again, before anything reads it */
+    if (!s_fov_hook) { ppu_hook_call(ctx, body); return; }
     struct BenchCamera {                  /* [bench] the tour's camera goes last, whichever way this returns */
         struct ppu_context* x; uint32_t cam;
         ~BenchCamera() { if (cam) bench_camera(x, cam); }
@@ -3247,7 +3287,9 @@ void hook_free_frame(struct ppu_context* ctx, ppu_hook_body body)
     { static bool read; if (!read) { read = true; mouse_env(); } }
     s_in_free_frame = true;
     s_ml.on = false; s_ml.dx = s_ml.dy = s_ml.ty = s_ml.tp = 0.0f;
+    pc_fp_free_frame(d, 0);                /* [first person] */
     fov_mode_body(ctx, body, 0, false);
+    pc_fp_free_frame(d, 1);
     s_in_free_frame = false;
     if (s_rate_lifted) {
         for (int i = 0; i < 3; i++) vm_write32(kViewRate + 4 * i, s_rate_saved[i]);
@@ -3297,8 +3339,10 @@ void hook_cam_update(struct ppu_context* ctx, ppu_hook_body body)
     const uint32_t cam = (uint32_t)ctx->gpr[3];
     fov_conj_restore(cam);
     if (s_fov_probe) fov_tally(5u << 28 | kFnCamUpdate, cam, gptr(cam) ? rdf(cam + kCamFov) : 0.0f);
+    pc_fp_eye(ctx, cam, 0);               /* [first person] the picture is taken from his eyes (libs/game/pc_fp.c) */
     ppu_hook_call(ctx, body);
     lod_after_update(cam);                /* [lod] the game's factor is made: Detail distance, the fov fix */
+    pc_fp_eye(ctx, cam, 1);               /* [first person] its field of view and near plane */
     pc_guns_game_view(ctx, 1);            /* [guns] the shots that wait for this frame's camera */
 }
 void hook_cam_copy(struct ppu_context* ctx, ppu_hook_body body)
@@ -3314,7 +3358,7 @@ void fov_hooks_update()
     const bool probe = s_fov_hook && s_fov_probe;
     ppu_hook_set(kFnFovNow, map || probe ? hook_fov_now : nullptr);
     ppu_hook_set(kFnFovTarget, map || probe ? hook_fov_target : nullptr);
-    ppu_hook_set(kFnCamUpdate, map || probe || lod_wanted() || pc_guns_on() ? hook_cam_update : nullptr);   /* [lod] also its factor */
+    ppu_hook_set(kFnCamUpdate, map || probe || lod_wanted() || pc_guns_on() || pc_fp_on() ? hook_cam_update : nullptr);   /* [lod] also its factor */
     if (!lod_wanted()) s_ring_want.store(false, std::memory_order_relaxed);               /* [lod] its sampler idles */
     ppu_hook_set(kFnCamCopy, map || probe ? hook_cam_copy : nullptr);
     ppu_hook_set(kFnSetFov, probe ? hook_set_fov : nullptr);
@@ -4109,6 +4153,8 @@ void hook_raise_event(struct ppu_context* ctx, ppu_hook_body body)   /* 0x0030A0
         }
     }
     if (pc_guns_on()) pc_guns_game_event(ctx, ev, arg(0), arg(1));   /* [guns] */
+    if (ev >= 80 && ev <= 82) pc_fp_power(ev, arg(0));               /* [first person] what his hands do for it */
+    if (ev == 29) pc_fp_hit(arg(0));                                 /* and the side a hit comes from */
     switch (ev) {
     case 12: {                                     /* NPC defeated (once per NPC): the NPC, the damage */
         if (!(g_inf2_script_mask & INF2_EVM(INF2_EV_DEFEATED))) break;
@@ -4192,14 +4238,14 @@ void hooks_update()
     ppu_hook_set(kFnPowerWord, (g_pw_both || g_pw) ? hook_power_word : nullptr);
     ppu_hook_set(kFnPowerKarmaOk, (g_pw_both || g_pw) ? hook_power_karma_ok : nullptr);
     /* L_'s patches: set only while switched on */
-    ppu_hook_set(kFnArcDraw, (g_black || g_mods_dark || s_arc_probe || s_arc_skip || s_arc_poke_file || arccol_any()) ? hook_arc_draw : nullptr);
+    ppu_hook_set(kFnArcDraw, (pc_fp_on() || g_black || g_mods_dark || s_arc_probe || s_arc_skip || s_arc_poke_file || arccol_any()) ? hook_arc_draw : nullptr);
     if (const ppu_hook_fn h = ppu_hook_get(kFnFxKick)) if (h != hook_fx_kick) s_fx_kick_native = h;   /* (natives/main's: may come after the first update) */
     g_pc_fx_def_hook = arccol_fx_gpu;
     ppu_hook_set(kFnFxKick, arccol_any() ? hook_fx_kick : s_fx_kick_native);   /* [arccol] Cole's power particles (else natives/main's, if any) */
     ppu_hook_set(kFnThrustSpeed, g_tfast ? hook_thrust_speed : nullptr);
     ppu_hook_set(kFnThrustFloor, g_tfly ? hook_thrust_floor : nullptr);
     const uint32_t sm = g_inf2_script_mask;          /* [script] the events some mod's script listens to (0 = none on) */
-    bus_hook_update(s_sc_probe || (sm & kBusEvents) || pc_guns_on());
+    bus_hook_update(s_sc_probe || (sm & kBusEvents) || pc_guns_on() || pc_fp_on());
     world_hook_update();
     ppu_hook_set(kFnSetHealth, (g_god || s_bench || (sm & (INF2_EVM(INF2_EV_DAMAGED) | INF2_EVM(INF2_EV_HEALED) | INF2_EVM(INF2_EV_DIED)))) ? hook_set_health : nullptr);
     ppu_hook_set(kFnTakeDamage, (g_onehit || s_probe || s_guns_probe || (sm & INF2_EVM(INF2_EV_HIT))) ? hook_take_damage : nullptr);

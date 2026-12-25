@@ -1,5 +1,7 @@
 // comic.h -- the "Living comic" look (as tools/setup_exe/Comic.cs draws it): the burst, the captions, the panels.
 // Everything takes design pixels (the window is 1100 x 640 of them); Comic::Begin sets the scale.
+// In Arabic (lang.h) the places stay those of the English window and the finished picture is mirrored. What must not turn
+// round with it (letters, the burst's shape, a tick, a path) is turned back here.
 #pragma once
 #include "fonts.h"
 #include "imgui.h"
@@ -19,14 +21,20 @@ struct Rect
     bool Has(ImVec2 p) const { return p.x >= x && p.x < x + w && p.y >= y && p.y < y + h; }
 };
 
-void Begin(ImDrawList* list, float scale);
+void Begin(ImDrawList* list, float scale, float width);      // width: the window's, in design pixels
 void Fill(Rect r, ImU32 c);
 void Border(Rect r, ImU32 c, float thick);                   // inside r
 float Text(FontId f, float em, float x, float y, ImU32 c, const std::string& s, float wrap = 0);   // returns its height
 ImVec2 TextSize(FontId f, float em, const std::string& s, float wrap = 0);
-void TextMiddle(FontId f, float em, Rect r, ImU32 c, const std::string& s);   // centred by its ink, for buttons and tags
+void TextMiddle(FontId f, float em, Rect r, ImU32 c, const std::string& s, bool inRow = false);   // centred by its ink, for buttons and tags; inRow: on one line with its neighbours
 void TextOutlined(FontId f, float em, float x, float y, ImU32 c, ImU32 line, float thick, const std::string& s);
-std::string Upper(const std::string& s);
+std::string Upper(const std::string& s);                     // the comic's capitals; in Arabic the translation, as it is
+// a text that may not be ours (a line of a script): when it stays English in the Arabic window, it is read from the left edge
+// of its place, which is `width` wide
+float TextAny(FontId f, float em, float x, float y, ImU32 c, const std::string& s, float width, bool wrap);
+float AnyHeight(FontId f, float em, const std::string& s, float width);
+float TextPath(FontId f, float em, float x, float y, ImU32 c, const std::string& path, float width);   // on one line, its start cut away
+std::string Shorten(const std::string& s, FontId f, float em, float width, bool front);   // its start (front) or its end cut away to fit
 
 bool BurstHit(Rect r, ImVec2 p);
 void Burst(Rect r, const char* word, bool hover, bool press, bool focus);     // '\n' starts a second line
@@ -41,6 +49,6 @@ void FocusRing(Rect r);
 
 // The left side's picture, drawn here (no game art): the night sky, sun rays, blue dots, the halftone and the dark
 // edges. Opaque RGBA, w x h device pixels, scale = device pixels per design pixel. art (RGBA, aw x ah): a picture from
-// the player's own game instead of the sky, cropped to fill.
-void Backdrop(unsigned char* rgba, int w, int h, float scale, const unsigned char* art = nullptr, int aw = 0, int ah = 0);
+// the player's own game instead of the sky, cropped to fill. mirrored: the sky's light is behind the burst on the other side.
+void Backdrop(unsigned char* rgba, int w, int h, float scale, bool mirrored, const unsigned char* art = nullptr, int aw = 0, int ah = 0);
 }

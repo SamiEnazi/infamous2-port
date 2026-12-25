@@ -550,13 +550,82 @@ static void pcr_drawx(rsx_dispatch* e, const u32* w)
 }
 
 #include "pc_gun_draw.inc"       /* (guns) Cole's gun, drawn as one more piece of his */
+/* (first person) his electric shell, a hull around him that is made to be seen from some metres away */
+static int s_shell_had;                                  /* once a list */
+#include "../game/pc_guns_fx.h"
+static void drawn_view(rsx_dispatch* e)                  /* (guns, first person) a piece of Cole, just before it is drawn: the view it gets */
+{
+    const pcr_pose* const ps = g_pcr_pose; pc_gfx_view v;
+    if (!ps || (g_pcr_skin_key >> 4 & 0xFFu) == 0xFFu || (ps->bones != g_pc_gun_bones && !(g_pc_fp_body && pc_fp_mine(ps->cur) == 1))) return;      /* (from his eyes the current needs it without a gun too) */
+    const int fine_ = pc_gfx_drawn_of((const uint32_t (*)[4])&e->constants[256], ps->org, &v);
+    if (fine_) pc_gfx_drawn_at(&v);
+    { static int log = -1; static u32 n, bad; if (log < 0) { const char* q = getenv("PS3_PC_FP_LOG"); log = q && atoi(q) > 1; }
+      if (log) { bad += !fine_; if (++n % 600u == 0) { float m[4][4]; memcpy(m, e->constants[256], sizeof m);
+          fprintf(stderr, "[first-person] the view of his pieces: %u of 600 not read; key %08X org %.1f %.1f %.1f eye %.1f %.1f %.1f moved %.2f %.2f %.2f | x %.3f %.3f %.3f %.2f y %.3f %.3f %.3f %.2f z %.3f %.3f %.3f %.2f w %.3f %.3f %.3f %.2f\n", bad, g_pcr_skin_key, ps->org[0], ps->org[1], ps->org[2], fine_ ? v.eye[0] : 0, fine_ ? v.eye[1] : 0, fine_ ? v.eye[2] : 0, ps->move[0], ps->move[1], ps->move[2],
+              m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1], m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3]); bad = 0; } } }
+}
+static int fp_shell(rsx_dispatch* e)
+{
+    { const pcr_pose* const p = g_pcr_pose; pc_gfx_view v;
+      if ((g_pcr_skin_key >> 4 & 0xFFu) != 0xFFu && pc_gfx_drawn_of((const uint32_t (*)[4])&e->constants[256], p->org, &v)) pc_fp_seen_from(p, v.eye); }
+    const u32* r = e->regs; const pcr_pose* ps = g_pcr_pose;
+    static int log = -1; if (log < 0) { const char* v = getenv("PS3_PC_FP_LOG"); log = v && atoi(v) > 2; }
+    static int shell = -1; if (shell < 0) { const char* v = getenv("PS3_PC_FP_SHELL"); shell = v ? atoi(v) : 0; }
+    /* all his pieces once more, blown up, the current cut out by the alpha test; they ask for fewer of a vertex' values than his own pieces do */
+    if (shell == 0 && (r[0x0304 >> 2] & 1u) && (g_pcr_skin_key >> 8 & 0xFu) == 0xFu && (g_pcr_skin_key >> 4 & 0xFFu) != 0xFFu && pc_fp_mine(ps->cur) == 1) {
+        if (!s_shell_had) { s_shell_had = 1; g_pc_fp_shell++; }
+        return 1;
+    }
+    if (!log || (g_pcr_skin_key >> 4 & 0xFFu) == 0xFFu ) return 0;
+    const int whose = pc_fp_mine(ps->cur); if (!whose) return 0;
+    if (whose > 1) {                                     /* (for the preview, this PC only: what he carries, as it is modelled) */
+        static u32 had[32], k_; int seen_ = 0; for (u32 i = 0; i < k_; i++) seen_ |= had[i] == s_gun_piece->numv + s_gun_piece->nidx;
+        const char* v = getenv("PS3_PC_FP_DUMP"); char f_[600];
+        if (!seen_ && k_ < 32u && v && (size_t)snprintf(f_, sizeof f_, "%s.piece%u", v, k_) < sizeof f_) {
+            had[k_++] = s_gun_piece->numv + s_gun_piece->nidx; FILE* o = fopen(f_, "wb");
+            if (o) { const u32 h[4] = { s_gun_piece->numv, s_gun_piece->nidx, (u32)whose, g_pcr_skin_key }; fwrite(h, sizeof h, 1, o); fwrite(s_gun_piece->vtx, 64, h[0], o); fwrite(s_gun_piece->idx, sizeof *s_gun_piece->idx, h[1], o); fclose(o); }
+        }
+    }
+    static struct { u32 fp, blend, f, n; } seen[600]; static u32 count;
+    const u32 fp = r[0x08E4 >> 2], blend = (r[0x0310 >> 2] & 1u) | g_pcr_skin_key << 3 ^ r[0x0304 >> 2] << 1 ^ r[0x0318 >> 2] << 4 ^ r[0x0324 >> 2] << 1 ^ r[0x0A6C >> 2] << 8 ^ r[0x183C >> 2] << 20 ^ r[0x1830 >> 2] << 21, f = r[0x0314 >> 2];
+    for (u32 k = 0; k < count; k++) if (seen[k].blend == blend && seen[k].f == f && seen[k].n == s_gun_piece->numv) return 0;
+    if (count >= 600u) return 0;
+    seen[count].fp = fp; seen[count].blend = blend; seen[count].f = f; seen[count++].n = s_gun_piece->numv;
+    fprintf(stderr, "[fp-piece] %u of %d: fp %08X vps %u numv %u key %08X blend %u %08X %08X mask %08X ztest %u zwrite %u zfunc %X alpha %u cull %u %X |", count, whose, fp, r[0x1EA0 >> 2], s_gun_piece->numv, g_pcr_skin_key, blend, f, r[0x0318 >> 2], r[0x0324 >> 2], r[0x0A74 >> 2], r[0x0A70 >> 2], r[0x0A6C >> 2], r[0x0304 >> 2], r[0x183C >> 2], r[0x1830 >> 2]);
+    for (u32 u = 0; u < 16u; u++) if (r[(0x1A0C + 32 * u) >> 2] >> 31) fprintf(stderr, " %u:%08X/%08X", u, r[(0x1A04 + 32 * u) >> 2], r[(0x1A18 + 32 * u) >> 2]);
+    fprintf(stderr, "\n");
+    return 0;
+}
+/* a piece without his pose's name: its matrices tell (pc_fp.c pc_fp_palette) */
+static void fp_palette(void)
+{
+    /* a block's own matrices are always the game's; those that came after it (PCR_OP_SKPAL) may be ours already, and would be moved twice */
+    const float* const game = g_pcr_skin_static ? g_pcr_skin_pal : (const float*)((const u8*)g_pcr_skin + g_pcr_skin->pal_off); const int shadow = (g_pcr_skin_key >> 4 & 0xFFu) == 0xFFu;
+    if (shadow && game == g_pcr_skin_pal) return;
+    const float* const own = pc_fp_palette(game, g_pcr_skin->npal);
+    if (shadow) { if (own) g_pcr_skin_pal = game; return; }      /* his shadow has a head */
+    { static int log = -1; static u32 n[4]; if (log < 0) { const char* v = getenv("PS3_PC_FP_LOG"); log = v && atoi(v) > 0; }
+      if (log) { n[(own ? 2 : 0) + (g_pcr_skin_static ? 1 : 0)]++; if (own && ((n[2] + n[3]) & (n[2] + n[3] - 1u)) == 0) {
+          fprintf(stderr, "[first-person] his pieces that came without his pose's name: %u skinned by the job, %u owned meshes, now drawn with ours (others': %u, %u); this one key %08X, %u vertices, %u matrices\n", n[2], n[3], n[0], n[1], g_pcr_skin_key, g_pcr_skin->numv, g_pcr_skin->npal); } } }
+    if (own) g_pcr_skin_pal = own;
+}
+/* his arms while he climbs: before the stone (pc_fp.c pc_fp_over): the draw's depth range, for this piece */
+static int fp_over(rsx_dispatch* e, u32 was[2])
+{
+    const float r = pc_fp_over(g_pcr_pose, s_gun_piece); if (!(r < 1.0f)) return 0;
+    float at, by; was[0] = e->regs[0x0A28u >> 2]; was[1] = e->regs[0x0A38u >> 2]; memcpy(&at, &was[0], 4); memcpy(&by, &was[1], 4);
+    if (!(at >= 0.0f && at <= 1.0f && by > 0.0f && by <= 1.0f)) { static int said; if (!said++) fprintf(stderr, "[first-person] an odd depth range (%g + %g): his arms stay behind the stone\n", (double)at, (double)by); return 0; }
+    at *= r; by *= r; u32 v[2]; memcpy(&v[0], &at, 4); memcpy(&v[1], &by, 4);
+    pcr_reg(e, 0x0A28u, v[0]); pcr_reg(e, 0x0A38u, v[1]);
+    return 1;
+}
 #include "pc_draws_lists.inc"   /* (pc_draws) PS3_PC_DRAWS_LISTS: compiled lists */
 
 void rsx_pcr_exec_list(rsx_dispatch* e, u32 id)
 {
     if (!e || !rsx_draw_engine_ready()) return;
     const u64 tl = g_np_stats > 0 ? __builtin_ia32_rdtsc() : 0;   /* (skin-store) PS3_PC_NATIVE_STATS: a skinned list whole */
-    u64 tp = 0; int skl = 0;
+    u64 tp = 0; int skl = 0; s_shell_had = 0;
     pcr_list* l = pcr_take(id);
     if (!l) {
         s_st[3]++;
@@ -594,7 +663,12 @@ void rsx_pcr_exec_list(rsx_dispatch* e, u32 id)
         } else if (op == PCR_OP_CONST) {
             if (n >= 2 && 2u + 4u * w[1] <= n) pcr_const(e, w[0], w + 2, w[1]);
         } else if (op == PCR_OP_DRAW) {
-            if (n >= 3) { pcr_draw(e, w[0], w[1], w[2]); draws++; }
+            if (__builtin_expect(g_pcr_skin_static, 0) && g_pcr_pose) drawn_view(e);
+            const int whole = !(__builtin_expect(g_pc_fp_body, 0) && g_pcr_pose && fp_shell(e)); u32 z_was[2]; int over = 0;
+            if (__builtin_expect(g_pc_fp_body, 0) && g_pcr_pose && whole && n >= 3) over = fp_over(e, z_was);
+            if (__builtin_expect(g_pc_fp_body, 0) && g_pcr_skin && !g_pcr_pose && g_pcr_skin_pal) fp_palette();
+            if (n >= 3 && whole) { pcr_draw(e, w[0], w[1], w[2]); draws++; }
+            if (over) { pcr_reg(e, 0x0A28u, z_was[0]); pcr_reg(e, 0x0A38u, z_was[1]); }
             g_eng_city_due = 0;
             if (g_pcr_mesh_idx) s_st[9]++;
             if (__builtin_expect(g_pcr_skin_static, 0) && s_gun_piece && n >= 3) { gun_piece_log(e, g_pcr_pose, s_gun_piece, w[2]); gun_draw(e, w[0], w[1], w[2]); }   /* (guns) */
@@ -618,6 +692,7 @@ void rsx_pcr_exec_list(rsx_dispatch* e, u32 id)
                 g_pcr_mesh_idx = m->idx; g_pcr_mesh_nidx = m->nidx; g_pcr_skin_static = 1;
                 g_pcr_mesh_uid = m->uid; g_pcr_mesh_guid = m->guid;
                 skl = 1; s_gun_piece = m;   /* (guns) */
+                if (__builtin_expect(g_pc_fp_body, 0)) { const pcr_pose* mine = pc_fp_pose(ps, ps->key); if (mine) g_pcr_pose = mine; }   /* (first person) */
             } else {
                 g_pcr_skin = NULL; g_pcr_skin_key = 0; g_pcr_mesh_idx = NULL; g_pcr_mesh_nidx = 0; g_pcr_skin_static = 0; g_pcr_pose = NULL;
                 s_st[10]++;

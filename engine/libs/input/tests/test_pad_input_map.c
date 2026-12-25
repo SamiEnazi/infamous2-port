@@ -32,7 +32,7 @@ static void test_defaults(void)
         {PIM_R1, 0x0E}, {PIM_L1, 0x06}, {PIM_R2, 0x0F}, {PIM_L2, 0x08}, {PIM_L3, 0x09}, {PIM_R3, 0x07},
         {PIM_UP, 0x12}, {PIM_DOWN, 0x13}, {PIM_LEFT, 0x14}, {PIM_RIGHT, 0x15},
         {PIM_UP, 0x7E}, {PIM_DOWN, 0x7D}, {PIM_LEFT, 0x7B}, {PIM_RIGHT, 0x7C},
-        {PIM_START, 0x35}, {PIM_SELECT, 0x2E}, {PIM_SELECT, 0x30},
+        {PIM_START, 0x35}, {PIM_SELECT, 0x2E}, {PIM_SELECT, 0x30}, {PIM_VIEW, 0x11},
     };
     int total = 0;
     for (unsigned i = 0; i < sizeof def / sizeof def[0]; i++) assert(key_of(&m, def[i].ctl, def[i].vk));
@@ -301,7 +301,7 @@ static void test_render_round_trip(void)
     assert(strstr(text, "# hand-written\n[keyboard]\ncross = \"Q\"\ncircle   = \"Shift\"\nsquare   = \"F\"\n"
                         "triangle = \"\"\n") == text);
     assert(strstr(text, "start    = \"Escape\"\n"));
-    assert(strstr(text, "rs_right = \"L\"\nlayout   = 2\n\n[mouse]\nsensitivity = 1.5   # fast\ninvert_y = true\n\n[controller]\n"
+    assert(strstr(text, "rs_right = \"L\"\nview     = \"T\"\nlayout   = 2\n\n[mouse]\nsensitivity = 1.5   # fast\ninvert_y = true\n\n[controller]\n"
                         "cross = \"a\"\ncircle   = \"b\"\n"));
     assert(strstr(text, "select   = \"\"\n"));       /* [controller]: unbound above */
     assert(strstr(text, "\n[future]\nx = 1\n\n[mouse_buttons]\ncross    = \"\"\n"));   /* a missing section: appended */

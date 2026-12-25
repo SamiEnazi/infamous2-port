@@ -180,6 +180,7 @@
 0028CC30   # [caps] ribbon strip builder: control points u16 [[r3+0x14]+0xB6] over 256 = strip not built
 0011F4BC   # [caps] geometry instance slot (r3 owner: [+0x34] of 16)
 0011EBBC   # [caps] text/glyph batch (r3 owner: [+0xB270] of 1024)
+0011E0F4   # [rtl] text layout (r3 layout, r5 UTF-8 text): Arabic lines put into drawing order (engine/libs/game/inf2_rtl.c; off in every other language)
 0002F0C4   # [caps] visible light ids (stack array of 16; returns the count)
 00035F34   # [caps] quad slot pool (r3 pool: byte [+0] of 16; at 16 the oldest is evicted)
 0042E028   # [caps] per-frame render command list (16 entries)

@@ -612,7 +612,34 @@ def run_errors(r, top):
     r.start(game, **fast).finish().built(game)
 
 
-RUNS = [run_folder, run_iso, run_again, run_psn, run_pkg, run_key, run_full, run_offline, run_killed, run_errors, run_other, run_program, run_parts, run_download, run_time, run_shaders]
+def with_rpcs3(r, top, game):
+    """an RPCS3 folder named in config.local.json, with the game's HDD install in it"""
+    rp = os.path.join(top, "rpcs3")
+    put(os.path.join(rp, "rpcs3.exe"), b"MZ")
+    u = os.path.join(rp, "dev_hdd0", "game", "BCES01143")
+    put(os.path.join(u, "PARAM.SFO"), sfo(TITLE_ID="BCES01143", APP_VER="01.04"))
+    put(os.path.join(u, "USRDIR", "EBOOT.BIN"), b"SCE\0")
+    put(os.path.join(rp, "dev_hdd0", "game", "BCES01143_INSTALL", "USRDIR", "ne.bv"), b"BVER")
+    put(os.path.join(r.root, "config.local.json"), json.dumps({"rpcs3": rp}).encode())
+    r.start(game, PORT_COPY_SLOW_MS=0).finish().built(game)
+    return os.path.isfile(os.path.join(r.root, "game", "dev_hdd0", "game", "BCES01143_INSTALL", "USRDIR", "ne.bv"))
+
+
+def run_rpcs3(r, top):
+    """RPCS3's 2.4 GB HDD install: not copied, the port reads those files from its copy of the game"""
+    r.check(not with_rpcs3(r, top, make_disc(os.path.join(top, "game-rpcs3"))), "the HDD install was copied")
+    r.check(r.at("not needed, its files are read") > -1, "it says so", str(r.lines[-30:]))
+
+
+def run_unpacked(r, top):
+    """a game whose archives are unpacked: RPCS3's HDD install is still copied"""
+    game = make_disc(os.path.join(top, "game-unpacked"))
+    os.remove(os.path.join(game, "PS3_GAME", "USRDIR", "cache", "psarc", "install2", "infamous2.psarc_s"))
+    put(os.path.join(game, "PS3_GAME", "USRDIR", "all_shaders.xpps"), b"x" * 1000)
+    r.check(with_rpcs3(r, top, game), "the HDD install was not copied", str(r.lines[-30:]))
+
+
+RUNS = [run_folder, run_iso, run_again, run_psn, run_pkg, run_key, run_full, run_offline, run_killed, run_errors, run_other, run_program, run_parts, run_download, run_time, run_shaders, run_rpcs3, run_unpacked]
 
 
 def main():

@@ -34,7 +34,13 @@
  * PS3_NATIVE_J204=0: the whole job off (the lifted SPU job runs; PS3_NATIVE_CULL=0 turns every native job module off).
  *
  * Three builds of this file: this one (SSE4.1), job204_avx.c (AVX, no FMA3: Sandy / Ivy Bridge), job204_v3.c (AVX2 +
- * FMA3). They differ by the fused multiply-add's rounding only. */
+ * FMA3). They differ by the fused multiply-add's rounding only, and never in an object's matrices.
+ *
+ * Where an object is (object_matrix, f_mvp) is computed as a shader computes it: every product and every sum rounded to
+ * nearest. The city (video/pc_city_hlsl.h) works its matrices out on the GPU, from the same numbers in the same order: a
+ * surface it draws and one of this job right behind it then get the very same depth, to the last bit. The SPU's rounding
+ * toward zero put half of all pixels a step or more off: a light panel behind a freight car's door shone through
+ * (GitHub issue 210). video/tests/test_pc_city_vk.c counts such pixels. */
 #if defined(J4_TWIN_V3)
 #if defined(__clang__)
 #pragma clang attribute push(__attribute__((target("avx2,fma,sse4.1,bmi,bmi2,popcnt"))), apply_to = function)
@@ -58,7 +64,8 @@
 #else
 #define J4_TLS __thread
 #endif
-#define J4_CSR 0xFFC0u       /* toward zero, flush to zero, denormals are zero, no traps */
+#define J4_CSR 0x9FC0u       /* to nearest, flush to zero, denormals are zero, no traps */
+#define J4_CSR_SPU 0xFFC0u   /* the same, toward zero: as the SPU rounded (PS3_PC_J204_NEAREST=0) */
 
 extern volatile int g_spu_jobrec_mode;
 
@@ -336,7 +343,7 @@ static inline void MN(J* j, uint32_t m, uint32_t n, const uint32_t* v)
 }
 
 /* ---- numbers ---------------------------------------------------------------------------------------------------------
- * Plain IEEE single precision, four lanes at a time, under the SPU threads' rounding (toward zero, denormals 0). Where
+ * Plain IEEE single precision, four lanes at a time, rounded to nearest, denormals 0. Where
  * the SPU's estimate instructions gave a large ordinary number for a division by 0, the largest float stands in (v_rcp):
  * no infinity or NaN ever goes to a shader from here. */
 typedef __m128 v4;
@@ -352,6 +359,8 @@ static inline v4 vF(v4 x, v4 y, v4 z)       /* x * y + z */
     return _mm_add_ps(_mm_mul_ps(x, y), z);
 #endif
 }
+/* the same, rounded twice, as the GPU does it for the city: for where an object is, and nothing else */
+static inline v4 vFG(v4 x, v4 y, v4 z) { return _mm_add_ps(_mm_mul_ps(x, y), z); }
 static inline float RF(const uint8_t* p) { const uint32_t v = R32(p); float f; memcpy(&f, &v, 4); return f; }
 static inline uint32_t UF(float f) { uint32_t v; memcpy(&v, &f, 4); return v; }
 static inline v4 vLD(const uint8_t* p)      /* four big-endian floats */
@@ -911,13 +920,13 @@ static void object_matrix(J* j, v4 M[4], const uint8_t* rec, const uint8_t* T, c
 {
     const v4 T0 = vLD(T), T1 = vLD(T + 16), T2 = vLD(T + 32);
     const v4 S0 = vLD(S), S1 = vLD(S + 16), S2 = vLD(S + 32), S3 = vLD(S + 48);
-    const v4 A0 = vF(S2, vL(T2, 0), vF(S1, vL(T1, 0), vM(S0, vL(T0, 0))));
-    const v4 A1 = vF(S2, vL(T2, 1), vF(S1, vL(T1, 1), vM(S0, vL(T0, 1))));
-    const v4 A2 = vF(S2, vL(T2, 2), vF(S1, vL(T1, 2), vM(S0, vL(T0, 2))));
-    const v4 A3 = vA(vF(S2, vL(T2, 3), vF(S1, vL(T1, 3), vM(S0, vL(T0, 3)))), S3);
+    const v4 A0 = vFG(S2, vL(T2, 0), vFG(S1, vL(T1, 0), vM(S0, vL(T0, 0))));
+    const v4 A1 = vFG(S2, vL(T2, 1), vFG(S1, vL(T1, 1), vM(S0, vL(T0, 1))));
+    const v4 A2 = vFG(S2, vL(T2, 2), vFG(S1, vL(T1, 2), vM(S0, vL(T0, 2))));
+    const v4 A3 = vA(vFG(S2, vL(T2, 3), vFG(S1, vL(T1, 3), vM(S0, vL(T0, 3)))), S3);
     const v4 sk = vM(vK(RF(rec + 0x34)), vLD(IN + 0x340));
     M[0] = vM(A0, vL(sk, 0)); M[1] = vM(A1, vL(sk, 1)); M[2] = vM(A2, vL(sk, 2));
-    v4 m3 = vA(A3, vF(A2, vK(RF(rec + 0x30)), vF(A1, vK(RF(rec + 0x2C)), vM(A0, vK(RF(rec + 0x28))))));
+    v4 m3 = vA(A3, vFG(A2, vK(RF(rec + 0x30)), vFG(A1, vK(RF(rec + 0x2C)), vM(A0, vK(RF(rec + 0x28))))));
     if (IN1[0x178]) m3 = vS(m3, vLD(IN + 0xC0));
     M[3] = vXYZ1(m3);
 }
@@ -933,7 +942,7 @@ static void f_mvp(J* j, const v4 M[4])               /* slot 1: M (w = 0, 0, 0, 
 {
     const v4 P0 = vLD(IN + 0x80), P1 = vLD(IN + 0x90), P2 = vLD(IN + 0xA0), P3 = vLD(IN + 0xB0);
     v4 r[4];
-    for (int i = 0; i < 4; i++) r[i] = vF(P2, vL(M[i], 2), vF(P1, vL(M[i], 1), vM(P0, vL(M[i], 0))));
+    for (int i = 0; i < 4; i++) r[i] = vFG(P2, vL(M[i], 2), vFG(P1, vL(M[i], 1), vM(P0, vL(M[i], 0))));
     r[3] = vA(r[3], P3);
     emit_rows(j, SLOT(1), r, 4);
 }
@@ -2097,8 +2106,10 @@ static void j4_pass(J* j, wws_njob* nj, uint32_t in, uint32_t in1, uint32_t in2,
     if (!j->IN || !j->IN1 || !j->IN2) { j->fallback = FB_EA; j->bad_ea = !j->IN ? in : !j->IN1 ? in1 : in2; return; }
     j->pc = pc;
     if (pc) d_begin(pc);
+    static int s_near = -1;
+    if (__builtin_expect(s_near < 0, 0)) { const char* e = getenv("PS3_PC_J204_NEAREST"); s_near = !(e && *e == '0'); }
     const unsigned csr = _mm_getcsr();
-    _mm_setcsr(J4_CSR);
+    _mm_setcsr(s_near ? J4_CSR : J4_CSR_SPU);
     run_main(j);
     _mm_setcsr(csr);
 }

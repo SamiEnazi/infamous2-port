@@ -5,7 +5,7 @@ From the port folder, run:
 
 ```sh
 python3 tools/make_radio_beep_mod.py \
-  game/dev_hdd0/game/BCUS98125_INSTALL/USRDIR/cache/psarc/install1/infamous1.psarc_s
+  game/disc/PS3_GAME/USRDIR/cache/psarc/install1/infamous1.psarc_s
 ```
 
 You can also pass an extracted `common_sound.xpps`. The script checks the asset's SHA-256 before it writes anything. It creates five four-byte patches in `mods/RadioBeepsOff`. Use the Mods menu to turn Radio Beeps Off on or off and restart the game to apply the change.

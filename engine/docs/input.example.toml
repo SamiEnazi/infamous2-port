@@ -31,6 +31,7 @@ rs_up    = "I"
 rs_down  = "K"
 rs_left  = "J"
 rs_right = "L"
+view     = "T"           # first person on and off (the port's own; a controller: a tap of R3)
 layout   = 2             # the built-in keyboard layout this file was written for (2: Esc is START)
 
 [mouse_buttons]
@@ -58,6 +59,7 @@ rs_up    = ""
 rs_down  = ""
 rs_left  = ""
 rs_right = ""
+view     = ""
 
 [controller]
 cross    = "a"
@@ -84,6 +86,7 @@ rs_up    = ""
 rs_down  = ""
 rs_left  = ""
 rs_right = ""
+view     = ""
 
 [mouse]
 # camera      = true     # the mouse turns the camera (right stick)

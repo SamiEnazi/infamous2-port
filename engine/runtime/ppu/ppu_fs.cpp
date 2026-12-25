@@ -84,6 +84,8 @@ extern "C" const char* ppu_vfs_root = ".";
 /* PS3_GAME_MODS_DIR: mods in the inFAMOUS Mod Manager's format, served as the
  * loose files the game falls back to (see the header). */
 #include "ppu_fs_mods.h"
+/* PS3_TEXT_LANG=arabic: the Arabic files, made from the player's own (see the header). */
+#include "ppu_fs_arabic.h"
 extern "C" { void (*g_ps3_frame_point)(void) = nullptr; }   /* (live mods) between two frames, on the main thread */
 
 /* CELL_FS return / mode / flag constants. */
@@ -196,12 +198,17 @@ static void host_path_mount(char* out, size_t cap, const char* guest)
     ps3_vfs_ps3game_fallback(out, cap);
 }
 
+static int host_mkdir_p(const char* path);
+#include "ppu_fs_install.h"   /* the game's HDD install without the 2.5 GB copy */
+extern "C" { extern void (*g_ps3_fs_install)(const char* guest, char* host, size_t cap); }   /* runtime/syscalls/sys_fs.c */
+
 /* The host file the guest gets: its translated path, then a language archive
  * swapped for the chosen language's (ppu_fs_lang.h; open and stat agree), or
  * a game mod's file (ppu_fs_mods.h). */
 static void host_path(char* out, size_t cap, const char* guest, bool mods_ok = false)
 {
     host_path_mount(out, cap, guest);
+    if (mods_ok) fsinst::redirect(guest, out, cap);
     lang_redirect_host(out, cap);
     /* a loose USRDIR file a mod changes -- for reads only (a read-only open, a
      * stat): a write, mkdir or opendir of that name must never reach the
@@ -1108,6 +1115,7 @@ static void cellFsAioRead(ppu_context* ctx)
 
 extern "C" void ppu_fs_register(void)
 {
+    g_ps3_fs_install = fsinst::redirect;
     ps3_hle_register_ctx(ps3_compute_nid("cellFsOpen"),     "cellFsOpen",     cellFsOpen);
     /* Register by the literal import NID: LBP imports 0xB1840B53 for
      * cellFsSdataOpen, which ps3_compute_nid("cellFsSdataOpen") does NOT match

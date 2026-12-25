@@ -1766,6 +1766,9 @@ void ImDrawList::AddImage(ImTextureRef tex_ref, const ImVec2& p_min, const ImVec
         PushTexture(tex_ref);
 
     PrimReserve(6, 4);
+    if (Flags & ImDrawListFlags_Mirrored) // [port] a picture stays as it is
+        PrimRectUV(p_min, p_max, ImVec2(uv_max.x, uv_min.y), ImVec2(uv_min.x, uv_max.y), col);
+    else
     PrimRectUV(p_min, p_max, uv_min, uv_max, col);
 
     if (push_texture_id)
@@ -1811,6 +1814,9 @@ void ImDrawList::AddImageRounded(ImTextureRef tex_ref, const ImVec2& p_min, cons
     PathRect(p_min, p_max, rounding, flags);
     PathFillConvex(col);
     int vert_end_idx = VtxBuffer.Size;
+    if (Flags & ImDrawListFlags_Mirrored) // [port]
+        ImGui::ShadeVertsLinearUV(this, vert_start_idx, vert_end_idx, p_min, p_max, ImVec2(uv_max.x, uv_min.y), ImVec2(uv_min.x, uv_max.y), true);
+    else
     ImGui::ShadeVertsLinearUV(this, vert_start_idx, vert_end_idx, p_min, p_max, uv_min, uv_max, true);
 
     if (push_texture_id)
@@ -5659,6 +5665,8 @@ const char* ImFontCalcWordWrapPositionEx(ImFont* font, float size, const char* t
     return s;
 }
 
+ImTextHook GImTextHook = {}; // [port]
+
 const char* ImFont::CalcWordWrapPosition(float size, const char* text, const char* text_end, float wrap_width)
 {
     return ImFontCalcWordWrapPositionEx(this, size, text, text_end, wrap_width, ImDrawTextFlags_None);
@@ -5670,9 +5678,15 @@ ImVec2 ImFontCalcTextSizeEx(ImFont* font, float size, float max_width, float wra
         text_end = text_begin + ImStrlen(text_begin); // FIXME-OPT: Need to avoid this.
     if (!text_end_display)
         text_end_display = text_end;
+    if (GImTextHook.Text != NULL && out_remaining == NULL && out_offset == NULL && text_end_display == text_end) // [port] a whole text
+    {
+        GImTextHook.Text(&text_begin, &text_end);
+        text_end_display = text_end;
+    }
 
     ImFontBaked* baked = font->GetFontBaked(size);
     const float line_height = size;
+    const float line_step = GImTextHook.LineStep > 0.0f ? ImTrunc(size * GImTextHook.LineStep) : line_height; // [port] from one line to the next
     const float scale = line_height / baked->Size;
 
     ImVec2 text_size = ImVec2(0, 0);
@@ -5695,7 +5709,7 @@ ImVec2 ImFontCalcTextSizeEx(ImFont* font, float size, float max_width, float wra
             {
                 if (text_size.x < line_width)
                     text_size.x = line_width;
-                text_size.y += line_height;
+                text_size.y += line_step;
                 line_width = 0.0f;
                 s = ImTextCalcWordWrapNextLineStart(s, text_end, flags); // Wrapping skips upcoming blanks
                 if (flags & ImDrawTextFlags_StopOnNewLine)
@@ -5716,7 +5730,7 @@ ImVec2 ImFontCalcTextSizeEx(ImFont* font, float size, float max_width, float wra
         if (c == '\n')
         {
             text_size.x = ImMax(text_size.x, line_width);
-            text_size.y += line_height;
+            text_size.y += line_step;
             line_width = 0.0f;
             if (flags & ImDrawTextFlags_StopOnNewLine)
                 break;
@@ -5778,15 +5792,16 @@ void ImFont::RenderChar(ImDrawList* draw_list, float size, const ImVec2& pos, Im
         y = IM_TRUNC(y);
     }
 
-    float x1 = x + glyph->X0 * scale;
-    float x2 = x + glyph->X1 * scale;
+    const bool mirrored = (draw_list->Flags & ImDrawListFlags_Mirrored) != 0; // [port] flipped here, so it is upright after the list is
+    float x1 = x + (mirrored ? glyph->AdvanceX - glyph->X1 : glyph->X0) * scale;
+    float x2 = x + (mirrored ? glyph->AdvanceX - glyph->X0 : glyph->X1) * scale;
     if (cpu_fine_clip && (x1 > cpu_fine_clip->z || x2 < cpu_fine_clip->x))
         return;
     float y1 = y + glyph->Y0 * scale;
     float y2 = y + glyph->Y1 * scale;
-    float u1 = glyph->U0;
+    float u1 = mirrored ? glyph->U1 : glyph->U0;
     float v1 = glyph->V0;
-    float u2 = glyph->U1;
+    float u2 = mirrored ? glyph->U0 : glyph->U1;
     float v2 = glyph->V1;
 
     // Always CPU fine clip. Code extracted from RenderText().
@@ -5808,6 +5823,20 @@ void ImFont::RenderChar(ImDrawList* draw_list, float size, const ImVec2& pos, Im
 // DO NOT CALL DIRECTLY THIS WILL CHANGE WILDLY IN 2026. Use ImDrawList::AddText().
 void ImFont::RenderText(ImDrawList* draw_list, float size, const ImVec2& pos, ImU32 col, const ImVec4& clip_rect, const char* text_begin, const char* text_end, float wrap_width, ImDrawTextFlags flags)
 {
+    const bool mirrored = (draw_list->Flags & ImDrawListFlags_Mirrored) != 0; // [port] see RenderChar()
+    if (GImTextHook.Text != NULL || GImTextHook.Lines != NULL)
+    {
+        if (!text_end)
+            text_end = text_begin + ImStrlen(text_begin);
+        if (GImTextHook.Text != NULL)
+            GImTextHook.Text(&text_begin, &text_end);
+        if (GImTextHook.Lines != NULL)
+        {
+            GImTextHook.Lines(this, size, &text_begin, &text_end, wrap_width, flags, mirrored);
+            wrap_width = 0.0f;
+        }
+    }
+    float prev_width = 0.0f;
 begin:
     // Align to be pixel perfect
     float x = pos.x;
@@ -5824,6 +5853,7 @@ begin:
         text_end = text_begin + ImStrlen(text_begin); // ImGui:: functions generally already provides a valid text_end, so this is merely to handle direct calls.
 
     const float line_height = size;
+    const float line_step = GImTextHook.LineStep > 0.0f ? ImTrunc(size * GImTextHook.LineStep) : line_height; // [port]
     ImFontBaked* baked = GetFontBaked(size);
 
     const float scale = size / baked->Size;
@@ -5848,7 +5878,7 @@ begin:
             {
                 s = line_end ? line_end + 1 : text_end;
             }
-            y += line_height;
+            y += line_step;
         }
 
     // For large text, scan for the last visible line in order to avoid over-reserving in the call to PrimReserve()
@@ -5861,7 +5891,7 @@ begin:
         {
             s_end = (const char*)ImMemchr(s_end, '\n', text_end - s_end);
             s_end = s_end ? s_end + 1 : text_end;
-            y_end += line_height;
+            y_end += line_step;
         }
         text_end = s_end;
     }
@@ -5893,7 +5923,7 @@ begin:
             if (s >= word_wrap_eol)
             {
                 x = origin_x;
-                y += line_height;
+                y += line_step;
                 if (y > clip_rect.w)
                     break; // break out of main loop
                 word_wrap_eol = NULL;
@@ -5914,7 +5944,7 @@ begin:
             if (c == '\n')
             {
                 x = origin_x;
-                y += line_height;
+                y += line_step;
                 if (y > clip_rect.w)
                     break; // break out of main loop
                 continue;
@@ -5931,16 +5961,22 @@ begin:
         if (glyph->Visible)
         {
             // We don't do a second finer clipping test on the Y axis as we've already skipped anything before clip_rect.y and exit once we pass clip_rect.w
-            float x1 = x + glyph->X0 * scale;
-            float x2 = x + glyph->X1 * scale;
+            float x1 = x + (mirrored ? glyph->AdvanceX - glyph->X1 : glyph->X0) * scale;
+            float x2 = x + (mirrored ? glyph->AdvanceX - glyph->X0 : glyph->X1) * scale;
+            if (mirrored && char_width == 0.0f) // [port] a sign over or under a letter: over the middle of the letter before it
+            {
+                const float w = x2 - x1;
+                x1 = x - (prev_width + w) * 0.5f;
+                x2 = x1 + w;
+            }
             float y1 = y + glyph->Y0 * scale;
             float y2 = y + glyph->Y1 * scale;
             if (x1 <= clip_rect.z && x2 >= clip_rect.x)
             {
                 // Render a character
-                float u1 = glyph->U0;
+                float u1 = mirrored ? glyph->U1 : glyph->U0;
                 float v1 = glyph->V0;
-                float u2 = glyph->U1;
+                float u2 = mirrored ? glyph->U0 : glyph->U1;
                 float v2 = glyph->V1;
 
                 // CPU side clipping used to fit text in their frame when the frame is too small. Only does clipping for axis aligned quads.
@@ -5991,6 +6027,8 @@ begin:
             }
         }
         x += char_width;
+        if (char_width > 0.0f)
+            prev_width = char_width;
     }
 
     // Edge case: calling RenderText() with unloaded glyphs triggering texture change. It doesn't happen via ImGui:: calls because CalcTextSize() is always used.

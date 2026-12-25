@@ -94,7 +94,7 @@ function Invoke-Build([string]$Dir, [string]$Pgo, [string]$EnginePgo, [bool]$V2 
 if (-not $trainPgo) {
     "pgo_release: no training (PORT_TRAIN_PGO=0): the plain engine, and players' Setup gets no module profile"
     if (-not $SkipUse) { Invoke-Build "build-rel-eng" "" "" }
-    "  done: $root\work\port\build-rel-eng\Infamous2Recomp.exe -> python -I tools\make_slim_assets.py --engine-dir work\port\build-rel-eng --module work\port\build-rel-eng\Infamous2Game.dll ..."
+    "  done: $root\work\port\build-rel-eng\Infamous2Recomp.exe -> python -I tools\make_slim_assets.py --engine-dir work\port\build-rel-eng --module work\port\build-rel-eng\Infamous2Game.dll --launcher 'work\installer\inFAMOUS 2.exe' ..."
     exit 0
 }
 if (-not $SkipGen) { Invoke-Build "build-gen" "gen" "gen" ($Isa -contains "v2") }
@@ -176,5 +176,5 @@ if ($LASTEXITCODE) { throw "module profile export failed" }
 if ($Use -eq "both") { $useDir = "build-pgo"; $modPgo = "use:$Out-mod.profdata" } else { $useDir = "build-pgo-eng"; $modPgo = "" }
 if (-not $SkipUse) { Invoke-Build $useDir $modPgo "use:$Out-eng.profdata" ($Use -eq "both" -and $Isa -contains "v2") }
 "  done: $root\work\port\$useDir\Infamous2Recomp.exe (profiles $Out-mod.profdata / -eng.profdata)"
-"  release assets: python -I tools\make_slim_assets.py --engine-dir work\port\$useDir --module work\port\$useDir\Infamous2Game.dll --module-profile $Out-mod.proftext ..."
+"  release assets: python -I tools\make_slim_assets.py --engine-dir work\port\$useDir --module work\port\$useDir\Infamous2Game.dll --module-profile $Out-mod.proftext --launcher 'work\installer\inFAMOUS 2.exe' ..."
 

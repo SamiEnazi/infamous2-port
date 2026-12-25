@@ -15,6 +15,7 @@ uint64_t spu_lockline_mask_range(uint32_t a, uint32_t n) { (void)a; (void)n; ret
 void spu_lockline_lock_mask(uint64_t m) { (void)m; }
 void spu_lockline_unlock_mask(uint64_t m) { (void)m; }
 void pc_guns_sound_mix(float* out, int frames) { (void)out; (void)frames; }
+void pc_fp_air_mix(float* out, int frames) { (void)out; (void)frames; }
 uint32_t sys_event_find_queue_by_key(uint64_t k) { (void)k; return 0; }
 uint32_t sys_event_queue_create_direct(uint64_t k, int32_t n) { (void)k; (void)n; return 0; }
 int sys_event_queue_push_by_id(uint32_t i, uint64_t s, uint64_t a, uint64_t b, uint64_t c) { (void)i; (void)s; (void)a; (void)b; (void)c; return 0; }

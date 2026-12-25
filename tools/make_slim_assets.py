@@ -60,6 +60,7 @@ HDR_SKIP = ("__clang_cuda", "__clang_hip", "__clang_spirv", "altivec", "amdgpu",
 
 
 MODULE_PROFILE = "Infamous2Game.proftext"   # (tools/module_profile.py; setup_build.ps1 looks for it beside the engine)
+LAUNCHER = "launcher/inFAMOUS 2.exe"   # (tools/launcher.ps1 puts it into the port's folder; its SDL3.dll is the engine's)
 MODULE_PROFILE_LINUX = "Infamous2Game-module-profile.proftext.gz"   # the same, an asset of its own for tools/setup.sh
 
 
@@ -155,6 +156,9 @@ def main():
     ap.add_argument("--release", help="the GitHub release tag the assets are attached to, e.g. v0.6.0")
     ap.add_argument("--module-profile", help="the release's module profile in text form (tools/module_profile.py export; "
                     "tools/pgo_release.ps1 writes <Out>-mod.proftext): into the engine zip as Infamous2Game.proftext")
+    ap.add_argument("--no-launcher", action="store_true", help="a test without it")
+    ap.add_argument("--launcher", help="inFAMOUS 2.exe (tools/installer/build.cmd): into the engine zip as launcher/inFAMOUS 2.exe, "
+                    "for installs that were not made from the full zip (tools/launcher.ps1)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     assets = []
@@ -189,6 +193,11 @@ def main():
         print(f"make_slim_assets: module profile {a.module_profile}: {nf} functions")
     else:
         print("make_slim_assets: WARNING: no --module-profile: players' Setup compiles the game module without PGO")
+    if a.launcher:
+        paths[LAUNCHER] = a.launcher
+        files.append(LAUNCHER)
+    elif not a.no_launcher:
+        sys.exit("make_slim_assets: --launcher <inFAMOUS 2.exe> is missing: installs made by an older Setup.exe would not get it (--no-launcher: a test)")
     with zipfile.ZipFile(eng, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for n in files:
             z.write(paths[n], n)

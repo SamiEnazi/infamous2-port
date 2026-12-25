@@ -57,7 +57,7 @@ static void test_wait(void)
 {
     static const int fps[] = { 30, 60, 144, 300, 17 };
     pcg_rules r; pcg_defaults(&r);
-    pcg_weapon w = r.w[PC_GUN_GLOCK]; w.autofire = 0;
+    pcg_weapon w = r.w[PC_GUN_SHORT_FUSE]; w.autofire = 0;
     for (int k = 0; k < 5; k++) for (int back = 1; back <= 14; back++) {       /* pulled at 0.05 s; the gun shoots again at back / 10 */
         const double dt = 1.0 / fps[k]; pcg_trigger g; pcg_trigger_reset(&g); pcg_wait q = { 0, 0 };
         int shots = 0, pulled = 0; double first = -1;
@@ -88,20 +88,20 @@ static void test_dir(const char* root)                  /* the files are found f
 /* a file changed while the game's thread has not fetched the last reading (a pause menu is open): it is read later, not lost */
 static void rate(const char* dir, const char* text)
 {
-    char p[800]; snprintf(p, sizeof p, "%s/glock.txt", dir);
+    char p[800]; snprintf(p, sizeof p, "%s/short_fuse.txt", dir);
     FILE* f = fopen(p, "wb"); if (f) { fputs(text, f); fclose(f); }
 }
 static void test_late(const char* dir)
 {
     s_base[0] = 0; snprintf(s_dir, sizeof s_dir, "%s", dir);
     rate(dir, "rate = 1\n"); look();
-    const uint32_t n = s_read_n; OK(n == 1 && s_read[n & 1u].w[PC_GUN_GLOCK].rate == 1.0f, "the test's file is not read");
+    const uint32_t n = s_read_n; OK(n == 1 && s_read[n & 1u].w[PC_GUN_SHORT_FUSE].rate == 1.0f, "the test's file is not read");
     rate(dir, "rate = 22\n"); look();                       /* not fetched: s_taken is still 0 */
     OK(s_read_n == n, "a reading that nobody fetched is written over");
     s_taken = s_read_n; look();
-    OK(s_read[s_read_n & 1u].w[PC_GUN_GLOCK].rate == 22.0f, "a change made before the last one was fetched is lost: rate %.0f", (double)s_read[s_read_n & 1u].w[PC_GUN_GLOCK].rate);
+    OK(s_read[s_read_n & 1u].w[PC_GUN_SHORT_FUSE].rate == 22.0f, "a change made before the last one was fetched is lost: rate %.0f", (double)s_read[s_read_n & 1u].w[PC_GUN_SHORT_FUSE].rate);
     const uint32_t m = s_read_n; s_taken = m; look(); OK(s_read_n == m, "it is read again without a change");
-    char p[800]; snprintf(p, sizeof p, "%s/glock.txt", dir); remove(p);
+    char p[800]; snprintf(p, sizeof p, "%s/short_fuse.txt", dir); remove(p);
 }
 int main(int argc, char** argv)
 {

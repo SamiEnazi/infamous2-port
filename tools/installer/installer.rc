@@ -10,8 +10,13 @@
 100 RCDATA "..\\..\\assets\\fonts\\ComicNeue\\ComicNeue-Regular.ttf"
 101 RCDATA "..\\..\\assets\\fonts\\ComicNeue\\ComicNeue-Bold.ttf"
 102 RCDATA "..\\..\\assets\\fonts\\Anton\\Anton-Regular.ttf"
+103 RCDATA "..\\..\\assets\\fonts\\NotoSansArabic\\NotoSansArabic-Regular.ttf"
+104 RCDATA "..\\..\\assets\\fonts\\NotoSansArabic\\NotoSansArabic-Bold.ttf"
 // the F2 menu's settings (tools\check_settings_parity.py makes it); settings.cpp reads it
-103 RCDATA "..\\setup_exe\\settings_table.json"
+105 RCDATA "..\\setup_exe\\settings_table.json"
+// the Arabic texts, plain text files (tools\menu_lang.py makes them); lang.cpp reads them
+106 RCDATA "..\\..\\assets\\lang\\ar\\menu.txt"
+107 RCDATA "..\\..\\assets\\lang\\ar\\launcher.txt"
 
 1 VERSIONINFO
 FILEVERSION PORT_VERSION_NUMBERS

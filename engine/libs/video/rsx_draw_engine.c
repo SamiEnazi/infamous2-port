@@ -454,7 +454,8 @@ static int s_tex_retry = -1;
 
 /* rsx_button_icons: the glyph set of this frame, and whether the upload
  * that just ran was the prompt atlas. */
-static u32 s_icon_gen;
+static u32 s_icon_gen, s_ring_gen = 1;      /* s_ring_gen: the aiming circle's pictures (icon_atlas 2) */
+#define ENG_ICON_GEN(e) ((e)->icon_atlas == 2 ? s_ring_gen : s_icon_gen)
 static int s_upload_atlas;
 /* PS3_MODS: the upload that just ran was a pack's replacement; the content
  * hash of the texture the last eng_texture_slot returned (its pack key is
@@ -3608,7 +3609,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
         (lv[0].tl.fmt == RSX_TEXFMT_BC1 || lv[0].tl.fmt == RSX_TEXFMT_BC3)) {
         const int img = rsx_button_icons_image(fmt, w, h, src + lv[0].offset, lv[0].tl.face_bytes);
         if (img) {
-            s_upload_atlas = 1;
+            s_upload_atlas = img > PS3_BTNIMG_COUNT ? 2 : 1;
             if (s_upload_into) return 0;
             const u32 hnd = eng_button_image_upload(img, fmt, nlv, remap);
             if (hnd) return hnd;
@@ -4299,7 +4300,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
         tm->cube == (u32)(cube != 0)) {
         eng_texture* e = &g.textures[tm->index];
         if (e->handle && e->last_hash_frame == g.frames && e->ws_frame == g.frames && e->levels == levels &&
-            !(e->icon_atlas && e->icon_gen != s_icon_gen)) {
+            !(e->icon_atlas && e->icon_gen != ENG_ICON_GEN(e))) {
             s_dlx_ts[0]++;   /* (fastdraw) */
             e->last_use_serial = ++g.texture_use_serial;
             s_slot_hash = e->content_hash; s_slot_tix = tm->index;
@@ -4415,7 +4416,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
                     e->handle = fresh; e->ver = ++s_tex_ver; e->own = 0;
                     e->content_hash = hash;
                     e->icon_atlas = took ? 0 : (u8)s_upload_atlas;
-                    e->icon_gen = s_icon_gen;
+                    e->icon_gen = ENG_ICON_GEN(e);
                     e->modded = took ? back.modded : (u8)s_upload_modded;
                     e->hd = took ? back.hd : (u8)s_upload_hd;
                     e->res_marked = 0;
@@ -4436,7 +4437,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
         /* The prompt glyphs changed (another controller, the menu, rebound
          * controls): the atlas and the button pictures alone are decoded and
          * redrawn again. */
-        if (__builtin_expect(e->icon_atlas && e->icon_gen != s_icon_gen, 0) && e->handle) {
+        if (__builtin_expect(e->icon_atlas && e->icon_gen != ENG_ICON_GEN(e), 0) && e->handle) {
             const u32 old = e->handle;
             u32 fresh = eng_texture_upload(location, offset, fmt, w, h, levels, pitch, cube, remap, depth);
             e->ver = ++s_tex_ver; e->own = 0;
@@ -4450,7 +4451,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
                 fresh = eng_texture_upload(location, offset, fmt, w, h, levels, pitch, cube, remap, depth);
                 s_upload_into = 0;
             }
-            e->icon_gen = s_icon_gen;   /* (failing both ways: given up until the next change) */
+            e->icon_gen = ENG_ICON_GEN(e);   /* (failing both ways: given up until the next change) */
             { static int on = -1; if (on < 0) on = getenv("PS3RECOMP_ENG_TEXLOG") ? 1 : 0;
               if (on) fprintf(stderr, "[rsx texlog] button atlas h%u -> h%u redrawn%s (loc %u off 0x%08X, glyph set %u, atlas %d)\n",
                               old, fresh, fresh == old ? " in place" : "", location, offset, s_icon_gen, s_upload_atlas); }
@@ -4532,7 +4533,7 @@ static u32 eng_texture_slot_impl(u32 location, u32 offset, u32 fmt, u32 w, u32 h
         e.modded = (u8)s_upload_modded;
         e.hd = (u8)s_upload_hd;
     }
-    e.icon_gen = s_icon_gen;
+    e.icon_gen = ENG_ICON_GEN(&e);
     e.ver = ++s_tex_ver;
     s_slot_hash = e.content_hash; s_slot_tix = index;
     if (PS3_FT_ON()) ps3_ft_span(PS3_FT_TEXUP, 0, span >> 10, evicted ? 2u : 0u, ft_u0, ps3_ft_now());
@@ -9173,9 +9174,10 @@ static u32 eng_gpu_light_texture(const rsx_dsp_texture* t)
         if (!have) { eng_fs_light(0, 0, 1); return 0; }
         p.width = (float)s_gl.w; p.height = (float)s_gl.h;
         eng_light_stats(&p);
-        { static int z = -1; if (z < 0) { const char* e = getenv("PS3RECOMP_LIGHT_ZERO"); z = e && e[0] == '1'; }
+        static int z = -1; { if (z < 0) { const char* e = getenv("PS3RECOMP_LIGHT_ZERO"); z = e ? atoi(e) : 0; }
           if (z) p.count = 0.0f; }   /* (2026-11-29 G2 diagnostic) the pass with no lights: its fixed cost */
         if (__builtin_expect(g_pc_gfx_lights != 0, 0)) g_pc_gfx_lights(&p);   /* (guns) rsx_guns_fx.inc: its few behind the game's */
+        if (z == 2) p.count = 0.0f;                   /* (not even ours) */
         u32 spec = 0;
         const u32 diff = pcd_be()->light_pass(g.be->user, s_gl.n_tex, s_gl.z_tex, s_gl.w, s_gl.h,
                                           &p, (u32)sizeof p, &spec);
@@ -10123,6 +10125,7 @@ static int s_hs_live;                        /* this frame: the HUD is scaled */
 static int s_hud_nall = -1, s_hud_wide;      /* the composite list (whatever the aspect), a wide picture */
 static int eng_hs_parse(const char* v)
 {
+    { static int film = -1; if (film < 0) { const char* e = getenv("PS3_PC_FILM"); film = e && *e == '1'; } if (film) return 0; }      /* a film (pc_player.c): no HUD in the picture */
     double d = v && *v ? atof(v) : 100.0;
     if (d > 0.0 && d <= 3.0) d *= 100.0;     /* a multiplier: 0.75 */
     int p = (int)(d + 0.5);
@@ -10836,6 +10839,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     if (++s_draw_serial == 0) s_draw_serial = 1;
     const u32 prim = g.rsx.current_primitive;
     if (__builtin_expect(s_gfx.phase, 0)) gfx_pre();   /* (guns) */
+    if (__builtin_expect(g_pc_fx_near > 0.0f, 0) && gfx_own_light()) return;   /* (first person) */
     if (__builtin_expect(s_post_on, 1) && post_pre()) return;   /* (post) nothing of it is needed, or a merged pass did it */
     if (ST_ON) st_draw();   /* (#194) a small target that was read goes on in another image */
     /* (rnd1) PS3RECOMP_ENG_DELTA: the parts of the previous draw's work that
@@ -12006,7 +12010,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     if (g.be->set_composite && s_up_gate_comp) eng_composite_note();   /* [up] the title's composite (vk_upscale.inc) */
     /* PS3RECOMP_FX_RES: the same picture over the scaled target's pixels. */
     const float fxk = tkq > 4u ? (float)tkq * 0.25f : 1.0f;
-    const float hsk = hs_draw ? (float)s_hs_pct * 0.01f : 1.0f;   /* (GitHub #174) */
+    const float hsk = hs_draw ? (s_hs_pct ? (float)s_hs_pct * 0.01f : 0.0004f) : 1.0f;   /* (GitHub #174) */
     if (hs_draw) g.be->set_viewport(g.be->user, hs_ax * (1.0f - hsk) * fxk, hs_ay * (1.0f - hsk) * fxk, W * hsk * fxk, H * hsk * fxk);
     else g.be->set_viewport(g.be->user, 0.0f, 0.0f, W * fxk, H * fxk);
 
@@ -12735,6 +12739,7 @@ presented:;
     if (__atomic_load_n(&s_fx_dof_mode, __ATOMIC_RELAXED) == 2) eng_fx_dof_frame();   /* (dofov) =play */
     if (rsx_wt_mode_fast()) rsx_wt_frame(g.frames);
     s_icon_gen = rsx_button_icons_frame();
+    { static int was; const int dot = gfx_dot(); if (dot != was) { was = dot; rsx_button_icons_dot(dot); s_ring_gen++; s_tex_tgen++; } }   /* (guns) a dot in the aiming circle's place */
     eng_ds_frame_end(g.guest_draws);
     {   static uint64_t* n;
         if (!n) n = pc_stat_slot("Drawing", "game draws", "draws the game asked for in this frame", PC_STAT_COUNT);

@@ -19,6 +19,15 @@
      ]
     },
     {
+     "heading": "First person",
+     "rows": [
+      "fpv",
+      "fpfov",
+      "fpmove",
+      "fpspeed"
+     ]
+    },
+    {
      "heading": "Advanced",
      "rows": [
       "capture",
@@ -44,7 +53,8 @@
       "aa",
       "aniso",
       "sharpen",
-      "hdtex"
+      "hdtex",
+      "bench"
      ]
     },
     {
@@ -152,7 +162,8 @@
       "musicvol",
       "lang",
       "voice",
-      "text"
+      "text",
+      "menulang"
      ]
     }
    ]
@@ -179,6 +190,12 @@
       "graph",
       "cpu"
      ]
+    },
+    {
+     "heading": "Advanced",
+     "rows": [
+      "debug"
+     ]
     }
    ]
   },
@@ -192,10 +209,12 @@
      "rows": [
       "mods",
       "restart",
+      "guns",
       "folder",
       "scan",
       "zip",
       "hdtex",
+      "bench",
       "pack",
       "reload",
       "dump",
@@ -437,6 +456,79 @@
    "min": 70,
    "max": 130,
    "step": 5,
+   "scale": 1,
+   "format": "%d",
+   "default": "100"
+  },
+  {
+   "key": "fpv",
+   "page": "Display",
+   "section": "First person",
+   "advanced": false,
+   "label": "First person",
+   "kind": "toggle",
+   "hint": "Play through Cole's own eyes. R3 or the T key changes it while you play.",
+   "ini": "PS3_FIRST_PERSON",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_FIRST_PERSON": "1"
+   },
+   "off": {
+    "PS3_FIRST_PERSON": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "fpfov",
+   "page": "Display",
+   "section": "First person",
+   "advanced": false,
+   "label": "First person view",
+   "kind": "slider",
+   "hint": "How much you see from side to side.",
+   "ini": "PS3_FIRST_PERSON_FOV",
+   "game_only": false,
+   "preset": false,
+   "min": 70,
+   "max": 120,
+   "step": 2,
+   "scale": 1,
+   "format": "%d",
+   "default": "100"
+  },
+  {
+   "key": "fpmove",
+   "page": "Display",
+   "section": "First person",
+   "advanced": false,
+   "label": "View movement",
+   "kind": "slider",
+   "hint": "Steps, landings and hits. 0% is a still view.",
+   "ini": "PS3_FIRST_PERSON_MOVE",
+   "game_only": false,
+   "preset": false,
+   "min": 0,
+   "max": 100,
+   "step": 10,
+   "scale": 1,
+   "format": "%d",
+   "default": "100"
+  },
+  {
+   "key": "fpspeed",
+   "page": "Display",
+   "section": "First person",
+   "advanced": false,
+   "label": "Sense of speed",
+   "kind": "slider",
+   "hint": "The wider view, the wind and the soft edges when Cole flies, falls or rides. 0% is off.",
+   "ini": "PS3_FIRST_PERSON_SPEED",
+   "game_only": false,
+   "preset": false,
+   "min": 0,
+   "max": 100,
+   "step": 10,
    "scale": 1,
    "format": "%d",
    "default": "100"
@@ -840,6 +932,19 @@
     "PS3_HDTEX": "0"
    },
    "default": "0"
+  },
+  {
+   "key": "bench",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Benchmark",
+   "kind": "action",
+   "hint": "A fixed tour of the city, the same on every PC: how fast this PC is, how much work a frame is, and what limits it.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
   },
   {
    "key": "up",
@@ -1764,12 +1869,45 @@
    "advanced": false,
    "label": "Text",
    "kind": "choice",
-   "hint": "Menus, HUD and subtitles.",
+   "hint": "Menus, HUD and subtitles. A change applies when the game starts again.",
    "ini": "PS3_TEXT_LANG",
    "game_only": false,
    "preset": false,
    "dynamic": "same, then the kLang names of the text languages on this disc",
    "default": "same"
+  },
+  {
+   "key": "menulang",
+   "page": "Audio and language",
+   "section": null,
+   "advanced": false,
+   "label": "Menu language",
+   "kind": "choice",
+   "hint": "The language of this menu and its messages.",
+   "ini": "PS3_MENU_LANG",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Automatic",
+     "writes": {
+      "PS3_MENU_LANG": "auto"
+     }
+    },
+    {
+     "label": "English",
+     "writes": {
+      "PS3_MENU_LANG": "en"
+     }
+    },
+    {
+     "label": "Arabic",
+     "writes": {
+      "PS3_MENU_LANG": "ar"
+     }
+    }
+   ],
+   "default": "auto"
   },
   {
    "key": "theme",
@@ -1950,6 +2088,19 @@
    "default": "1"
   },
   {
+   "key": "debug",
+   "page": "Interface",
+   "section": "Advanced",
+   "advanced": true,
+   "label": "Debug tool (F4)",
+   "kind": "action",
+   "hint": "Shows what the game is doing: what limits the frame rate, freezes and their causes, every part of the PC version with its switch.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
    "key": "mods",
    "page": "Mods",
    "section": null,
@@ -1980,6 +2131,25 @@
    "game_only": true,
    "preset": false,
    "default": null
+  },
+  {
+   "key": "guns",
+   "page": "Mods",
+   "section": null,
+   "advanced": false,
+   "label": "Cole's guns",
+   "kind": "toggle",
+   "hint": "A Weapons tab in the Powers menu. Nothing changes until you pick a gun there.",
+   "ini": "PS3_PC_GUNS",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_PC_GUNS": "1"
+   },
+   "off": {
+    "PS3_PC_GUNS": "0"
+   },
+   "default": "1"
   },
   {
    "key": "folder",
@@ -2022,6 +2192,12 @@
   },
   {
    "key": "hdtex",
+   "page": "Mods",
+   "section": null,
+   "also_on": "Quality"
+  },
+  {
+   "key": "bench",
    "page": "Mods",
    "section": null,
    "also_on": "Quality"

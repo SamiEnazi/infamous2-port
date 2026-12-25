@@ -21,12 +21,24 @@ static void Destroy(ImTextureData* t)
     t->SetStatus(ImTextureStatus_Destroyed);
 }
 
+// the empty places round the letters white as well (ImGui leaves them black): the edge of one that is drawn between two
+// pixels is mixed with them
+static void Whiten(ImTextureData* t, int x, int y, int w, int h)
+{
+    for (int row = y; row < y + h; row++)
+    {
+        Uint8* p = (Uint8*)t->GetPixelsAt(x, row);
+        for (int i = 0; i < w; i++) p[i * 4] = p[i * 4 + 1] = p[i * 4 + 2] = 255;
+    }
+}
+
 static void Update(ImTextureData* t, SDL_Renderer* r)
 {
     if (t->Status == ImTextureStatus_WantCreate)
     {
         SDL_Texture* s = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, t->Width, t->Height);
         if (!s) return;
+        Whiten(t, 0, 0, t->Width, t->Height);
         SDL_UpdateTexture(s, nullptr, t->GetPixels(), t->GetPitch());
         SDL_SetTextureBlendMode(s, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(s, SDL_SCALEMODE_LINEAR);
@@ -38,6 +50,7 @@ static void Update(ImTextureData* t, SDL_Renderer* r)
         for (ImTextureRect& u : t->Updates)
         {
             SDL_Rect rc = { u.x, u.y, u.w, u.h };
+            Whiten(t, u.x, u.y, u.w, u.h);
             SDL_UpdateTexture(AsTexture(t->TexID), &rc, t->GetPixelsAt(u.x, u.y), t->GetPitch());
         }
         t->SetStatus(ImTextureStatus_OK);

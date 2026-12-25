@@ -10,6 +10,7 @@ extern "C" {
 #endif
 /* the mixing thread, once a block: adds to `out` (left, right, ...; 48 kHz). The guns off: one compare */
 void pc_guns_sound_mix(float* out, int frames);
+float pc_effects_volume(void);           /* the player's own choice in the game's menu: effects, 0 .. 1 */
 
 /* the parts, for the test program */
 int  pc_guns_sound_make(void);                                                          /* all sounds, at once; 1 = done */

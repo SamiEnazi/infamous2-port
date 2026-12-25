@@ -1581,8 +1581,10 @@ void inf2_dlogic_install(void)
     { void inf2_lights_install(void); inf2_lights_install(); }   /* (spoons2) item 7: each lit object its 48 nearest lights + counter (inf2_lights.c) */
     { void inf2_pop_install(void); inf2_pop_install(); }   /* (spoons2) item 10: population follows Detail distance (inf2_pop.c) */
     { void inf2_caps_install(void); inf2_caps_install(); }   /* (native/caps) the game's PS3-sized caps: counters + RAM-sized walker lists (inf2_caps.c) */
+    { void inf2_rtl_install(void); inf2_rtl_install(); }   /* PS3_TEXT_LANG=arabic: right to left lines in the game's own text (inf2_rtl.c); after caps: it chains to its hook */
     { void inf2_arcs_install(void); inf2_arcs_install(); }   /* (pc/arcs) PS3_PC_ARCS: lightning arcs (inf2_arcs.c); PS3_PC_TRAILS: trails and streaks (inf2_trails.c) */
     { void inf2_menu_install(void); inf2_menu_install(); }   /* the PC settings in the game's own Options screen (inf2_menu.c) */
+    { void pc_gun_model_install(void), pc_gun_test_install(void); pc_gun_model_install(); pc_gun_test_install(); }   /* (guns) PS3_PC_GUNS: the gun Cole holds, its pack read now (pc_gun_model.c); before the page, which offers no gun without it */
     { void inf2_guns_page_install(void); inf2_guns_page_install(); }   /* PS3_PC_GUNS: the Weapons tab in the powers menu (inf2_guns_page.c); after inf2_menu: it chains to its hooks */
     inf2_farwork_install();     /* (spoons2 item 9) far work at a lower rate on small CPUs (inf2_farwork.c) */
     { void pc_skin_install(void); pc_skin_install(); }   /* (pc/skin) PS3_PC_SKINPOSE: a character's pose once on the GPU, blended there (pc_skin.c) */
@@ -1591,7 +1593,6 @@ void inf2_dlogic_install(void)
     { void pcb_install(void); pcb_install(); }   /* (pc/blend) PS3_PC_BLEND: objects are drawn between their last two updates (pc_blend.c) */
     { void pc_fx_install(void); pc_fx_install(); }   /* (pc/fx) PS3_PC_FXGPU: the particle emitters on the GPU (pc_fx_emitters.c); after the blend and the render thread */
     { void pc_pose_host_install(void); pc_pose_host_install(); }   /* (pc/pose) PS3_PC_POSE_HOST: the characters' poses without a job (pose/pose_system.c); after pc_blend: it finishes them before pc_skin_walk looks */
-    { void pc_gun_model_install(void), pc_gun_test_install(void); pc_gun_model_install(); pc_gun_test_install(); }   /* (guns) PS3_PC_GUNS: the gun Cole holds, its pack read now (pc_gun_model.c) */
     inf2_critprobe_install();   /* (critprobe) after the others: its hooks win the shared slots */
     { void pc_light_kicks_install(void); pc_light_kicks_install(); }   /* (pc/gpu) PS3_PC_LIGHT_JOBS (pc_light_kicks.c); after the job runner's own hook on 0x350864, which it calls */
     { int pc_shadow_install(void); void inf2_shadowcache_install(void); if (!pc_shadow_install()) inf2_shadowcache_install(); }   /* (pc/gpu) PS3_PC_SHADOW (pc_shadow.c), else: */   /* (native/shadow) the far sun-shadow cascade kept in VRAM (inf2_shadowcache.c); after critprobe: it checks the 0xCDE2C slot is free */

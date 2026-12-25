@@ -238,6 +238,8 @@ if [ -z "${PS3_OVERLAY_INI+x}" ] && [ -f "$root/settings.ini" ] && [ -f "$root/t
 fi
 [ -n "${PS3_OVERLAY_INI+x}" ] || export PS3_OVERLAY_INI="$root/settings.ini" PS3_CHEATS_SPOTS="$root/spots.ini" PS3_GAME_MODS_STATE="$root/mods.ini"
 [ -n "${PS3RECOMP_VK_SHADER_CACHE+x}" ] || export PS3RECOMP_VK_SHADER_CACHE="$root/work/shader_cache"
+# the files of the Arabic text, made from this copy at the first start in Arabic (4 MB; else ~/.cache/infamous2-port/arabic)
+[ -n "${PS3_ARABIC_DIR+x}" ] || export PS3_ARABIC_DIR="$root/work/arabic"
 if ! grep -qw sse4_2 /proc/cpuinfo 2>/dev/null; then   # (cpu-compat) no AVX2 is fine: the v2 build runs there
     tell "This PC's CPU is too old for the game: it needs SSE4.2 (Intel Core from 2009, AMD from 2011 or newer)."; exit 1
 fi

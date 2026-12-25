@@ -235,7 +235,7 @@ struct city_cull_view;    /* (city) pc_city_cull.h */
 struct rsx_be_batch;      /* (pc_draws) draw_batch's argument, the same */
 struct rsx_be_skin;       /* (pc_draws) what skin_take hands over */
 /* (post) one pass of the port's own for transparent effects and post processing (rsx_post.inc, vk_post.inc) */
-enum { RSX_BE_POST_ZDOWN, RSX_BE_POST_LAYER_UP, RSX_BE_POST_BLOOM, RSX_BE_POST_BLUR, RSX_BE_POST_DOF, RSX_BE_POST_COUNT };
+enum { RSX_BE_POST_ZDOWN, RSX_BE_POST_LAYER_UP, RSX_BE_POST_BLOOM, RSX_BE_POST_BLUR, RSX_BE_POST_DOF, RSX_BE_POST_RUSH, RSX_BE_POST_COUNT };
 typedef struct rsx_be_post {
     u32 prog;                           /* RSX_BE_POST_* */
     u32 out, out_w, out_h;              /* the target (ZDOWN: a depth target) and its picture's size, engine pixels */
@@ -256,6 +256,7 @@ typedef struct rsx_be_gfx {
     u32 nv, ni, base;                   /* `base` is taken off every index */
     float view[4];                      /* 1 / the tangents of half the view, the picture's sub-pixel shift */
     float time;
+    float near_;                 /* the near plane of the picture's depth, cm; 0 = the game's 10 */
     const void* marks; u32 n_mark;
 } rsx_be_gfx;
 

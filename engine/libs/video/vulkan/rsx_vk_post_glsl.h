@@ -126,6 +126,41 @@ static const char kVkPostDofFS[] = VK_POST_HEAD VK_POST_OUT
 "    }\n"
 "    o = s * 0.125;\n"
 "}\n";
+/* (first person) What goes by close while he rushes is soft along its own way, as an eye sees it: each pixel is the mean of the places its
+ * piece of the world passed in a hundred-and-twentieth of a second. From where he goes (the depth and his way), never from a turn of the
+ * view: what he looks at, everything far away and his own hands stay sharp. t0 = the picture, t1 = its depth.
+ * c[0]: how far the eye went in that time, cm to the right, up, ahead; w 1 = only bring the picture t0 back
+ * c[1]: the tangents of half the view across and up, the longest way (of the picture's height), the near plane in cm
+ * c[2]: nearer than this (cm) is himself */
+static const char kVkPostRushFS[] = VK_POST_HEAD VK_POST_OUT
+"float far_(vec2 uv) {\n"
+"    float d = texelFetch(t1, clamp(ivec2(uv * io[2].xy), ivec2(0), ivec2(io[2].xy) - 1), 0).r;\n"
+"    float n = c[1].w, e = 1.0e-6 * n;\n"
+"    return n * (1.0 + e) / max(1.0 + e - d, 1.0e-5);\n"
+"}\n"
+"void main() {\n"
+"    vec4 here = texelFetch(t0, ivec2(gl_FragCoord.xy), 0);\n"
+"    o = here;\n"
+"    if (c[0].w > 0.5) return;\n"
+"    vec2 uv = gl_FragCoord.xy * io[0].zw;\n"
+"    float z = far_(uv);\n"
+"    if (z < c[2].x) return;\n"
+"    vec2 s = vec2((uv.x * 2.0 - 1.0) * c[1].x, (1.0 - uv.y * 2.0) * c[1].y);\n"
+"    float az = max(z - c[0].z, 0.25 * z);\n"
+"    vec2 q = vec2(s.x * z - c[0].x, s.y * z - c[0].y) / az - s;\n"
+"    vec2 d = vec2(0.5 * q.x / c[1].x, -0.5 * q.y / c[1].y);\n"        /* of the picture */
+"    float l = length(d * io[0].xy);\n"
+"    if (!(l > 0.8)) return;\n"
+"    float m = c[1].z * io[0].y;\n"
+"    d = d * (m / (m + l));\n"                                          /* never longer than m, however near: no edge where the limit begins */
+"    vec4 sum = here * 0.5; float w = 0.5;\n"
+"    for (int i = 0; i < 8; i++) {\n"
+"        vec2 p = clamp(uv + d * ((float(i) + 0.5) * 0.125 - 0.5), 0.5 * io[0].zw, 1.0 - 0.5 * io[0].zw);\n"
+"        float k = far_(p) < c[2].x ? 0.0 : 1.0;\n"                     /* his hands do not smear into the street */
+"        sum += k * textureLod(t0, p * io[1].xy * io[1].zw, 0.0); w += k;\n"
+"    }\n"
+"    o = sum / w;\n"
+"}\n";
 /* ---- the ambient occlusion at half size (PS3_POST_SSAO_HALF) ---------------
  * The Lighting page's chain (kVkLfx*FS in rsx_vk_passes_glsl.h: PS3RECOMP_SSAO=1|2) worked out for one pixel in four:
  * each half-size pixel stands for the full one at twice its place (its depth and its normal, so the two belong

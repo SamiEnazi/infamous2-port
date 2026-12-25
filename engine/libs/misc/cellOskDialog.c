@@ -22,6 +22,7 @@
  */
 
 #include "cellOskDialog.h"
+#include "ps3emu/ps3_plain_text.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -304,6 +305,8 @@ s32 cellOskDialogLoadAsync(u32 container,
     const u32 ilen = osk_guest_utf16(init_ea, init, limit);
     osk_utf16_to_utf8(msg, mlen, title8, sizeof title8);
     osk_utf16_to_utf8(init, ilen, init8, sizeof init8);
+    ps3_plain_text(title8, sizeof title8);                        /* [arabic] */
+    ps3_plain_text(init8, sizeof init8);
 
     unsigned id = ++s_next_id;
     if (!id) id = ++s_next_id;

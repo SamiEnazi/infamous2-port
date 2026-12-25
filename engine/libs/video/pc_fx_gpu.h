@@ -41,7 +41,7 @@
 #define FXG_NODRAW 8u            /* out of view: moved, measured, not drawn */
 
 typedef struct {                 /* one a frame: job 201's globals (S + 0x000..0x13F) */
-    float eye[4], look[4], axis[4];
+    float eye[4], look[4], axis[4];   /* eye[3]: how much of an effect's light is gone right before the eye (first person; 0 = nothing) */
     float plane[4][4];           /* the view's four side planes, world */
     float depth[4], proj[4][4];  /* proj[r][k] = S + 0x10 + 16 r + 4 k */
     float pic_off[4], pic_scale[4], pic_poly[4];
@@ -240,6 +240,8 @@ static const char kPcFxCS[] =
 "  if ((g.misc.z & 3) != 0) { float dz = dot(tc, g.depth.xyz);\n"
 "    if ((g.misc.z & 1) != 0) al *= 1.0 - fade_pic(tc, dz);\n"
 "    if ((g.misc.z & 2) != 0) al *= 1.0 - fade_ramp(dz); }\n"
+"  float off = length(lp - g.eye.xyz), dim = g.eye.w >= 2.0 ? g.eye.w - 2.0 : g.eye.w;\n"      /* (first person; 2 more: nothing at all within his arms' reach, his hands have their own) */
+"  float close = (1.0 - dim * (1.0 - smoothstep(120.0, 620.0, off))) * (g.eye.w >= 2.0 ? smoothstep(80.0, 190.0, off) : 1.0); al *= close;\n"
 "  uint col = colour(w3 >> 8 & 255u, t), ab = uint(float(col & 255u) * al * 0.99999994 + 0.5) & 255u;\n"
 "  if (ab == 0u) return;\n"
 /* 11. the record */
@@ -249,7 +251,7 @@ static const char kPcFxCS[] =
 "  uint r = em[E].c.y + i * 3u;\n"
 "  vtx[r] = floatBitsToUint(vec4(lp, fract(age * em[E].noise.w + float(w3 >> 16 & 255u) * 0.00390625)));\n"
 "  vtx[r + 1u] = floatBitsToUint(vec4(la, width));\n"
-"  vtx[r + 2u] = uvec4(floatBitsToUint(vec3(clamp(poly(em[E].pa, t) * em[E].fade.w, 0.0, 65503.0) + 1.0, sat(poly(em[E].pc, t)), sat(poly(em[E].pb, t)))), (col & 0xFFFFFF00u) | ab);\n"
+"  vtx[r + 2u] = uvec4(floatBitsToUint(vec3(clamp(poly(em[E].pa, t) * em[E].fade.w * close, 0.0, 65503.0) + 1.0, sat(poly(em[E].pc, t)), sat(poly(em[E].pb, t)))), (col & 0xFFFFFF00u) | ab);\n"
 "  s_key[i] = floatBitsToUint(d2) + 1u; atomicAdd(s_drawn, 1u);\n"
 "}\n"
 "void main() {\n"

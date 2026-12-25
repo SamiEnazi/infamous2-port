@@ -92,7 +92,9 @@ try {
         $lastCode = $null
         foreach ($mode in @(@("--headless"), @())) {
             $argList = @($mode) + @("--decrypt", "`"$stage`"")
-            $p = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru -WindowStyle Hidden
+            $p = Start-Process -FilePath $exe -ArgumentList $argList -PassThru -WindowStyle Hidden
+            [void]$p.Handle   # (keeps the exit code)
+            if (-not $p.WaitForExit(300000)) { try { $p.Kill(); [void]$p.WaitForExit(10000) } catch {} }   # (a few seconds are normal)
             $lastCode = $p.ExitCode
             $produced = Get-Produced
             if ($produced) { break }

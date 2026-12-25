@@ -4,7 +4,8 @@
  *   PS3_PC_GUNS_TEST=<steps>   any of: b (the game's own bolt, weapon 0), z p t (Zap, Pinball, Tripwire standing), g (find a rail or a
  *                              wire he can ride; after it Z P T = the same riding), j (Zap in the air), m (melee with
  *                              the gun chosen), k (Zap in the thickest crowd, at anybody), e (Zap until the meter is empty), c (climbs, and
- *                              pulls the trigger there), w (after g: Zap standing on a wire), d (Zap with 1 health until he dies, then until he is back), x (weapon 0 and hands off), i (stands on a wire with the gun, hands off)
+ *                              pulls the trigger there), w (after g: Zap standing on a wire), d (Zap with 1 health until he dies, then until he is back), x (weapon 0 and hands off), i (stands on a wire with the gun, hands off),
+ *                              v (knocks people of the street down with his bolt and helps them up, ties them or drains them: what the game offers)
  *                              where he stands (see PS3_PC_GUNS_RING): q quick taps (L1 and R1 together, or R1 up to 0.3 s after it), a one shot
  *                              after the other all around, the camera at rest, u turning fast, n running, y looks for near edges and shoots
  *                              there; h: the trigger held until the energy is gone, and longer
@@ -17,6 +18,7 @@
 #include "pc_guns_game.h"
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ps3_title_view.h"
+#include "pc_player.h"
 #include <ctype.h>
 
 extern uint8_t* vm_base;
@@ -29,6 +31,7 @@ int pc_guns_test_sees(const float at[3], uint32_t who);
 uint32_t pc_guns_test_down(void);
 int pc_guns_test_clear(const float a[3], const float b[3], uint32_t who);
 int pc_guns_test_state(void);
+uint32_t pc_guns_test_offer(void);
 uint32_t pc_guns_test_put(uint32_t who, const float p[3], float yaw);
 int pc_guns_test_ground(const float p[3], float* z);
 
@@ -158,10 +161,57 @@ static void bring(const rail* r)
         return;
     }
 }
+/* (pc_player.c) the nearest fighter not fetched yet, from anywhere, onto the ground at x y (below z), looking at him */
+int pc_guns_test_fetch(float x, float y, float z, const float him[3])
+{
+    static uint32_t had[16]; static int hads; uint32_t who = 0; float best = 1e9f, g; int n = 0; const float p0[3] = { x, y, z };
+    if (!pc_guns_test_ground(p0, &g)) return 0;
+    for (uint32_t o = R32(LISTS + 8u * 9u); ok(o) && n < 4000; o = R32(o + NEXT), n++) {
+        float p[3]; for (uint32_t k = 0; k < 3; k++) p[k] = RF(o + 0xE0u + 4u * k);
+        pcg_foe f[1]; if (!pcg_fine(p) || !pc_guns_people(p, 0, f, 1)) continue;
+        int old = 0; for (int i = 0; i < hads; i++) old |= had[i] == f[0].key; if (old) continue;
+        const float d = pcg_apart(p, him); if (d < best) { best = d; who = f[0].key; }
+    }
+    if (!who) return 0;
+    const float to[3] = { x, y, g + 5.0f }; pc_guns_test_put(who, to, atan2f(him[1] - y, him[0] - x)); if (hads < 16) had[hads++] = who;
+    fprintf(stderr, "[player] a fighter from %.0f m away now at %.0f %.0f %.0f\n", (double)best / 100, (double)x, (double)y, (double)g); return 1;
+}
 /* on its top, looking across it: he stands there and does not ride */
 static void stand(int i) { float p[3]; memcpy(p, s_rail[i].at, 12); p[2] += 120.0f; pc_guns_test_place(p, atan2f(s_rail[i].along[0], -s_rail[i].along[1])); }
 static void ride(int i) { float p[3]; pcg_mad(p, s_rail[i].at, s_rail[i].along, 0); p[2] += 150.0f; pc_guns_test_place(p, atan2f(s_rail[i].along[1], s_rail[i].along[0])); }
 
+/* One of the street knocked down, he beside them: the game picks who can be helped (the skill's +0xC2C, its own 0x175420); then what the picture says: lock on (R1, or L1), held, and one of the four buttons */
+static int help(uint32_t c, const float at[3], uint16_t* press)
+{
+    static uint32_t who, had; static double put = -100, since = -100; static float full; static int state_, k_;
+    const int state = pc_guns_test_state(); const uint32_t chosen = pc_guns_test_offer(); (void)c;
+    if (state != state_) { if ((state >= 21 && state <= 24) || (state_ >= 21 && state_ <= 24)) fprintf(stderr, "[guns-test] help: state %d > %d\n", state_, state); state_ = state; }
+    if (chosen != had) { had = chosen; since = s_t; fprintf(stderr, "[guns-test] help: the game offers %08X, %.0f cm away\n", chosen, chosen ? (double)pcg_apart((const float[3]){ RF(chosen + 0xE0u), RF(chosen + 0xE4u), RF(chosen + 0xE8u) }, at) : 0.0); }
+    *press = 0;
+    if (state >= 21 && state <= 24) return 1;
+    if (chosen) { const double p = s_t - since; if (p > 0.5) { static const uint16_t kKey[3] = { 0x1000, 0x8000, 0x2000 }; const int n = (int)((p - 0.5) / 2.6); const double q = fmod(p - 0.5, 2.6); if (q < 2.3) *press = (uint16_t)(((k_ + n) & 1 ? 0x400u : 0x800u) | (q > 0.6 && q < 1.9 ? kKey[((k_ + n) >> 1) % 3] : 0u)); } if (p > 8.2) { since = s_t; k_ += 3; } return 1; }
+    if (s_t - put < 2.5) return 1;
+    /* one he has brought down lies where the blow threw them: there, a moment later, and six seconds for the game to offer them */
+    static uint32_t last, seen; static double fell = -1;
+    if (s_have && ok(s_key) && s_key != seen) last = s_key;
+    if (last && ok(last) && !(RF(last + 0x7F0u) > 0.0f)) { if (fell < 0 || s_t < fell) fell = s_t; if (s_t - fell < 1.6) return 1; }
+    if (fell >= 0 && s_t - fell >= 1.6 && last) {
+        const float to[3] = { RF(last + 0xE0u), RF(last + 0xE4u), RF(last + 0xE8u) }; seen = last; last = 0; fell = -1;
+        if (pcg_fine(to) && pcg_apart(to, at) < 6000) {
+            float u[3]; pcg_sub(u, at, to); u[2] = 0; const float X[3] = { 1, 0, 0 }; pcg_unit(u, X); float p[3], z; pcg_mad(p, to, u, 95.0f); p[2] += 60.0f; if (pc_guns_test_ground(p, &z)) p[2] = z + 5.0f;
+            fprintf(stderr, "[guns-test] help: %08X is down: beside them\n", seen); pc_guns_test_place(p, atan2f(-u[1], -u[0])); put = s_t + 3.5; return 1;
+        }
+    }
+    if (!s_have || !ok(s_key)) return 0;
+    const float h = RF(s_key + 0x7F0u); if (s_key != who) { who = s_key; full = h; }
+    if (h < 0.7f * full || !(h > 0.0f)) {                /* hit hard enough: he is beside them */
+        const float to[3] = { RF(who + 0xE0u), RF(who + 0xE4u), RF(who + 0xE8u) }; if (!pcg_fine(to)) return 0;
+        float u[3]; pcg_sub(u, at, to); u[2] = 0; const float X[3] = { 1, 0, 0 }; pcg_unit(u, X); float p[3], z; pcg_mad(p, to, u, 110.0f); p[2] += 60.0f; if (pc_guns_test_ground(p, &z)) p[2] = z + 5.0f;
+        fprintf(stderr, "[guns-test] help: %08X has %.0f of %.0f health: beside them\n", who, (double)h, (double)full);
+        pc_guns_test_place(p, atan2f(-u[1], -u[0])); put = s_t; who = 0; s_key = 0; s_have = 0; return 1;
+    }
+    return 0;
+}
 int pc_guns_test_aim(uint32_t cam, float* yaw, float* pitch)
 {
     (void)cam;
@@ -171,8 +221,14 @@ int pc_guns_test_aim(uint32_t cam, float* yaw, float* pitch)
     return 1;
 }
 extern volatile int g_gun_show_stick, g_gun_show_look;   /* pc_gun_test.c, cellPad.c: a test's sticks */
+void pc_guns_test_rails(const float from[3])
+{
+    find_rails(from);
+    for (int i = 0; i < s_rails; i++) fprintf(stderr, "[player] rail %d: %.0f %.0f %.0f along %.3f %.3f %.3f, %.0f cm, uses %X class %d\n", i, (double)s_rail[i].at[0], (double)s_rail[i].at[1], (double)s_rail[i].at[2], (double)s_rail[i].along[0], (double)s_rail[i].along[1], (double)s_rail[i].along[2], (double)s_rail[i].len, s_rail[i].uses, s_rail[i].cls);
+}
 int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
 {
+    if (__builtin_expect(pc_player_on(), 0)) return pc_player_frame(c);
     static int asked, s_ab;
     if (!asked) { asked = 1; { const char* q = getenv("PS3_PC_GUNS_TEST_AB"); s_ab = q && *q == '1'; } s_steps = getenv("PS3_PC_GUNS_TEST"); if (s_steps && !*s_steps) s_steps = 0; const char* e = getenv("PS3_PC_GUNS_TEST_S"); if (e && atof(e) > 1) s_each = atof(e); e = getenv("PS3_PC_GUNS_TEST_ALL"); s_all = e && *e == '1'; e = getenv("PS3_PC_GUNS_TEST_FULL"); s_full = e && *e == '1'; e = getenv("PS3_PC_GUNS_TEST_BRING"); s_bring = e && *e == '1'; }
     if (!s_steps) return 0;
@@ -202,7 +258,7 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
         began = s_at; down0 = pc_guns_test_down();
         fprintf(stderr, "[guns-test] step '%c' begins at %.0f %.0f %.0f\n", w, (double)at[0], (double)at[1], (double)at[2]);
         const int k = tolower(w);
-        pc_guns_choose(k == 'b' || k == 'x' ? 0 : 1, k == 'p' ? 1 : k == 't' ? 2 : 0);
+        pc_guns_choose(k == 'b' || k == 'x' || k == 'v' ? 0 : 1, k == 'p' ? 1 : k == 't' ? 2 : 0);
         s_have = 0; s_turn = 0;
         if (w == 'g') { find_rails(at); sort_rails(); s_try = -1; s_good = -1; }
         if ((w == 'c' && !s_edges) || (w == 'i' && !s_rails)) find_rails(at);
@@ -215,7 +271,10 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
         fprintf(stderr, "[guns-test] %d to fight, %d people within 80 m\n", foes, all);
         if (!s_at) fprintf(stderr, "[guns-test] his bolt costs %.2f of %.0f\n", (double)RF(c + 0x1F74u + 16u * 5u), (double)RF(c + 0x1F70u));
     }
-    if (w == 'g') {                                      /* one rail after the other until he rides */
+    uint16_t helps = 0;
+    if (w == 'v' && help(c, at, &helps)) {
+        pc_guns_test_press(helps);
+    } else if (w == 'g') {                               /* one rail after the other until he rides */
         pc_guns_test_press(0);
         if (s_good < 0 && s_try >= 0 && st->grinding) { s_good = s_try; fprintf(stderr, "[guns-test] he rides line %d (class %d, uses %X) at %.0f %.0f %.0f, %.0f cm long\n", s_try, s_rail[s_try].cls, s_rail[s_try].uses, (double)at[0], (double)at[1], (double)at[2], (double)s_rail[s_try].len); s_t0 = s_t - 1000; }
         else if (s_t - s_try_t > 0.9) { if (++s_try >= s_rails) { fprintf(stderr, "[guns-test] nothing to ride found\n"); s_t0 = s_t - 1000; } else { ride(s_try); s_try_t = s_t; } }
@@ -323,7 +382,7 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
             const float dy = remainderf(atan2f(to[1], to[0]) - atan2f(ahead[1], ahead[0]), 6.2831853f), dp = asinf(pcg_clamp(to[2], -1, 1)) - asinf(pcg_clamp(ahead[2], -1, 1));
             s_turn_yaw = 0.6f * dy; s_turn_pitch = 0.6f * dp; s_turn = 1;
             static double pulled;
-            const double every = tolower(w) == 't' ? 0.35 : 0.2;
+            const double every = w == 'v' ? 1.2 : tolower(w) == 't' ? 0.35 : 0.2;
             if (s_t < pulled) pulled = 0;
             if (s_t - pulled < 0.05) press |= PC_GUNS_R1;        /* (a pull: 50 ms) */
             else if (s_t - pulled > every && fabsf(dy) < 0.02f && fabsf(dp) < 0.02f && t > 1.0) { pulled = s_t; press |= PC_GUNS_R1; }
@@ -333,7 +392,7 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
         pc_guns_test_press(press);
     }
     if (w == 'd') { static int died; const int dead = st->away == PC_AWAY_DEAD; if (dead && !died) { died = 1; fprintf(stderr, "[guns-test] he is dead\n"); } if (died && !dead && st->out) { died = 0; fprintf(stderr, "[guns-test] he is back, the gun is out\n"); s_t0 = s_t - 1000; } }
-    if (!s_full && w != 'k' && w != 'e' && w != 'h' && w != 'y' && w != 'c' && w != 'd' && w != 'g' && w != 'x' && w != 'i' && w != 'b' && w != 'j' && w != 'm' && w != 'q' && w != 'a' && w != 'u' && w != 'n' && pc_guns_test_down() - down0 >= 2u && t < s_each - 1.5) s_t0 = s_t - (s_each - 1.5);      /* two are down: 1.5 s more */
+    if (!s_full && w != 'k' && w != 'e' && w != 'h' && w != 'y' && w != 'c' && w != 'd' && w != 'g' && w != 'x' && w != 'i' && w != 'b' && w != 'v' && w != 'j' && w != 'm' && w != 'q' && w != 'a' && w != 'u' && w != 'n' && pc_guns_test_down() - down0 >= 2u && t < s_each - 1.5) s_t0 = s_t - (s_each - 1.5);      /* two are down: 1.5 s more */
     if (t > (w == 'g' || w == 'd' ? 60.0 : s_each)) { pc_guns_test_press(0); if (s_t - s_t0 > 500 || t > s_each) { s_at++; s_t0 = s_t; g_gun_show_stick = g_gun_show_look = -1; if (!s_steps[s_at]) { pc_guns_choose(0, 0); fprintf(stderr, "[guns-test] done\n"); } } }
     return 1;
 }

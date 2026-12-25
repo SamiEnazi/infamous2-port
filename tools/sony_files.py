@@ -181,6 +181,10 @@ def fetch_text(url, timeout=30):
         return r.read().decode("utf-8", "replace")
 
 
+# How long a download waits for a lost connection, from the last new byte (as Save-Url in setup_common.ps1; tests set it)
+NET_WAIT = float(os.environ.get("PORT_NET_WAIT_S") or 600)
+
+
 def download(url, path, size, what, prog, check):
     """url -> path, resuming a .part left by an earlier try (Sony's servers answer byte ranges), checked by
     check(path) -> None or the reason it is wrong; one more try from the start when it is wrong."""
@@ -190,7 +194,8 @@ def download(url, path, size, what, prog, check):
         return
     part = path + ".part"
     counted = 0                                   # this file's bytes in prog (a retry counts them again)
-    for attempt in (1, 2, 3):
+    best, tries, wrong, quiet = 0, 0, 0, time.monotonic()
+    while True:
         have = os.path.getsize(part) if os.path.isfile(part) else 0
         if size is not None and have > size:
             os.remove(part)
@@ -215,6 +220,8 @@ def download(url, path, size, what, prog, check):
                             break
                         f.write(b)
                         got += len(b)
+                        if got > best:
+                            best, tries, quiet = got, 0, time.monotonic()
                         counted += len(b)
                         prog.add(len(b), f"downloading {what} from Sony ({mb(got)} of {mb(size or got)})")
             if size is not None and os.path.getsize(part) != size:
@@ -224,15 +231,27 @@ def download(url, path, size, what, prog, check):
                 prog.add(-counted, what)
                 counted = 0
                 os.remove(part)
-                raise OSError(why)
+                best, wrong = 0, wrong + 1
+                if wrong == 2:
+                    raise Fail(f"downloading {what} from Sony failed: {why}, twice. Try again later, or with another internet connection")
+                say(f"  {what}: {why} -- once more from the start")
+                continue
             retry_os(os.replace, part, path)
             return
         except (OSError, urllib.error.URLError) as e:
-            if attempt == 3:
-                raise Fail(f"downloading {what} from Sony failed: {e}. Check the internet connection and run Setup again "
+            tries += 1
+            code, left = getattr(e, "code", 0), NET_WAIT - (time.monotonic() - quiet)
+            here = isinstance(e, (PermissionError, FileNotFoundError)) or getattr(e, "errno", 0) == 28   # (a file on this PC)
+            if (left <= 0 and (tries > 5 or NET_WAIT < 300)) or (here and tries > 2) or (400 <= code < 500 and code not in (408, 416, 429)) or (code == 416 and tries > 2):
+                raise Fail(f"downloading {what} from Sony failed: {e}. Check the internet connection, then press Try again "
                            f"(what was downloaded so far is kept)")
-            say(f"  {what}: {e} -- trying again")
-            time.sleep(3 * attempt)
+            if code == 416:                       # the part does not fit any more: from the start
+                os.remove(part)
+                continue
+            if tries == 1:
+                say(f"  {what}: {e}")
+            say(f"  waiting: {f'Sony has a problem ({code})' if code else 'no internet connection'}, trying again ({tries})")
+            time.sleep(max(0.2, min(left, 30, 3 * 2 ** (tries - 1))))
 
 
 def marked(dl):

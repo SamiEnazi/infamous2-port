@@ -187,14 +187,12 @@ static void hold(const request* r, const pp_io* io, pp_req* q)
     for (uint32_t at = 0; at < n; at += 0x4000u) io->write(io->me, q->palette + at, p + at, n - at < 0x4000u ? n - at : 0x4000u);
     if (!s_api->eval(q, io)) ADD(s_held, 1);
 }
-/* (guns) Cole, while a gun is chosen: job 218's PC function makes him, as the layer that puts the gun in his hand is a part of it
+/* (guns) Cole, from the first gun that is picked: job 218's PC function makes him, as the layer that puts the gun in his hand is a part of it
  * (spurs/native_jobs/job218_gun.h). By his rig's parent table (../pc_gun_model.h: he has two) */
-int pc_guns_on(void);
+int pc_guns_awake(void);
 static int cole_with_gun(const request* r, const pp_io* io)
 {
-    static int on = -1;
-    if (__builtin_expect(on < 0, 0)) on = pc_guns_on();
-    if (!on || r->rig_size < 0x400u) return 0;
+    if (!pc_guns_awake() || r->rig_size < 0x400u) return 0;
     const uint8_t* rig = io->read(io->me, r->rig, 0x40);
     const pc_gun_rig* his = rig ? pc_gun_rig_of(pi_r16(rig), pi_r16(rig + 2)) : NULL;
     if (!his) return 0;

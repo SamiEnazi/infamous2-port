@@ -32,7 +32,11 @@ on:
       - tools/setup_common.ps1
       - tools/signature.ps1
       - assets/fonts/**
+      - assets/lang/ar/**
       - engine/third_party/imgui/**
+      - engine/libs/video/vk_overlay_lang.*
+      - engine/libs/video/vk_overlay_ar.h
+      - engine/libs/video/vk_overlay_words.h
       - .github/workflows/programs.yml
       - .github/signpath/**
   pull_request:
@@ -44,7 +48,11 @@ on:
       - tools/setup_common.ps1
       - tools/signature.ps1
       - assets/fonts/**
+      - assets/lang/ar/**
       - engine/third_party/imgui/**
+      - engine/libs/video/vk_overlay_lang.*
+      - engine/libs/video/vk_overlay_ar.h
+      - engine/libs/video/vk_overlay_words.h
       - .github/workflows/programs.yml
       - .github/signpath/**
   workflow_dispatch:

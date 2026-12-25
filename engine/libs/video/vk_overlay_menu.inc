@@ -39,6 +39,7 @@
  */
 #include "../../include/ps3emu/ps3_cheats.h"
 #include "../../include/ps3emu/ps3_trophy_ui.h"   /* [trophies] the Trophies page */
+#include "../game/pc_guns.h"                   /* (guns) Mods: Cole's guns */
 #include "../../include/ps3emu/ps3_discord.h"   /* [discord] About: Show on Discord */
 #include <ctype.h>
 #include <functional>
@@ -293,10 +294,15 @@ static ImFont* f_bold(void) { ImFont* b = vk_ov_theme_bold(); return b ? b : f_r
 static ImFont* f_semi(void) { return s_font_semi ? s_font_semi : f_bold(); }
 static float tw(ImFont* f, float px, const char* t) { return f->CalcTextSizeA(S(px), FLT_MAX, 0.0f, t).x; }
 static void txt(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col, const char* t) { dl->AddText(f, S(px), p, col, t); }
-/* "Barlow Condensed": the bold face drawn narrower (its vertices squeezed) */
-static float tw_cond(float px, const char* t, float sx = 0.84f) { return tw(f_bold(), px, t) * sx; }
-static void txt_cond(ImDrawList* dl, float px, ImVec2 p, ImU32 col, const char* t, float sx = 0.84f)
+/* [lang] Arabic letters in it, as it is shown */
+static bool txt_ar(const char* t) { if (!vk_ov_rtl()) return false; t = vk_ov_tr(t); return ar_has(t, t + strlen(t)); }
+/* "Barlow Condensed": the bold face drawn narrower (its vertices squeezed). Arabic keeps its width: its letters are joined
+ * by thin strokes that a squeeze breaks */
+static float squeeze(const char* t) { return txt_ar(t) ? 1.0f : 0.84f; }
+static float tw_cond(float px, const char* t) { return tw(f_bold(), px, t) * squeeze(t); }
+static void txt_cond(ImDrawList* dl, float px, ImVec2 p, ImU32 col, const char* t, float sx = 0.0f)
 {
+    if (sx <= 0.0f) sx = squeeze(t);
     const int v0 = dl->VtxBuffer.Size;
     dl->AddText(f_bold(), S(px), p, col, t);
     for (int i = v0; i < dl->VtxBuffer.Size; i++) dl->VtxBuffer[i].pos.x = p.x + (dl->VtxBuffer[i].pos.x - p.x) * sx;
@@ -305,6 +311,19 @@ static void txt_cond(ImDrawList* dl, float px, ImVec2 p, ImU32 col, const char* 
 static float txt_spaced(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col, const char* t, float sp)
 {
     float x = p.x;
+    if (vk_ov_rtl()) {   /* [lang] joined letters stay together; Latin ones go from the last to the first (the list is mirrored) */
+        t = vk_ov_tr(t);
+        ArText c;
+        ar_decode(t, t + strlen(t), c);
+        if (ar_has(t, t + strlen(t))) { if (dl) dl->AddText(f, S(px), p, col, t); return tw(f, px, t); }
+        for (size_t i = c.size(); i-- > 0; ) {
+            std::string g;
+            ar_put(g, c[i]);
+            if (dl) dl->AddText(f, S(px), ImVec2(x, p.y), col, g.c_str());
+            x += tw(f, px, g.c_str()) + S(sp);
+        }
+        return x - p.x;
+    }
     for (const char* c = t; *c; c++) {
         if (dl) dl->AddText(f, S(px), ImVec2(x, p.y), col, c, c + 1);
         x += f->CalcTextSizeA(S(px), FLT_MAX, 0.0f, c, c + 1).x + S(sp);
@@ -314,6 +333,7 @@ static float txt_spaced(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col
 /* the text in at most w pixels: smaller (to 80%), then cut with "..." */
 static void txt_fit(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col, const char* t, float w, float align = 0.0f)
 {
+    t = vk_ov_tr(t);   /* [lang] cut what is shown, not the English */
     float size = px, width = tw(f, size, t);
     if (width > w) { size = px * (w / width > 0.8f ? w / width : 0.8f); width = tw(f, size, t); }
     if (width <= w + 0.5f) {
@@ -321,7 +341,11 @@ static void txt_fit(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col, co
         return;
     }
     std::string s = t;
-    while (!s.empty() && tw(f, size, (s + "...").c_str()) > w) s.pop_back();
+    VkOvNames cut;     /* [lang] pieces of a text are not texts */
+    while (!s.empty() && tw(f, size, (s + "...").c_str()) > w) {
+        while (s.size() > 1 && ((unsigned char)s.back() & 0xC0) == 0x80) s.pop_back();   /* a whole letter, not a byte of it */
+        s.pop_back();
+    }
     s += "...";
     dl->AddText(f, S(size), ImVec2(p.x, p.y + (S(px) - S(size)) * 0.5f), col, s.c_str());
 }
@@ -433,6 +457,19 @@ static void page_display(Rows& R)
       const double hh = 2.0 * atan(tan(vv * 0.5) * (16.0 / 9.0) * (double)vk_postfx_aspect_k());
       r.st(have ? sfmt("The free camera now sees %.0f\xC2\xB0 across, %.0f\xC2\xB0 up and down.", hh * 57.29578, vv * 57.29578)
                 : std::string("Not in this build (its lift has no camera hooks)."), !have); }
+    if (pc_fp_on()) {   /* [first person] libs/game/pc_fp.c; the choice is remembered whoever makes it (guns_poll sees a tap of R3) */
+        mrow_toggle(R, "fpv", "First person", pc_fp_wanted() != 0, [](bool on) { pc_fp_set(on ? 1 : 0); apply_setting(V_FP, on ? "1" : "0"); })
+            .d("Play through Cole's own eyes. R3 or the T key changes it while you play.").c(0).live(V_FP);
+        mrow_slider(R, "fpfov", "First person view", (float)s_ui.fpfov, 70.0f, 120.0f, 2.0f, sfmt("%d\xC2\xB0", s_ui.fpfov),
+                    [](float v) { s_ui.fpfov = (int)v; char b[16]; snprintf(b, sizeof b, "%d", s_ui.fpfov); apply_setting(V_FP_FOV, b); })
+            .d("How much you see from side to side.").c(0).live(V_FP_FOV);
+        mrow_slider(R, "fpmove", "View movement", (float)s_ui.fpmove, 0.0f, 100.0f, 10.0f, sfmt("%d%%", s_ui.fpmove),
+                    [](float v) { s_ui.fpmove = (int)v; char b[16]; snprintf(b, sizeof b, "%d", s_ui.fpmove); apply_setting(V_FP_MOVE, b); })
+            .d("Steps, landings and hits. 0% is a still view.").c(0).live(V_FP_MOVE);
+        mrow_slider(R, "fpspeed", "Sense of speed", (float)s_ui.fpspeed, 0.0f, 100.0f, 10.0f, sfmt("%d%%", s_ui.fpspeed),
+                    [](float v) { s_ui.fpspeed = (int)v; char b[16]; snprintf(b, sizeof b, "%d", s_ui.fpspeed); apply_setting(V_FP_SPEED, b); })
+            .d("The wider view, the wind and the soft edges when Cole flies, falls or rides. 0% is off.").c(0).live(V_FP_SPEED);
+    }
     mrow_choice(R, "theme", "Menu theme", vs({ "Hero", "Infamous" }), vk_ov_theme_red(),
                 [](int i) { apply_setting(V_THEME, i ? "infamous" : "hero"); })
         .d("Blue or red menu colours.").c(0).live(V_THEME);
@@ -712,7 +749,7 @@ static void page_graphics(Rows& R)
     /* [aa] feat/aa: one choice for post AA + MSAA, and the thin-lines switch (vk_overlay_aa.inc) */
     { const int a = aa_choice_get();
       MRow& r = mrow_choice(R, "aa", "Anti-aliasing", vs(kAaChoiceName, AA_CHOICES), a, [](int i) { aa_choice_set(i); });
-      r.d(kAaChoiceHint).c(a > AA_TEMPORAL ? 2 : 1).cm(a < AA_TEMPORAL ? CMP_SPLIT : CMP_NONE).var(V_MSAA);
+      r.d(s_le_integrated ? kAaChoiceHintIgpu : kAaChoiceHint).c(a > AA_TEMPORAL ? 2 : 1).cm(a < AA_TEMPORAL ? CMP_SPLIT : CMP_NONE).var(V_MSAA);
       if (a == AA_TEMPORAL && !s_census && !vk_smaat_running()) r.st("Not in use now (upscaling, MSAA or this PC): plain SMAA instead.");
       if (aa_msaa_changed()) r.var(V_AA).wh(WH_PENDING); else r.live(V_AA); }
     mrow_toggle(R, "thin", "Thin lines", thin_lines_get(), [](bool on) { thin_lines_set(on); }).d(kThinLinesHint).c(1).live(V_ALPHA_AA);
@@ -838,7 +875,7 @@ static void page_audio(Rows& R)
         code.push_back("auto");
         int sel = autom ? 0 : -1;
         for (const auto& k : kLang) {
-            if (s_lang.ntext && !lang_has(s_lang.text, s_lang.ntext, k.name)) continue;
+            if (k.code[0] == '-' || (s_lang.ntext && !lang_has(s_lang.text, s_lang.ntext, k.name))) continue;
             if (!autom && !SDL_strcasecmp(cur, k.code)) sel = (int)o.size();
             o.push_back(k.brief); code.push_back(k.code);
         }
@@ -863,8 +900,22 @@ static void page_audio(Rows& R)
     }
     lang_opts(V_VOICE_LANG, s_lang.voice, s_lang.nvoice, R, "voice", "Voice", "Dialogue and movie voices. Only dubs on your disc.");
     if (s_lang.nvoice == 1) R.back().st(sfmt("This disc has one dub: %s.", lang_brief(s_lang.voice[0])));
-    lang_opts(V_TEXT_LANG, s_lang.text, s_lang.ntext, R, "text", "Text", "Menus, HUD and subtitles.");
+    lang_opts(V_TEXT_LANG, s_lang.text, s_lang.ntext, R, "text", "Text", "Menus, HUD and subtitles. A change applies when the game starts again.");
+    if (!s_census && !s_rows_only) for (auto& o : R.back().opts) if (o == "Arabic") o = vk_ov_arabic_name();   /* in its own letters, as below */
+    if (const char* bad = s_census ? NULL : arabic_fault_text()) {      /* chosen at the start, and not what is on the screen */
+        if (!lang_changed(V_TEXT_LANG)) { R.back().cur = -1; R.back().vtext = "Arabic (not in use)"; R.back().st(bad, true); }
+    }
     if (!s_lang.ntext && !s_census) R.back().st("No language files found on this disc.", true);
+    {   /* [lang] this menu's own words (vk_overlay_lang.h) */
+        static const char* const kCode[] = { "auto", "en", "ar" };
+        char cur[48];
+        lang_choice(V_MENU_LANG, cur, sizeof cur);
+        const int sel = vk_ov_lang_parse(cur) == VK_OV_AR ? 2 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
+        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
+        if (!s_census && !s_rows_only) r.opts[2] = vk_ov_arabic_name();
+        r.d("The language of this menu and its messages.").c(0).live(V_MENU_LANG);
+        r.st("Automatic: Arabic when the game's text is Arabic, else English.");
+    }
 }
 
 static void page_controls(Rows& R)
@@ -1083,6 +1134,9 @@ static void page_mods(Rows& R)
       if (restart && ps3_host_can_restart())
           mrow_action(R, "restart", "Restart to apply", "Restart", [] { s_restart_ask = 1; })
               .d("Starts the game again with the mods as set (back at the title screen).").wh(WH_PENDING); }
+    { const char* e = getenv("PS3_PC_GUNS"); const bool on = !(e && e[0] == '0' && !e[1]);      /* (guns) libs/game/pc_guns.c: read at the start */
+      mrow_toggle(R, "guns", "Cole's guns", on, [](bool v) { fx_set("PS3_PC_GUNS", v ? "1" : "0"); })
+          .d("A Weapons tab in the Powers menu. Nothing changes until you pick a gun there.").ex("PS3_PC_GUNS").wh(on != (pc_guns_on() != 0) ? WH_PENDING : WH_RESTART); }
     mrow_action(R, "folder", "Mods folder", "Open", [] {
 #ifdef _WIN32
                     ps3_game_mods_open_folder();
@@ -1599,11 +1653,19 @@ static int nav_dy(void)
     if (kp(ImGuiKey_DownArrow) || kp(ImGuiKey_GamepadDpadDown) || kp(ImGuiKey_GamepadLStickDown) || nav_scripted("down")) return 1;
     return 0;
 }
-static int nav_dx(void)
+static int nav_dx(void)   /* 1: on, to the next value; [lang] that is to the left in a mirrored menu (a script says it as in English) */
 {
-    if (kp(ImGuiKey_LeftArrow) || kp(ImGuiKey_GamepadDpadLeft) || kp(ImGuiKey_GamepadLStickLeft) || nav_scripted("left")) return -1;
-    if (kp(ImGuiKey_RightArrow) || kp(ImGuiKey_GamepadDpadRight) || kp(ImGuiKey_GamepadLStickRight) || nav_scripted("right")) return 1;
-    return 0;
+    static bool was, wait;
+    const bool rtl = vk_ov_rtl();
+    if (rtl != was) { was = rtl; wait = true; }   /* the press that changed the language must not count again the other way round */
+    if (wait) {
+        for (ImGuiKey k : { ImGuiKey_LeftArrow, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight })
+            if (ImGui::IsKeyDown(k)) return 0;
+        wait = false;
+    }
+    if (kp(ImGuiKey_LeftArrow) || kp(ImGuiKey_GamepadDpadLeft) || kp(ImGuiKey_GamepadLStickLeft)) return rtl ? 1 : -1;
+    if (kp(ImGuiKey_RightArrow) || kp(ImGuiKey_GamepadDpadRight) || kp(ImGuiKey_GamepadLStickRight)) return rtl ? -1 : 1;
+    return nav_scripted("left") ? -1 : nav_scripted("right") ? 1 : 0;
 }
 static bool nav_ok(void)
 {
@@ -1733,7 +1795,7 @@ static float draw_card(ImDrawList* dl, const Card& cd, float W, float H, bool sh
     { const float room = iw - chip_w - S(10);
       const float tw0 = tw_cond(24, cd.title.c_str());
       if (tw0 <= room) txt_cond(dl, 24, ImVec2(cx, y), C_TEXT, cd.title.c_str());
-      else txt_cond(dl, 24, ImVec2(cx, y), C_TEXT, cd.title.c_str(), 0.84f * room / tw0 > 0.6f ? 0.84f * room / tw0 : 0.6f); }
+      else txt_cond(dl, 24, ImVec2(cx, y), C_TEXT, cd.title.c_str(), std::max(0.6f, squeeze(cd.title.c_str()) * room / tw0)); }
     y += S(24);
     if (desc_h > 0) { y += S(10); dl->AddText(f_reg(), S(16), ImVec2(cx, y), C_DESC, cd.desc.c_str(), NULL, iw); y += desc_h; }
     if (st_h > 0) { y += S(6); dl->AddText(f_reg(), S(14), ImVec2(cx, y), cd.warn ? C_AMBER : C_MUTED2, cd.status.c_str(), NULL, iw); y += st_h; }
@@ -1775,12 +1837,15 @@ static void draw_split(ImDrawList* dl, float W, float H)
     const float x0 = S(700) < W * 0.9f ? S(700) : W * 0.5f;
     const float x = x0 + (W - x0) * s_split;
     dl->AddRectFilled(ImVec2(x - S(1), 0), ImVec2(x + S(1), H), rgba(255, 255, 255, 0.9f));
+    /* [lang] left of the line on the screen is the PS3 look, in every language: in a mirrored menu that is after the line here */
+    const bool rtl = vk_ov_rtl();
     const float lw = txt_spaced(NULL, f_semi(), 12, ImVec2(0, 0), 0, "PS3", 1) + S(18);
-    rect(dl, ImVec2(x - S(10) - lw, S(22)), ImVec2(x - S(10), S(22) + S(21)), rgba(0, 0, 0, 0.65f), 5);
-    txt_spaced(dl, f_semi(), 12, ImVec2(x - S(10) - lw + S(9), S(25)), C_TEXT, "PS3", 1);
     const float yw = txt_spaced(NULL, f_bold(), 12, ImVec2(0, 0), 0, "YOURS", 1) + S(18);
-    rect(dl, ImVec2(x + S(10), S(22)), ImVec2(x + S(10) + yw, S(22) + S(21)), acc(), 5);
-    txt_spaced(dl, f_bold(), 12, ImVec2(x + S(19), S(25)), C_DARK, "YOURS", 1);
+    const float px = rtl ? x + S(10) : x - S(10) - lw, yx = rtl ? x - S(10) - yw : x + S(10);
+    rect(dl, ImVec2(px, S(22)), ImVec2(px + lw, S(22) + S(21)), rgba(0, 0, 0, 0.65f), 5);
+    txt_spaced(dl, f_semi(), 12, ImVec2(px + S(9), S(25)), C_TEXT, "PS3", 1);
+    rect(dl, ImVec2(yx, S(22)), ImVec2(yx + yw, S(22) + S(21)), acc(), 5);
+    txt_spaced(dl, f_bold(), 12, ImVec2(yx + S(9), S(25)), C_DARK, "YOURS", 1);
     /* the mouse drags the line itself (not through the card: last frame's top) */
     const ImVec2 mp = ImGui::GetIO().MousePos;
     if (!menu_modal() && ImGui::IsMouseClicked(0) && hov(ImVec2(x - S(8), 0), ImVec2(x + S(8), H)) &&
@@ -1789,7 +1854,7 @@ static void draw_split(ImDrawList* dl, float W, float H)
         if (!ImGui::IsMouseDown(0)) s_line_drag = false;
         else { const float f = (mp.x - x0) / (W - x0); s_split = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f; }
     }
-    vk_postfx_set_compare(x / W);
+    vk_postfx_set_compare(rtl ? (W - x) / W : x / W);
 }
 
 /* one row's controls on the right; mouse clicks act through row_step / slider_to */
@@ -2060,6 +2125,7 @@ static void remap_page(ImDrawList* dl, ImVec2 a, float w, float h, double now, b
 /* the release notes (Update > What's new) */
 static void notes_page(ImVec2 a, float w, float h, bool nav)
 {
+    VkOvNames names;   /* [lang] the notes are not the menu's texts */
     static UpdateStatus v;
     { std::lock_guard<std::mutex> g(s_upd_lock); v = s_upd; }
     ImGui::SetCursorScreenPos(a);
@@ -2187,8 +2253,8 @@ static void draw_menu(double now)
         int k = 0;
         for (const MRow& r : R) {
             if (r.kind == RK_HEAD || r.label.empty() || r.compact) continue;
-            if (k == 8) { names += ", ..."; break; }
-            names += (k ? ", " : "") + r.label;
+            if (k == 8) { names += vk_ov_rtl() ? "\xD8\x8C ..." : ", ..."; break; }
+            names += vk_ov_rtl() ? (k ? "\xD8\x8C " : "") + std::string(vk_ov_tr(r.label.c_str())) : (k ? ", " : "") + r.label;   /* [lang] name by name: some are Arabic already (trophies) */
             k++;
         }
         cd.desc = names;

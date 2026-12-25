@@ -454,9 +454,10 @@ $script:list = $null
 # recomplauncher.json's settings: the F2 menu's own table (tools\make_rl_settings.py). The full zip has the file in tools\.
 function Get-SettingList {
     if ($script:list) { return }
-    $f = Join-Path $PSScriptRoot "recomplauncher.json"
-    if (-not (Test-Path -LiteralPath $f)) { $f = Join-Path $root "recomplauncher.json" }
-    if (-not (Test-Path -LiteralPath $f)) { Stop-Cli "port-files-missing" "recomplauncher.json (the list of settings) is missing from $root." }
+    # (a full zip's folder that an old Setup.exe updated has both: the newer one is right)
+    $f = @((Join-Path $PSScriptRoot "recomplauncher.json"), (Join-Path $root "recomplauncher.json") | Where-Object { Test-Path -LiteralPath $_ } |
+           Sort-Object { [IO.File]::GetLastWriteTimeUtc($_) } -Descending)[0]
+    if (-not $f) { Stop-Cli "port-files-missing" "recomplauncher.json (the list of settings) is missing from $root." }
     $script:list = @(([IO.File]::ReadAllText($f) | ConvertFrom-Json).settings)
 }
 function Get-IniKey([string]$Line) { if ($Line -match '^[ \t]*([^=\s#;\[][^=]*?)[ \t]*=') { $Matches[1] } else { "" } }

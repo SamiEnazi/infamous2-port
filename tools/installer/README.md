@@ -16,11 +16,22 @@ console window of their own (minimized to the taskbar, not hidden), and shows wh
 | INSTALL! | `tools/run_steps.ps1 -Do install`, which runs `tools/setup_build.ps1` (the same as *Install inFAMOUS 2.cmd*) |
 | UPDATE! | `tools/run_steps.ps1 -Do update`, which runs `tools/update_port.ps1` |
 | PLAY! | `tools/play.ps1` (the same as *Play inFAMOUS 2.cmd*) |
+| a game is dropped or chosen | `tools/check_game.ps1`: which copy it is, and what is missing. It changes nothing |
+| the HD textures' zip is dropped | `tools/add_hdtex.ps1`: unpacks it into `hdtex` and turns it on |
+| REPORT THE PROBLEM | `tools/report.ps1`: `work/report.txt` without names and folders, on the clipboard, and the address of a filled-in GitHub issue. The program opens it in the browser; nothing is sent before the player presses Submit there |
+
+The last three write their lines to `work/<script>-lines.txt`, which the program reads. If one of them can't run, the
+window works as it did without it.
+
+An update brings a new version of this program too: `update_port.ps1` hands over to the new version's own
+`update_port.ps1`, and `tools/launcher.ps1` puts the program into installs that never had it (made by `Setup.exe`), or
+have an older one, from the prebuilt engine's zip. **Raise `version.h` for every release**: an install keeps the program
+with the higher version. After an update the old window starts the new program and closes.
 
 The program itself writes one file, `settings.ini` in the port's folder (and, for *Skip* while the shaders are prepared,
 the empty file `work/skip-shaders`, which the script looks for). It downloads and unpacks nothing, needs no
 administrator rights, doesn't touch the registry or the "downloaded from the internet" marks, and makes no copy of
-itself. It is not packed or obfuscated. Up to v0.7.2 it is not signed (below). Closing it while it installs
+itself. It opens a page in the browser only when you click for it (the HD textures' page, the report). It is not packed or obfuscated. Up to v0.7.3 it is not signed (below). Closing it while it installs
 asks first, then stops the script and everything the script started. The next start goes on from there, with the game
 that was chosen (`work/setup-source.txt`, deleted when the install is done).
 
@@ -36,14 +47,33 @@ To remove the port: delete its folder and the desktop shortcut.
 | `settings.cpp` | the settings: `tools/setup_exe/settings_table.json` (made from the F2 menu) on `settings.ini` |
 | `comic.cpp` | the look: the burst, captions, panels, the backdrop (or the picture from the player's own copy) |
 | `fonts.cpp` | the open fonts of `assets/fonts`, carried inside |
+| `lang.cpp` | the window in Arabic (below) |
 | `render_sdl.cpp` | Dear ImGui's draw lists on SDL3's 2D renderer |
-| `installer.rc`, `installer.manifest` | icon, fonts, version information, runs as the player |
+| `installer.rc`, `installer.manifest` | icon, fonts, Arabic texts, version information, runs as the player |
 | `version.h` | the version, the same as Setup.exe's |
 
 Build: `build.cmd` on Windows (Visual Studio 2022, SDL3 in `deps`; the result is in `work/installer`). It also compiles
 on Linux (`build.sh`), but Linux keeps its own installer (`setup.sh`). `build.cmd pictures` makes a test build that can
-save pictures of its pages (`--page`, `--scale`, `--shot`). Options: `--folder <port>`, `--game <folder|.iso|.pkg>`,
+save pictures of its pages (`--page`, `--scale`, `--shot`, and `--do` for clicks, keys and dropped files before that;
+`tests/installer/test_window.ps1` uses it). Options: `--folder <port>`, `--game <folder|.iso|.pkg>`,
 `--update`.
+
+## In Arabic
+
+The link at the top of the window and the setting *Menu language* switch at once. It is the F2 menu's setting, `PS3_MENU_LANG` in
+`settings.ini`: `en`, `ar`, or `auto`, which is Arabic when the game's text is (`PS3_TEXT_LANG`), else English. The code is the F2 menu's
+too: `engine/libs/video/vk_overlay_lang.h`.
+
+- The source keeps its English texts and the places of the English window. A text is looked up when it is drawn, in
+  `assets/lang/ar/launcher.txt` and `menu.txt` (both inside the program), and the finished picture is mirrored. Letters, the burst, ticks and
+  paths are turned back; mouse, arrow keys and gamepad go by what is seen.
+- A sentence put together from pieces is looked up whole, by its form (`Step %d of %d`). For anything built from pieces that are
+  themselves shortened or listed, `Tr()` gives the translation of a piece.
+- The lines of the scripts (`work/setup.log`) are found the same way; one that is not known stays English, from left to right.
+- After a change of a text, here or in a script: `python tools/menu_lang.py check` says what is missing, and what is no longer there.
+  `python tools/menu_lang.py launcher <translations.jsonl>...` writes the file. The test build tells the texts without a translation that it
+  drew (`PS3_MENU_LANG_GAPS=<file>`).
+- Arabic letters are Noto Sans Arabic; in the headings and the burst their strokes are drawn thicker, to stand beside Anton.
 
 ## A signed release
 
@@ -70,4 +100,4 @@ SignPath signs only what that workflow built from this repository.
    Foundation's or has no timestamp.
 6. The release's text ends with a link to the README's *Code signing policy*. SignPath's terms ask for it.
 
-Known limit: a path with letters the fonts don't have (Chinese, Arabic...) shows `?` for them; the path itself works.
+Known limit: a path with letters the fonts don't have (Chinese, Cyrillic...) shows `?` for them; the path itself works.

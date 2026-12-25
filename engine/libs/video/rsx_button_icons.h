@@ -68,7 +68,7 @@ int rsx_button_icons_upload(uint32_t fmt, uint32_t w, uint32_t h, uint32_t level
 
 /* Cole's guns (PS3_PC_GUNS, libs/game/inf2_guns_page.c): ten pictures of the port's own in the atlas, in places the title's texts never
  * use, drawn in every mode. The page gives the font letters for them. */
-enum { RSX_GUN_TAB, /* then AMP, Glock 17kV, M16Hz, ColeRay, Bolt Action, Zap, Pinball, Tripwire */ RSX_GUN_ARROW = 9, RSX_GUN_ICONS };
+enum { RSX_GUN_TAB, /* then AMP, Short Fuse, M16Hz, ColeRay, Bolt Action, Zap, Pinball, Tripwire */ RSX_GUN_ARROW = 9, RSX_GUN_ICONS };
 void rsx_button_icons_guns(int on);
 int  rsx_button_icons_gun_cell(int i, short out[4]);     /* where one is: x, y, w, h */
 void rsx_button_icons_guns_draw(uint8_t* rgba, uint32_t row_bytes);   /* (for tests: the pictures alone) */
@@ -96,13 +96,19 @@ void rsx_button_icons_draw(uint8_t* rgba, uint32_t row_bytes, int mode,
  * rsx_button_icons_image(), which knows them by size, format and a hash of
  * their level-0 blocks; for a mode other than PlayStation it uploads the
  * picture rsx_button_icons_image_draw() makes instead (RGBA8, 4x the size,
- * its own mips), and redraws it on the same generation as the atlas. */
+ * its own mips), and redraws it on the same generation as the atlas. Behind
+ * them come the six pictures of the aiming circle, which have a generation of
+ * their own in the engine: a gun drawn does not redraw the button glyphs. */
 enum {
     PS3_BTNIMG_R2 = 1, PS3_BTNIMG_R1, PS3_BTNIMG_L1,
     PS3_BTNIMG_CROSS, PS3_BTNIMG_TRIANGLE, PS3_BTNIMG_SQUARE, PS3_BTNIMG_CIRCLE,
     PS3_BTNIMG_DPAD_DOWN,
-    PS3_BTNIMG_COUNT = PS3_BTNIMG_DPAD_DOWN
+    PS3_BTNIMG_COUNT = PS3_BTNIMG_DPAD_DOWN,
+    /* the circle he aims with: its dark backing, the white ring, four crackling ones. While one of the guns is in his hand a dot
+     * stands there instead (rsx_button_icons_dot), in every mode: the game still places, colours and hides it */
+    PS3_BTNIMG_RING_BACK, PS3_BTNIMG_RING, PS3_BTNIMG_RING_LAST = PS3_BTNIMG_RING + 4
 };
+void rsx_button_icons_dot(int on);
 
 /* `blocks` = level 0 as stored (`bytes` of it), `fmt` the NV4097 format byte.
  * Returns the picture (PS3_BTNIMG_*), or 0 for anything else. */

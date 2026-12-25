@@ -25,7 +25,7 @@
 
 static int s_le_auto = -1;                    /* -1 not decided, 0 standard, 1 low-end */
 static unsigned s_le_mb;
-static int s_le_integrated, s_le_changed;
+static int s_le_changed;   /* (s_le_integrated: vk_overlay.cpp, the menu's anti-aliasing row asks for it too) */
 
 static const char* le_std(int i) { return s_le_def[i][0] ? s_le_def[i] : kLowEnd[i].std_; }
 /* the value in effect: the variable, else what the module uses without it */

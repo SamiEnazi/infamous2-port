@@ -57,6 +57,7 @@ extern "C" void amp_aim_set_pose_file(const char*) {}     /* (libs/spurs/native_
 
 #include "../ppu_fs_lang.h"
 #include "../ppu_fs_mods.h"
+#include "../ppu_fs_arabic.h"
 #include "../../../libs/video/mod_preview.h"
 
 /* the live mods' guest memory and write tracker (the engine's; none here: live_pass does nothing) */

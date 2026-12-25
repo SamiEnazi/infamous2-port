@@ -13,6 +13,8 @@
 static const char* const kAaChoiceName[] = { "Off", "FXAA (fast)", "SMAA (sharper)", "Temporal SMAA (like MSAA)", "SMAA + MSAA 2x", "SMAA + MSAA 4x" };
 enum { AA_CHOICES = 6, AA_TEMPORAL = 3 };   /* (vk_overlay_menu.inc's kPreset names them by index) */
 static const char kAaChoiceHint[] = "Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA costs much more GPU time and needs a restart.";
+/* integrated graphics (a player, 2026-12-24: 60 fps without MSAA, 26 with 4x, on a Ryzen 5 6600H's Radeon) */
+static const char kAaChoiceHintIgpu[] = "Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA is too heavy for most integrated graphics like yours: 4x can cut the frame rate by more than half. It needs a restart.";
 static const char kThinLinesHint[] = "Keeps ropes, wires and fences whole at a distance (restart).";
 
 /* The choice in effect: post AA as it runs now, MSAA as the next start reads it. */
@@ -54,7 +56,7 @@ static void aa_choice_row(void)
     if (ImGui::Combo("Anti-aliasing", &c, kAaChoiceName, AA_CHOICES)) aa_choice_set(c);
     if (aa_msaa_changed()) restart_mark(V_MSAA, true);
     else live_mark(V_AA);
-    hint(kAaChoiceHint);
+    hint(s_le_integrated ? kAaChoiceHintIgpu : kAaChoiceHint);
 }
 static void thin_lines_row(void)
 {

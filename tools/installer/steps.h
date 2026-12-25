@@ -38,6 +38,27 @@ private:
     void Read();
 };
 
+// One of the port's small scripts, beside the steps: tools/check_game.ps1, add_hdtex.ps1, report.ps1. It writes its lines
+// to a file in work/ (-Out), the last one "== exit <code>".
+struct Task
+{
+    bool running = false;
+    int code = -1;                    // of the script, when it is over; -1: it did not get that far
+    bool Start(const std::string& root, const std::string& script, const std::vector<std::string>& args);
+    bool Poll();                      // true when something changed
+    void Stop();
+    std::string Value(const std::string& name) const;   // "title: BCES01143" -> "BCES01143", the last one; "" when there is none
+    std::string Said() const;         // its last whole sentence: the last line that is none of the marked ones
+    ~Task() { Stop(); }
+private:
+    std::string file, text;
+    void* process = nullptr;
+    void* job = nullptr;
+};
+
+// "inFAMOUS 2.exe" in the port's folder, started anew (an update has put a new one there)
+bool StartLauncher(const std::string& root);
+
 // The game: tools/play.ps1, as "Play inFAMOUS 2.cmd" starts it.
 struct Play
 {

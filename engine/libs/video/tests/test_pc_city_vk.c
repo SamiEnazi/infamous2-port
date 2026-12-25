@@ -6,6 +6,8 @@
  *   3  nothing is left to the old path, and the picture is the same, pixel by pixel (a rounding at an edge aside)
  *   4  a texture's memory changes: the old path has the objects back, the new picture is learned, the city has them again
  *   5  objects leave, others come; again the same picture as the old path's
+ *   6  the depths: what the city drew, drawn once more by the old path only where the depth is the very same. One that is a
+ *      step off flickers where two surfaces lie close (a freight car's door and the light panel behind it, issue 210)
  *
  * Built and run by test_pc_city_vk_win.py: with one texture table and without (PS3_VK_BINDLESS=0), with the backend on its
  * own thread and without. PS3RECOMP_VK_DEVICE picks the GPU. */
@@ -160,13 +162,17 @@ static void views(void)
         }
     }
 }
-/* job 204's order of operations: the object relative to the camera, times the pass's matrix */
+/* job 204's order of operations: the object relative to the camera, times the pass's matrix. s_zero: rounded toward zero, as the
+ * SPU did it and job 204 until v0.7.1 */
+static int s_zero;
 static void mvp(const struct city_cull_view* v, const float w[4][3], float o[4][4])
 {
+    const unsigned csr = _mm_getcsr(); if (s_zero) _mm_setcsr(csr | 0x6000u);
     for (int r = 0; r < 4; r++) {
         const float x = w[r][0] - (r == 3 ? v->cam[0] : 0), y = w[r][1] - (r == 3 ? v->cam[1] : 0), z = w[r][2] - (r == 3 ? v->cam[2] : 0);
         for (int c = 0; c < 4; c++) o[r][c] = x * v->vp[c] + y * v->vp[4 + c] + z * v->vp[8 + c] + (r == 3 ? v->vp[12 + c] : 0);
     }
+    _mm_setcsr(csr);
 }
 
 /* ---- a frame ---- */
@@ -388,6 +394,33 @@ static void same(const char* dir, const char* what, const char* tag)
     CHECK(q.drawn > SW * SW / 20u && q.diff <= SW * SW / 2000u, "%s: the same shadow map (%u pixels differ, worst by %u; %u%% covered)", what, q.diff, q.worst, 100u * q.drawn / ((u32)SW * SW));
 }
 
+/* the picture's objects by the city (or the old path), their colour wiped, then the old path once more where the depth is the
+ * very same; the pixels that got a colour */
+static u32 depth_pass(int city, int zero)
+{
+    static u8 pic[W * H * 4];
+    for (u32 p = 2; p-- > 0;) {
+        begin_pass(p); u32 g = 0;
+        if (city && (g = pc_city_cull_take(p)) != 0) { struct city_cull_view v = s_view[p]; v.generation = g; rsx_draw_engine_city_mark(&v); }
+        s_left[p] = objects(p, city, g, 0, NOBJ);
+        if (p) { end_pass(p); if (s_bt_on) vk_tq_sync(); s_smap = s_eng_bound.rt[0]; }
+    }
+    M(0x1D90, 0); M(0x1D94, 0xF0u); M(0x0A6C, 0x0202u); M(0x0A70, 0); M(0x0328, 0);
+    s_zero = zero; objects(0, 0, 0, 0, NOBJ); s_zero = 0;
+    if (s_bt_on) vk_tq_sync();
+    vk_eng_readback(NULL, s_eng_bound.rt[0], 0, 0, W, H, pic, W * 4u); present();
+    u32 n = 0; for (u32 i = 0; i < W * H; i++) n += (pic[4 * i] | pic[4 * i + 1] | pic[4 * i + 2]) != 0;
+    return n;
+}
+static void depths(void)
+{
+    u32 all = 0, last = ~0u;
+    for (int i = 0; i < 200 && (all < W * H / 5u || all != last); i++) { last = all; all = depth_pass(0, 0); Sleep(2); }     /* (its pipelines are made on the way) */
+    const u32 city = depth_pass(1, 0), left = s_left[0], zero = depth_pass(1, 1);
+    CHECK(all > W * H / 5u && !left && city <= all && all - city <= all / 1000u, "the same depths, to the last bit: %u of %u pixels are not (left to the old path %u)", all - city, all, left);
+    CHECK(zero < all - all / 50u, "and it would show: with the matrices rounded toward zero %u pixels are not", all - zero);
+}
+
 /* ---- KEEPING: the block leaves, its memory is something else's, it comes back at another address: the old path draws none of it ---- */
 static void kept(const char* dir)
 {
@@ -578,9 +611,11 @@ int main(int argc, char** argv)
     same(dir, "taken over", "1");
     for (int i = 0; i < 30; i++) { frame(1); present(); }
     same(dir, "30 frames on", "2");
+    depths();
     /* the camera moves: what was hidden comes out */
     s_view[0].cam[0] = s_view[0].eye[0] = 5150.0f; s_view[0].cam[2] = s_view[0].eye[2] = 6900.0f;
     same(dir, "another place at once", "3");
+    depths();
     /* a texture changes in memory; nobody binds it any more */
     texture(1, 9);
     { u32 back = 0; for (n = 0; n < 400 && !back; n++) { frame(1); present(); back = s_left[0]; Sleep(1); }

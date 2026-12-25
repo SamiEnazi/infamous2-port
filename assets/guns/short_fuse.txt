@@ -1,4 +1,4 @@
-# Glock 17kV. Saved while the game runs = used within a second. A line that is missing or wrong keeps the built-in number.
+# Short Fuse. Saved while the game runs = used within a second. A line that is missing or wrong keeps the built-in number.
 rate = 4.5          # shots a second while the trigger is held
 tap_rate = 9        # ... and at most when it is pulled again and again
 autofire = 1        # 0: one pull, one shot
@@ -15,8 +15,8 @@ kick_series = 0.5   # a shot right after another (less than about 0.3 s) kicks s
 kick_back = 0.1     # seconds until such a kick is over and the barrel is on the ring again (0.05..0.19)
 
 # The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
-#: name   = Glock 17kV
-#: line   = A quick pistol. Tap for fast shots or hold to keep firing. Uses little energy.
+#: name   = Short Fuse
+#: line   = Six fuses and a copper coil. Tap for fast shots or hold to keep firing. Uses little energy.
 #: order  = 1
 #: ready  = 1
 #: locked = Lying somewhere near the start.

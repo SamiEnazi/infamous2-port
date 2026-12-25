@@ -48,6 +48,11 @@ int      pc_gun_model_mine(uint32_t palette) { (void)palette; return 0; }
 uint32_t pc_gun_model_dot(int which) { (void)which; return 0; }
 const void* pc_gun_model_mesh(uint32_t palette, void* look) { (void)palette; (void)look; return 0; }
 uint32_t pc_skin_row_ea(uint32_t row) { (void)row; return 0; }
+#include "pc_fp_test_stubs.h"
+int      pc_gfx_drawn_of(const uint32_t rows[4][4], const float org[3], void* o) { (void)rows; (void)org; (void)o; return 0; }
+void     pc_gfx_drawn_at(const void* v) { (void)v; }
+int      pc_gfx_drawn_is(void* c) { (void)c; return 0; }
+void     pc_gfx_drawn_none(void) { }
 float  (*g_pc_fx_hand_hook)(float hand[3]);
 const void* pc_city_ahead_next(void) { return 0; }
 void     pc_city_ahead_done(void) { }

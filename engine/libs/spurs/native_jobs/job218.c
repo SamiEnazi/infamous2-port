@@ -85,7 +85,7 @@ static uint8_t* room_for(room* r, size_t n)
 }
 SI uint32_t up16(uint32_t x) { return (x + 15) & ~15u; }
 #include "job218_aim.h"             /* Cole's Amp aim (off: nothing of it runs) */
-#include "job218_gun.h"             /* (guns) the gun he holds (PS3_PC_GUNS; off: nothing of it runs) */
+#include "job218_gun.h"             /* (guns) the gun he holds (until one is picked nothing of it runs) */
 
 typedef struct {
     wws_njob* nj;
@@ -332,7 +332,7 @@ static uint32_t run(wws_njob* nj)
     A.root.r[3] = one3(A.root.r[3]);
     const uint8_t* p = rig + 16 + RU(rig + 16);
     /* Cole's Amp aim (job218_aim.h): only while it is held or blending out, only on his rig */
-    const int guns = pc_guns_on() && gun_is_cole(&A);       /* (guns) job218_gun.h: the same place in the program */
+    const int guns = pc_guns_awake() && gun_is_cole(&A);       /* (guns) job218_gun.h: the same place in the program */
     gun_pose gun_now = { 0 };
     const int maybe = !guns && amp_aim_maybe(), hmode = maybe && hand_on();
     const amp_rig* hr = hmode ? hand_rig(&A) : NULL;    /* "Cole with pistol": the gun always in his hand (job218_aim_hand.h) */

@@ -97,6 +97,8 @@ int pcb_drawn_matrix(uint32_t node, int32_t joint, float m[4][4])
 
 /* ---- job 203 --------------------------------------------------------------------------------------------------------------------- */
 extern const wws_nmod wws_nmod_203;
+volatile int g_pc_fp_body;                                /* pc_fp.c: not from his eyes here */
+float pc_fp_glow(const float at[3], uint32_t def, int hangs) { (void)at; (void)def; (void)hangs; return 1.0f; }
 typedef struct { u32 handle, start, end; } drawn;
 static drawn s_draw[8192]; static u32 s_ndraw, s_plain;
 uint32_t rsx_pcr_list_submit_fin(const uint32_t* o, uint32_t n, uint32_t nd, const uint32_t (*loc)[3], const uint32_t* fin, uint32_t nf)
@@ -123,7 +125,7 @@ typedef struct { u32 gen; part p[FXG_SLOT]; } gslot;
 static gslot s_gpu[PC_FX_SLOTS];
 static uint32_t s_rb[8][PC_FX_SLOTS * FXG_RB_WORDS]; static u32 s_rbn[8], s_rbw, s_rbr;
 static u32 s_packets, s_births, s_poison;
-static int32_t s_watch[200000]; static u32 s_nwatch; static uint32_t s_watch_slot = ~0u;
+static int32_t s_born_at[200000]; static u32 s_nwatch; static uint32_t s_watch_slot = ~0u;
 static void gpu(const pc_fx_packet* p)
 {
     s_packets++;
@@ -145,7 +147,7 @@ static void gpu(const pc_fx_packet* p)
             q->v[0] = h2f(w[4] & 0xFFFF); q->v[1] = h2f(w[5] >> 16); q->v[2] = h2f(w[5] & 0xFFFF);
             q->born = (int32_t)w[3]; q->death = q->born + (int32_t)(h2f(w[4] >> 16) * 1440.0f + 0.5f); q->on = 1;
             s_births++;
-            if (i == s_watch_slot && s_nwatch < 200000) s_watch[s_nwatch++] = q->born;
+            if (i == s_watch_slot && s_nwatch < 200000) s_born_at[s_nwatch++] = q->born;
         }
         float lo[3] = { 1e39f, 1e39f, 1e39f }, hi[3] = { -1e39f, -1e39f, -1e39f }, dn = 1e30f, df = 0; u32 alive = 0;
         for (u32 k = 0; k < FXG_SLOT; k++) {
@@ -520,8 +522,8 @@ int main(void)
         }
         CHECK(s_watch_slot != ~0u, "never a slot");
         draw_thread(); one_frame(tk[q], 0);
-        qsort(s_watch, s_nwatch, 4, by_int);
-        int32_t gap = 0; for (u32 i = 1; i < s_nwatch; i++) { const int32_t d = s_watch[i] - s_watch[i - 1]; if (d > gap) gap = d; }
+        qsort(s_born_at, s_nwatch, 4, by_int);
+        int32_t gap = 0; for (u32 i = 1; i < s_nwatch; i++) { const int32_t d = s_born_at[i] - s_born_at[i - 1]; if (d > gap) gap = d; }
         const u32 born = s_births - b0, all = s_born_all - a0;
         CHECK(all >= 700 && all <= 740, "%u births made", all);
         CHECK(born + 8 >= all && born <= all, "births %u of %u", born, all);

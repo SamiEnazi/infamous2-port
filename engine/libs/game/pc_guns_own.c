@@ -2,6 +2,7 @@
 #include "pc_guns_core.h"
 #include "pc_guns_game.h"
 #include "pc_guns_own.h"
+#include "pc_gun_model.h"
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
@@ -21,8 +22,8 @@ static const char* key_of(int kind, int i) { return kind == PC_OWN_GUNS ? kPcgWe
 static int fits(int kind, int i) { return (kind == PC_OWN_GUNS || kind == PC_OWN_BULLETS) && i >= 0 && i < kCount[kind]; }
 
 /* ---- what is known, under one lock that is only ever held for a copy --------------------------------------------------------------- */
-typedef struct { int gun, bullet[PC_GUN_COUNT]; uint32_t own[N_KIND]; } record;
-static const record kNew = { PC_GUN_AMP, { 0 }, { 1u << PC_GUN_AMP, 1u << PC_BULLET_ZAP } };
+typedef struct { int gun, bullet[PC_GUN_COUNT]; uint32_t own[N_KIND]; int used; } record;       /* used: a gun was picked in this slot once */
+static const record kNew = { PC_GUN_AMP, { 0 }, { 1u << PC_GUN_AMP, 1u << PC_BULLET_ZAP }, 0 };
 typedef struct { char dir[DIR_MAX], slot[SLOT_MAX]; int save; } event;
 static struct {
     volatile int lock;
@@ -30,7 +31,7 @@ static struct {
     char dir[DIR_MAX], slot[SLOT_MAX];                   /* the file: "" = no slot yet */
     event ev[EV_MAX]; int n_ev;
     pc_guns_words w[N_KIND][PC_OWN_MAX];
-} g = { .r = { PC_GUN_AMP, { 0 }, { 1u << PC_GUN_AMP, 1u << PC_BULLET_ZAP } } };
+} g = { .r = { PC_GUN_AMP, { 0 }, { 1u << PC_GUN_AMP, 1u << PC_BULLET_ZAP }, 0 } };
 static int s_all = 1, s_fixed;                           /* s_fixed: a test run says what he starts with */
 static void nap(int ms)
 {
@@ -67,12 +68,14 @@ static int list(int kind, int* out)
 }
 int pc_guns_own_list(int kind, int out[PC_OWN_MAX]) { if (!fits(kind, 0)) return 0; lock(); const int n = list(kind, out); unlock(); return n; }
 int pc_guns_own_has(int kind, int i) { if (!fits(kind, i)) return 0; lock(); const int h = has(kind, i); unlock(); return h; }
+int pc_guns_own_used(void) { return __atomic_load_n(&g.r.used, __ATOMIC_RELAXED); }
 int pc_guns_own_bullet_of(int gun) { if (!fits(PC_OWN_GUNS, gun)) return 0; lock(); const int b = g.r.bullet[gun]; unlock(); return b; }
 void pc_guns_own_chosen(int* gun, int* bullet) { lock(); *gun = g.r.gun; *bullet = g.r.bullet[g.r.gun]; unlock(); }
 static void choose(int gun, int bullet)
 {
     record r = g.r;
     if (fits(PC_OWN_GUNS, gun) && has(PC_OWN_GUNS, gun)) r.gun = gun;
+    if (r.gun != PC_GUN_AMP) r.used = 1;
     if (fits(PC_OWN_BULLETS, bullet) && has(PC_OWN_BULLETS, bullet)) r.bullet[r.gun] = bullet;
     if (memcmp(&r, &g.r, sizeof r)) { g.r = r; g.gen++; }
     apply();
@@ -111,6 +114,17 @@ void pc_guns_own_give(int kind, int i)
 }
 
 /* ---- the words ---------------------------------------------------------------------------------------------------------------------- */
+/* In the game's language, when that is Arabic: the port's own list has them (assets/lang/ar/menu.txt), plain letters in reading order;
+ * inf2_rtl.c joins and orders them. Looked up here, on this file's own thread, so the page never waits for a file. */
+#ifndef PC_GUNS_OWN_TEST
+extern int ps3_lang_arabic(void);                                    /* runtime/ppu/ppu_fs_lang.h */
+extern int ps3_lang_words(const char* en, char* out, size_t cap);    /* runtime/ppu/ppu_fs_arabic.h; 0 = not in the list */
+#endif
+static void in_arabic(char* s, size_t cap)
+{
+    char t[256];
+    if (*s && ps3_lang_words(s, t, sizeof t) && strlen(t) < cap) memcpy(s, t, strlen(t) + 1);
+}
 static void words_parse(const char* t, pc_guns_words* w)
 {
     while (*t) {
@@ -145,12 +159,21 @@ static void words_look(const char* dir, int first)
         if (f) { text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f); words_parse(text, &w); }
         else { w.ready = 0; if (k == PC_OWN_GUNS && i == PC_GUN_AMP) { snprintf(w.name, sizeof w.name, "AMP"); w.order = 0; w.ready = 1; } }
         if (!w.name[0]) snprintf(w.name, sizeof w.name, "%s", key_of(k, i));
+#ifndef PC_GUNS_OWN_TEST
+        if (k == PC_OWN_GUNS && i == PC_GUN_SHORT_FUSE && w.ready && !pc_gun_model_grip()) { w.ready = 0; snprintf(w.locked, sizeof w.locked, "Its file is missing: update the port."); }    /* (a gun nobody sees is no gun) */
+#endif
+        if (ps3_lang_arabic()) { in_arabic(w.name, sizeof w.name); in_arabic(w.line, sizeof w.line); in_arabic(w.locked, sizeof w.locked); }
         lock(); g.w[k][i] = w; unlock();
     }
 }
 
 /* ---- the slot's file ------------------------------------------------------------------------------------------------------------------ */
-static int index_of(int kind, const char* key) { for (int i = 0; i < kCount[kind]; i++) if (!strcmp(key_of(kind, i), key)) return i; return -1; }
+static int index_of(int kind, const char* key)
+{
+    if (kind == PC_OWN_GUNS && !strcmp(key, "glock")) return PC_GUN_SHORT_FUSE;      /* (its name in the files of the first test builds) */
+    for (int i = 0; i < kCount[kind]; i++) if (!strcmp(key_of(kind, i), key)) return i;
+    return -1;
+}
 static int record_parse(const char* t, record* r)        /* 1 = whole */
 {
     int whole = 0; *r = kNew;
@@ -162,8 +185,10 @@ static int record_parse(const char* t, record* r)        /* 1 = whole */
         if (sscanf(l, "gun = %31s", a) == 1) { if ((i = index_of(PC_OWN_GUNS, a)) >= 0) r->gun = i; }
         else if (sscanf(l, "bullet %31s = %31s", a, b) == 2) { if ((i = index_of(PC_OWN_GUNS, a)) >= 0 && (k = index_of(PC_OWN_BULLETS, b)) >= 0) r->bullet[i] = k; }
         else if (sscanf(l, "has %31s", a) == 1) { for (k = 0; k < N_KIND; k++) if ((i = index_of(k, a)) >= 0) r->own[k] |= 1u << i; }
+        else if (!strcmp(l, "used")) r->used = 1;
         else if (!strncmp(l, "end", 3)) whole = 1;
     }
+    if (r->gun != PC_GUN_AMP) r->used = 1;
     return whole;
 }
 static int record_text(const record* r, const char* slot, char* o, size_t cap)
@@ -171,7 +196,7 @@ static int record_text(const record* r, const char* slot, char* o, size_t cap)
     int n = snprintf(o, cap, "# Cole's guns in the save slot %s. The port's own file: the game's save is not touched.\ngun = %s\n", slot, kPcgWeaponName[r->gun]);
     for (int i = 1; i < PC_GUN_COUNT; i++) n += snprintf(o + n, cap - (size_t)n, "bullet %s = %s\n", kPcgWeaponName[i], kPcgBulletName[r->bullet[i]]);
     for (int k = 0; k < N_KIND; k++) for (int i = 0; i < kCount[k]; i++) if (r->own[k] >> i & 1u) n += snprintf(o + n, cap - (size_t)n, "has %s\n", key_of(k, i));
-    return n + snprintf(o + n, cap - (size_t)n, "end\n");
+    return n + snprintf(o + n, cap - (size_t)n, "%send\n", r->used ? "used\n" : "");
 }
 static int record_write(const char* dir, const char* slot, const record* r)
 {
@@ -255,7 +280,7 @@ static void turn(const char* words_dir, int first)
     int gun, bullet; record r; char dir[DIR_MAX], slot[SLOT_MAX]; unsigned gen = 0; int write = 0;
     lock();
     pc_guns_chosen(&gun, &bullet);                       /* chosen past us (a key, a test): it counts as well */
-    if (gun != g.r.gun || (gun && bullet != g.r.bullet[gun])) { g.r.gun = gun; g.r.bullet[gun] = bullet; g.gen++; }
+    if (gun != g.r.gun || (gun && bullet != g.r.bullet[gun])) { g.r.gun = gun; g.r.bullet[gun] = bullet; if (gun != PC_GUN_AMP) g.r.used = 1; g.gen++; }
     if (g.slot[0] && g.gen != g.written) { write = 1; gen = g.gen; r = g.r; memcpy(dir, g.dir, sizeof dir); memcpy(slot, g.slot, sizeof slot); }
     unlock();
     if (write) {
@@ -267,7 +292,7 @@ static void turn(const char* words_dir, int first)
 }
 #ifndef PC_GUNS_OWN_TEST
 static char s_words[DIR_MAX], s_beside[600];             /* the weapon files' folder; the program's, with its slash ("" = PS3_PC_GUNS_DIR says where) */
-static int holds(const char* dir) { char p[DIR_MAX + 16]; struct stat st; snprintf(p, sizeof p, "%s/glock.txt", dir); return !stat(p, &st); }
+static int holds(const char* dir) { char p[DIR_MAX + 16]; struct stat st; snprintf(p, sizeof p, "%s/short_fuse.txt", dir); return !stat(p, &st); }
 static void work(void)
 {
     char was[DIR_MAX] = "?";

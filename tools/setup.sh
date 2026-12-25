@@ -175,13 +175,36 @@ mkdir -p "$cache" "$deps" "$dl"
 . "$root/tools/buildenv.sh"       # be_*: the build environment of every distribution (Python, the sysroot, SDL3)
 ldlist() { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true; }
 
-# download <url> <file> <sha256 or ""> <what>: retried once, checked when a SHA-256 is given
+# get_url <url> <file.part>: goes on where it stopped; a lost connection is waited for, up to 10 minutes from the last new
+# byte (PORT_NET_WAIT_S). What waiting does not help (not there: 404; the disk is full) is said at once.
+get_url() {
+    local url="$1" part="$2" n=0 rc size had=-1 since=$SECONDS
+    while :; do
+        rc=0
+        curl -fL $([ -t 1 ] && echo -# || echo -sS) -C - --connect-timeout 30 --speed-limit 1 --speed-time 60 -A "inFAMOUS2-port-setup" -o "$part" "$url" || rc=$?
+        [ $rc = 0 ] && return 0
+        size=$(stat -c %s "$part" 2>/dev/null || echo 0)
+        case $rc in
+            33|36) [ "$size" = 0 ] && return $rc; rm -f "$part"; size=0 ;;   # (this part can't be gone on with: from the start)
+            5|6|7|16|18|28|35|52|55|56|92) ;;
+            22) case "$(curl -sL -o /dev/null -r 0-0 --connect-timeout 30 -w '%{http_code}' -A "inFAMOUS2-port-setup" "$url" || true)" in
+                    408|429|5??|000|2??) ;; *) return $rc ;; esac
+                rm -f "$part"; size=0 ;;                                     # (2xx: only the part's range was refused)
+            *) return $rc ;;
+        esac
+        if [ "$size" -gt "$had" ]; then [ "$had" -ge 0 ] && { since=$SECONDS; n=0; }; had=$size; fi
+        [ $((SECONDS - since)) -ge "${PORT_NET_WAIT_S:-600}" ] && return $rc
+        n=$((n+1)); echo "  waiting: no internet connection, trying again ($n)"
+        sleep $((n < 5 ? 3 * n : 15))
+    done
+}
+# download <url> <file> <sha256 or ""> <what>: checked when a SHA-256 is given, and got once more when it is wrong
 download() {
     local url="$1" out="$2" sha="$3" what="$4"
     if [ -f "$out" ] && { [ -z "$sha" ] || [ "$(sha256sum "$out" | cut -c1-64)" = "$sha" ]; }; then return 0; fi
     for try in 1 2; do
         echo "  downloading $what"
-        if curl -fL $([ -t 1 ] && echo -# || echo -sS) --retry 2 --connect-timeout 30 -A "inFAMOUS2-port-setup" -o "$out.part" "$url"; then
+        if get_url "$url" "$out.part"; then
             if [ -n "$sha" ] && [ "$(sha256sum "$out.part" | cut -c1-64)" != "$sha" ]; then
                 rm -f "$out.part"; echo "  $what: wrong SHA-256"
             else
@@ -190,7 +213,7 @@ download() {
         fi
         [ $try = 1 ] && { echo "  $what: trying once more"; sleep 3; }
     done
-    fail "downloading $what failed ($url)"
+    fail "downloading $what failed ($url). Check the internet connection, then run Setup again: what is done so far is kept"
 }
 sfo() {   # sfo <PARAM.SFO> <KEY>
     "${PORT_PY:-python3}" -I - "$1" "$2" <<'EOF'
@@ -306,8 +329,8 @@ elif [ ! -f "$disc/PS3_GAME/PARAM.SFO" ]; then ok MISS "Game disc folder" "no PS
 else
     disc="$(readlink -f "$disc")"; title=$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE_ID)
     case "$title" in
-        BCES01143|BCES01229|BCUS98125|NPUA80638|NPEA00318) ok ok "Game" "$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE) [$title] (tested)" ;;
-        BCES01144|BCAS20181) ok note "Game" "$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE) [$title] (please report how it goes)" ;;
+        BCES01143|BCES01229|BCUS98125|BCAS20181|NPUA80638|NPEA00318) ok ok "Game" "$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE) [$title] (tested)" ;;
+        BCES01144) ok note "Game" "$(sfo "$disc/PS3_GAME/PARAM.SFO" TITLE) [$title] (please report how it goes)" ;;
         *) ok MISS "Game" "[$title] is not inFAMOUS 2" ;;
     esac
 fi
@@ -771,7 +794,11 @@ else
     echo "  DLC: none found (optional: install it in RPCS3 and run setup again, or put its unlock files, *.edat, in the port's dlc folder)"
 fi
 inst="${hdd0:+$hdd0/game/${title}_INSTALL}"
-if [ -n "$inst" ] && [ -d "$inst" ] && [ ! -d "$game/dev_hdd0/game/${title}_INSTALL" ]; then copy_tree "$inst" "$game/dev_hdd0/game/${title}_INSTALL" "the game's HDD install from RPCS3 (2.4 GB)"
+# (engine: runtime/ppu/ppu_fs_install.h) the port reads those files from the game's folder when that is on the same drive and has its archives
+if [ -f "$game/disc/PS3_GAME/USRDIR/cache/psarc/install2/infamous2.psarc_s" ] &&
+   [ "$(stat -L -c %d "$game/disc/PS3_GAME/USRDIR/cache/psarc/install2/infamous2.psarc_s" 2>/dev/null)" = "$(stat -L -c %d "$game" 2>/dev/null)" ]; then
+    [ -d "$game/dev_hdd0/game/${title}_INSTALL" ] || echo "  the game's HDD install (2.4 GB): not needed, its files are read from your game's folder"
+elif [ -n "$inst" ] && [ -d "$inst" ] && [ ! -d "$game/dev_hdd0/game/${title}_INSTALL" ]; then copy_tree "$inst" "$game/dev_hdd0/game/${title}_INSTALL" "the game's HDD install from RPCS3 (2.4 GB)"
 elif [ ! -d "$game/dev_hdd0/game/${title}_INSTALL" ]; then echo "  the game's HDD install (2.4 GB): the game makes it itself at its first start"; fi
 
 # ------------------------------------------------------------------------------------------------

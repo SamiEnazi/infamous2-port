@@ -42,6 +42,8 @@ extern uint8_t* vm_base;
 extern void* _sys_malloc(uint32_t size);      /* the guest heap; returns a guest address */
 extern void* ps3_module_ppu_fn(uint32_t guest_addr);
 extern int   vk_overlay_can_show(void);
+extern int   ps3_lang_arabic(void);           /* runtime/ppu/ppu_fs_lang.h */
+extern int   ps3_lang_words(const char* en, char* out, size_t cap);   /* runtime/ppu/ppu_fs_arabic.h */
 
 typedef uint32_t __attribute__((aligned(1))) u32u;
 static inline uint32_t R32(uint32_t ea) { return __builtin_bswap32(*(volatile const u32u*)(vm_base + ea)); }
@@ -172,21 +174,36 @@ static const ps3_mgroup* group_of(const char* key)
 typedef struct { uint64_t h; int n; int build; } Walk;
 static void hash_s(Walk* w, const char* s) { for (; *s; s++) w->h = (w->h ^ (uint8_t)*s) * 1099511628211ull; w->h = (w->h ^ 1u) * 1099511628211ull; }
 
+/* The port's own words in the game's language, when that is Arabic: the F2 menu's list has them (assets/lang/ar/menu.txt), but for the
+ * few that only stand here. Plain letters in reading order; inf2_rtl.c joins and orders them. */
+static const char* tr(const char* t, char* b, size_t cap)
+{
+    static const char* const own[][2] = {
+        { "PC settings", "إعدادات PC" }, { "All settings (F2 menu)", "كل الإعدادات (F2)" }, { "More", "المزيد" }, { " (restart)", " (بعد إعادة التشغيل)" },
+    };
+    if (!ps3_lang_arabic()) return t;
+    for (unsigned i = 0; i < sizeof own / sizeof own[0]; i++) if (!strcmp(t, own[i][0])) return own[i][1];
+    return ps3_lang_words(t, b, cap) ? b : t;
+}
+static int letters(const char* s) { int n = 0; for (; *s; s++) n += ((unsigned char)*s & 0xC0u) != 0x80u; return n; }
 /* A label that stays on one line: without the part before ": ", without its remarks, at last cut. */
 static void label_fit(char* out, size_t cap, const char* label, int restart, const char* end)
 {
-    const char* r = restart ? " (restart)" : "";
+    const char* r = restart ? tr(" (restart)", NULL, 0) : "";
+    if (*end && ps3_lang_arabic()) {                                  /* a name without an Arabic letter ("V-Sync") in the Arabic page: its colon stands on its left */
+        const char* p = label; while (*p && (unsigned char)*p < 0x80u) p++;
+        if (!*p && !restart) { snprintf(out, cap, "%s%s", end, label); return; }
+    }
     const char* tail = strstr(label, ": ");
     snprintf(out, cap, "%s%s%s", label, r, end);
-    if (strlen(out) <= LABEL_MAX) return;
-    if (tail && tail[2]) { label = tail + 2; snprintf(out, cap, "%s%s%s", label, r, end); if (strlen(out) <= LABEL_MAX) return; }
+    if (letters(out) <= LABEL_MAX) return;
+    if (tail && tail[2]) { label = tail + 2; snprintf(out, cap, "%s%s%s", label, r, end); if (letters(out) <= LABEL_MAX) return; }
     snprintf(out, cap, "%s%s", label, end);
-    if (strlen(out) <= LABEL_MAX) return;
+    if (letters(out) <= LABEL_MAX) return;
     const char* q = strstr(label, " (");
-    const int n = q ? (int)(q - label) : (int)strlen(label);
-    if (n + (int)strlen(end) <= LABEL_MAX) { snprintf(out, cap, "%.*s%s", n, label, end); return; }
-    int k = LABEL_MAX - 3 - (int)strlen(end);
-    while (k > 0 && ((unsigned char)label[k] & 0xC0u) == 0x80u) k--;   /* never inside a UTF-8 letter */
+    if (q) { snprintf(out, cap, "%.*s%s", (int)(q - label), label, end); if (letters(out) <= LABEL_MAX) return; }
+    int k = 0, n = LABEL_MAX - 3 - letters(end);
+    for (; label[k]; k++) if (((unsigned char)label[k] & 0xC0u) != 0x80u && n-- == 0) break;      /* at the start of a UTF-8 letter, never inside one */
     snprintf(out, cap, "%.*s...%s", k, label, end);
 }
 
@@ -201,16 +218,16 @@ static void put(Walk* w, int go, const ps3_mgroup* g, const ps3_mrow* r, const c
     memset(it, 0, sizeof *it);
     it->go = go;
     if (to) it->to = *to;
-    char b[192];
+    char b[192], t[256];
     if (r) {
         snprintf(it->key, sizeof it->key, "%s", g->key);
         snprintf(it->row, sizeof it->row, "%s", r->id);
         it->n_opts = r->n_opts; it->cur = r->cur;
-        if (r->kind == PS3_MROW_CHOICE) label_fit(b, sizeof b, r->label, r->restart, ":");
-        else label_fit(b, sizeof b, r->label, 0, "");
-    } else label_fit(b, sizeof b, name, 0, "");
+        if (r->kind == PS3_MROW_CHOICE) label_fit(b, sizeof b, tr(r->label, t, sizeof t), r->restart, ":");
+        else label_fit(b, sizeof b, tr(r->label, t, sizeof t), 0, "");
+    } else label_fit(b, sizeof b, tr(name, t, sizeof t), 0, "");
     it->id = text_new(b);
-    for (int o = 0; r && o < r->n_opts; o++) { const uint32_t v = text_new(r->opts[o]); if (!o) it->val0 = v; }
+    for (int o = 0; r && o < r->n_opts; o++) { const uint32_t v = text_new(tr(r->opts[o], t, sizeof t)); if (!o) it->val0 = v; }
 }
 
 static void walk_page(const Page* p, Walk* w)

@@ -23,6 +23,44 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
+## New in v0.7.3: see New Marais through Cole's eyes
+
+**First person, a gun of his own, the whole game in Arabic,** and an install that looks after itself.
+
+### 👁️ First person: be Cole
+**Tap R3** (or **T** on the keyboard) and you're behind his eyes. Tap again and you're back outside, any time, even in mid-air.
+The hands and their animations were made for this view: he climbs hand over hand, catches ledges, swings the Amp, fires the
+Short Fuse, and plays with the lightning between his fingers when you leave him alone. Fly, glide or drop out of the sky and you feel how
+fast he really is. Field of view, camera movement and the sense of speed each have their own slider in **F2 → Display**.
+[Watch it on YouTube](https://youtu.be/evP4jiMeS9E).
+
+### 🗣️ inFAMOUS 2 بالعربية
+**The whole game in Arabic:** every subtitle, mission, menu and hint, written from right to left the way it should be, in a font
+made to match the game's own. Every character talks like themselves. The voices stay English. Pick it in **F2** or in the
+launcher, and they speak Arabic too.
+
+### ⚡ Short Fuse: Cole gets a gun
+**A lightning revolver of his own.** Pick it under **Pause → Powers → Weapons**, hold aim, and fire: Cole draws it from his belt,
+kicks with every shot and holsters it to fight hand to hand. Three kinds of bullets: **Zap** hits at once, **Pinball** bounces off walls and
+turns to the nearest enemy, and two **Tripwires** make an electric fence. The gun was made from nothing for this port. Not your thing? Leave it on the page, and
+the game plays as it always did.
+
+### 🧰 Drop your game. Press Install. Done.
+- **Your game is checked the moment you drop it on the window.** You see at once which edition it is, or exactly what is missing.
+- **It doesn't get stuck.** A step that stands still starts again by itself, and a lost internet connection is waited for.
+- **Updates can't break your game.** Power gone in the middle? Press Play: the version from before is still there.
+- **HD textures:** drop their zip on the same window. It goes in and is turned on.
+- **Something wrong?** One button makes the report for you, without your name or folders in it.
+- **2.4 GB less on your drive**, and no more copying at the first start.
+
+An update now brings the newest **inFAMOUS 2.exe** as well, even to a folder that began with the old Setup.exe.
+
+### 🔧 Fixed
+- The walls of far freight containers no longer flicker.
+- MSAA on integrated graphics: the menu says that it is slow there.
+
+Already playing? Press **F2 → Updates and About → Update**. Your saves and settings come along.
+
 ## New in v0.7.1 and v0.7.2: quick fixes
 
 - **Game folder unpacked for mods?** (The Ability Manager's Unlocker does that.) It installs and updates like any other
@@ -105,9 +143,11 @@ Pick **Auto** and the game chooses the best one for your card.
 Sharper, more detailed surfaces everywhere. The pack is a separate download, so you add it yourself:
 
 1. Download the [HD texture pack](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing) (a zip, 894 MB).
-2. Unzip it into the port's folder, the one with `Play inFAMOUS 2.cmd`. A folder named `hdtex` is then in it.
-3. Turn it on: Quality → *HD texture pack*, in "inFAMOUS 2.exe" or in the game with F2. The help text of that line in
-   the game names the folder it reads.
+2. Drop the zip on the window of **inFAMOUS 2.exe**. It unpacks the pack and turns it on. No need to wait for the
+   install: drop it while the game is being built, and it goes in when that is done.
+
+By hand (and on Linux): unzip it into the port's folder, the one with `Play inFAMOUS 2.cmd`, so that a folder named `hdtex`
+is in it, and turn on Quality → *HD texture pack* in the game with F2.
 
 It works on every graphics card. One with 8 GB of memory shows the pack in full; with less, each texture is loaded at a
 lower size (6 GB: up to 2048 pixels, 4 GB: 1024, less or built-in graphics: 512). *Texture mod pack* under Mods is for
@@ -174,8 +214,8 @@ in both versions. Your numbers depend on your PC.
 2. Double-click **inFAMOUS 2.exe**. Windows may ask first, because the program is new and
    [not code-signed yet](#code-signing-policy): click *More info*, then *Run anyway*. Get the zip only from this
    project's [Releases page](../../releases/latest).
-3. Choose **your game** (its folder, a disc image `.iso` or a PSN package `.pkg`), press **Install**, wait, press
-   **Play**. Later, start the same program (also the shortcut on your desktop): it has Play, the settings and updates.
+3. Drop **your game** on the window (its folder, a disc image `.iso` or a PSN package `.pkg`). It is checked at once: you
+   see which version it is, or exactly what is missing. Press **Install**, wait, press **Play**. Later, start the same program (also the shortcut on your desktop): it has Play, the settings and updates.
 
 That's all. No RPCS3, no Git, no Python, no Visual Studio, no admin rights, and nothing is installed into Windows.
 The program only shows the window: the install is done by plain scripts in the zip's `tools` folder that you can read,
@@ -184,14 +224,18 @@ same without the program. It still downloads one small script from GitHub, and 4
 game's 1.04 update and the PS3 system software, the same files a PS3 downloads; you can also
 [get those yourself](#sony-files)). Then it copies your game into the port's folder and builds it once. The install
 takes about 5 to 30 minutes, depending on your processor and drive; the window says how long on your PC before you start. If you close
-it, or the PC goes off, it goes on from there the next time. At the end it prepares the game's shaders for your graphics
+it, or the PC goes off, it goes on from there the next time. A lost connection or a step that hangs is started again by
+itself. If it still stops, **Report the problem** opens a filled-in report on GitHub, with your name and folders taken
+out; nothing is sent until you press Submit. At the end it prepares the game's shaders for your graphics
 card, so you don't wait for them in the game (you can skip that).
 
 <a name="sony-files"></a>
 **Sony's files by hand:** the zip has *Sony files - download links.txt*. Put what you downloaded into its `Sony files`
 folder before you press Install.
 
-**`Setup.exe`,** the installer of the earlier releases, is no longer part of the releases: the zip above replaces it.
+**Installed with the old `Setup.exe`?** Just update: **F2 → Updates and About → Update** in the game, or start `Setup.exe`
+again. The update puts the new **inFAMOUS 2.exe** into your folder, and from then on every update renews the installer
+too. Your saves, settings and mods stay, and old shortcuts go on working.
 
 ![Setup: pick your game, tick your options, press INSTALL](docs/setup-r7.jpg)
 
@@ -904,11 +948,12 @@ This port stands on other people's work:
 - Fonts, each under the [SIL Open Font License 1.1](https://openfontlicense.org) (`assets/fonts/`, with their
   license files and sources in `assets/fonts/README.md`): [Comic Neue](https://github.com/crozynski/comicneue),
   [Anton](https://github.com/googlefonts/AntonFont) and [Barlow Condensed](https://github.com/jpt/barlow) in Setup and
-  the launcher, [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic) in the F2 menu.
+  the launcher, [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic) and
+  [Noto Sans Arabic](https://github.com/notofonts/arabic) (cut down to the letters a menu needs) in the F2 menu.
 
 ## Code signing policy
 
-**No program of this project is signed today** (v0.7.2 and older). We have asked
+**No program of this project is signed today** (v0.7.3 and older). We have asked
 [SignPath Foundation](https://signpath.org/), which signs open-source projects for free, and they are still reviewing the
 project. If they agree, a later release will have a signed **`inFAMOUS 2.exe`**, the installer and launcher in the
 Windows-full zip (source: `tools/installer`), built by GitHub Actions from this repository

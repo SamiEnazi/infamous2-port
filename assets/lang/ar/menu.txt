@@ -1,0 +1,2412 @@
+# The F2 menu in Arabic. Made by tools/menu_lang.py build; how it is read: engine/libs/video/vk_overlay_words.h
+# Plain letters in reading order: the menu joins them, orders the line and mirrors the page itself.
+
+# ---- notices and status ----
+en: Settings saved
+ar: حُفظت الإعدادات
+en: Settings kept for this session (PS3_OVERLAY_INI is empty)
+ar: الإعدادات باقية حتى إغلاق اللعبة فقط (PS3_OVERLAY_INI فارغ)
+en: Could not save the settings
+ar: تعذّر حفظ الإعدادات
+en: Fullscreen: applies when the game restarts
+ar: ملء الشاشة: يُطبَّق عند إعادة تشغيل اللعبة
+
+# ---- the list of groups ----
+en: Display
+ar: العرض
+en: Quality
+ar: الجودة
+en: World
+ar: العالم
+en: Lighting and effects
+ar: الإضاءة والمؤثرات
+en: Controls
+ar: التحكم
+en: Audio and language
+ar: الصوت واللغة
+en: Interface
+ar: الواجهة
+en: Mods
+ar: المودات
+en: Cheats
+ar: الغش
+en: Trophies
+ar: الجوائز
+en: Updates and About
+ar: التحديثات والمعلومات
+
+# ---- notices and status ----
+en: Performance HUD off (F1 shows it)
+ar: لوحة الأداء مخفية (F1 يظهرها)
+en: Esc is Pause now (it was Enter). F2 opens this port's menu.
+ar: صار الإيقاف المؤقت على Esc (وكان على Enter). ويفتح F2 قائمة نسخة PC.
+en: %s was set when the game started (the launcher or the shell).
+ar: قيمة %s محددة منذ تشغيل اللعبة (من المشغّل أو من سطر الأوامر).
+en: The change applies now, but that variable wins again next time.
+ar: يسري التغيير الآن، لكن قيمة ذلك المتغيّر تعود في التشغيل القادم.
+en: The choice is saved, but that variable wins over it at the next start.
+ar: حُفظ اختيارك، لكن قيمة ذلك المتغيّر تغلبه في التشغيل القادم.
+en: %s is read when the game starts: a change applies the next time.
+ar: تُقرأ قيمة %s عند تشغيل اللعبة: يسري التغيير في المرة القادمة.
+en: %s changes while the game runs.
+ar: تغيير %s يسري واللعبة تعمل.
+en: English
+ar: الإنجليزية
+en: UK English
+ar: الإنجليزية (بريطانيا)
+en: French
+ar: الفرنسية
+en: German
+ar: الألمانية
+en: Italian
+ar: الإيطالية
+en: Spanish (Spain)
+ar: الإسبانية (إسبانيا)
+en: Latin-American Spanish
+ar: الإسبانية (أمريكا اللاتينية)
+en: Portuguese (Portugal)
+ar: البرتغالية (البرتغال)
+en: Brazilian Portuguese
+ar: البرتغالية البرازيلية
+en: Dutch
+ar: الهولندية
+en: Polish
+ar: البولندية
+en: Russian
+ar: الروسية
+en: Turkish
+ar: التركية
+en: Finnish
+ar: الفنلندية
+en: Swedish
+ar: السويدية
+en: Danish
+ar: الدنماركية
+en: Norwegian
+ar: النرويجية
+en: Japanese
+ar: اليابانية
+en: Korean
+ar: الكورية
+en: Chinese (traditional)
+ar: الصينية (التقليدية)
+en: Chinese (simplified)
+ar: الصينية (المبسّطة)
+en: Arabic
+ar: العربية
+en: Spanish
+ar: الإسبانية
+en: Portuguese
+ar: البرتغالية
+en: The Arabic texts are missing or damaged, so the game keeps its own language. Install the port again to get them.
+ar: ملفات النصوص العربية مفقودة أو تالفة، لذلك تبقى اللعبة بلغتها الأصلية. أعد تثبيت نسخة PC للحصول عليها.
+en: The Arabic texts could not be made from this copy of the game, so it keeps its own language. The log says why.
+ar: تعذّر تجهيز النصوص العربية من هذه النسخة من اللعبة، لذلك تبقى بلغتها الأصلية. السبب مكتوب في سجل الجلسة.
+en: Restarting the game: it comes back at the title screen
+ar: جارٍ إعادة تشغيل اللعبة: ستعود إلى شاشة البداية
+
+# ---- question: restart ----
+en: Restart the game?
+ar: أتريد إعادة تشغيل اللعبة؟
+en: The game closes and starts again with the mods as you set them.
+ar: تُغلق اللعبة ثم تعمل من جديد بالمودات التي اخترتها.
+en: It comes back at the title screen: choose Continue there to go on from your last save.
+ar: ستعود إلى شاشة البداية: اختر «متابعة» هناك لتكمل من آخر حفظ.
+en: Progress since that save is lost.
+ar: سيضيع ما أنجزته بعد ذلك الحفظ.
+en: Restart
+ar: إعادة التشغيل
+en: Cancel
+ar: إلغاء
+
+# ---- question: combine mods ----
+en: Restart to use the combined mods?
+ar: أتريد إعادة التشغيل لاستخدام المودات المدموجة؟
+en: Combine these mods?
+ar: أتريد دمج هذه المودات؟
+en: The game has to restart to load the combined files. It comes back at the title screen:
+ar: يجب إعادة تشغيل اللعبة لتحميل الملفات المدموجة. ستعود إلى شاشة البداية:
+en: choose Continue there to go on from your last save. Progress since that save is lost.
+ar: اختر «متابعة» هناك لتكمل من آخر حفظ. سيضيع ما أنجزته بعده.
+en: Restart now
+ar: إعادة التشغيل الآن
+en: Later
+ar: لاحقًا
+en: The combined files are used after a restart (F2 > Mods > Restart to apply).
+ar: تُستخدم الملفات المدموجة بعد إعادة التشغيل (F2 > المودات > إعادة التشغيل للتفعيل).
+en: %s changes the same game files as %s.
+ar: يغيّر %s ملفات اللعبة نفسها التي يغيّرها %s.
+en: Combine keeps the changes of both. Turning one of them off later takes its changes back out
+ar: الدمج يُبقي تغييرات الاثنين. وإن أوقفت أحدهما لاحقًا زالت تغييراته
+en: (the files are built again from the game's own at every start; see merge_log.txt in the mods folder).
+ar: (تُبنى الملفات من جديد من ملفات اللعبة الأصلية عند كل تشغيل، راجع merge_log.txt في مجلد المودات).
+en: %s: combined; where both change the same bytes, %s's are used
+ar: %s: دُمج، وحيث يغيّر الاثنان الموضع نفسه تُعتمد تغييرات %s
+en: %s: can't be combined: %s's copy is used, ALL of %s's changes to it are left out
+ar: %s: لا يمكن دمجه. تُستخدم نسخة %s، وتُترك كل تغييرات %s فيه
+en: %d more part(s): combined on their own (they change different places)
+ar: أجزاء أخرى دُمجت تلقائيًا: %d (التغييرات في مواضع مختلفة)
+en: Combine
+ar: دمج
+en: Decide later
+ar: القرار لاحقًا
+en: Nothing to merge.
+ar: لا شيء يحتاج إلى دمج.
+
+# ---- question: quit ----
+en: Quit the game?
+ar: أتريد الخروج من اللعبة؟
+en: Progress since the last autosave will be lost.
+ar: سيضيع ما أنجزته بعد آخر حفظ تلقائي.
+en: Quit
+ar: خروج
+en: Quitting the game...
+ar: جارٍ الخروج من اللعبة…
+
+# ---- notices and status ----
+en: F2: settings    F1: performance HUD
+ar: F2: الإعدادات    F1: لوحة الأداء
+
+# ---- Quality ----
+en: Off
+ar: إيقاف
+en: FXAA (fast)
+ar: FXAA (سريع)
+en: SMAA (sharper)
+ar: SMAA (أوضح)
+en: Temporal SMAA (like MSAA)
+ar: Temporal SMAA
+en: SMAA + MSAA 2x
+ar: SMAA + MSAA 2x
+en: SMAA + MSAA 4x
+ar: SMAA + MSAA 4x
+en: Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA costs much more GPU time and needs a restart.
+ar: Temporal SMAA: خطوط رفيعة وحواف تقارب MSAA 4x بعبء بسيط، لكنها أقل حدّة قليلًا أثناء الحركة. أما MSAA فأثقل بكثير على بطاقة الرسوميات، ويتطلب إعادة التشغيل.
+en: Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA is too heavy for most integrated graphics like yours: 4x can cut the frame rate by more than half. It needs a restart.
+ar: Temporal SMAA: خطوط رفيعة وحواف تقارب MSAA 4x بعبء بسيط، لكنها أقل حدّة قليلًا أثناء الحركة. أما MSAA فثقيل جدًا على معظم بطاقات الرسوميات المدمجة مثل بطاقتك، وقد يخفض MSAA 4x معدل الإطارات إلى أقل من النصف. ويتطلب إعادة التشغيل.
+en: Keeps ropes, wires and fences whole at a distance (restart).
+ar: تبقى الحبال والأسلاك والأسوار متصلة من بعيد (يتطلب إعادة التشغيل).
+en: Thin lines at a distance
+ar: الخطوط الرفيعة من بعيد
+
+# ---- Lighting and effects ----
+en: PS3 (1024)
+ar: PS3 (1024)
+en: High (2048)
+ar: عالية (2048)
+en: Ultra (4096)
+ar: فائقة (4096)
+en: Sharper sun shadows from a larger shadow map. Small GPU cost.
+ar: ظلال شمس أوضح حدودًا، بعبء بسيط على بطاقة الرسوميات.
+en: All lighting and effects options are the PS3's -- nothing to compare
+ar: كل خيارات الإضاءة والمؤثرات على مظهر PS3 أصلًا، فلا شيء للمقارنة
+en: PS3 look: lighting and effects (F3 = your settings)
+ar: مظهر PS3 للإضاءة والمؤثرات (F3 = إعداداتك)
+en: Your settings (F3 = PS3 look)
+ar: إعداداتك (F3 = مظهر PS3)
+
+# ---- notices and status ----
+en: Low
+ar: منخفضة
+en: Medium
+ar: متوسطة
+en: High
+ar: عالية
+en: Ultra
+ar: فائقة
+en: lighter settings
+ar: إعدادات أخف
+
+# ---- Controls > Buttons and keys ----
+en: This cell takes a controller button (Esc cancels).
+ar: هذه الخانة لأزرار وحدة التحكم (Esc للإلغاء).
+en: This cell takes a controller button (Esc or Cancel to stop).
+ar: هذه الخانة لأزرار وحدة التحكم (Esc أو «إلغاء» للتوقف).
+en: The game cannot read this mouse button.
+ar: لا تستطيع اللعبة قراءة زر الماوس هذا.
+en: %s. Saved to %s
+ar: %s. حُفظ في %s
+en: %s. For this session only: PS3_INPUT_MAP is empty, nothing is saved.
+ar: %s. حتى إغلاق اللعبة فقط: PS3_INPUT_MAP فارغ، فلا يُحفظ شيء.
+en: %s, but %s could not be written: it applies until the game closes.
+ar: %s، لكن تعذّرت الكتابة في %s: يسري التغيير حتى إغلاق اللعبة.
+en: Controls changed, but input.toml could not be written
+ar: تغيّرت الأزرار، لكن تعذّرت الكتابة في input.toml
+en: Bindings reset to the defaults
+ar: عادت الأزرار إلى الإعدادات الافتراضية
+en: Change a binding
+ar: تغيير زر
+en: Press a button on the controller.
+ar: اضغط زرًا في وحدة التحكم.
+en: Press a key or a mouse button (or turn the wheel).
+ar: اضغط مفتاحًا أو زر ماوس (أو أدِر العجلة).
+en: Esc cancels.
+ar: Esc للإلغاء.
+en: Esc cancels (Circle on a controller too).
+ar: Esc للإلغاء (أو الدائرة في وحدة التحكم).
+en: No controller is connected.
+ar: لا توجد وحدة تحكم متصلة.
+en: Closes by itself in %d s.
+ar: تُغلق تلقائيًا بعد %d ث.
+en: Clear
+ar: مسح
+en: The PS / Xbox / Home button belongs to the system.
+ar: زر PS / Xbox / Home خاص بالنظام.
+en: %s: %s cleared
+ar: %s: أُزيل %s
+en: %s: no mouse input
+ar: %s: بلا زر ماوس
+en: Nothing pressed: the binding is unchanged
+ar: لم يُضغط أي زر: لم يتغيّر شيء
+en: %s is already on %s
+ar: %s مستخدم أصلًا مع %s
+en: Already in use
+ar: مستخدم أصلًا
+en: %s is already used by %s.
+ar: %s مستخدم أصلًا مع %s.
+en: Swap: %s gets %s instead.
+ar: التبديل: يحصل %s على %s بدلًا منه.
+en: Swap: %s goes to %s, and %s is left without it.
+ar: التبديل: ينتقل %s إلى %s، ويبقى %s من دونه.
+en: (The other controls just lose it.)
+ar: (أما البقية فتفقده فقط.)
+en: Swap
+ar: تبديل
+en: Reset the controls?
+ar: أتريد إعادة ضبط الأزرار؟
+en: Every key, mouse button and controller button back to the defaults?
+ar: أتريد إعادة كل المفاتيح وأزرار الماوس ووحدة التحكم إلى الافتراضي؟
+en: input.toml keeps its comments and its other settings (mouse, sticks).
+ar: تبقى التعليقات وبقية الإعدادات (الماوس والعصي) في input.toml كما هي.
+en: Reset
+ar: إعادة الضبط
+
+# ---- notices and status ----
+en: Unlimited
+ar: بلا حد
+
+# ---- Display ----
+en: Frame rate cap
+ar: حد الإطارات
+en: %d (custom)
+ar: %d (مخصّص)
+en: 60 is the target. Higher caps suit 120 Hz+ screens.
+ar: الهدف 60. القيم الأعلى تناسب شاشات 120 Hz فما فوق.
+en: This display: %d Hz.
+ar: هذه الشاشة: %d Hz.
+en: V-Sync
+ar: V-Sync
+en: On
+ar: تشغيل
+en: Fast (Mailbox)
+ar: سريع (Mailbox)
+en: Off (Immediate)
+ar: إيقاف (Immediate)
+en: Fast: low input lag, no tearing. Off may tear.
+ar: «سريع»: استجابة أسرع بلا تمزّق في الصورة. أما «إيقاف» فقد يسبب التمزّق.
+en: Fullscreen
+ar: ملء الشاشة
+en: Borderless. Also Alt+Enter or F11.
+ar: نافذة بلا إطار تملأ الشاشة. أو اضغط Alt+Enter أو F11.
+en: Capture-friendly window
+ar: نافذة مناسبة للتسجيل
+en: Lets Lossless Scaling and OBS grab the game.
+ar: تتيح لبرامج مثل Lossless Scaling وOBS التقاط صورة اللعبة.
+en: Aspect ratio
+ar: أبعاد الصورة
+en: Auto
+ar: تلقائي
+en: Auto follows your screen. 4:3 narrows the view; ultrawide shows more of the city.
+ar: «تلقائي» يتبع شاشتك. نسبة 4:3 تضيّق المشهد، والشاشات العريضة جدًا تُظهر جزءًا أكبر من المدينة.
+en: Now %s: window %d x %d, game image %u x %u.
+ar: الآن %s: النافذة %dx%d، وصورة اللعبة %ux%u.
+en: Field of view
+ar: مجال الرؤية
+en: 100% is the game's own camera.
+ar: 100% هي كاميرا اللعبة الأصلية.
+en: The free camera now sees %.0f° across, %.0f° up and down.
+ar: ترى الكاميرا الحرة الآن %.0f° عرضًا و%.0f° ارتفاعًا.
+en: Not in this build (its lift has no camera hooks).
+ar: غير متاح في نسخة اللعبة هذه (ينقصها دعم الكاميرا).
+en: First person
+ar: منظور الشخص الأول
+en: Play through Cole's own eyes. R3 or the T key changes it while you play.
+ar: العب من خلال عيني كول نفسه. يمكنك التبديل أثناء اللعب بزر R3 أو بالمفتاح T.
+en: First person view
+ar: مجال رؤية الشخص الأول
+en: How much you see from side to side.
+ar: مقدار ما تراه من الجانب إلى الجانب.
+en: View movement
+ar: حركة المشهد
+en: Steps, landings and hits. 0% is a still view.
+ar: اهتزاز المشهد مع الخطوات والهبوط والضربات. مع 0% يبقى ثابتًا.
+en: Sense of speed
+ar: الإحساس بالسرعة
+en: The wider view, the wind and the soft edges when Cole flies, falls or rides. 0% is off.
+ar: اتساع المشهد وصوت الريح ونعومة الأطراف حين يطير كول أو يسقط أو ينزلق. مع 0% تتوقف.
+en: On and off. Controller: tap R3, or set a button
+ar: تشغيل وإيقاف. في وحدة التحكم: اضغط R3 سريعًا، أو عيّن زرًا
+en: Menu theme
+ar: مظهر القائمة
+en: Hero
+ar: بطل
+en: Infamous
+ar: سيّئ الصيت
+en: Blue or red menu colours.
+ar: ألوان القائمة زرقاء أو حمراء.
+en: HUD scale
+ar: حجم واجهة اللعب
+en: The game's meters, minimap and prompts. 100% is the game's own size.
+ar: العدّادات والخريطة المصغّرة والتلميحات. 100% هو الحجم الأصلي في اللعبة.
+
+# ---- Quality ----
+en: Your PC is CPU-limited now (busiest thread %.0f%): a smaller render size will not add fps here.
+ar: المعالج هو العائق الآن (أكثر خيوطه انشغالًا عند %.0f%): تصغير الصورة لن يزيد FPS هنا.
+en: Fps can rise only if the graphics card is the limit.
+ar: لا يزيد FPS إلا إذا كانت بطاقة الرسوميات هي العائق.
+en: It saves graphics card work only: no fps gain when the CPU is the limit.
+ar: يخفف العمل عن بطاقة الرسوميات فقط: لا زيادة في FPS إذا كان المعالج هو العائق.
+en: Custom
+ar: مخصّصة
+en: Low: 720p, FXAA, 4x filtering, 70% detail, 50% crowd, reduced far shadows, the PS3's shadows, AO and effects. For 4-core PCs and GTX 1050-class cards.
+ar: منخفضة: دقة 720p، وتنعيم FXAA، وتصفية 4x، وتفاصيل 70%، ومارة 50%، وظلال بعيدة مخفّضة، والظلال وAO والمؤثرات كما في PS3. للأجهزة ذات المعالج رباعي النواة وبطاقات من فئة GTX 1050.
+en: Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Full AO, High effects.
+ar: متوسطة: دقة 1080p، وتنعيم SMAA، وتصفية 8x، وتفاصيل 100%، ومارة 75%، وظلال عالية، وAO كاملة، ومؤثرات عالية.
+en: High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).
+ar: عالية: دقة 1080p، وتنعيم SMAA، وتصفية 16x، وتفاصيل ومارة 100%، وظلال عالية، وAO كاملة بجودة عالية، ومؤثرات كاملة (الإعداد الافتراضي).
+en: Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.
+ar: فائقة: دقة 1440p، وتنعيم SMAA + MSAA 2x، وتصفية 16x، وتفاصيل 150%، وظلال فائقة، وAO كاملة بجودة عالية، ومؤثرات كاملة. للأجهزة القوية.
+en: Custom: your own mix. Pick a level to set them all.
+ar: مخصّصة: مزيج من اختيارك. اختر مستوى ليضبطها كلها.
+en: Auto: the level for this PC, from its graphics memory, graphics type, processor cores and screen. A setting you change stays yours.
+ar: تلقائي: المستوى المناسب لجهازك بحسب ذاكرة الرسوميات ونوع البطاقة وأنوية المعالج والشاشة. وما تغيّره بنفسك يبقى كما اخترته.
+en: Quality preset
+ar: مستوى الجودة
+en: Sets resolution, anti-aliasing, texture filtering, detail, crowd, shadows, AO and effects together. Change one of them: Custom.
+ar: يضبط الدقة وتنعيم الحواف وتصفية الأنسجة والتفاصيل والمارة والظلال وAO والمؤثرات معًا. إن غيّرت أحدها صار المستوى «مخصّصة».
+en: Showing the PS3 look: press F3 for yours.
+ar: يُعرض الآن مظهر PS3: اضغط F3 لإعداداتك.
+en: Internal resolution
+ar: الدقة الداخلية
+en: 720p
+ar: 720p
+en: 1080p
+ar: 1080p
+en: 1440p
+ar: 1440p
+en: 4K
+ar: 4K
+en: The game's resolution: what it is drawn at. Lower = faster, higher = sharper.
+ar: الدقة التي تُرسم بها اللعبة. الأقل أسرع، والأعلى أوضح.
+en: Instant (a short reload). Now %u x %u.
+ar: فوري (بعد تحميل قصير). الآن %ux%u.
+en: Now %u x %u. A restart is needed to see a change.
+ar: الآن %ux%u. يظهر التغيير بعد إعادة التشغيل.
+en: Dynamic resolution
+ar: الدقة الديناميكية
+en: Lowers the game's resolution while the graphics card cannot keep the frame rate, and raises it again after. The HUD and menus stay sharp. Not with MSAA or a wide picture.
+ar: تخفض دقة اللعبة حين تعجز بطاقة الرسوميات عن الحفاظ على معدل الإطارات، ثم ترفعها من جديد. تبقى واجهة اللعب والقوائم واضحة. لا تعمل مع MSAA ولا مع الصورة العريضة.
+en: Off: not with MSAA anti-aliasing.
+ar: متوقفة: لا تعمل مع MSAA.
+en: Lowest resolution
+ar: أدنى دقة
+en: How far dynamic resolution may go down, as a share of the internal resolution.
+ar: أقل ما تنزل إليه الدقة الديناميكية، كنسبة من الدقة الداخلية.
+en: Upscaler quality
+ar: جودة رفع الدقة
+en: DLAA / native (100%)
+ar: DLAA / أصلية (100%)
+en: Ultra Quality
+ar: جودة فائقة
+en: Balanced
+ar: متوازن
+en: Performance
+ar: الأداء
+en: Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.
+ar: تُرسم اللعبة أصغر من النافذة ثم تُرفع دقتها، وتبقى واجهة اللعب واضحة. يخفف العمل عن بطاقة الرسوميات فقط. «جودة فائقة» = 77% من النافذة، و«الجودة» 67%، و«متوازن» 59%، و«الأداء» 50%. أما «DLAA / أصلية (100%)» فترسمها بحجم النافذة، وتستعمل «تقنية رفع الدقة» أدناه لتنعيم الحواف فقط (وهي DLAA مع DLSS)، فيزيد العمل على البطاقة قليلًا. «إيقاف» = الدقة الداخلية.
+en: Instant (a short reload).
+ar: فوري (بعد تحميل قصير).
+en: On: the game and the HUD at %u x %u, anti-aliased by the Upscaler below.
+ar: تعمل: اللعبة وواجهة اللعب بدقة %ux%u، وتنعيم الحواف بتقنية رفع الدقة أدناه.
+en: On: the game at %u x %u, the HUD at the window's size.
+ar: تعمل: اللعبة بدقة %ux%u، وواجهة اللعب بحجم النافذة.
+en: Off now.
+ar: متوقفة الآن.
+en: A restart is needed to see a change.
+ar: يظهر التغيير بعد إعادة التشغيل.
+en: Upscaler
+ar: تقنية رفع الدقة
+en: FSR 1
+ar: FSR 1
+en: FSR
+ar: FSR
+en: DLSS
+ar: DLSS
+en: Now: FSR 1.
+ar: الآن: FSR 1.
+en: Turn on Upscaler quality to use it.
+ar: شغّل «جودة رفع الدقة» لاستخدامها.
+en: Auto picked DLAA (DLSS at 100%, NVIDIA RTX).
+ar: اختار «تلقائي» تقنية DLAA (أي DLSS بنسبة 100%، مع NVIDIA RTX).
+en: Auto picked DLSS (NVIDIA RTX).
+ar: اختار «تلقائي» تقنية DLSS (مع NVIDIA RTX).
+en: Now: DLAA (DLSS at 100%, NVIDIA), experimental.
+ar: الآن: DLAA (أي DLSS بنسبة 100%، مع NVIDIA)، تجريبية.
+en: Now: DLSS (NVIDIA), experimental.
+ar: الآن: DLSS (مع NVIDIA)، تجريبية.
+en: How the smaller picture is enlarged. Auto (default): DLSS on NVIDIA RTX cards, else FSR. FSR 1: steady, any GPU. FSR and DLSS (DLSS on NVIDIA RTX): sharper when the view is still, but the game has no motion data for people and effects, so those can look rougher or trail a little while they move. None of them adds fps when the CPU is the limit. At DLAA / native (100%), FSR and DLSS (then DLAA) only smooth jagged edges; FSR 1 does nothing there.
+ar: كيف تُكبَّر الصورة المرسومة بدقة أقل. «تلقائي» (الافتراضي): DLSS على بطاقات NVIDIA RTX، وإلا FSR. تقنية FSR 1 صورتها ثابتة وتعمل على أي بطاقة. أما FSR وDLSS (على NVIDIA RTX) فأوضح حين يكون المشهد ساكنًا، لكن اللعبة لا تعطيهما بيانات حركة الناس والمؤثرات، فقد تبدو أخشن أو تترك أثرًا خفيفًا وهي تتحرك. لا تزيد أي منها FPS إذا كان المعالج هو العائق. عند «DLAA / أصلية (100%)» تكتفي FSR وDLSS (باسم DLAA) بتنعيم الحواف، ولا تغيّر FSR 1 شيئًا.
+en: Anti-aliasing
+ar: تنعيم الحواف
+en: Not in use now (upscaling, MSAA or this PC): plain SMAA instead.
+ar: غير مستخدم الآن (بسبب رفع الدقة أو MSAA أو جهازك): يعمل SMAA العادي بدلًا منه.
+en: Thin lines
+ar: الخطوط الرفيعة
+en: Sharpening
+ar: حدّة الصورة
+en: Crisper textures after scaling.
+ar: أنسجة أوضح بعد تغيير حجم الصورة.
+en: Texture filtering
+ar: تصفية الأنسجة
+en: 2x
+ar: 2x
+en: 4x
+ar: 4x
+en: 8x
+ar: 8x
+en: 16x
+ar: 16x
+en: Keeps floors and streets sharp into the distance.
+ar: تبقى الأرضيات والشوارع واضحة حتى من بعيد.
+en: Upscaling
+ar: تكبير الصورة
+en: CAS
+ar: CAS
+en: Bilinear
+ar: Bilinear
+en: Used when the window is bigger than the game image.
+ar: يُستخدم حين تكون النافذة أكبر من صورة اللعبة.
+en: In use now: the window is bigger than the game image.
+ar: مستخدم الآن: النافذة أكبر من صورة اللعبة.
+en: Not in use now: the window is not bigger than the game image.
+ar: غير مستخدم الآن: النافذة ليست أكبر من صورة اللعبة.
+en: Mesh trimming
+ar: تشذيب المجسّمات
+en: Render res
+ar: دقة اللعبة
+en: PS3 720p
+ar: PS3 720p
+en: Skips triangles too small to see.
+ar: يتخطى رسم الأجزاء الأصغر من أن تُرى.
+en: Not in this build (no tools/spu_patches.txt in its lift).
+ar: غير متاح في نسخة اللعبة هذه (بُنيت دون tools/spu_patches.txt).
+en: Leaves holes above 720p.
+ar: يترك ثقوبًا في الصورة فوق 720p.
+en: Far shadow detail
+ar: تفاصيل الظلال البعيدة
+en: Full
+ar: كاملة
+en: Reduced
+ar: مخفّضة
+en: Reduced: small far objects cast no distant shadow (graphics thread ~12% lighter).
+ar: «مخفّضة»: الأشياء الصغيرة البعيدة بلا ظلال (يخف العمل على خيط الرسوميات نحو 12%).
+en: Multithreaded rendering
+ar: الرسم متعدد الأنوية
+en: Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.
+ar: يستخدم نواة ثانية من المعالج للرسم. أسرع مع 6 أنوية فأكثر، وقد يكون أبطأ على Steam Deck.
+en: Now: %s (default for this PC: %s).
+ar: الآن: %s (الافتراضي لجهازك: %s).
+en: Detail distance
+ar: مدى التفاصيل
+en: How far detailed models reach. 100% = Normal; 70% ~ Low; 150% ~ High; 250% ~ Ultra. Drag for your compromise.
+ar: المسافة التي تبقى فيها المجسّمات مفصّلة. 100% = عادي، و70% تقارب «منخفضة»، و150% «عالية»، و250% «فائقة». اسحب إلى ما يناسبك.
+en: Higher = sharper far objects, more cost. Lower = fewer draws, more FPS.
+ar: الأعلى: أشياء بعيدة أوضح وعبء أكبر. الأقل: رسم أقل وFPS أعلى.
+en: The far skyline does not change.
+ar: لا يتغيّر أفق المدينة البعيد.
+en: Crowd density
+ar: كثافة المارة
+en: How many people walk the streets. Fewer = lighter on the CPU (more FPS on 4-6 core CPUs).
+ar: عدد الناس في الشوارع. الأقل أخف على المعالج (FPS أعلى مع معالجات من 4 إلى 6 أنوية).
+en: Missions and story characters stay as they are. People already out walk off over time.
+ar: تبقى المهمات وشخصيات القصة كما هي. ومن في الشوارع الآن ينصرفون مع الوقت.
+en: Not in this build (its lift has no population hook).
+ar: غير متاح في نسخة اللعبة هذه (ينقصها دعم عدد المارة).
+en: Depth of field
+ar: عمق المجال
+en: Cutscenes
+ar: في المشاهد
+en: The game's background blur.
+ar: تمويه الخلفية كما في اللعبة.
+en: No game camera yet: off everywhere until you play.
+ar: لم تبدأ كاميرا اللعب بعد: متوقف في كل مكان حتى تلعب.
+en: Edge blur
+ar: تمويه الأطراف
+en: The game's soft screen edges.
+ar: نعومة أطراف الشاشة كما في اللعبة.
+en: HD texture pack
+ar: حزمة أنسجة HD
+en: Sharper, more detailed textures from the HD pack (a separate download into the hdtex folder).
+ar: أنسجة أوضح وأكثر تفصيلًا من حزمة HD (تنزيل منفصل يوضع في مجلد hdtex).
+en: This PC: %s Pack: %u textures, up to %u px a side here.
+ar: جهازك: %s عدد أنسجة الحزمة: %u، وأكبر مقاس هنا %u px.
+en: This PC: %s No pack in %s (run Setup.exe: its "add its zip" puts the pack there).
+ar: جهازك: %s لا توجد حزمة في %s (شغّل Setup.exe، ففيه خيار «add its zip» يضع الحزمة هناك).
+en: Smaller video cards load each texture at a lower size from the same pack.
+ar: البطاقات ذات الذاكرة الأصغر تحمّل كل نسيج بحجم أصغر من الحزمة نفسها.
+en: Benchmark
+ar: اختبار الأداء
+en: Open
+ar: فتح
+en: A fixed tour of the city, the same on every PC: how fast this PC is, how much work a frame is, and what limits it.
+ar: جولة ثابتة في المدينة، هي نفسها على كل جهاز، تبيّن سرعة جهازك وحجم العمل في كل إطار وما العائق.
+
+# ---- Audio and language ----
+en: As game
+ar: مثل اللعبة
+en: %s (not on disc)
+ar: %s (ليست على القرص)
+en: Master volume
+ar: الصوت العام
+en: All game sound.
+ar: كل أصوات اللعبة.
+en: Music volume
+ar: صوت الموسيقى
+en: Adjust the in-game score.
+ar: موسيقى اللعبة أثناء اللعب.
+en: Auto (%s)
+ar: تلقائي (%s)
+en: Automatic
+ar: تلقائي
+en: Game language
+ar: لغة اللعبة
+en: Menus, subtitles and dub follow it.
+ar: تتبعها القوائم والترجمة والدبلجة.
+en: No %s dub on this disc: the voices stay %s.
+ar: لا دبلجة على هذا القرص بهذه اللغة: %s. تبقى الأصوات: %s.
+en: Now: told %s, voice %s, text %s.
+ar: الآن: لغة اللعبة %s، والحوار %s، والنصوص %s.
+en: Voice
+ar: لغة الحوار
+en: Dialogue and movie voices. Only dubs on your disc.
+ar: الحوار وأصوات المشاهد. اللغات المدبلجة على قرصك فقط.
+en: This disc has one dub: %s.
+ar: على هذا القرص دبلجة واحدة: %s.
+en: Text
+ar: لغة النصوص
+en: Menus, HUD and subtitles. A change applies when the game starts again.
+ar: القوائم وواجهة اللعب والترجمة. يظهر التغيير بعد إعادة تشغيل اللعبة.
+en: Arabic (not in use)
+ar: العربية (غير مستخدمة)
+en: No language files found on this disc.
+ar: لا توجد ملفات لغات على هذا القرص.
+en: Menu language
+ar: لغة القائمة
+en: The language of this menu and its messages.
+ar: لغة هذه القائمة ورسائلها.
+en: Automatic: Arabic when the game's text is Arabic, else English.
+ar: تلقائي: العربية عندما تكون نصوص اللعبة بالعربية، وإلا فالإنجليزية.
+
+# ---- Controls ----
+en: Input
+ar: وسيلة التحكم
+en: Both
+ar: الاثنان
+en: Controller
+ar: وحدة التحكم
+en: Keyboard
+ar: لوحة المفاتيح
+en: Play with a controller, keyboard and mouse, or both.
+ar: العب بوحدة التحكم، أو بلوحة المفاتيح والماوس، أو بالاثنين.
+en: Controller input is off for this run (PS3_PAD_SDL=0).
+ar: وحدة التحكم معطّلة في هذا التشغيل (PS3_PAD_SDL=0).
+en: No controller connected (one switched on is picked up).
+ar: لا توجد وحدة تحكم متصلة (شغّل واحدة وستُكتشف تلقائيًا).
+en: Button icons
+ar: صور الأزرار
+en: PlayStation
+ar: PlayStation
+en: Xbox
+ar: Xbox
+en: Which button pictures the game shows.
+ar: شكل الأزرار التي تعرضها اللعبة.
+en: Showing now: %s.
+ar: يظهر الآن: %s.
+en: keyboard and mouse
+ar: لوحة المفاتيح والماوس
+en: Vibration
+ar: الاهتزاز
+en: Controller rumble.
+ar: اهتزاز وحدة التحكم.
+en: Vibration strength
+ar: شدة الاهتزاز
+en: 100% is the game's.
+ar: 100% كما في اللعبة.
+en: Mouse camera
+ar: الكاميرا بالماوس
+en: Like a stick
+ar: مثل العصا
+en: Direct
+ar: مباشر
+en: Direct turns the camera by how far the mouse moves.
+ar: «مباشر» يدير الكاميرا بقدر حركة الماوس.
+en: The mouse camera is off (PS3_MOUSE=0 or input.toml).
+ar: الكاميرا بالماوس متوقفة (PS3_MOUSE=0 أو input.toml).
+en: Direct needs this build's camera hook: like a stick until then.
+ar: «مباشر» غير مدعوم في نسخة اللعبة هذه: تعمل الكاميرا «مثل العصا».
+en: Mouse sensitivity
+ar: حساسية الماوس
+en: Camera speed.
+ar: سرعة الكاميرا.
+en: Invert mouse up / down
+ar: عكس الماوس عموديًا
+en: Moving the mouse up looks down.
+ar: حرّك الماوس إلى الأعلى لتنظر إلى الأسفل.
+en: Aiming sensitivity
+ar: حساسية التصويب
+en: Camera speed while aiming (Direct).
+ar: سرعة الكاميرا أثناء التصويب (مع «مباشر»).
+en: Map speed (controller)
+ar: سرعة الخريطة (وحدة التحكم)
+en: How fast the World Map pans with a controller's stick. 100% is the game's.
+ar: سرعة تحريك خريطة العالم بعصا وحدة التحكم. 100% كما في اللعبة.
+en: This build of the game has no map speed.
+ar: لا يمكن تغيير سرعة الخريطة في نسخة اللعبة هذه.
+en: Map speed (WASD)
+ar: سرعة الخريطة (WASD)
+en: How fast the World Map pans with the movement keys. Hold Shift for double speed.
+ar: سرعة تحريك خريطة العالم بمفاتيح الحركة. استمر بالضغط على Shift لمضاعفة السرعة.
+en: Alternate Mouse & Keyboard Map Panning
+ar: تحريك بديل للخريطة بالماوس ولوحة المفاتيح
+en: On the World Map: the mouse and WASD pan, the scroll wheel zooms.
+ar: في خريطة العالم: الماوس ومفاتيح WASD للتحريك، وعجلة الماوس للتقريب والإبعاد.
+en: Map speed (mouse)
+ar: سرعة الخريطة (الماوس)
+en: How fast the World Map pans with the mouse (alternate panning).
+ar: سرعة تحريك خريطة العالم بالماوس (مع التحريك البديل).
+en: Buttons and keys
+ar: الأزرار والمفاتيح
+en: Remap
+ar: تغيير
+en: Change any button or key.
+ar: غيّر أي زر أو مفتاح.
+en: Saved to %s.
+ar: يُحفظ في %s.
+en: For this session only (PS3_INPUT_MAP is empty).
+ar: حتى إغلاق اللعبة فقط (PS3_INPUT_MAP فارغ).
+
+# ---- Interface ----
+en: Measuring...
+ar: جارٍ القياس…
+en: Now: CPU %.0f%, RSX %.0f%, busiest other thread %.0f%.
+ar: الآن: المعالج %.0f%، وخيط RSX %.0f%، وأكثر الخيوط الأخرى انشغالًا %.0f%.
+en: Now: CPU %.1f cores.
+ar: الآن: أنوية المعالج المستخدمة %.1f.
+en: Performance HUD (F1)
+ar: لوحة الأداء (F1)
+en: FPS and frame times while you play.
+ar: FPS وزمن الإطار أثناء اللعب.
+en: GPU: %s (Vulkan).
+ar: بطاقة الرسوميات: %s (Vulkan).
+en: Corner
+ar: الزاوية
+en: Top left
+ar: أعلى اليسار
+en: Top right
+ar: أعلى اليمين
+en: Bottom left
+ar: أسفل اليسار
+en: Bottom right
+ar: أسفل اليمين
+en: Where the HUD sits.
+ar: موضع اللوحة على الشاشة.
+en: Background opacity
+ar: عتامة الخلفية
+en: How solid the HUD panel is.
+ar: كلما زادت قلّ ما يظهر خلف اللوحة.
+en: Frame time graph
+ar: منحنى زمن الإطار
+en: A line that shows hitches.
+ar: خط يُظهر لحظات التقطيع.
+en: CPU use
+ar: استخدام المعالج
+en: Per-thread load.
+ar: الحمل على كل خيط.
+en: Debug tool (F4)
+ar: أداة التشخيص (F4)
+en: Close
+ar: إغلاق
+en: Shows what the game is doing: what limits the frame rate, freezes and their causes, every part of the PC version with its switch.
+ar: تُظهر ما تفعله اللعبة: ما يحدّ معدل الإطارات، والتجمّدات وأسبابها، وكل جزء من نسخة PC مع مفتاح تشغيله.
+en: F4 opens it over the game, F4 again gives it the mouse, once more closes it. Ctrl+F4 saves a report.
+ar: F4 يفتحها فوق اللعبة، والضغطة الثانية تعطيها الماوس، والثالثة تغلقها. Ctrl+F4 يحفظ تقريرًا.
+
+# ---- Lighting and effects ----
+en: Needs the GPU lighting path (the launcher's -SpuLighting turns it off).
+ar: يحتاج إلى حساب الإضاءة على بطاقة الرسوميات (الخيار -SpuLighting في المشغّل يوقفه).
+en: Shadow softness
+ar: نعومة الظلال
+en: PS3
+ar: PS3
+en: Soft
+ar: ناعمة
+en: Softer
+ar: أنعم
+en: Softest
+ar: الأنعم
+en: Softer shadow edges.
+ar: حواف أنعم للظلال.
+en: Shadow quality
+ar: جودة الظلال
+en: Ambient occlusion
+ar: Ambient Occlusion
+en: Full, high
+ar: كاملة بجودة عالية
+en: Soft darkening in corners and under objects.
+ar: تعتيم ناعم في الزوايا وتحت الأشياء.
+en: AO strength
+ar: قوة AO
+en: Smooth light gradients
+ar: تدرّجات ضوء ناعمة
+en: Removes banding in skies and light.
+ar: تزيل الخطوط الظاهرة في تدرّج السماء والضوء.
+en: Shadows
+ar: الدرجات الداكنة
+en: Lift or lower the darks.
+ar: تفتيح المناطق الداكنة أو تعتيمها.
+en: Midtones
+ar: الدرجات المتوسطة
+en: Lift or lower the middle.
+ar: تفتيح المناطق المتوسطة أو تعتيمها.
+en: Highlights
+ar: الدرجات الفاتحة
+en: Lift or lower the brights.
+ar: تفتيح المناطق الفاتحة أو تعتيمها.
+en: Clarity
+ar: الوضوح
+en: Local contrast, more depth.
+ar: تباين أقوى في التفاصيل، فيزيد عمق الصورة.
+en: PS3 look (F3)
+ar: مظهر PS3 (F3)
+en: Yours
+ar: إعداداتك
+en: Show
+ar: إظهار
+en: Flips lighting and effects to the PS3 look. Hold F3 to peek.
+ar: يحوّل الإضاءة والمؤثرات إلى مظهر PS3. استمر بالضغط على F3 لنظرة سريعة.
+en: Reset to the PS3 look
+ar: العودة إلى مظهر PS3
+en: Lighting: every option back to the PS3 look
+ar: الإضاءة: عادت كل الخيارات إلى مظهر PS3
+en: Every lighting option back to the game's own.
+ar: تعود كل خيارات الإضاءة إلى أصلها في اللعبة.
+en: Effects resolution
+ar: دقة المؤثرات
+en: Fire, smoke and particles.
+ar: النار والدخان والجسيمات.
+en: Glow and blur
+ar: التوهّج والتمويه
+en: PS3 smooth
+ar: PS3 ناعم
+en: Bloom around lights and powers.
+ar: توهّج حول المصابيح والقوى.
+en: Depth of field resolution
+ar: دقة عمق المجال
+en: The background blur's own pictures. Render res: smooth, not blocky.
+ar: دقة صورة الخلفية المموّهة. «دقة اللعبة»: ناعمة بلا مربّعات.
+
+# ---- Mods ----
+en: Use mods
+ar: استخدام المودات
+en: Turn all game mods on or off.
+ar: تشغيل كل مودات اللعبة أو إيقافها.
+en: No mods folder: start with "Play inFAMOUS 2" (or set PS3_GAME_MODS_DIR).
+ar: لا يوجد مجلد للمودات: ابدأ من «Play inFAMOUS 2» (أو حدّد PS3_GAME_MODS_DIR).
+en: The mods differ from this session: they apply after a restart.
+ar: تغيّرت المودات منذ تشغيل اللعبة: تُطبَّق بعد إعادة التشغيل.
+en: Restart to apply
+ar: إعادة التشغيل للتفعيل
+en: Starts the game again with the mods as set (back at the title screen).
+ar: تشغّل اللعبة من جديد بالمودات التي اخترتها (من شاشة البداية).
+en: Mods folder
+ar: مجلد المودات
+en: Drop mods here, one folder each.
+ar: ضع المودات هنا، لكل مود مجلد.
+en: No mods folder.
+ar: لا يوجد مجلد للمودات.
+en: Look for new mods
+ar: البحث عن مودات جديدة
+en: Scan
+ar: فحص
+en: Reads the mods folder again.
+ar: يقرأ مجلد المودات من جديد.
+en: Install from a zip
+ar: التثبيت من ملف zip
+en: Mod zips in Downloads and the mods folder. Only mod files are taken out.
+ar: ملفات zip للمودات في مجلد التنزيلات ومجلد المودات. تُستخرج ملفات المود فقط.
+en: Your mods (%d)
+ar: موداتك (%d)
+en: No mods yet: install one from a zip
+ar: لا توجد مودات بعد: ثبّت واحدًا من ملف zip
+en: Folder: %s
+ar: المجلد: %s
+en: Script mod: %d script(s), on and off at once
+ar: مود سكربت: عدد السكربتات %d، يعمل ويتوقف فورًا
+en: Live mod: %d texture patch(es), %d xpps patch(es), on and off at once
+ar: مود فوري: تعديلات الأنسجة %d، وتعديلات xpps %d، يعمل ويتوقف فورًا
+en: Combine with the mods it conflicts with
+ar: دمج مع المودات المتعارضة معه
+en: It and %s change the same bytes in %d place(s) of the game files: combine them to use both.
+ar: هو و%s يغيّران المواضع نفسها في ملفات اللعبة (عدد المواضع: %d). ادمجهما لاستخدام الاثنين.
+en: Combined
+ar: مدموج
+en: Change
+ar: تغيير
+en: Used together with %s. Change whose bytes are used where both change the same place.
+ar: مستخدم مع %s. اختر أيهما تُعتمد تغييراته حيث يغيّر الاثنان الموضع نفسه.
+en: Use this one instead
+ar: استخدام هذا بدلًا منه
+en: Use
+ar: استخدام
+en: An option of %s.
+ar: خيار من خيارات %s.
+en: Options
+ar: الخيارات
+en: One at a time: they all change the same texture.
+ar: واحد فقط في كل مرة: كلها تغيّر النسيج نفسه.
+en: Pick one.
+ar: اختر واحدًا.
+en: Texture packs
+ar: حزم الأنسجة
+en: Texture mod pack
+ar: حزمة مودات الأنسجة
+en: Texture mods: replacement textures from the packs folder. Not the HD texture pack (the row above).
+ar: مودات الأنسجة: أنسجة بديلة من مجلد الحزم. وهي غير «حزمة أنسجة HD» (في السطر السابق).
+en: %u file(s) in use, %u upload(s) replaced.
+ar: الملفات المستخدمة: %u، والأنسجة المستبدلة: %u.
+en: No texture mod in use.
+ar: لا يوجد مود أنسجة مستخدم.
+en: Reload pack files
+ar: إعادة تحميل ملفات الحزمة
+en: Reload
+ar: إعادة التحميل
+en: Picks up files you changed or added.
+ar: يقرأ الملفات التي غيّرتها أو أضفتها.
+en: Packs folder: %s
+ar: مجلد الحزم: %s
+en: No packs folder: make work\\texpacks or set PS3_MODS_DIR.
+ar: لا يوجد مجلد للحزم: أنشئ work\\texpacks أو حدّد PS3_MODS_DIR.
+en: Dump textures
+ar: استخراج الأنسجة
+en: Saves the game's textures to make a pack. Slows the game; off at the next start.
+ar: يحفظ أنسجة اللعبة لتصنع منها حزمة. يبطئ اللعبة، ويتوقف في التشغيل القادم.
+en: Writing to the packs folder's _dump.
+ar: تُحفظ في _dump داخل مجلد الحزم.
+
+# ---- Mods > Install from a zip ----
+en: Replace
+ar: استبدال
+en: Install
+ar: تثبيت
+en: Cannot be installed.
+ar: لا يمكن تثبيته.
+en: No mod zip files in Downloads or the mods folder
+ar: لا ملفات zip للمودات في مجلد التنزيلات أو مجلد المودات
+en: %d other zip file(s) there are not mods
+ar: ملفات zip أخرى هناك ليست مودات: %d
+en: Choose another file
+ar: اختيار ملف آخر
+en: Browse
+ar: استعراض
+en: Opens the Windows file window (Alt+Tab if it stays behind).
+ar: يفتح نافذة الملفات في Windows (اضغط Alt+Tab إن بقيت في الخلف).
+en: Look again
+ar: البحث مجددًا
+en: Refresh
+ar: تحديث القائمة
+en: Lists the zip files again.
+ar: يعرض ملفات zip من جديد.
+
+# ---- Updates and About ----
+en: Updates
+ar: التحديثات
+en: Check now
+ar: تحقّق الآن
+en: RecompLauncher installs each new release by itself.
+ar: RecompLauncher يثبّت كل إصدار جديد تلقائيًا.
+en: A git clone: "git pull", then Setup.exe builds it.
+ar: نسخة git: نفّذ «git pull»، ثم يبنيها Setup.exe.
+en: Start the game with "Play inFAMOUS 2" from a Setup folder to get updates here.
+ar: شغّل اللعبة من «Play inFAMOUS 2» في مجلد Setup لتصلك التحديثات هنا.
+en: Asking...
+ar: جارٍ التحقق…
+en: Asking GitHub...
+ar: جارٍ التحقق من GitHub…
+en: %s out
+ar: صدر %s
+en: New
+ar: إصدار جديد
+en: Newest
+ar: الأحدث
+en: Downloads only what changed.
+ar: ينزّل ما تغيّر فقط.
+en: Update when I quit
+ar: التحديث عند الخروج
+en: The update starts when you quit the game
+ar: يبدأ التحديث عند خروجك من اللعبة
+en: No update: the game quits as usual
+ar: لا تحديث: تُغلق اللعبة كالمعتاد
+en: Setup updates the game after you quit. Saves, settings and mods stay.
+ar: يحدّث Setup اللعبة بعد خروجك. تبقى ملفات الحفظ والإعدادات والمودات.
+en: Quit and update now
+ar: الخروج والتحديث الآن
+en: Update
+ar: تحديث
+en: Quits now; Setup updates in its own window (a few minutes).
+ar: تُغلق اللعبة الآن، ويحدّثها Setup في نافذة مستقلة (بضع دقائق).
+en: Run Setup.exe and choose "Update to the latest version"
+ar: شغّل Setup.exe واختر «Update to the latest version»
+en: What's new in %s
+ar: الجديد في %s
+en: Read
+ar: قراءة
+en: The release notes.
+ar: ملاحظات الإصدار.
+en: Check automatically
+ar: التحقق التلقائي
+en: Looks for a new version at start (at most every 6 hours).
+ar: يبحث عن إصدار جديد عند التشغيل (مرة كل 6 ساعات على الأكثر).
+
+# ---- Cheats ----
+en: Remember cheats
+ar: تذكّر خيارات الغش
+en: Keep cheats on after a restart.
+ar: يبقى الغش مفعّلًا بعد إعادة التشغيل.
+en: One-time actions (Add ...) are never repeated.
+ar: ما يعمل مرة واحدة («إضافة …») لا يتكرر أبدًا.
+en: All cheats are off at every start.
+ar: تتوقف كل خيارات الغش عند كل تشغيل للعبة.
+en: The game writes it into your save the next time it saves.
+ar: تكتبه اللعبة في ملف حفظك عند الحفظ القادم.
+en: None yet
+ar: لا شيء بعد
+en: Unavailable: %s.
+ar: غير متاح: %s.
+en: Not applied: the game refused it just now.
+ar: لم يُطبَّق: رفضته اللعبة الآن.
+
+# ---- Updates and About ----
+en: inFAMOUS 2 PC port
+ar: نسخة PC من inFAMOUS 2
+en: by Sami Enazi
+ar: من إعداد Sami Enazi
+en: Uses NVIDIA DLSS
+ar: يستخدم NVIDIA DLSS
+en: DLSS and DLAA on NVIDIA RTX cards
+ar: DLSS وDLAA على بطاقات NVIDIA RTX
+en: Uses AMD FidelityFX FSR
+ar: يستخدم AMD FidelityFX FSR
+en: FSR 3.1 / 4 upscaling on any graphics card
+ar: رفع الدقة بتقنية FSR 3.1 / 4 على أي بطاقة رسوميات
+en: Project page
+ar: صفحة المشروع
+en: Opens in your browser.
+ar: تُفتح في متصفحك.
+en: Support the developer
+ar: ادعم المطوّر
+en: Show on Discord
+ar: الظهور على Discord
+en: Your Discord friends see the game, your karma and the time played.
+ar: يرى أصدقاؤك على Discord اللعبة وسمعتك ومدة اللعب.
+en: Not in this build (it has no Discord application).
+ar: غير متاح في نسخة اللعبة هذه (ليس لها تطبيق Discord).
+en: Now: your Discord profile shows the game.
+ar: الآن: تظهر اللعبة في ملفك على Discord.
+en: Now: Discord is not running. The port looks for it every 15 seconds.
+ar: الآن: برنامج Discord مغلق. تبحث عنه نسخة PC كل 15 ثانية.
+en: Off.
+ar: متوقف.
+en: Discord refused this build's application ID.
+ar: رفض Discord معرّف التطبيق في نسخة اللعبة هذه.
+en: Starting...
+ar: جارٍ البدء…
+en: Supporters
+ar: الداعمون
+en: No list yet
+ar: لا قائمة بعد
+en: Supporters: thank you
+ar: الداعمون: شكرًا لكم
+en: Thank you.
+ar: شكرًا لكم.
+en: Contributors
+ar: المساهمون
+en: Code in the port.
+ar: مساهمة في برمجة نسخة PC.
+
+# ---- Trophies ----
+en: No trophies yet
+ar: لا جوائز بعد
+en: The trophy list shows once the game has started.
+ar: تظهر قائمة الجوائز بعد بدء اللعبة.
+en: It is read from the game's own files (TROPHY.TRP).
+ar: تُقرأ من ملفات اللعبة نفسها (TROPHY.TRP).
+en: Progress
+ar: التقدّم
+en: %d of %d  ·  %d%
+ar: %d من %d  ·  النسبة %d%
+en: You have %d of the game's %d trophies.
+ar: جوائزك: %d من أصل %d في اللعبة.
+en: The percentage counts trophy points, as the PS3 did: Bronze 15, Silver 30, Gold 90, Platinum 180.
+ar: تُحسب النسبة بنقاط الجوائز كما في PS3: البرونز 15، والفضة 30، والذهب 90، والبلاتين 180.
+en: Unlocked of each grade.
+ar: ما حصلت عليه من كل درجة.
+en: The Platinum comes with every other trophy.
+ar: تأتي جائزة البلاتين بعد كل الجوائز الأخرى.
+en: All
+ar: الكل
+en: Unlocked
+ar: مفتوحة
+en: Locked
+ar: مقفلة
+en: Which trophies the list shows.
+ar: الجوائز التي تظهر في القائمة.
+en: Show secret trophies
+ar: إظهار الجوائز السرية
+en: Secret trophies can spoil the story.
+ar: قد تكشف الجوائز السرية أحداث القصة.
+en: %d still locked: off keeps them hidden until you earn them.
+ar: ما زالت مقفلة: %d. اختر «إيقاف» لتبقى مخفية حتى تحصل عليها.
+en: Secret trophy
+ar: جائزة سرية
+en: Earn it to see what it is.
+ar: احصل عليها لتعرف ما هي.
+en: Secret
+ar: سرية
+en: Unlocked  %d
+ar: مفتوحة  %d
+en: Your trophies show here as you earn them.
+ar: تظهر جوائزك هنا كلما حصلت على واحدة.
+en: Locked  %d
+ar: مقفلة  %d
+en: Every trophy is yours
+ar: حصلت على كل الجوائز
+en: Well done.
+ar: أحسنت.
+
+# ---- the card: when a change applies ----
+en: Instant · env
+ar: فوري · env
+en: Instant
+ar: فوري
+en: Restart needed · env
+ar: يتطلب إعادة التشغيل · env
+en: Restart needed
+ar: يتطلب إعادة التشغيل
+en: After restart · env
+ar: بعد إعادة التشغيل · env
+en: After restart
+ar: بعد إعادة التشغيل
+
+# ---- the card ----
+en: GPU cost
+ar: العبء على GPU
+en: Drag to compare with the PS3 look (L2 / R2)
+ar: اسحب للمقارنة بمظهر PS3 (L2 / R2)
+en: Hold F3 to compare with the PS3 look
+ar: استمر بالضغط على F3 للمقارنة بمظهر PS3
+
+# ---- the compare line ----
+en: YOURS
+ar: إعداداتك
+
+# ---- notices and status ----
+en: SAVE
+ar: يُحفظ
+
+# ---- Controls > Buttons and keys ----
+en: Key
+ar: المفتاح
+en: Other key
+ar: مفتاح بديل
+en: Mouse
+ar: الماوس
+en: Other pad
+ar: زر بديل
+en: Reset to defaults
+ar: استعادة الافتراضي
+en: Every key, mouse button and controller button back to the defaults.
+ar: تعود كل المفاتيح وأزرار الماوس ووحدة التحكم إلى الافتراضي.
+en: Esc is Pause (START) and Enter is free. Esc cancels a key change, so only this Reset brings it back. F1-F4, F7, F9, F11 and the Windows key stay the window's. Alt binds; Alt+Enter, Alt+Tab and Alt+F4 still work.
+ar: Esc للإيقاف المؤقت (START)، وEnter متاح. ولأن Esc يلغي تغيير المفتاح، فلا يعيده إلى مكانه إلا هذا الخيار. مفاتيح F1-F4 وF7 وF9 وF11 ومفتاح Windows محجوزة للنافذة. يمكن تعيين Alt، وتبقى Alt+Enter وAlt+Tab وAlt+F4 تعمل كالمعتاد.
+en: %s. Cross or click, then press the new input. Square or right-click clears.
+ar: %s. اضغط إكس أو انقر، ثم اضغط الزر الجديد. المربع أو النقر بالزر الأيمن للمسح.
+
+# ---- the frame of the menu ----
+en: Right or Cross: its settings. Circle: back to the game.
+ar: اليسار أو إكس: إعدادات القسم. الدائرة: العودة إلى اللعبة.
+en: %s was set at launch: it wins at the next start.
+ar: قيمة %s محددة عند التشغيل: هي التي تسري في التشغيل القادم.
+en: Back
+ar: رجوع
+en: Back to %s (Circle or Esc).
+ar: رجوع إلى %s (الدائرة أو Esc).
+en: Resume
+ar: استئناف
+en: Quit game
+ar: الخروج من اللعبة
+en: Back to the game (Circle or Esc). Changes are saved.
+ar: العودة إلى اللعبة (الدائرة أو Esc). التغييرات محفوظة.
+en: Ends the game. Progress since your last save is lost.
+ar: تُغلق اللعبة. يضيع ما أنجزته بعد آخر حفظ.
+en: Settings are saved as you change them.
+ar: تُحفظ الإعدادات فور تغييرها.
+en: Not saved: PS3_OVERLAY_INI is empty.
+ar: لا تُحفظ: PS3_OVERLAY_INI فارغ.
+en: SETTINGS
+ar: الإعدادات
+en: What's new
+ar: ما الجديد
+en: ‹  Back
+ar: ‹  رجوع
+en: The release notes of the new version.
+ar: ملاحظات الإصدار الجديد.
+en: Groups
+ar: الأقسام
+en: Circle
+ar: الدائرة
+en: PS3 look
+ar: مظهر PS3
+en: Esc
+ar: Esc
+
+# ---- Trophies ----
+en: Platinum
+ar: بلاتين
+en: Gold
+ar: ذهب
+en: Silver
+ar: فضة
+en: Bronze
+ar: برونز
+
+# ---- a trophy was unlocked ----
+en: TROPHY UNLOCKED
+ar: حصلت على جائزة
+
+# ---- notices and status ----
+en: Update available: %s  -  F2 > Updates and About
+ar: تحديث متاح: %s  -  افتح F2 > التحديثات والمعلومات
+en: a new version
+ar: إصدار جديد
+
+# ---- question: update ----
+en: Quit and update?
+ar: أتريد الخروج والتحديث؟
+en: The game closes and Setup updates it, in its own window.
+ar: تُغلق اللعبة ويحدّثها Setup في نافذة مستقلة.
+en: Progress since your last save is lost. Your saves, settings and mods are kept.
+ar: يضيع ما أنجزته بعد آخر حفظ. وتبقى ملفات الحفظ والإعدادات والمودات.
+en: Quit and update
+ar: الخروج والتحديث
+en: Quitting the game for the update...
+ar: جارٍ الخروج من اللعبة للتحديث…
+
+# ---- Benchmark ----
+en: 3D size
+ar: الدقة الداخلية
+en: the default
+ar: الافتراضي
+en: Upscaler mode
+ar: وضع رفع الدقة
+en: Frame limit
+ar: حد الإطارات
+en: none
+ar: بلا حد
+en: Screen sync
+ar: مزامنة الشاشة
+en: Smooth edges
+ar: تنعيم الحواف
+en: People on the street
+ar: كثافة المارة
+en: Texture filter
+ar: تصفية الأنسجة
+en: HD textures
+ar: أنسجة HD
+en: The result could not be saved to work\\benchmarks.
+ar: تعذّر حفظ النتيجة في work\\benchmarks.
+en: The tour file cannot be used: %s.
+ar: لا يمكن استخدام ملف الجولة: %s.
+en: The tour file cannot be read.
+ar: لا يمكن قراءة ملف الجولة.
+en: The menu was opened, so the benchmark stopped.
+ar: فُتحت القائمة، فتوقف اختبار الأداء.
+en: You stopped the benchmark.
+ar: أوقفتَ اختبار الأداء.
+en: Run the benchmark
+ar: تشغيل اختبار الأداء
+en: Start
+ar: بدء
+en: About two minutes through five places: a street, the view from the cathedral, a fight, a flight, cars. Every PC draws the same frames, so a slow PC takes longer.
+ar: نحو دقيقتين في خمسة أماكن: شارع، والمنظر من الكاتدرائية، وقتال، وطيران، وسيارات. كل الأجهزة ترسم الإطارات نفسها، لذا يستغرق الجهاز البطيء وقتًا أطول.
+en: Cole comes back to where he stood. Nothing is saved meanwhile, and nobody can hurt him.
+ar: يعود كول إلى مكانه. لا يُحفظ شيء أثناء الاختبار، ولا يستطيع أحد أن يؤذيه.
+en: All of it
+ar: الجولة كلها
+en: One of the five places, or all of them together.
+ar: مكان واحد من الخمسة، أو كلها معًا.
+en: Copy as text
+ar: نسخ كنص
+en: Copy
+ar: نسخ
+en: The newest result is copied.
+ar: نُسخت أحدث نتيجة.
+en: It could not be copied.
+ar: تعذّر النسخ.
+en: The newest result, ready to paste. The files are in the port's folder: work\\benchmarks.
+ar: أحدث نتيجة، جاهزة للصق. الملفات في مجلد نسخة PC: work\\benchmarks.
+en: In it: the port, your graphics card, processor and settings. No name and no folder.
+ar: فيها: نسخة PC وبطاقة الرسوميات والمعالج والإعدادات. بلا اسمك ولا أسماء مجلداتك.
+en: Reading the results...
+ar: جارٍ قراءة النتائج…
+en: No result yet.
+ar: لا نتيجة بعد.
+en: HOW FAST
+ar: السرعة
+en: Average fps
+ar: متوسط FPS
+en: 1% low
+ar: أدنى 1%
+en: Longest freeze
+ar: أطول تجمّد
+en: %.0f ms
+ar: %.0f ms
+en: Limited by
+ar: العائق
+en: City still loading
+ar: المدينة ما زالت تُحمَّل
+en: WORK A FRAME
+ar: العمل في كل إطار
+en: The game's clock could not be held: the frames are not the same as on other PCs.
+ar: تعذّر تثبيت ساعة اللعبة: الإطارات ليست كما في الأجهزة الأخرى.
+en: CHANGED SINCE THE RUN BEFORE
+ar: ما تغيّر عن الاختبار السابق
+en: Nothing by more than 3%.
+ar: لا شيء بأكثر من 3%.
+
+# ---- Benchmark, while it runs ----
+en: BENCHMARK %d OF %d
+ar: اختبار الأداء %d من %d
+en: Circle or Esc stops
+ar: الدائرة أو Esc للإيقاف
+en: getting ready
+ar: جارٍ التجهيز
+
+# ---- notices and status ----
+en: Opened in your browser
+ar: فُتح في متصفحك
+
+# ---- Cheats ----
+en: Cheats on: %s
+ar: الغش المفعّل: %s
+
+# ---- the save list ----
+en: New Save Data
+ar: حفظ جديد
+en: Make a new save.
+ar: إنشاء حفظ جديد.
+en: Overwrite this save?
+ar: أتريد استبدال هذا الحفظ؟
+en: Delete this save?
+ar: أتريد حذف هذا الحفظ؟
+en: The game saved in it will be replaced.
+ar: سيحلّ الحفظ الجديد محل القديم.
+en: It cannot be brought back.
+ar: لا يمكن استرجاعه.
+en: Yes
+ar: نعم
+en: No
+ar: لا
+en: Left / Right: choose    Cross / Enter: confirm    Circle / Esc: back
+ar: اليسار / اليمين: اختيار    إكس / Enter: تأكيد    الدائرة / Esc: رجوع
+en: Save Game
+ar: حفظ اللعبة
+en: Load Game
+ar: تحميل اللعبة
+en: There is no saved data.
+ar: لا توجد بيانات محفوظة.
+en: Select
+ar: اختيار
+en: Load
+ar: تحميل
+en: Save
+ar: حفظ
+en: Overwrite
+ar: استبدال
+en: Deleting...
+ar: جارٍ الحذف…
+en: Enter
+ar: Enter
+en: Delete
+ar: حذف
+en: Del
+ar: Del
+en: OK
+ar: موافق
+en: Left / Right: choose    Cross / Enter: confirm
+ar: اليسار / اليمين: اختيار    إكس / Enter: تأكيد
+en: Cross / Enter: OK    Circle / Esc: back
+ar: إكس / Enter: موافق    الدائرة / Esc: رجوع
+en: Cross / Enter: OK
+ar: إكس / Enter: موافق
+en: Enter text
+ar: أدخل النص
+en: SHIFT
+ar: SHIFT
+en: Shift
+ar: Shift
+en: Space
+ar: Space
+en: Done
+ar: تم
+en: Keyboard: type, then Enter. Esc: cancel.
+ar: لوحة المفاتيح: اكتب ثم اضغط Enter. للإلغاء اضغط Esc.
+en: Pad: Cross types a key, Square deletes, Triangle = space, L1 = shift, Start = done, Circle = cancel.
+ar: وحدة التحكم: إكس للكتابة، والمربع للحذف، والمثلث للمسافة، وL1 للأحرف الكبيرة، وSTART للإنهاء، والدائرة للإلغاء.
+
+# ---- Quality ----
+en: Yes, with limits: %.1f GB of video memory; big areas fall back to normal textures.
+ar: نعم، بحدود: ذاكرة الرسوميات %.1f GB، وتعود المناطق الكبيرة إلى الأنسجة العادية.
+en: Yes: %.1f GB of video memory.
+ar: نعم: ذاكرة الرسوميات %.1f GB.
+en: Only %.1f GB free on the disk (up to ~3 GB needed).
+ar: المساحة المتاحة على القرص %.1f GB فقط (قد يلزم حتى 3 GB تقريبًا).
+en: %u CPU cores: making them takes longer.
+ar: أنوية المعالج: %u، لذا يستغرق تجهيز الأنسجة وقتًا أطول.
+
+# ---- Benchmark ----
+en: Street
+ar: الشارع
+en: people and traffic near the cathedral
+ar: مارة وسيارات قرب الكاتدرائية
+en: Rooftop view
+ar: المنظر من الأعلى
+en: the whole city from the cathedral's top
+ar: المدينة كلها من قمة الكاتدرائية
+en: Fight
+ar: القتال
+en: lightning, blasts and smoke
+ar: برق وانفجارات ودخان
+en: Flight
+ar: الطيران
+en: fast over the city, which loads on the way
+ar: بسرعة فوق المدينة، وهي تُحمَّل أولًا بأول
+en: Cars and loose things
+ar: السيارات والأشياء المتطايرة
+en: blasts into the traffic
+ar: ضربات وسط حركة السير
+en: Objects updated
+ar: الأشياء المحدَّثة
+en: Updates left out
+ar: التحديثات المتروكة
+en: Entities
+ar: الكيانات
+en: People in the city
+ar: الناس في المدينة
+en: Characters drawn
+ar: الشخصيات المرسومة
+en: Poses made
+ar: الوضعيات المحسوبة
+en: Poses kept
+ar: الوضعيات بلا تغيير
+en: Behaviour updates
+ar: تحديثات السلوك
+en: Loose bodies moving
+ar: الأجسام الحرة المتحركة
+en: Bodies looked at
+ar: الأجسام المفحوصة
+en: Contacts solved
+ar: التلامسات المحسوبة
+en: Draws asked for
+ar: أوامر الرسم المطلوبة
+en: Draw calls
+ar: أوامر الرسم
+en: Triangles
+ar: المثلثات
+en: Render passes
+ar: مراحل الرسم
+en: Shader switches
+ar: تبديلات Shaders
+en: Texture switches
+ar: تبديلات الأنسجة
+en: Mesh switches
+ar: تبديلات المجسّمات
+en: Lights
+ar: الأضواء
+en: Lights drawn
+ar: الأضواء المرسومة
+en: Shadow maps redrawn
+ar: خرائط الظلال المعاد رسمها
+en: City pieces looked at
+ar: أجزاء المدينة المفحوصة
+en: City pieces drawn
+ar: أجزاء المدينة المرسومة
+en: Bytes sent to the card
+ar: البيانات المرسلة إلى البطاقة
+en: Textures sent
+ar: الأنسجة المرسلة
+en: Bytes read from disk
+ar: البيانات المقروءة من القرص
+en: Shaders built
+ar: Shaders المجهَّزة
+en: Pipelines built
+ar: Pipelines المجهَّزة
+en: Jobs as PC code
+ar: المهام بكود PC
+en: Jobs as PS3 code
+ar: المهام بكود PS3
+en: Shadow draws
+ar: أوامر رسم الظلال
+en: processor
+ar: المعالج
+en: graphics card
+ar: بطاقة الرسوميات
+en: screen
+ar: الشاشة
+en: not known
+ar: غير معروف
+en: a station has no name
+ar: محطة بلا اسم
+en: settle must be 0.5 to 30 seconds
+ar: يجب أن تكون settle بين 0.5 و30 ثانية
+en: length must be 2 to 60 seconds
+ar: يجب أن تكون length بين 2 و60 ثانية
+en: ahead must be 0 to 5 seconds
+ar: يجب أن تكون ahead بين 0 و5 ثوانٍ
+en: pad must be 0, 1 or 2
+ar: يجب أن تكون pad إما 0 أو 1 أو 2
+en: facing must be an angle in radians
+ar: يجب أن تكون facing زاوية بالراديان
+en: a station needs camera points
+ar: محطة بلا نقاط للكاميرا
+en: Cole's place is outside the city
+ar: موضع كول خارج المدينة
+en: a camera point is outside the city
+ar: نقطة للكاميرا خارج المدينة
+en: camera points must be in order of time
+ar: يجب أن تكون نقاط الكاميرا مرتبة زمنيًا
+en: a camera point looks at itself
+ar: نقطة للكاميرا تنظر إلى نفسها
+en: two camera points of a flight are the same
+ar: نقطتان للكاميرا متطابقتان في مسار طيران واحد
+en: the benchmark is running
+ar: اختبار الأداء يعمل الآن
+en: more than 24 stations
+ar: المحطات أكثر من 24
+en: more than five stations
+ar: المحطات أكثر من خمس
+en: a line is not "name = value"
+ar: سطر ليس بصيغة «name = value»
+en: cole needs four numbers
+ar: تحتاج cole إلى أربعة أرقام
+en: too many camera points in a station
+ar: نقاط الكاميرا كثيرة جدًا في إحدى المحطات
+en: cam needs seven numbers
+ar: تحتاج cam إلى سبعة أرقام
+en: a name is not known
+ar: اسم غير معروف
+en: it has no station
+ar: لا محطات فيه
+en: it needs five stations
+ar: يحتاج إلى خمس محطات
+en: This copy of the game cannot drive the camera, so there is no benchmark here.
+ar: لا يمكن تحريك الكاميرا في نسخة اللعبة هذه، لذا لا يتوفر اختبار الأداء.
+en: Not during a mission. Finish or leave the mission first.
+ar: ليس أثناء مهمة. أكمل المهمة أو غادرها أولًا.
+en: Not during a cutscene. Wait until you can move Cole.
+ar: ليس أثناء مشهد سينمائي. انتظر حتى تستطيع تحريك كول.
+en: Not now: Cole is down.
+ar: ليس الآن: سقط كول.
+en: Cole is holding on to something. Stand on the ground first.
+ar: كول متشبث بشيء. قف على الأرض أولًا.
+en: The game is saving. Try again in a moment.
+ar: اللعبة تحفظ الآن. حاول بعد لحظة.
+en: A mission began, so the benchmark stopped.
+ar: بدأت مهمة، فتوقف اختبار الأداء.
+en: Cole went down, so the benchmark stopped.
+ar: سقط كول، فتوقف اختبار الأداء.
+en: A cutscene began, so the benchmark stopped.
+ar: بدأ مشهد سينمائي، فتوقف اختبار الأداء.
+en: Cole held on to something and could not be moved, so the benchmark stopped.
+ar: كان كول متشبثًا بشيء وتعذّر نقله، فتوقف اختبار الأداء.
+en: The game is not in play. Load your game or close its menu first.
+ar: لم يبدأ اللعب. حمّل لعبتك أو أغلق قائمتها أولًا.
+en: The game left play, so the benchmark stopped.
+ar: توقف اللعب، فتوقف اختبار الأداء.
+en: 1% low fps
+ar: أدنى 1% من FPS
+en: Longest freeze, ms
+ar: أطول تجمّد (ms)
+
+# ---- Cheats ----
+en: Outlaw
+ar: مجرم
+en: Thug
+ar: وغد
+en: Neutral
+ar: محايد
+en: Guardian
+ar: حارس
+en: Champion
+ar: فارس
+en: Karma rank: not changed (another game was loaded since the pick)
+ar: رتبة السمعة: لم تتغيّر (حُمّلت لعبة أخرى بعد اختيارك)
+en: Karma rank: already %s (karma %.0f)
+ar: رتبة السمعة: أنت %s أصلًا (السمعة %.0f)
+en: Karma rank: %s (%.0f) -> %s (%.0f)
+ar: رتبة السمعة: من %s (%.0f) إلى %s (%.0f)
+en: The game's own
+ar: الأصلي
+en: White
+ar: أبيض
+en: Red
+ar: أحمر
+en: Orange
+ar: برتقالي
+en: Yellow
+ar: أصفر
+en: Green
+ar: أخضر
+en: Cyan
+ar: فيروزي
+en: Blue
+ar: أزرق
+en: Purple
+ar: بنفسجي
+en: Pink
+ar: وردي
+en: None (invisible)
+ar: بلا لون (غير مرئي)
+en: Crimson
+ar: قرمزي
+en: Lime
+ar: ليموني
+en: Teal
+ar: أزرق مخضر
+en: Sky blue
+ar: سماوي
+en: Indigo
+ar: نيلي
+en: Magenta
+ar: أرجواني
+en: Custom (hue below)
+ar: مخصّص (الدرجة بالأسفل)
+en: Black
+ar: أسود
+en: Same as lightning colour
+ar: مثل لون البرق
+en: Cathedral spire
+ar: برج الكاتدرائية
+en: Cathedral roof
+ar: سطح الكاتدرائية
+en: Go to %s: not now (Cole is in a scripted moment).
+ar: الانتقال إلى %s: ليس الآن (كول في مشهد من القصة).
+en: Go to %s: Cole is holding on to something; let go first.
+ar: الانتقال إلى %s: كول متشبث بشيء، اتركه أولًا.
+en: Go to %s: not now (Cole is down).
+ar: الانتقال إلى %s: ليس الآن (سقط كول).
+en: Went to %s.
+ar: انتقلتَ إلى %s.
+en: Go to %s: not done (the game was paused or loading); press it again in play.
+ar: تعذّر الانتقال إلى %s (كانت اللعبة متوقفة مؤقتًا أو قيد التحميل). اضغط مجددًا أثناء اللعب.
+en: Go to saved spot: Cole is not in play.
+ar: الانتقال إلى موقع محفوظ: لم يبدأ اللعب.
+en: Go to saved spot: no saved spots (Save this spot adds one).
+ar: الانتقال إلى موقع محفوظ: لا توجد مواقع محفوظة («حفظ هذا الموقع» يضيف واحدًا).
+en: Save this spot: Cole is not in play.
+ar: حفظ هذا الموقع: لم يبدأ اللعب.
+en: Save this spot: Cole is holding on to something; let go first.
+ar: حفظ هذا الموقع: كول متشبث بشيء، اتركه أولًا.
+en: Save this spot: Cole's position does not read right now; try again.
+ar: حفظ هذا الموقع: تعذّر تحديد مكان كول الآن، حاول مجددًا.
+en: Spot %d
+ar: الموقع %d
+en: Spot %d (%02d-%02d %02d:%02d)
+ar: الموقع %d، %02d-%02d %02d:%02d
+en: Save this spot: the list is full (%d); delete some lines in %s.
+ar: حفظ هذا الموقع: القائمة ممتلئة (%d). احذف بعض الأسطر من %s.
+en: Spot
+ar: الموقع
+en: Saved spots
+ar: المواقع المحفوظة
+en: Go to saved spot (F7)
+ar: الانتقال إلى موقع محفوظ (F7)
+en: Save this spot
+ar: حفظ هذا الموقع
+en: Adds where Cole stands now (and the camera) as a new spot.
+ar: يضيف مكان كول الآن (والكاميرا) كموقع جديد.
+en: this session only (PS3_CHEATS_SPOTS is empty)
+ar: حتى إغلاق اللعبة فقط (PS3_CHEATS_SPOTS فارغ)
+en: The spot Go to saved spot (F7) uses. Kept in %s.
+ar: الموقع الذي ينقلك إليه «الانتقال إلى موقع محفوظ» (F7). محفوظ في %s.
+en: No saved spots yet: Save this spot adds one.
+ar: لا توجد مواقع محفوظة بعد: «حفظ هذا الموقع» يضيف واحدًا.
+en: Kept in %s.
+ar: محفوظ في %s.
+en: Puts Cole at the picked spot (F7 too, menu open or closed).%s%s
+ar: ينقل كول إلى الموقع المختار (وكذلك F7، والقائمة مفتوحة أو مغلقة).%s%s
+en: Cole is in a scripted moment
+ar: كول في مشهد من القصة
+en: Cole is holding on to something
+ar: كول متشبث بشيء
+en: Cole is down
+ar: سقط كول
+en: Hero (blue) only
+ar: الطيبة فقط (أزرق)
+en: Infamous (red) only
+ar: السيئة فقط (أحمر)
+en: Normal
+ar: عادي
+en: 2x higher
+ar: أعلى بمرتين
+en: 3x higher
+ar: أعلى 3 مرات
+en: 5x higher
+ar: أعلى 5 مرات
+en: 10x higher
+ar: أعلى 10 مرات
+en: Frozen
+ar: بلا حركة
+en: Quarter speed
+ar: ربع السرعة
+en: Half speed
+ar: نصف السرعة
+en: Double speed
+ar: ضعف السرعة
+en: Longer
+ar: أطول
+en: 2x as long
+ar: أطول بمرتين
+en: 3x as long
+ar: أطول 3 مرات
+en: Invincibility
+ar: حصانة كاملة
+en: Cole's health never drops. Switch it off if you get stuck in deep water.
+ar: لا تنقص صحة كول أبدًا. أوقفها إن علقت في ماء عميق.
+en: Cole
+ar: كول
+en: Infinite energy
+ar: طاقة لا تنفد
+en: Electricity refills every frame.
+ar: تمتلئ الكهرباء باستمرار.
+en: Infinite ionic charges
+ar: شحنات أيونية لا تنفد
+en: Super jump
+ar: قفزة خارقة
+en: How high Cole jumps.
+ar: ارتفاع قفزة كول.
+en: Longer glide
+ar: تحليق أطول
+en: Cole sinks more slowly while gliding (hold R1 in the air).
+ar: يهبط كول أبطأ أثناء التحليق (استمر بالضغط على R1 في الهواء).
+en: One-hit kills
+ar: القتل بضربة واحدة
+en: Anyone Cole hurts dies from that hit.
+ar: كل من يصيبه كول يموت من تلك الضربة.
+en: Enemies
+ar: الأعداء
+en: Enemy speed
+ar: سرعة الأعداء
+en: How fast enemies and other people move.
+ar: سرعة حركة الأعداء وبقية الناس.
+en: Enemies hold fire
+ar: الأعداء لا يهاجمون
+en: Most enemies never attack (turrets and some mission ones still do).
+ar: معظم الأعداء لا يهاجمون أبدًا (عدا المدافع الآلية وبعض أعداء المهمات).
+en: Add XP
+ar: إضافة XP
+en: Experience to spend on powers (pause menu, Powers).
+ar: نقاط خبرة تنفقها على القوى (قائمة الإيقاف المؤقت، ثم «القوى»).
+en: %d XP
+ar: %d XP
+en: Max battery
+ar: أقصى بطارية
+en: Cole's battery at its full size (not saved by the game).
+ar: بطارية كول بأكبر حجم لها (لا تحفظها اللعبة).
+en: Karma lock
+ar: قفل اتجاه السمعة
+en: Karma moves only towards the chosen side.
+ar: تتحرك السمعة نحو الجانب المختار فقط.
+en: Karma
+ar: السمعة
+en: Karma multiplier
+ar: مضاعف السمعة
+en: Karma gains count this many times.
+ar: يُضرب ما تكسبه من السمعة في هذا الرقم.
+en: %dx
+ar: %dx
+en: XP for karma
+ar: XP مقابل السمعة
+en: Each karma point gained also gives this much XP.
+ar: كل نقطة سمعة تكسبها تمنحك هذا القدر من XP أيضًا.
+en: %d XP per point
+ar: %d XP لكل نقطة
+en: hero karma
+ar: سمعة طيبة
+en: Adds this much hero karma.
+ar: يضيف هذا القدر من السمعة الطيبة.
+en: Add hero karma (blue)
+ar: إضافة سمعة طيبة (أزرق)
+en: infamous karma
+ar: سمعة سيئة
+en: Adds this much infamous karma.
+ar: يضيف هذا القدر من السمعة السيئة.
+en: Add infamous karma (red)
+ar: إضافة سمعة سيئة (أحمر)
+en: All karmic boosts
+ar: كل تعزيزات السمعة
+en: Hero (karma 2500 to 3200)
+ar: بطل (السمعة 2500 إلى 3200)
+en: Champion (1000 to 2500)
+ar: فارس (1000 إلى 2500)
+en: Guardian (1 to 1000)
+ar: حارس (1 إلى 1000)
+en: Neutral (-1 to 1)
+ar: محايد (-1 إلى 1)
+en: Thug (-1 to -1000)
+ar: وغد (-1 إلى -1000)
+en: Outlaw (-1000 to -2500)
+ar: مجرم (-1000 إلى -2500)
+en: Infamous (-2500 to -3200)
+ar: سيّئ الصيت (-2500 إلى -3200)
+en: Karma rank
+ar: رتبة السمعة
+en: On (climb 600, dive 1200: L_'s)
+ar: تشغيل (600 / 1200)
+en: Faster (climb 1200, dive 2400)
+ar: أسرع (1200 / 2400)
+en: Off (the game's own)
+ar: إيقاف (الأصلي)
+en: Static Thrusters flight
+ar: الطيران بالتحليق الكهربائي
+en: Lightning and Static Thrusters (patches by L_)
+ar: البرق والتحليق الكهربائي (تعديلات L_)
+en: Lightning colour
+ar: لون البرق
+en: Lightning colours
+ar: ألوان البرق
+en: Lightning outline
+ar: هالة البرق
+en: Karma ring: only my rank
+ar: حلقة السمعة: رتبتي فقط
+en: The karma ring at the HUD's left shows only your current rank, in a lighter colour; the other segments go dark.
+ar: حلقة السمعة على يسار واجهة اللعب تُظهر رتبتك الحالية فقط بلون أفتح، وتصير بقية الأجزاء داكنة.
+en: Custom lightning hue
+ar: درجة لون البرق المخصّص
+en: The arc's colour when Lightning colour is Custom: 0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta.
+ar: لون البرق حين يكون «لون البرق» على «مخصّص»: 0 أحمر، 60 أصفر، 120 أخضر، 180 فيروزي، 240 أزرق، 300 أرجواني.
+en: Custom outline hue
+ar: درجة لون الهالة المخصّص
+en: The outline's colour when Lightning outline is Custom.
+ar: لون الهالة حين تكون «هالة البرق» على «مخصّص».
+en: Static Thrusters speed
+ar: سرعة التحليق الكهربائي
+en: Unlock all powers
+ar: فتح كل القوى
+en: Powers
+ar: القوى
+en: Karma powers of both sides
+ar: قوى السمعة من الجانبين
+en: Seen on the last glide: this save has no Static Thrusters upgrade.
+ar: في آخر تحليق: لا ترقية للتحليق الكهربائي في هذا الحفظ.
+en: Seen on the last glide: this save has the first Static Thrusters upgrade (power 0x4A).
+ar: في آخر تحليق: في هذا الحفظ أول ترقية للتحليق الكهربائي (القوة 0x4A).
+en: Seen on the last glide: this save has the first two Static Thrusters upgrades (powers 0x4A, 0x4B).
+ar: في آخر تحليق: في هذا الحفظ أول ترقيتين للتحليق الكهربائي (القوتان 0x4A و0x4B).
+en: Seen on the last glide: this save has every Static Thrusters upgrade (powers 0x4A-0x4C).
+ar: في آخر تحليق: في هذا الحفظ كل ترقيات التحليق الكهربائي (القوى 0x4A-0x4C).
+en: Upgrades not seen yet: switch this on and glide once, then this line says what the save has.
+ar: لم تُعرف الترقيات بعد: شغّل هذا الخيار وحلّق مرة، ثم يخبرك هذا السطر بما في حفظك.
+en: The colour of Cole's electricity: the arc (its bright white part) and the outline (the glow around it, the electricity on his arms), on the bolts, his hands and arms, good or evil karma.
+ar: لون كهرباء كول: البرق (جزؤه الأبيض الساطع) والهالة (التوهّج حوله والكهرباء على ذراعيه)، في الصواعق ويديه وذراعيه، مع السمعة الطيبة والسيئة.
+en: The arms follow once an arc has been drawn (aim or fire once).
+ar: يتغيّر لون الذراعين بعد ظهور أول برق (صوّب أو أطلق مرة).
+en: Gliding: hold Cross to climb, Circle to dive (needs Improved Static Thrusters; L_'s patch).
+ar: أثناء التحليق: استمر بالضغط على إكس للصعود، وعلى الدائرة للهبوط (يحتاج إلى «التحليق الكهربائي المطوّر»، من تعديلات L_).
+en: Glide speed instead of the game's 1350 (needs a thrusters upgrade; L_'s patch).
+ar: سرعة التحليق بدلًا من 1350 في اللعبة (يحتاج إلى ترقية للتحليق، من تعديلات L_).
+en: Sets karma to the middle of the rank when you close the menu.
+ar: يضبط السمعة على منتصف الرتبة عند إغلاق القائمة.
+en: Now: %d of the game's %d power numbers owned.
+ar: القوى التي تملكها الآن: %d من أصل %d في اللعبة.
+en: Every power is Cole's at once, hero and evil. Permanent once the game saves: they stay after the story moves on and after a reload, also with this switched off. The Pincer Bolt comes from its own mission (Evolution: get the 6 Takedowns, then buy it in the Powers menu), so that mission can go on; after it, it is kept like the rest.
+ar: يملك كول كل القوى دفعة واحدة، قوى البطل وقوى الشر. تصير دائمة بعد أن تحفظ اللعبة: تبقى مع تقدّم القصة وبعد التحميل، حتى لو أوقفت هذا الخيار. أما صاعقة الكمّاشة فتأتي من مهمتها («تطوّر»: نفّذ 6 إطاحات، ثم اشترها من قائمة القوى) كي تكتمل تلك المهمة، وبعدها تبقى كغيرها.
+en: Hero and evil karma powers work together. Nothing is saved.
+ar: تعمل قوى السمعة الطيبة والسيئة معًا. لا يُحفظ شيء.
+en: This build lacks its two hook slots (a new lift is needed).
+ar: غير متاح في نسخة اللعبة هذه (يلزم بناؤها من جديد).
+en: Now: %d of %d.
+ar: الآن: %d من %d.
+en: Always 3 ionic charges (the Ionic powers need Unlock all powers).
+ar: لديك 3 شحنات أيونية دائمًا (القوى الأيونية تحتاج إلى «فتح كل القوى»).
+en: needs the cheats lift
+ar: يحتاج إلى نسخة لعبة مبنية بدعم الغش
+en: XP not located
+ar: لم يُعثر على XP
+en: All six karmic boosts at once, the hero and the infamous ones, whatever Cole's karma rank. Nothing is saved. (An RPCS3 patch by bungholio.)
+ar: تعزيزات السمعة الستة كلها معًا، الطيبة والسيئة، أيًّا كانت رتبة سمعة كول. لا يُحفظ شيء. (تعديل RPCS3 من bungholio.)
+en: only while playing
+ar: يعمل أثناء اللعب فقط
+en: needs a new cheats lift (two hook slots)
+ar: يحتاج إلى بناء اللعبة من جديد
+en: In the menus
+ar: في القوائم
+en: Neutral karma
+ar: سمعة محايدة
+en: %s karma: %s
+ar: سمعة %s: %s
+en: Good
+ar: طيبة
+en: Evil
+ar: سيئة
+en: XP, karma and powers changed here are real: the game writes them into your save the next time it saves. Copy your saves first (or play in a New Save Data slot) if you want to keep a clean game.
+ar: ما تغيّره هنا من XP والسمعة والقوى حقيقي: تكتبه اللعبة في ملف حفظك عند الحفظ القادم. انسخ ملفات حفظك أولًا (أو العب في «حفظ جديد») إن أردت أن تبقى لعبتك كما هي.
+
+# ---- Controls > Buttons and keys ----
+en: Cross
+ar: إكس
+en: Jump
+ar: قفز
+en: Dive roll, drop
+ar: تدحرج، إفلات
+en: Square
+ar: المربع
+en: Melee
+ar: هجوم الالتحام
+en: Triangle
+ar: المثلث
+en: Finisher
+ar: الضربة القاضية
+en: Aim
+ar: تصويب
+en: Bolt, use
+ar: الصاعقة، استخدام
+en: Drain, radar pulse
+ar: امتصاص الكهرباء، نبضة الرادار
+en: Kinetic pulse
+ar: النبضة الحركية
+en: Ping
+ar: نبضة الرادار
+en: Switch shoulder
+ar: تبديل الكتف
+en: START
+ar: START
+en: Pause
+ar: إيقاف مؤقت
+en: SELECT
+ar: SELECT
+en: Map
+ar: الخريطة
+en: D-pad up
+ar: الاتجاه الأعلى
+en: Precision
+ar: وضع القنص
+en: D-pad down
+ar: الاتجاه الأسفل
+en: Ionic Vortex
+ar: الدوامة الأيونية
+en: D-pad left
+ar: الاتجاه الأيسر
+en: Buy powers
+ar: شراء القوى
+en: D-pad right
+ar: الاتجاه الأيمن
+en: Switch powers
+ar: تبديل القوى
+en: Left stick up
+ar: العصا اليسرى أعلى
+en: Move forward
+ar: تحرّك للأمام
+en: Left stick down
+ar: العصا اليسرى أسفل
+en: Move back
+ar: تحرّك للخلف
+en: Left stick left
+ar: العصا اليسرى يسار
+en: Move left
+ar: تحرّك لليسار
+en: Left stick right
+ar: العصا اليسرى يمين
+en: Move right
+ar: تحرّك لليمين
+en: Right stick up
+ar: العصا اليمنى أعلى
+en: Look up
+ar: نظر للأعلى
+en: Right stick down
+ar: العصا اليمنى أسفل
+en: Look down
+ar: نظر للأسفل
+en: Right stick left
+ar: العصا اليمنى يسار
+en: Look left
+ar: نظر لليسار
+en: Right stick right
+ar: العصا اليمنى يمين
+en: Look right
+ar: نظر لليمين
+en: Left of Z
+ar: يسار Z
+en: Tab
+ar: Tab
+en: Backspace
+ar: Backspace
+en: Left Shift
+ar: Shift الأيسر
+en: Caps Lock
+ar: Caps Lock
+en: Left Alt
+ar: Alt الأيسر
+en: Left Ctrl
+ar: Ctrl الأيسر
+en: Right Shift
+ar: Shift الأيمن
+en: Right Alt
+ar: Alt الأيمن
+en: Right Ctrl
+ar: Ctrl الأيمن
+en: Num .
+ar: Num .
+en: Num *
+ar: Num *
+en: Num +
+ar: Num +
+en: Num Lock
+ar: Num Lock
+en: Num /
+ar: Num /
+en: Num -
+ar: Num -
+en: Num =
+ar: Num =
+en: Num 0
+ar: Num 0
+en: Num 1
+ar: Num 1
+en: Num 2
+ar: Num 2
+en: Num 3
+ar: Num 3
+en: Num 4
+ar: Num 4
+en: Num 5
+ar: Num 5
+en: Num 6
+ar: Num 6
+en: Num 7
+ar: Num 7
+en: Num 8
+ar: Num 8
+en: Num 9
+ar: Num 9
+en: Scroll Lock
+ar: Scroll Lock
+en: Menu key
+ar: مفتاح القائمة
+en: Insert
+ar: Insert
+en: Home
+ar: Home
+en: Page Up
+ar: Page Up
+en: End
+ar: End
+en: Page Down
+ar: Page Down
+en: Left arrow
+ar: سهم اليسار
+en: Right arrow
+ar: سهم اليمين
+en: Down arrow
+ar: سهم الأسفل
+en: Up arrow
+ar: سهم الأعلى
+en: Key 0x%02X
+ar: المفتاح 0x%02X
+en: Left mouse
+ar: زر الماوس الأيسر
+en: Right mouse
+ar: زر الماوس الأيمن
+en: Middle mouse
+ar: زر الماوس الأوسط
+en: Wheel up
+ar: العجلة للأعلى
+en: Wheel down
+ar: العجلة للأسفل
+en: Mouse %d
+ar: زر الماوس %d
+en: Mouse ?
+ar: زر ماوس ؟
+en: Share
+ar: Share
+en: PS
+ar: PS
+en: Mic
+ar: Mic
+en: Paddle 1
+ar: Paddle 1
+en: Paddle 2
+ar: Paddle 2
+en: Paddle 3
+ar: Paddle 3
+en: Paddle 4
+ar: Paddle 4
+en: Touchpad
+ar: لوحة اللمس
+en: F1 shows and hides the performance HUD.
+ar: F1 يُظهر لوحة الأداء ويخفيها.
+en: F2 opens and closes this menu.
+ar: F2 يفتح هذه القائمة ويغلقها.
+en: F3 is the lighting comparison switch.
+ar: F3 لمقارنة الإضاءة.
+en: F4 opens the debug tool.
+ar: F4 يفتح أداة التشخيص.
+en: F7 is the Cheats page's quick key (go to the saved spot).
+ar: F7 هو المفتاح السريع لصفحة الغش (الانتقال إلى موقع محفوظ).
+en: F9 marks a moment in the play log.
+ar: F9 يضع علامة على اللحظة في سجل اللعب.
+en: F11 switches fullscreen.
+ar: F11 يبدّل ملء الشاشة.
+en: Windows takes Print Screen for screenshots.
+ar: يستخدم Windows مفتاح Print Screen لالتقاط الشاشة.
+en: The Windows key belongs to Windows.
+ar: مفتاح Windows خاص بنظام Windows.
+en: Alt+<key> belongs to the window (Alt+Enter fullscreen, Alt+F4 quits).
+ar: Alt+<key> خاص بالنافذة (Alt+Enter لملء الشاشة، وAlt+F4 للخروج).
+en: The game cannot read this key.
+ar: لا تستطيع اللعبة قراءة هذا المفتاح.
+
+# ---- notices and status ----
+en: Not enough video memory for that resolution: a lower one is used.
+ar: ذاكرة الرسوميات لا تكفي لهذه الدقة: تُستخدم دقة أقل.
+
+# ---- Quality ----
+en: This PC: %s.
+ar: جهازك: %s.
+en: %s, %.1f GB (shared)
+ar: %s، %.1f GB (مشتركة)
+en: %s, %.1f GB (shared) · %.1f of %.1f GB in use
+ar: %s، %.1f GB (مشتركة) · المستخدم %.1f من %.1f GB
+en: %s, %.1f GB · %.1f of %.1f GB in use
+ar: %s، %.1f GB · المستخدم %.1f من %.1f GB
+en: %s (custom)
+ar: %s (مخصّصة)
+en: Instant.
+ar: فوري.
+en: Now: %s at 100% (native anti-aliasing).
+ar: الآن: %s بنسبة 100% (تنعيم الحواف بالدقة الأصلية).
+en: Now: FSR 1, which has nothing to do at 100% (the same picture as Off): pick %s or DLSS to smooth edges.
+ar: الآن: FSR 1، ولا عمل لها عند 100% (الصورة نفسها كما في «إيقاف»): اختر %s أو DLSS لتنعيم الحواف.
+en: Auto picked %s at 100% (native anti-aliasing) (no DLSS on this graphics card).
+ar: اختار «تلقائي» تقنية %s بنسبة 100% (تنعيم الحواف بالدقة الأصلية)، لأن بطاقة الرسوميات لا تدعم DLSS.
+en: Auto picked %s (no DLSS on this graphics card).
+ar: اختار «تلقائي» تقنية %s (بطاقة الرسوميات لا تدعم DLSS).
+en: DLSS is not in this build.
+ar: DLSS غير متاحة في نسخة اللعبة هذه.
+en: DLSS needs an NVIDIA RTX graphics card and a recent driver.
+ar: تحتاج DLSS إلى بطاقة NVIDIA RTX وتعريف حديث.
+en: Quality: %s (some changes apply at the next start)
+ar: الجودة: %s (بعض التغييرات تُطبَّق في التشغيل القادم)
+en: Low-end PC settings on
+ar: إعدادات الأجهزة الضعيفة مفعّلة
+en: Low-end PC settings on (the internal resolution changes at the next start)
+ar: إعدادات الأجهزة الضعيفة مفعّلة (تتغيّر الدقة الداخلية في التشغيل القادم)
+en: Standard settings on
+ar: الإعدادات القياسية مفعّلة
+en: Standard settings on (the internal resolution changes at the next start)
+ar: الإعدادات القياسية مفعّلة (تتغيّر الدقة الداخلية في التشغيل القادم)
+en: Integrated graphics: lighter settings, 720p picture (F2 > Quality to change)
+ar: رسوميات مدمجة: إعدادات أخف وصورة 720p (للتغيير افتح F2 > الجودة)
+en: Integrated graphics: lighter settings (F2 > Quality to change)
+ar: رسوميات مدمجة: إعدادات أخف (للتغيير افتح F2 > الجودة)
+en: %.1f GB graphics card: lighter settings, 720p picture (F2 > Quality to change)
+ar: بطاقة رسوميات بذاكرة %.1f GB: إعدادات أخف وصورة 720p (للتغيير افتح F2 > الجودة)
+en: %.1f GB graphics card: lighter settings (F2 > Quality to change)
+ar: بطاقة رسوميات بذاكرة %.1f GB: إعدادات أخف (للتغيير افتح F2 > الجودة)
+en: Not recommended: shared graphics, %.1f GB of video memory (HD textures take about 4x more).
+ar: غير مستحسنة: رسوميات مشتركة، وذاكرة الرسوميات %.1f GB (تحتاج أنسجة HD إلى نحو 4 أضعاف).
+
+# ---- Controls ----
+en: Controllers: %s
+ar: وحدات التحكم: %s
+en: %s (taken from %s)
+ar: %s (أُخذ من %s)
+en: %s: %s (taken from %s, which gets %s)
+ar: %s: %s (أُخذ من %s، وصار له %s)
+en: %s and %s
+ar: %s و%s
+
+# ---- Interface ----
+en: Now: Measuring...
+ar: الآن: جارٍ القياس…
+en: Now: %.0f fps · %.1f ms · max %.1f ms
+ar: الآن: %.0f FPS · زمن الإطار %.1f ms · الأقصى %.1f ms
+en: Now: %.0f fps · %.1f ms · 1% low %.0f · max %.1f ms
+ar: الآن: %.0f FPS · زمن الإطار %.1f ms · أدنى 1% هو %.0f · الأقصى %.1f ms
+
+# ---- Audio and language ----
+en: As game (%s)
+ar: مثل اللعبة (%s)
+
+# ---- Mods ----
+en: v%s by %s
+ar: v%s من إعداد %s
+en: By %s
+ar: من إعداد %s
+en: %d file(s), %d texture patch(es), %d xpps patch(es)
+ar: الملفات: %d، وتعديلات الأنسجة: %d، وتعديلات xpps: %d
+en: %d file(s), %d texture patch(es), %d xpps patch(es), in use now
+ar: الملفات: %d، وتعديلات الأنسجة: %d، وتعديلات xpps: %d، مستخدم الآن
+en: Not used: %s
+ar: غير مستخدم: %s
+en: Not used: mods are off
+ar: غير مستخدم: المودات متوقفة
+en: Not used: live mods work only on Windows for now
+ar: غير مستخدم: المودات الفورية تعمل على Windows فقط حاليًا
+en: Not used: its mod.json does not name the game ("game": "inf2")
+ar: غير مستخدم: ملف mod.json لا يحدد اللعبة ("game": "inf2")
+en: Made for %s, not inFAMOUS 2
+ar: مصنوع للعبة %s، لا للعبة inFAMOUS 2
+en: Off: putting the game's own back
+ar: متوقف: جارٍ استرجاع ملفات اللعبة الأصلية
+en: Off. A live mod: it changes the game at once, no restart
+ar: متوقف. مود فوري: يغيّر اللعبة في الحال دون إعادة التشغيل
+en: Off. A script mod: on and off at once, no restart
+ar: متوقف. مود سكربت: يعمل ويتوقف فورًا دون إعادة التشغيل
+en: Off from the next start (in use now: changes %s)
+ar: يتوقف في التشغيل القادم (مستخدم الآن: يغيّر %s)
+en: On: getting ready (a few seconds after the game starts)
+ar: مفعّل: جارٍ التجهيز (بضع ثوانٍ بعد بدء اللعبة)
+en: On: waiting for the game to load what it changes
+ar: مفعّل: ينتظر أن تحمّل اللعبة ما يغيّره
+en: On (karma level: %s): waiting for the game to load what it changes
+ar: مفعّل (مستوى السمعة: %s): ينتظر أن تحمّل اللعبة ما يغيّره
+en: On (karma level not known yet): waiting for the game to load what it changes
+ar: مفعّل (مستوى السمعة غير معروف بعد): ينتظر أن تحمّل اللعبة ما يغيّره
+en: On now: %d place(s) in memory changed
+ar: مفعّل الآن: عدد المواضع المتغيّرة في الذاكرة %d
+en: On now (karma level: %s): %d place(s) in memory changed
+ar: مفعّل الآن (مستوى السمعة: %s): عدد المواضع المتغيّرة في الذاكرة %d
+en: On now: %d script
+ar: مفعّل الآن: عدد السكربتات %d
+en: On now: %d scripts
+ar: مفعّل الآن: عدد السكربتات %d
+en: In use: changes %s
+ar: مستخدم: يغيّر %s
+en: In use: changes %s. The changes apply from the next start
+ar: مستخدم: يغيّر %s. تسري التغييرات في التشغيل القادم
+en: In use now; not used from the next start: mods are off
+ar: مستخدم الآن، ولن يُستخدم في التشغيل القادم: المودات متوقفة
+en: In use now; left out from the next start: %s
+ar: مستخدم الآن، ويُستبعد في التشغيل القادم: %s
+en: Used from the next start: changes %s
+ar: يُستخدم في التشغيل القادم: يغيّر %s
+en: Left out from the next start: %s
+ar: يُستبعد في التشغيل القادم: %s
+
+# ---- Mods > Install from a zip ----
+en: %s, %s, %.1f MB
+ar: %s، %s، %.1f MB
+en: %s, %s, %.1f MB (the mod there stays until the new one is in)
+ar: %s، %s، %.1f MB (يبقى المود الحالي حتى يكتمل تثبيت الجديد)
+en: Something went wrong (%s)
+ar: حدث خطأ (%s)
+en: %s was not installed: %s
+ar: لم يُثبَّت %s: %s
+en: mods/%s is there already: use Replace to put this one in its place
+ar: المجلد mods/%s موجود أصلًا: اختر «استبدال» لوضع هذا مكانه
+en: Installed %s (mods/%s, %d file(s)).
+ar: ثُبّت %s (mods/%s، عدد الملفات: %d).
+en: Replaced %s (mods/%s, %d file(s)).
+ar: استُبدل %s (mods/%s، عدد الملفات: %d).
+en: Left out %d file(s) that are not mod files: %s.
+ar: استُبعدت ملفات ليست من المود (عددها %d): %s.
+en: The mods folder does not list it (see the session log).
+ar: لا يظهر في مجلد المودات (راجع سجل الجلسة).
+en: The file window is not available here.
+ar: نافذة الملفات غير متاحة هنا.
+
+# ---- question: combine mods ----
+en: %s is combined with %s (they change different places in the same files).
+ar: دُمج %s مع %s (يغيّران مواضع مختلفة في الملفات نفسها).
+en: Where both change the same bytes, use %s's
+ar: حيث يغيّر الاثنان الموضع نفسه، اعتمد تغييرات %s
+en: Turn %s off
+ar: إيقاف %s
+en: Combined: %s and %s are used together.
+ar: بعد الدمج: يُستخدم %s و%s معًا.
+en: Restart the game to use it.
+ar: أعد تشغيل اللعبة لاستخدامه.
+en: In use now.
+ar: مستخدم الآن.
+en: %s is left out until it is combined (F2 > Mods > Combine).
+ar: يُستبعد %s حتى يُدمج (F2 > المودات > دمج).
+
+# ---- Updates and About ----
+en: This copy %s.
+ar: نسختك: %s.
+en: This copy %s, asked %s.
+ar: نسختك: %s، وآخر تحقق: %s.
+en: This copy %s, new %s.
+ar: نسختك: %s، والجديدة: %s.
+en: This copy %s, new %s, asked %s.
+ar: نسختك: %s، والجديدة: %s، وآخر تحقق: %s.
+en: This copy %s, new %s since %s.
+ar: نسختك: %s، والجديدة: %s منذ %s.
+en: This copy %s, new %s since %s, asked %s.
+ar: نسختك: %s، والجديدة: %s منذ %s، وآخر تحقق: %s.
+en: No release on GitHub yet.
+ar: لا إصدار على GitHub بعد.
+en: GitHub has not been asked yet.
+ar: لم يجرِ التحقق من GitHub بعد.
+en: Could not compare this copy with %s yet.
+ar: تعذّرت مقارنة هذه النسخة بالإصدار %s حتى الآن.
+en: The release %s is not among GitHub's tags yet.
+ar: لم يظهر الإصدار %s على GitHub بعد.
+en: GitHub could not be reached (%s)
+ar: تعذّر الوصول إلى GitHub (%s)
+en: GitHub is limiting questions from this network right now
+ar: يحدّ GitHub الآن من الطلبات الآتية من شبكتك
+en: GitHub answered %s
+ar: ردّ GitHub: %s
+en: Automatic checks are off (Check now asks GitHub).
+ar: التحقق التلقائي متوقف («تحقّق الآن» يسأل GitHub).
+
+# ---- Trophies ----
+en: %s  ·  Unlocked
+ar: %s  ·  مفتوحة
+en: %s  ·  Unlocked %s
+ar: %s  ·  مفتوحة %s
+en: %s  ·  Locked
+ar: %s  ·  مقفلة
+
+# ---- Cheats ----
+en: Last: %s
+ar: آخر مرة: %s
+en: Now: %s (karma %.0f).
+ar: الآن: %s (السمعة %.0f).
+en: Now: %s (karma %.0f); changes to %s (karma %.0f) when you close the menu.
+ar: الآن: %s (السمعة %.0f)، وتصير %s (السمعة %.0f) عند إغلاق القائمة.
+en: x %.0f  y %.0f  z %.0f, facing as saved, camera as saved.
+ar: x %.0f  y %.0f  z %.0f، الاتجاه كما حُفظ، والكاميرا كما حُفظت.
+en: x %.0f  y %.0f  z %.0f, facing as Cole is, camera as it is.
+ar: x %.0f  y %.0f  z %.0f، الاتجاه كاتجاه كول الآن، والكاميرا كما هي.
+en: x %.0f  y %.0f  z %.0f, facing as saved, camera as it is.
+ar: x %.0f  y %.0f  z %.0f، الاتجاه كما حُفظ، والكاميرا كما هي.
+en: x %.0f  y %.0f  z %.0f, facing as Cole is, camera as saved.
+ar: x %.0f  y %.0f  z %.0f، الاتجاه كاتجاه كول الآن، والكاميرا كما حُفظت.
+en: Saved %s: x %.0f y %.0f z %.0f
+ar: حُفظ %s عند x %.0f y %.0f z %.0f
+en: Saved %s: x %.0f y %.0f z %.0f (without the camera: the free camera was not running -- aiming or paused?)
+ar: حُفظ %s عند x %.0f y %.0f z %.0f (من دون الكاميرا: لم تكن الكاميرا الحرة تعمل، ربما بسبب التصويب أو الإيقاف المؤقت)
+en: Saved %s: x %.0f y %.0f z %.0f -- the file could not be written, kept for this session
+ar: حُفظ %s عند x %.0f y %.0f z %.0f، لكن تعذّرت كتابة الملف، فيبقى حتى إغلاق اللعبة فقط
+
+# ---- Benchmark ----
+en: %s: %s -> (not set)
+ar: %s: من %s إلى (غير محدد)
+en: Limited by: %s -> %s
+ar: العائق: كان %s، وصار %s
+en: The tour itself changed: do not compare the two.
+ar: تغيّرت الجولة نفسها: لا تقارن بين النتيجتين.
+en: One of the two could not hold the game's clock: the frames differ.
+ar: في إحدى النتيجتين تعذّر تثبيت ساعة اللعبة: الإطارات مختلفة.
+
+# ---- a notice at the start ----
+en: Preparing shaders
+ar: تجهيز Shaders
+en: First start: preparing shaders
+ar: أول تشغيل: تجهيز Shaders
+en: New graphics driver: preparing shaders
+ar: تعريف جديد لبطاقة الرسوميات: تجهيز Shaders
+en: New settings: preparing shaders
+ar: إعدادات جديدة: تجهيز Shaders
+en: New version: preparing shaders
+ar: إصدار جديد: تجهيز Shaders
+en: %s, %u of %u
+ar: %s، %u من %u
+en: Preparing shaders: %u of %u
+ar: تجهيز Shaders، %u من %u
+en: Preparing shaders: translating %u of %u
+ar: تجهيز Shaders: تحويل %u من %u
+en: Preparing shaders: done
+ar: تجهيز Shaders: اكتمل
+en: Preparing shaders: done (%u in %.0f s)
+ar: تجهيز Shaders: اكتمل (%u خلال %.0f ث)
+en: Your AMD driver is older than 26.6.1, which has a known shader bug on Radeon RX 7000/9000 cards.
+ar: تعريف AMD لديك أقدم من 26.6.1، وفي هذه التعريفات القديمة خلل معروف في Shaders على بطاقات Radeon RX 7000/9000.
+en: Update your driver if you see black spots on faces.
+ar: حدّث التعريف إن رأيت بقعًا سوداء على الوجوه.
+
+# ---- the save list ----
+en: %d saved game
+ar: عدد ملفات الحفظ: %d
+en: %d saved games
+ar: عدد ملفات الحفظ: %d
+en: %s    %d saved game
+ar: %s    عدد ملفات الحفظ: %d
+en: %s    %d saved games
+ar: %s    عدد ملفات الحفظ: %d
+
+# ---- a heading in a page ----
+en: Advanced
+ar: إعدادات متقدّمة
+en: Performance HUD
+ar: لوحة الأداء
+en: About
+ar: المعلومات
+
+# ---- Weapons ----
+en: AMP
+ar: المضخّم
+en: Cole's own bolts and his Amp. Nothing about the game is changed.
+ar: صواعق كول المعتادة ومضخّمه. لا يتغيّر شيء في اللعبة.
+en: Bolt Action
+ar: القنّاص الصاعق
+en: A sniper rifle. One heavy shot, a long way.
+ar: بندقية قنص. طلقة واحدة قوية لمسافة بعيدة.
+en: ColeRay
+ar: شعاع كول
+en: Fires a slow ball that pulls everything in and then explodes.
+ar: يطلق كرة بطيئة تجذب كل شيء إليها ثم تنفجر.
+en: Short Fuse
+ar: سريع الاشتعال
+en: Six fuses and a copper coil. Tap for fast shots or hold to keep firing. Uses little energy.
+ar: ستة فيوزات وملف نحاسي. اضغط مرارًا لطلقات سريعة، أو استمر بالضغط لإطلاق متواصل. يستهلك طاقة قليلة.
+en: M16Hz
+ar: M16Hz
+en: A rifle that keeps firing as long as the trigger is held.
+ar: بندقية تطلق بلا توقف ما دمت تضغط الزناد.
+en: Pinball
+ar: بينبول
+en: Bounces off walls and turns to the nearest enemy each time. Shoots round corners.
+ar: طلقاته ترتد عن الجدران وتتجه كل مرة إلى أقرب عدو، فتصيب من خلف الزوايا.
+en: Tripwire
+ar: سلك الفخ
+en: Sticks where it lands. Two of them make a fence that shocks whoever crosses it.
+ar: يلتصق حيث يقع. اثنان منه يصنعان سياجًا يصعق كل من يعبره.
+en: Zap
+ar: صعقة
+en: Flies straight and hits at once.
+ar: تنطلق في خط مستقيم وتصيب فورًا.
+en: Coming soon.
+ar: قريبًا.
+en: Lying somewhere near the start.
+ar: ملقى في مكان ما قرب البداية.
+en: Built from scrap.
+ar: تُصنع من الخردة.
+en: Cole's guns
+ar: أسلحة كول
+en: A Weapons tab in the Powers menu. Nothing changes until you pick a gun there.
+ar: تبويب «الأسلحة» في قائمة القوى. لا يتغير شيء حتى تختار سلاحًا منه.
+en: Its file is missing: update the port.
+ar: ملفه مفقود: حدّث النسخة.

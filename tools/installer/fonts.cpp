@@ -25,11 +25,15 @@ static Blob Get(int id)
 FONT(font_body, "../../assets/fonts/ComicNeue/ComicNeue-Regular.ttf")
 FONT(font_bold, "../../assets/fonts/ComicNeue/ComicNeue-Bold.ttf")
 FONT(font_head, "../../assets/fonts/Anton/Anton-Regular.ttf")
+FONT(font_arabic, "../../assets/fonts/NotoSansArabic/NotoSansArabic-Regular.ttf")
+FONT(font_arabic_bold, "../../assets/fonts/NotoSansArabic/NotoSansArabic-Bold.ttf")
 FONT(data_settings, "../setup_exe/settings_table.json")
+FONT(data_menu_words, "../../assets/lang/ar/menu.txt")
+FONT(data_words, "../../assets/lang/ar/launcher.txt")
 static Blob Get(int id)
 {
-    const unsigned char* a[] = { font_body, font_bold, font_head, data_settings };
-    const unsigned char* z[] = { font_body_end, font_bold_end, font_head_end, data_settings_end };
+    const unsigned char* a[] = { font_body, font_bold, font_head, font_arabic, font_arabic_bold, data_settings, data_menu_words, data_words };
+    const unsigned char* z[] = { font_body_end, font_bold_end, font_head_end, font_arabic_end, font_arabic_bold_end, data_settings_end, data_menu_words_end, data_words_end };
     Blob b = { a[id], (int)(z[id] - a[id]) };
     return b;
 }
@@ -67,6 +71,8 @@ static float Ratio(Blob b)
 
 bool Fonts_Load()
 {
+    // the Arabic letters of each face, and their size beside its Latin ones (the small Arabic letters are smaller, Anton's large)
+    static const struct { FontId file; float size; } arabic[FontCount] = { { FontArabic, 1.12f }, { FontArabicBold, 1.12f }, { FontArabicBold, 1.08f } };
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     for (int i = 0; i < FontCount; i++)
     {
@@ -77,6 +83,10 @@ bool Fonts_Load()
         g_font[i] = atlas->AddFontFromMemoryTTF((void*)b.data, b.size, 16.0f, &c);
         if (!g_font[i]) return false;
         g_ratio[i] = Ratio(b);
+        Blob a = Get(arabic[i].file);
+        if (!a.data) return false;
+        c.MergeMode = true;   // (sizes are ascent to descent: so each by its own ratio)
+        if (!atlas->AddFontFromMemoryTTF((void*)a.data, a.size, 16.0f * arabic[i].size * Ratio(a) / g_ratio[i], &c)) return false;
     }
     return true;
 }

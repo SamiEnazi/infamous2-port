@@ -796,7 +796,7 @@ static int s_guns;                                       /* 1: draw them, in eve
 void rsx_button_icons_guns(int on) { if (s_guns != on) { s_guns = on; __atomic_store_n(&s_knob_dirty, 1, __ATOMIC_RELAXED); } }
 
 static const short kGunCells[RSX_GUN_ICONS][4] = {       /* x, y, w, h */
-    {   0,  0, 58, 58 }, {  59,  0, 58, 58 }, { 118,  0, 58, 58 }, { 177,  0, 58, 58 },     /* the tab, AMP, Glock 17kV, M16Hz */
+    {   0,  0, 58, 58 }, {  59,  0, 58, 58 }, { 118,  0, 58, 58 }, { 177,  0, 58, 58 },     /* the tab, AMP, Short Fuse, M16Hz */
     {  90, 60, 58, 58 }, { 149, 60, 58, 58 },                                               /* ColeRay, Bolt Action */
     { 357, 102, 50, 50 }, { 408, 102, 50, 50 }, { 459, 102, 50, 50 },                       /* Zap, Pinball, Tripwire */
     {   0, 60, 88, 59 } };                                                                  /* the white arrow behind the open tab */
@@ -859,13 +859,19 @@ static void gun_scene(Scene* sc, int i)
         p_seg(&p, -0.12f * ux + o * px, -0.12f * uy + o * py, 1.02f * ux + o * px, 1.02f * uy + o * py, 0.17f);
         p_seg(&p, 0.45f * ux, 0.45f * uy, 0.92f * ux, 0.92f * uy, 0.08f);
         break; }
-    case RSX_GUN_TAB + 2: {                              /* a pistol */
-        const float grip[] = { 0.18f, -0.08f, 0.80f, -0.08f, 0.98f, 0.80f, 0.42f, 0.80f };
-        p_box(&p, -0.98f, -0.58f, 0.86f, -0.20f, 0.05f);
-        p_box(&p, -0.80f, -0.14f, 0.74f, 0.02f, 0.03f);
+    case RSX_GUN_TAB + 2: {                              /* the Short Fuse: a fork, a coil on the barrel, a drum of fuses, a revolver's grip and hammer */
+        const float grip[] = { 0.34f, 0.06f, 0.74f, 0.06f, 1.00f, 0.80f, 0.58f, 0.88f };
+        p_seg(&p, -1.04f, -0.52f, -0.70f, -0.52f, 0.09f); p_seg(&p, -1.04f, -0.20f, -0.70f, -0.20f, 0.09f);
+        p_box(&p, -0.76f, -0.56f, -0.64f, -0.16f, 0.02f);
+        p_box(&p, -0.64f, -0.45f, -0.16f, -0.27f, 0.02f);
+        p_seg(&p, -0.50f, -0.54f, -0.50f, -0.18f, 0.08f); p_seg(&p, -0.32f, -0.54f, -0.32f, -0.18f, 0.08f);
+        p_box(&p, -0.14f, -0.70f, 0.40f, -0.52f, 0.05f); p_box(&p, -0.14f, -0.45f, 0.40f, -0.27f, 0.05f); p_box(&p, -0.14f, -0.20f, 0.40f, -0.02f, 0.05f);
+        p_box(&p, 0.47f, -0.62f, 0.68f, 0.10f, 0.04f);
+        p_seg(&p, 0.62f, -0.58f, 0.84f, -0.84f, 0.11f);
         p_poly(&p, grip, 4);
-        p_seg(&p, -0.22f, 0.02f, -0.20f, 0.30f, 0.09f); p_seg(&p, -0.20f, 0.30f, 0.24f, 0.32f, 0.09f);
-        p_seg(&p, 0.06f, 0.02f, 0.02f, 0.20f, 0.08f);
+        p_seg(&p, -0.10f, 0.06f, 0.40f, 0.06f, 0.08f);
+        p_seg(&p, -0.08f, 0.06f, -0.04f, 0.36f, 0.08f); p_seg(&p, -0.04f, 0.36f, 0.42f, 0.38f, 0.08f);
+        p_seg(&p, 0.18f, 0.08f, 0.13f, 0.24f, 0.07f);
         break; }
     case RSX_GUN_TAB + 3: {                              /* a long rifle with a carrying handle */
         const float mag[] = { 0.02f, 0.08f, 0.26f, 0.08f, 0.16f, 0.66f, -0.10f, 0.60f }, grip[] = { 0.36f, 0.08f, 0.52f, 0.08f, 0.64f, 0.50f, 0.46f, 0.52f },
@@ -1022,6 +1028,23 @@ static const ButtonImage kImages[PS3_BTNIMG_COUNT] = {
     { 64, 0x88, PIM_DOWN,     BI_DPAD, 0x8e282d8au, "D-pad down" },
 };
 #define IMG_SCALE 4
+#define RING_SIZE 64
+#define RING_SCALE 2
+static const uint32_t kRings[PS3_BTNIMG_RING_LAST - PS3_BTNIMG_COUNT] = { 0x9555dda6u, 0xb0d721d6u, 0x8fcbc010u, 0x6c5876feu, 0x8484c603u, 0xab75e88du };
+static int s_dot;
+void rsx_button_icons_dot(int on) { __atomic_store_n(&s_dot, on, __ATOMIC_RELAXED); }
+/* the dot, in the ring's own place: 6 picture elements across of the ring's 44, on a soft dark one, so a bright wall does not swallow it.
+ * What the game draws white stays white with its shape in the alpha; clear ones black, as in every picture here */
+static void dot_draw(uint8_t* px, int back)
+{
+    const int N = RING_SIZE * RING_SCALE;
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+        const float a = ((float)x + 0.5f) / RING_SCALE - RING_SIZE * 0.5f, b = ((float)y + 0.5f) / RING_SCALE - RING_SIZE * 0.5f, d = sqrtf(a * a + b * b);
+        float k = back ? 0.70f * clampf((6.0f - d) / 2.2f, 0, 1) : clampf((3.0f - d) * RING_SCALE + 0.5f, 0, 1);
+        uint8_t* const o = px + ((size_t)y * (size_t)N + (size_t)x) * 4u;
+        o[3] = (uint8_t)(k * 255.0f + 0.5f); o[0] = o[1] = o[2] = !back && o[3] ? 255 : 0;
+    }
+}
 
 int rsx_button_icons_image(uint32_t fmt, uint32_t w, uint32_t h, const uint8_t* blocks, uint32_t bytes)
 {
@@ -1040,12 +1063,15 @@ int rsx_button_icons_image(uint32_t fmt, uint32_t w, uint32_t h, const uint8_t* 
             }
             return i + 1;
         }
+    if (w == RING_SIZE && f == 0x88u)
+        for (int i = 0; i < (int)(sizeof kRings / sizeof kRings[0]); i++) if (kRings[i] == hsh) return PS3_BTNIMG_RING_BACK + i;
     return 0;
 }
 
 void rsx_button_icons_image_size(int image, uint32_t* w, uint32_t* h)
 {
-    const uint32_t n = (image >= 1 && image <= PS3_BTNIMG_COUNT) ? kImages[image - 1].size * (uint32_t)IMG_SCALE : 0u;
+    const uint32_t n = (image >= 1 && image <= PS3_BTNIMG_COUNT) ? kImages[image - 1].size * (uint32_t)IMG_SCALE :
+                       (image >= PS3_BTNIMG_RING_BACK && image <= PS3_BTNIMG_RING_LAST) ? (uint32_t)(RING_SIZE * RING_SCALE) : 0u;
     if (w) *w = n;
     if (h) *h = n;
 }
@@ -1288,6 +1314,11 @@ int rsx_button_icons_image_render(int image, int mode, const void* map, int mous
 
 int rsx_button_icons_image_draw(int image, uint8_t* rgba)
 {
+    if (image > PS3_BTNIMG_COUNT) {
+        if (image > PS3_BTNIMG_RING_LAST || !rgba || !__atomic_load_n(&s_dot, __ATOMIC_RELAXED)) return 0;
+        dot_draw(rgba, image == PS3_BTNIMG_RING_BACK);
+        return 1;
+    }
     const int eff = __atomic_load_n(&s_effective, __ATOMIC_RELAXED);
     if (eff == PS3_ICONS_PLAYSTATION) return 0;
     return rsx_button_icons_image_render(image, eff, &s_map, s_mouse_cam, rgba);

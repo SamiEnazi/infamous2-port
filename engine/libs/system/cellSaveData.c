@@ -6,6 +6,7 @@
  */
 
 #include "cellSaveData.h"
+#include "ps3emu/ps3_plain_text.h"
 #include "ps3emu/guest_call.h"
 #include "ps3emu/ps3_savedlg.h"   /* the system's list dialog (vk_overlay_saves.cpp) */
 #include "ps3emu/pc_bench.h"           /* no save reaches the disk while the benchmark runs */
@@ -1009,6 +1010,14 @@ static void write_param_sfo(const char* save_path, const CellSaveDataSystemFileP
     fclose(fp);
 }
 
+/* [arabic] the game's names of a save, in letters that any list can show (ps3emu/ps3_plain_text.h) */
+static void param_plain(CellSaveDataSystemFileParam* param)
+{
+    ps3_plain_text(param->title, CELL_SAVEDATA_SYSP_TITLE_SIZE);
+    ps3_plain_text(param->subTitle, CELL_SAVEDATA_SYSP_SUBTITLE_SIZE);
+    ps3_plain_text(param->detail, CELL_SAVEDATA_SYSP_DETAIL_SIZE);
+}
+
 /* Read simplified PARAM.SFO */
 static void read_param_sfo(const char* save_path, CellSaveDataSystemFileParam* param)
 {
@@ -1025,7 +1034,7 @@ static void read_param_sfo(const char* save_path, CellSaveDataSystemFileParam* p
 
     FILE* fp = fopen(sfo_path, "rb");
     if (!fp) return;
-    if (read_param_sfo_psf(fp, param)) { fclose(fp); return; }
+    if (read_param_sfo_psf(fp, param)) { fclose(fp); param_plain(param); return; }
     rewind(fp);
 
     char line[2048];
@@ -1047,6 +1056,7 @@ static void read_param_sfo(const char* save_path, CellSaveDataSystemFileParam* p
             strncpy(param->listParam, line + 11, CELL_SAVEDATA_SYSP_LPARAM_SIZE - 1);
     }
     fclose(fp);
+    param_plain(param);
 }
 
 /* When a save was last written: the time of its PARAM.SFO, which every save
@@ -1496,6 +1506,7 @@ static s32 savedata_execute_run(const char* dirName, int is_save,
         ensure_dirs(save_path);
         memcpy(&params, statSet.setParam, sizeof(params));
         params.attribute = ps3_bswap32(params.attribute);
+        param_plain(&params);
         if (savedata_legacy()) write_param_sfo(save_path, &params);
     }
 

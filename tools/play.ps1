@@ -86,6 +86,12 @@ if (-not $Exe) { $Exe = Join-Path $root "work\port\build\Infamous2Recomp.exe" }
 if ($exeGiven -and -not (Test-Path -LiteralPath $Exe)) { throw "no such game program: $Exe" }
 # what this folder is set up with (the full zip has no Setup.exe), for the messages below
 $setupName = if (Test-Path -LiteralPath (Join-Path $realRoot "Setup.exe")) { "Setup.exe" } elseif (Test-Path -LiteralPath (Join-Path $realRoot "Install inFAMOUS 2.cmd")) { "Install inFAMOUS 2.cmd" } else { "Setup.cmd" }
+# an update was cut off in the middle (the PC off, the window closed): the new engine beside the old game module would not start
+. (Join-Path $PSScriptRoot "game_before.ps1")
+if (-not $exeGiven -and -not $Prepare -and (Get-GameBefore $realRoot) -and -not (Test-GameBeforeBusy $realRoot)) {
+    try { "the last update was cut off: the game from before it is back ($(Restore-GameBefore $realRoot) files). Update again when you like: it goes on with what it has" }
+    catch { "the last update was cut off, and the game from before it could not be put back ($($_.Exception.Message))" }
+}
 # (GitHub #40) the game program or its module missing or empty: never built, or (built once) removed by antivirus.
 # Plain words, also in a box that closes by itself after 2 minutes (this window is minimized or hidden).
 $gone = if ($exeGiven) { @() } else { @(Get-MissingGameFiles (Split-Path $Exe)) }
@@ -402,9 +408,10 @@ if (-not (Test-Path -LiteralPath $migrated) -and -not $RecordRoute) {
 }
 # A player who has never played (no settings.ini and no save) starts on the Auto quality preset: the level is picked
 # from this PC's graphics memory, graphics type, cores and screen (F2 > Quality). Players with either keep theirs.
-# The installer's two boxes (Discord, updates) say nothing about the picture: with only those in it, still a new player.
+# The installer's two boxes (Discord, updates) and the languages (the launcher's own, the game's text and voices) say nothing
+# about the picture: with only those in it, still a new player.
 $iniHad = @(try { [IO.File]::ReadAllLines($settingsIni) } catch {})
-if (-not ($iniHad | Where-Object { $_.Trim() -and $_ -notmatch '^\s*([#;\[]|(PS3_DISCORD|PS3_UPDATE_CHECK)\s*=)' }) -and -not $RecordRoute -and -not $env:PS3_OVERLAY_INI -and
+if (-not ($iniHad | Where-Object { $_.Trim() -and $_ -notmatch '^\s*([#;\[]|(PS3_DISCORD|PS3_UPDATE_CHECK|PS3_MENU_LANG|PS3_(VOICE_|TEXT_)?LANG)\s*=)' }) -and -not $RecordRoute -and -not $env:PS3_OVERLAY_INI -and
     -not (Get-ChildItem -LiteralPath "$game\gamedata\dev_hdd0\home\00000001\savedata" -Directory -ErrorAction SilentlyContinue)) {
     try { [IO.File]::WriteAllLines($settingsIni, [string[]]($iniHad + "PS3_QUALITY_PRESET=auto")) } catch {}
 }
@@ -429,6 +436,8 @@ else {
     $vars["PS3_GAME_MODS_STATE"] = Join-Path $root "mods.ini"
 }
 if ($null -eq $env:PS3RECOMP_VK_SHADER_CACHE) { $vars["PS3RECOMP_VK_SHADER_CACHE"] = Join-Path $root "work\shader_cache" }
+# the files of the Arabic text, made from this copy at the first start in Arabic (4 MB; else %LOCALAPPDATA%\inFAMOUS2-port\arabic)
+if ($null -eq $env:PS3_ARABIC_DIR) { $vars["PS3_ARABIC_DIR"] = Join-Path $root "work\arabic" }
 # Controller input in the background: on, unless settings.ini has its own SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS
 # line (RecompLauncher's "Controller in the background" setting writes one; the game exports the file's lines
 # before SDL starts). A variable set here would win over that line.
@@ -478,7 +487,9 @@ if ($Prepare) {
 $updDir = Join-Path $root "work\update"
 if (Test-Path -LiteralPath (Join-Path $root "supporters.json")) { $vars["PS3_SUPPORTERS_FILE"] = Join-Path $root "supporters.json" }
 $updBy = if ($RecordRoute) { "test" }
-         elseif ($env:PS3_PORT_LAUNCHER -or $env:RECOMPLAUNCHER_VERSION -or $env:RECOMPLAUNCHER -eq "1") { "recomplauncher" }
+         # (Setup.exe --play sets PS3_PORT_LAUNCHER too, for a shortcut in Steam or Playnite as well: only a folder with
+         # RecompLauncher.cmd is RecompLauncher's)
+         elseif (($env:PS3_PORT_LAUNCHER -and (Test-Path -LiteralPath (Join-Path $root "RecompLauncher.cmd"))) -or $env:RECOMPLAUNCHER_VERSION -or $env:RECOMPLAUNCHER -eq "1") { "recomplauncher" }
          elseif (Test-Path -LiteralPath (Join-Path $root ".git")) { "git" }
          elseif (-not (Test-Path -LiteralPath (Join-Path $root "port-version.txt"))) { "none" }
          else { "" }

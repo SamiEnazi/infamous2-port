@@ -4,6 +4,7 @@
 #ifndef PC_GUN_MODEL_H
 #define PC_GUN_MODEL_H
 #include <stdint.h>
+#include "pc_gun_parts.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -22,8 +23,10 @@ enum { PC_GUN_AT_NONE = 0, PC_GUN_AT_HAND = 1, PC_GUN_AT_BELT = 2 };
 
 /* the pack's numbers for the pose. Places in centimetres; 3x4: rows, the last column the shift */
 typedef struct pc_gun_grip {
-    float hand[12], belt[12];               /* gun space (x to the muzzle, y left, z up, 0 = the grip) -> the hand joint's / the pelvis' space */
+    float hand[12];                         /* gun space (x to the muzzle, y left, z up, 0 = the grip) -> the hand joint's space */
+    float belt[12];                         /* gun space -> his rest pose (x forward, y left, z up, 0 = the ground): his pelvis' own numbers are his rig's (pc_gun_model_belt) */
     float muzzle[3];                        /* gun space */
+    pc_gun_pins pins;                       /* gun space: where its drum, hammer and trigger turn, and the ring his finger is in */
     int nfist, fist_j[PC_GUN_FIST_MAX];
     float fist_q[PC_GUN_FIST_MAX][4];       /* the closed fist: the finger joints' local turns, x y z w */
     int nway;                               /* the way to the holster, first to last: the gun's turn (x y z w) and place against the hips */
@@ -37,18 +40,30 @@ const pc_gun_grip* pc_gun_model_grip(void);                       /* NULL: no pa
 
 /* the pose's side, on whatever thread makes it. `ib`: the rig's inverse bind matrices, big-endian 3x4 a joint */
 void pc_gun_model_rig(const uint8_t* ib);
+int pc_gun_model_belt(const uint8_t* ib, const pc_gun_grip* g, float out[12]);   /* gun space -> the pelvis' space, for this rig */
 void pc_gun_model_his(uint32_t bones);                            /* Cole himself was posed with a gun chosen: his palette has so many joints */
+/* the rows of the palette its parts hang on (kGunJoint), from the hand's own row: how far each has moved. rows[k] for part k, but the holster's; at: gun
+ * space -> the world, with the whole gun's own turn. 0 = no gun yet */
+int pc_gun_model_rows(const float hand[12], const pc_gun_move* m, float rows[PC_GUN_PARTS][12], float at[12]);
+void pc_gun_model_shot(float* palette, uint32_t bones);           /* his pose for the picture, in floats: the parts as the last shot has them (pc_skin.c) */
 uint32_t pc_gun_model_times(void);                                /* how often that was */
 void pc_gun_model_posed(uint32_t palette_ea, int where);          /* this palette is Cole's; where the gun is in it (PC_GUN_AT_*) */
 
 /* the draw thread's side */
+/* the gun and his arm exactly as they are drawn: from the drawn pose itself (two poses, how far from the first to the second, and what he has moved since).
+ * What belongs to the gun (its light) is put there and nowhere else */
+struct pcr_mesh;
+typedef struct pc_gun_drawn { int gun, arm; float at[12]; float turned; float joint[3][3]; } pc_gun_drawn;     /* at: gun space -> the world; turned: its drum, degrees; joint: upper arm, forearm, hand */
+void pc_gun_model_draws(const float* cur, const float* prev, float w, const float move[3], uint32_t bones, int where);
+int pc_gun_model_belted(const struct pcr_mesh* m);                 /* that is the gun as it hangs on his belt */
+int pc_gun_model_drawn(pc_gun_drawn* o);                          /* since the last time it was asked; 0 = not drawn since */
 extern volatile uint32_t g_pc_gun_bones;                          /* the joints of his palette; 0 = not posed yet */
 int pc_gun_model_mine(uint32_t palette_ea);                       /* one of his palettes? (only while a piece is looked for) */
 enum { PC_GUN_DOT_FLAT = 0, PC_GUN_DOT_WHITE = 1, PC_GUN_DOT_BLACK = 2 };
 uint32_t pc_gun_model_dot(int which);                             /* a picture of one dot: its RSX local offset */
 struct pcr_mesh;
 typedef struct pc_gun_look { uint32_t uv, colour, picture, size, format; } pc_gun_look;     /* RSX local offsets; the texture registers' words */
-const struct pcr_mesh* pc_gun_model_mesh(uint32_t palette_ea, pc_gun_look* look);            /* NULL: not his, or no gun in this pose */
+const struct pcr_mesh* pc_gun_model_mesh(uint32_t palette_ea, int where, pc_gun_look* look);  /* where: 0 = as his pose says. NULL: not his, or no gun in this pose */
 #ifdef __cplusplus
 }
 #endif

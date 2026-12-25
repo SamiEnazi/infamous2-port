@@ -2,7 +2,9 @@
 # is gone. tools\setup.ps1 -Update shows it in the install window (F2 > Update starts that: tools\update_check.ps1).
 #   tools\update_port.ps1 [-Root <port folder>] [-Rpcs3 <RPCS3 folder>] [-NoShortcut]
 # 1. asks GitHub for the newest release and its full zip (inFAMOUS2-port-<version>-Windows-full.zip); downloads it into
-#    work\update\download; checks its size and the SHA-256 GitHub lists for it
+#    work\update\download; checks its size and the SHA-256 GitHub lists for it; unpacks it into work\update\new
+#    From here on the NEW version's own tools\update_port.ps1 does the rest (-From <the unpacked folder>): an update is
+#    never held back by a fault in the old version's updater. (Up to v0.7.2 the old one did steps 2 and 3 itself.)
 # 2. copies the saves, the settings, the controls and the present game to saves-backup\setup-<time> (the newest 3 stay)
 # 3. puts the new files over this folder: engine\, base\ and setup-files\ become exactly the new version's (files the
 #    new one has not go), everything else is only added or replaced; the player's own folders and files are never
@@ -13,9 +15,10 @@
 # An update that was stopped half-way starts again from the beginning: port-version.txt is written last.
 # "inFAMOUS 2.exe" and its SDL3.dll may be running (they show this update): Windows lets such a file be moved, not
 # overwritten, so the old one goes to work\update\before and the new one takes its place for the next start.
+# -From is a promise to every later version: they are called with -Root, -From, and -Rpcs3 / -NoShortcut when given.
 # Tests: PORT_SETUP_API=<http://127.0.0.1:port> stands in for https://api.github.com (as for Setup.exe); only then may
 # the zip's address be another one than this project's releases on GitHub.
-param([string]$Root = "", [string]$Rpcs3 = "", [switch]$NoShortcut)
+param([string]$Root = "", [string]$Rpcs3 = "", [switch]$NoShortcut, [string]$From = "")
 $ErrorActionPreference = "Stop"
 if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = [Text.Encoding]::UTF8 }
 trap {
@@ -25,8 +28,10 @@ trap {
 if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Root = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\')
 $Repo = "SamiEnazi/infamous2-port"
-. (Join-Path $PSScriptRoot "setup_common.ps1")   # Save-Url, Remove-Tree
+. (Join-Path $PSScriptRoot "setup_common.ps1")   # Save-Url, Get-UrlText, Remove-Tree
 . (Join-Path $PSScriptRoot "setup_errors.ps1")
+. (Join-Path $PSScriptRoot "launcher.ps1")       # Move-OldLauncher
+. (Join-Path $PSScriptRoot "game_before.ps1")    # the old game, until the update has ended well
 function Part([string]$text) { $script:stepNow = "while $text"; "== $text" }
 $stepNow = "before it started"
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -39,15 +44,9 @@ $Whole = @("engine", "base", "setup-files")      # exactly the new version's
 $KeepTop = @("game", "work", "play", "saves-backup", "tools-cache", "deps", "build", "eboot", "toolkit", "community")
 $KeepFile = @("input.toml", "config.local.json", "settings.ini", "mods.ini", "spots.ini", "Setup.exe", "port-version.txt", ".zip-source")
 $Mine = @("input.toml", "config.local.json", "settings.ini", "mods.ini", "spots.ini")
-$GameFiles = @("Infamous2Recomp.exe", "SDL3.dll", "Infamous2Game.dll", "Infamous2Game_v2.dll", "nvngx_dlss.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll")
+$GameFiles = $BeforeFiles   # (tools\game_before.ps1)
 
 $Launcher = @("inFAMOUS 2.exe", "SDL3.dll")
-function Move-Launcher([string]$Name) {
-    $old = Join-Path $Root "work\update\before"
-    New-Item -ItemType Directory -Force $old | Out-Null
-    Get-ChildItem -LiteralPath $old -File | ForEach-Object { try { [IO.File]::Delete($_.FullName) } catch {} }   # (one that still runs stays)
-    [IO.File]::Move((Join-Path $Root $Name), (Join-Path $old ("{0:yyyyMMdd-HHmmss}-{1}" -f (Get-Date), $Name)))
-}
 
 $sha = [Security.Cryptography.SHA256]::Create()
 function Get-Sum([string]$Path) { $s = [IO.File]::OpenRead($Path); try { [BitConverter]::ToString($sha.ComputeHash($s)).Replace("-", "") } finally { $s.Close() } }
@@ -72,52 +71,63 @@ function Read-Version([string]$Dir) {
     ""
 }
 
-Part "looking for the newest version on GitHub"
-$api = if ($env:PORT_SETUP_API) { $env:PORT_SETUP_API.TrimEnd('/') } else { "https://api.github.com" }
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-try {
-    $r = [Net.HttpWebRequest]::Create("$api/repos/$Repo/releases/latest")
-    $r.UserAgent = "inFAMOUS2-port-updater"; $r.Accept = "application/vnd.github+json"; $r.Timeout = 30000
-    $resp = $r.GetResponse()
-    $sr = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
-    try { $rel = $sr.ReadToEnd() | ConvertFrom-Json } finally { $sr.Close(); $resp.Close() }
-} catch { throw "GitHub could not be reached ($($_.Exception.GetBaseException().Message.TrimEnd('.'))). Check the internet connection, then press Try again" }
-$page = "https://github.com/$Repo/releases"
-$asset = @($rel.assets | Where-Object { $_.name -match '^inFAMOUS2-port-v[\d.]+-Windows-full\.zip$' }) | Select-Object -First 1
-if (-not $asset) { throw "the newest version ($($rel.tag_name)) has no 'Windows-full' zip. See $page" }
-if ([string]$asset.digest -notmatch '^sha256:([0-9a-fA-F]{64})$') { throw "GitHub lists no SHA-256 for $($asset.name), so it can't be checked: not used. See $page" }
-$want = $Matches[1].ToUpperInvariant()
-$url = [string]$asset.browser_download_url
-if (-not $env:PORT_SETUP_API -and -not $url.StartsWith("https://github.com/$Repo/releases/download/", [StringComparison]::Ordinal)) { throw "the download's address is not this project's on GitHub ($url): not used" }
-"  newest version: $($rel.tag_name), $($asset.name), $([math]::Round($asset.size / 1MB)) MB"
-$free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Root))).AvailableFreeSpace
-if ($free -lt 3GB) { throw "only $([math]::Round($free / 1GB, 1)) GB free on this drive: the update needs about 3 GB" }
-
 $up = Join-Path $Root "work\update"; $dl = Join-Path $up "download"; $new = Join-Path $up "new"
-New-Item -ItemType Directory -Force $dl | Out-Null
-$zip = Join-Path $dl $asset.name
-if (-not ((Test-Path -LiteralPath $zip) -and (Get-Sum $zip) -eq $want)) { Save-Url $url $zip "the new version" $want ([long]$asset.size) }
-if ((Get-Item -LiteralPath $zip).Length -ne [long]$asset.size) { throw "$($asset.name) has the wrong size" }
-"  $($asset.name): size and SHA-256 checked"
+$zipName = "the new version"
+if ($From) {
+    # an older version's updater downloaded, checked and unpacked this one, and left the rest to it
+    $new = (Resolve-Path -LiteralPath $From).Path.TrimEnd('\')
+    "  the new version's own updater goes on from here"
+} else {
+    Part "looking for the newest version on GitHub"
+    $api = if ($env:PORT_SETUP_API) { $env:PORT_SETUP_API.TrimEnd('/') } else { "https://api.github.com" }
+    # (waits two minutes for a lost connection; its reasons are words for the player: Get-UrlText)
+    $rel = Get-UrlText "$api/repos/$Repo/releases/latest" "the list of versions" 120 "application/vnd.github+json" | ConvertFrom-Json
+    $page = "https://github.com/$Repo/releases"
+    $asset = @($rel.assets | Where-Object { $_.name -match '^inFAMOUS2-port-v[\d.]+-Windows-full\.zip$' }) | Select-Object -First 1
+    if (-not $asset) { throw "the newest version ($($rel.tag_name)) has no 'Windows-full' zip. See $page" }
+    if ([string]$asset.digest -notmatch '^sha256:([0-9a-fA-F]{64})$') { throw "GitHub lists no SHA-256 for $($asset.name), so it can't be checked: not used. See $page" }
+    $want = $Matches[1].ToUpperInvariant()
+    $url = [string]$asset.browser_download_url
+    if (-not $env:PORT_SETUP_API -and -not $url.StartsWith("https://github.com/$Repo/releases/download/", [StringComparison]::Ordinal)) { throw "the download's address is not this project's on GitHub ($url): not used" }
+    "  newest version: $($rel.tag_name), $($asset.name), $([math]::Round($asset.size / 1MB)) MB"
+    $free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Root))).AvailableFreeSpace
+    if ($free -lt 3GB) { throw "only $([math]::Round($free / 1GB, 1)) GB free on this drive: the update needs about 3 GB" }
 
-Part "unpacking the new version"
-if (Test-Path -LiteralPath $new) { Remove-Tree $new }
-New-Item -ItemType Directory -Force $new | Out-Null
-$za = [IO.Compression.ZipFile]::OpenRead($zip)
-try {
-    foreach ($e in $za.Entries) {
-        if (-not $e.Name) { continue }
-        $to = [IO.Path]::GetFullPath((Join-Path $new $e.FullName))
-        if (-not $to.StartsWith("$new\", [StringComparison]::OrdinalIgnoreCase)) { throw "a bad path in the zip: $($e.FullName)" }
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $to, $true)
-    }
-} finally { $za.Dispose() }
+    New-Item -ItemType Directory -Force $dl | Out-Null
+    $zip = Join-Path $dl $asset.name
+    if (-not ((Test-Path -LiteralPath $zip) -and (Get-Sum $zip) -eq $want)) { Save-Url $url $zip "the new version" $want ([long]$asset.size) }
+    if ((Get-Item -LiteralPath $zip).Length -ne [long]$asset.size) { throw "$($asset.name) has the wrong size" }
+    "  $($asset.name): size and SHA-256 checked"
+
+    Part "unpacking the new version"
+    if (Test-Path -LiteralPath $new) { Remove-Tree $new }
+    New-Item -ItemType Directory -Force $new | Out-Null
+    $za = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($e in $za.Entries) {
+            if (-not $e.Name) { continue }
+            $to = [IO.Path]::GetFullPath((Join-Path $new $e.FullName))
+            if (-not $to.StartsWith("$new\", [StringComparison]::OrdinalIgnoreCase)) { throw "a bad path in the zip: $($e.FullName)" }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $to, $true)
+        }
+    } finally { $za.Dispose() }
+    $zipName = $asset.name
+}
 foreach ($f in "port-version.txt", ".port-files", "tools\setup_build.ps1", "tools\after_update.py", "tools\slim_assets.json", "engine\CMakeLists.txt", "base\infamous2-lle\CMakeLists.txt") {
-    if (-not (Test-Path -LiteralPath (Join-Path $new $f))) { throw "$($asset.name) is not complete ($f is missing): not used" }
+    if (-not (Test-Path -LiteralPath (Join-Path $new $f))) { throw "$zipName is not complete ($f is missing): not used" }
 }
 $newSha = Read-Version $new
-if (-not $newSha) { throw "$($asset.name) does not say which version it is: not used" }
+if (-not $newSha) { throw "$zipName does not say which version it is: not used" }
+$next = Join-Path $new "tools\update_port.ps1"
+if (-not $From -and (Test-Path -LiteralPath $next) -and [IO.File]::ReadAllText($next).Contains('[string]$From')) {
+    $a = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $next, "-Root", $Root, "-From", $new)
+    if ($Rpcs3) { $a += @("-Rpcs3", $Rpcs3) }
+    if ($NoShortcut) { $a += "-NoShortcut" }
+    $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { & (Join-Path $PSHOME "powershell.exe") @a 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $eap }
+    exit $LASTEXITCODE
+}
 
 Part "keeping a copy of your saves and settings"
 $saves = Join-Path $Root "game\gamedata\dev_hdd0\home\00000001\savedata"
@@ -133,7 +143,12 @@ if (Test-Path -LiteralPath $saves) {
     }
 }
 foreach ($f in $Mine) { if (Test-Path -LiteralPath (Join-Path $Root $f)) { [IO.File]::Copy((Join-Path $Root $f), (Join-Path $bak $f), $true); $nb++ } }
-foreach ($f in $GameFiles) { if (Test-Path -LiteralPath (Join-Path $bld $f)) { [IO.File]::Copy((Join-Path $bld $f), (Join-Path $bak "game\$f"), $true) } }
+# (an update was cut off before: what is in the build folder now is half new, its copy is the whole old game)
+$oldGame = Get-GameBefore $Root; $oldFrom = if ($oldGame) { $oldGame } else { $bld }
+foreach ($f in $GameFiles) { if (Test-Path -LiteralPath (Join-Path $oldFrom $f)) { [IO.File]::Copy((Join-Path $oldFrom $f), (Join-Path $bak "game\$f"), $true) } }
+$oldVersion = if ($oldGame) { Join-Path $oldGame "port-version.txt" } else { Join-Path $Root "port-version.txt" }
+if (Test-Path -LiteralPath $oldVersion) { [IO.File]::Copy($oldVersion, (Join-Path $bak "game\port-version.txt"), $true) }
+Set-GameBefore $Root (Join-Path $bak "game")
 "  $nb files in $bak"
 @(Get-ChildItem -LiteralPath (Join-Path $Root "saves-backup") -Directory -Filter "setup-*" | Sort-Object Name -Descending | Select-Object -Skip 3) | ForEach-Object { Remove-Tree $_.FullName }
 
@@ -164,7 +179,7 @@ foreach ($f in $list) {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
     if (Test-Path -LiteralPath $to) {
         [IO.File]::SetAttributes($to, [IO.FileAttributes]::Normal)
-        if ($Launcher -contains $f) { Move-Launcher $f }
+        if ($Launcher -contains $f) { Move-OldLauncher $Root $f }
     }
     [IO.File]::Copy($from, $to, $true)
     [IO.File]::SetLastWriteTimeUtc($to, $now)
@@ -199,13 +214,9 @@ $rc = $LASTEXITCODE
 if (-not (Test-Path -LiteralPath $pt) -and (Test-Path -LiteralPath $ptOld)) { [IO.File]::Copy($ptOld, $pt); "  ps3tool.py: GitHub did not answer, the one from before stays" }
 
 if ($rc) {
-    $k = 0
-    foreach ($f in $GameFiles) {
-        $b = Join-Path $bak "game\$f"; $live = Join-Path $bld $f
-        if ((Test-Path -LiteralPath $b) -and -not (Test-Same $b $live)) { [void][IO.Directory]::CreateDirectory($bld); [IO.File]::Copy($b, $live, $true); $k++ }
-    }
+    $k = Restore-GameBefore $Root
     "  the game from before the update is $(if ($k) { "back ($k files)" } else { 'still there' }): you can play it, or press Try again"
-} else { Remove-Tree (Join-Path $bak "game"); Remove-Tree $dl }
+} else { Complete-GameBefore $Root; Remove-Tree (Join-Path $bak "game"); Remove-Tree $dl }
 # nothing above writes to the saves or the settings; a missing one comes back from the copy
 $back = 0
 if (Test-Path -LiteralPath (Join-Path $bak "savedata")) {

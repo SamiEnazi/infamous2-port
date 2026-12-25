@@ -184,7 +184,7 @@ static void test_sparse_file(void)
     if (!text) return;
     CHECK(strstr(text, "# my controls\n[keyboard]\ncross = \"Shift\"   # jump on Q\ndpad_up = \"T\"\n"
                        "unknown_thing = \"x\"\ncircle   = \"Q\"\nsquare   = \"F\"\n") == text);
-    CHECK(strstr(text, "\nrs_right = \"L\"\nlayout   = 2\n\n# camera\n[mouse]\nsensitivity = 2.0\n[controller.xbox]\n"
+    CHECK(strstr(text, "\nrs_right = \"L\"\nview     = \"\"\nlayout   = 2\n\n# camera\n[mouse]\nsensitivity = 2.0\n[controller.xbox]\n"
                        "select = \"back\"\n\n[mouse_buttons]\ncross    = \"\"\n"));
     CHECK(strstr(text, "\n[controller]\ncross    = \"a\"\n"));
     { const char* kb = strstr(text, "[keyboard]");

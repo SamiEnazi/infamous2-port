@@ -8,6 +8,7 @@
 #include "cellSysutil.h"
 #include "ps3emu/guest_call.h"
 #include "ps3emu/ps3_host_exit.h"   /* ps3_host_end */
+#include "ps3emu/ps3_stopped.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -758,6 +759,7 @@ void ps3_host_quit(const char* why)
 {
     if (__atomic_exchange_n(&s_host_quit, 1, __ATOMIC_ACQ_REL)) return;
     ps3_host_quit_limit();                  /* before the first line: a log pipe nobody reads blocks a printf for ever */
+    ps3_stopped_hold(1);                    /* the game shows no more frames while it ends (3 to 5 s): that is no stop to report */
     printf("[quit] requested (%s)\n", why ? why : "host");
     fflush(stdout);
 #ifdef _WIN32

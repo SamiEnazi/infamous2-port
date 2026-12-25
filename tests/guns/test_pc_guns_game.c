@@ -49,14 +49,14 @@ static void state(int k) { W32(GUN + 0x724u, (uint32_t)k); }
 /* the gun, a blow, the AMP, the gun again: it has to come out as it did the first time */
 static void test_again(void)
 {
-    pc_guns_choose(PC_GUN_GLOCK, 0);
+    pc_guns_choose(PC_GUN_SHORT_FUSE, 0);
     pc_guns_state s = play(120);
     OK(s.out && s.time > 119 && s.time < 121, "the gun is not out at first (away %d)", s.away);
     state(11); s = play(0.5); OK(!s.out && s.away == PC_AWAY_MELEE, "it is out in a swing");
     state(0); s = play(2); OK(s.out, "it does not come back after a swing");
     pc_guns_choose(PC_GUN_AMP, 0);
     s = play(1); OK(!s.out && !s.weapon, "the AMP is chosen and the gun is out");
-    pc_guns_choose(PC_GUN_GLOCK, 0);
+    pc_guns_choose(PC_GUN_SHORT_FUSE, 0);
     s = play(1); OK(s.out, "chosen again it does not come out (away %d, its clock %.1f s)", s.away, s.time);
     OK(s.aim_time >= 0 && s.out_time >= 0, "a time below zero: aim %.1f out %.1f", (double)s.aim_time, (double)s.out_time);
     uint16_t add; pc_guns_pad(0, &add); OK(pc_guns_pad(PC_GUNS_L1 | PC_GUNS_R1, &add) == PC_GUNS_R1, "L1 + R1 is not the gun's");
@@ -66,13 +66,13 @@ static void test_new_world(void)
 {
     pc_shot l[PC_SHOTS_MAX]; float a[3] = { 100, 0, 100 }, b[3] = { 100, 900, 100 }, n[3] = { 1, 0, 0 };
     for (int how = 0; how < 3; how++) {
-        pc_guns_choose(PC_GUN_GLOCK, PC_BULLET_TRIPWIRE);
+        pc_guns_choose(PC_GUN_SHORT_FUSE, PC_BULLET_TRIPWIRE);
         pc_guns_state s = play(1);
         s_sim.mine[0].live = s_sim.mine[1].live = 1; s_sim.mine[0].dies = s_sim.mine[1].dies = s_sim.now + 14; memcpy(s_sim.mine[0].at, a, 12); memcpy(s_sim.mine[1].at, b, 12);
         memcpy(s_sim.mine[0].n, n, 12); memcpy(s_sim.mine[1].n, n, 12);
         s_sim.fence[0] = (pcg_fence){ .live = 1, .a = 0, .b = 1, .born = s_sim.now, .dies = s_sim.now + 14, .points = 1 };
         s_sim.ball[0].live = 1; s_sim.ball[0].t_end = s_sim.now + 9;
-        pcg_emit(&s_sim, PC_SHOT_FENCE, PC_BULLET_TRIPWIRE, PC_GUN_GLOCK, a, b, n, 14, s_sim.now);
+        pcg_emit(&s_sim, PC_SHOT_FENCE, PC_BULLET_TRIPWIRE, PC_GUN_SHORT_FUSE, a, b, n, 14, s_sim.now);
         s = play(0.1); OK(s_sim.fence[0].live && pc_guns_shots_read(l, PC_SHOTS_MAX, 0) > 0, "no fence to begin with");
         s_due.n = 1; s_sim.n_late = 1;
         if (how == 0) pc_guns_game_new_world(); else if (how == 1) pc_guns_game_event(&s_c, 88, 0, 0); else { W32(COLE + 0x3000u, VT_COLE); s_cole = COLE + 0x3000u; }
@@ -80,18 +80,18 @@ static void test_new_world(void)
         pc_guns_game_view(&s_c, 1);                     /* the camera moves before Cole does: nothing may be fired */
         s = play(1.0 / 60);
         OK(!s_sim.fence[0].live && !s_sim.mine[0].live && !s_sim.mine[1].live && !s_sim.ball[0].live && !s_sim.n_late && !s_due.n && !pc_guns_shots_read(l, PC_SHOTS_MAX, 0), "%d: something is left", how);
-        s = play(1); OK(s.out && s.weapon == PC_GUN_GLOCK, "%d: the gun does not come back (away %d)", how, s.away);
+        s = play(1); OK(s.out && s.weapon == PC_GUN_SHORT_FUSE, "%d: the gun does not come back (away %d)", how, s.away);
     }
 }
 /* a film in which Cole's update does not run; a pause; a hitch */
 static void wait(int ms, int step, int camera) { for (int t = 0; t < ms; t += step) { s_now += (unsigned)step; if (camera) pc_guns_game_view(&s_c, 1); pc_guns_state s; pc_guns_read(&s); } }
 static void test_film(void)
 {
-    pc_guns_choose(PC_GUN_GLOCK, 0);
+    pc_guns_choose(PC_GUN_SHORT_FUSE, 0);
     pc_guns_state s = play(2); OK(s.out && !pc_guns_old(), "not out");
     wait(200, 16, 1); pc_guns_read(&s); OK(s.out, "gone after 0.2 s");
     wait(150, 16, 1); pc_guns_read(&s); OK(!s.out && !s.weapon && !s.aiming && s.away == PC_AWAY_CUTSCENE, "a film: the gun stays");
-    s = play(1.0 / 60); OK(s.weapon == PC_GUN_GLOCK && !pc_guns_old(), "it does not come back at once after a film");
+    s = play(1.0 / 60); OK(s.weapon == PC_GUN_SHORT_FUSE && !pc_guns_old(), "it does not come back at once after a film");
     s = play(1);
     WF(CLOCK + 8, 0); wait(60000, 16, 1); pc_guns_read(&s); OK(s.out, "a pause of a minute: the gun goes out of the picture");
     WF(CLOCK + 8, 1.0f / 60); s = play(1.0 / 60); OK(s.out, "after a pause");
@@ -108,7 +108,7 @@ static void test_film(void)
 static void test_page(void)
 {
     enum { HEAP = 0x00BA6800 };                          /* outside the image, over a page's end */
-    pc_guns_choose(PC_GUN_GLOCK, 0); W32(HEAP + 0xBD8u, ~0u); s_gun = HEAP;
+    pc_guns_choose(PC_GUN_SHORT_FUSE, 0); W32(HEAP + 0xBD8u, ~0u); s_gun = HEAP;
     static const unsigned char kMark[][2] = { { 1, 1 }, { 3, 1 }, { 1, 3 }, { 3, 3 }, { 2, 2 }, { 4, 4 }, { 0, 1 }, { 1, 0 } };
     for (unsigned i = 0; i < sizeof kMark / sizeof *kMark; i++) {
         g_ppu_st_pmap[HEAP >> 12] = kMark[i][0]; g_ppu_st_pmap[(HEAP >> 12) + 1u] = kMark[i][1];
@@ -120,7 +120,7 @@ static void test_page(void)
 /* the tests' placing: never a dead Cole, never while his world is made anew */
 static void test_place(void)
 {
-    pc_guns_choose(PC_GUN_GLOCK, 0); play(1);
+    pc_guns_choose(PC_GUN_SHORT_FUSE, 0); play(1);
     const float p[3] = { 1, 2, 3 }; s_ctx = &s_c;
     OK(pc_guns_test_place(p, 0), "a living Cole is not placed");
     WF(COLE + C_HP, 0); OK(!pc_guns_test_place(p, 0), "a dead Cole is placed"); WF(COLE + C_HP, 100);
@@ -130,7 +130,7 @@ static void test_place(void)
 /* the trigger held until the meter is empty, held on, and the energy comes back: never silent */
 static void test_dry(void)
 {
-    uint16_t add; pc_guns_choose(PC_GUN_GLOCK, 0); W32(GUN + 0xBD8u, 0); pc_guns_pad(PC_GUNS_L1, &add); play(1);         /* he aims */
+    uint16_t add; pc_guns_choose(PC_GUN_SHORT_FUSE, 0); W32(GUN + 0xBD8u, 0); pc_guns_pad(PC_GUNS_L1, &add); play(1);         /* he aims */
     WF(COLE + COLE_ENERGY, 12); pc_guns_state s = play(0.1); const uint32_t n0 = s.shot_count, d0 = s.dry_count;
     uint32_t n = n0, d = d0; double quiet = 0, longest = 0; int first_dry = -1;
     for (int i = 0; i < 60 * 12; i++) {
@@ -156,24 +156,24 @@ static void test_thing(void)
     thing(SHAPE, BODY, THING, VT_THING); thing(SHAPE_2, BODY_2, THING_2, VT_THING);
     s_there = SHAPE; s_n_hits = 0;
     OK(ray(0, a, b, 0, &h) && h.object == THING && !h.enemy, "the ray does not meet the thing");
-    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_GLOCK, PC_BULLET_ZAP);
+    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP);
     OK(s_n_hits == 1 && s_hit[0x4C / 4] == THING && s_hit[0x50 / 4] == SHAPE, "the hit names the thing %08X, shape %08X", s_hit[0x4C / 4], s_hit[0x50 / 4]);
     OK(s_hit[0x44 / 4] == COLE && s_hit[0x58 / 4] == BOLT_TYPE && s_hit[0x54 / 4] == ~0u, "the hit is not Cole's bolt");
-    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_GLOCK, PC_BULLET_ZAP);
+    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP);
     OK(s_n_hits == 2 && s_hit[0x50 / 4] == 0, "a shape is used twice");
     /* another thing met last, or the shape given to another thing: no shape rather than a wrong one */
     ray(0, a, b, 0, &h); s_there = SHAPE_2; ray(0, a, b, 0, &h);
-    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_GLOCK, PC_BULLET_ZAP); OK(s_hit[0x50 / 4] == 0, "the shape of another thing");
+    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP); OK(s_hit[0x50 / 4] == 0, "the shape of another thing");
     s_there = SHAPE; ray(0, a, b, 0, &h); W32(BODY + 0x24u, THING_2);
-    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_GLOCK, PC_BULLET_ZAP); OK(s_hit[0x50 / 4] == 0, "a shape that is another's by now");
+    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP); OK(s_hit[0x50 / 4] == 0, "a shape that is another's by now");
     W32(BODY + 0x24u, THING);
     /* the Pinball looks again when it lands: the shape it finds then; gone: no hit at all */
-    s_n_hits = 0; hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_GLOCK, PC_BULLET_PINBALL); OK(s_n_hits == 1 && s_hit[0x50 / 4] == SHAPE, "the Pinball's hit has no shape");
-    s_there = 0; hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_GLOCK, PC_BULLET_PINBALL); OK(s_n_hits == 1, "a hit on a thing that is gone");
+    s_n_hits = 0; hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_PINBALL); OK(s_n_hits == 1 && s_hit[0x50 / 4] == SHAPE, "the Pinball's hit has no shape");
+    s_there = 0; hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_PINBALL); OK(s_n_hits == 1, "a hit on a thing that is gone");
     /* people as before: the place on the body, no shape */
     W32(THING, VT_NPC_); WF(THING + C_HP, 300); s_there = SHAPE;
     OK(ray(0, a, b, 0, &h) && h.enemy, "the ray does not meet the person");
-    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_GLOCK, PC_BULLET_ZAP); OK(s_n_hits == 2 && s_hit[0x50 / 4] == 0 && s_hit[0x54 / 4] == 0x00030003u, "a person's hit: shape %08X, part %08X", s_hit[0x50 / 4], s_hit[0x54 / 4]);
+    hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP); OK(s_n_hits == 2 && s_hit[0x50 / 4] == 0 && s_hit[0x54 / 4] == 0x00030003u, "a person's hit: shape %08X, part %08X", s_hit[0x50 / 4], s_hit[0x54 / 4]);
     s_there = 0; W32(THING, 0); s_ctx = 0;
 }
 int main(void)

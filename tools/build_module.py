@@ -530,7 +530,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
         futs = [ex.submit(slots.run, lambda w=w: compile_one(cc, w[3], w[1], w[2], a.host, w[4], a.verbose),
                           os.path.basename(w[1])) for w in todo]
-        done = 0
+        done, said = 0, 0.0
         for fu in concurrent.futures.as_completed(futs):
             if fu.cancelled() or fu.result() is None:   # (not started any more: another file failed)
                 continue
@@ -545,7 +545,8 @@ def main():
                     slots.end()
                     for f in futs:
                         f.cancel()
-            elif dt > 20 or a.verbose:
+            elif dt > 20 or a.verbose or time.time() - said >= 1.0:   # (the count that Setup shows: rebuild_win.py heartbeat)
+                said = time.time()
                 print(f"  [{done}/{len(todo)}] {name} {dt:.0f}s" + (("\n" + msg[-2000:]) if a.verbose and msg else ""), flush=True)
     tc = time.time() - t0
     clog.close()

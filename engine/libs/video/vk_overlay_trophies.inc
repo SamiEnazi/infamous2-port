@@ -90,6 +90,7 @@ static void trophy_badge(ImDrawList* dl, ImVec2 c, float r, char g, bool lit, fl
 /* letter-spaced caps, UTF-8 aware ("TROFÉU DESBLOQUEADO") */
 static float txt_spaced_u8(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col, const char* t, float sp)
 {
+    if (vk_ov_rtl()) return txt_spaced(dl, f, px, p, col, t, sp);   /* [lang] */
     float x = p.x;
     for (const char* c = t; *c; ) {
         const unsigned char u = (unsigned char)*c;
@@ -269,6 +270,7 @@ static void draw_trophy_popup(double now)
     const float ease = 1.0f - (1.0f - in) * (1.0f - in) * (1.0f - in);
     const float a = (float)(t > kTroShow - kTroOut ? (kTroShow - t) / kTroOut : 1.0) * (0.25f + 0.75f * ease);
 
+    VkOvNames names;   /* [lang] */
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const ImGuiIO& io = ImGui::GetIO();
     const float W = io.DisplaySize.x;
@@ -278,7 +280,7 @@ static void draw_trophy_popup(double now)
     const float desc_h = detail[0] ? f_reg()->CalcTextSizeA(S(13.5f), FLT_MAX, text_w, detail).y : 0.0f;
     const float text_h = S(14) + S(5) + S(24) + (desc_h > 0 ? S(4) + desc_h : 0.0f);
     const float h = std::max(isz, text_h) + 2 * pad + S(4);
-    const bool left = s_hud && !s_open && s_hud_corner == 1;      /* the HUD is top right: the popup goes left */
+    const bool left = s_hud && !s_open && hud_corner_seen() == 1;      /* the HUD is top right: the popup goes left */
     const float slide = (1.0f - ease) * S(48);
     const float x0 = left ? S(26) - slide : W - S(26) - w + slide, y0 = S(26);
     const ImVec2 A(x0, y0), B(x0 + w, y0 + h);
@@ -311,7 +313,7 @@ static void draw_trophy_popup(double now)
       txt(dl, f_semi(), 11, ImVec2(B.x - pad - pw + S(6), y), col_a(gc, a), gn); }
     y += S(14) + S(5);
     { const float tw0 = tw_cond(24, ti.name);
-      const float sx = tw0 <= text_w ? 0.84f : std::max(0.6f, 0.84f * text_w / tw0);
+      const float sq = squeeze(ti.name), sx = tw0 <= text_w ? sq : std::max(0.6f, sq * text_w / tw0);
       txt_cond(dl, 24, ImVec2(tx, y - S(2)), rgba(0xe9, 0xee, 0xf3, a), ti.name, sx); }
     y += S(24);
     if (desc_h > 0) { y += S(4); dl->AddText(f_reg(), S(13.5f), ImVec2(tx, y), rgba(0xb8, 0xc4, 0xcf, a), detail, NULL, text_w); }

@@ -47,6 +47,8 @@ uint32_t pc_fx_room(void);                        /* new particles the open pack
 uint32_t pc_fx_slots_free(void);
 /* a sprite shape's corners, 4 floats each. 1 = taken; 0 = not numbers a sprite could have (or not there yet) */
 int      pc_fx_corners(uint32_t shape, const float* corner, uint32_t per);
+extern float g_pc_fx_near;    /* 0: as the game has it. Up to 1: what glows at arm's length is dimmer by so much (its flashes are made for an eye 5 m away) */
+extern int g_pc_fx_reach;     /* 1: with that, nothing of it at all within his arms' reach (his hands are at work there, with their own current) */
 int      pc_fx_frame(const uint8_t* S, const uint8_t* picture);   /* a frame begins: job 201's first 0x140 bytes; the fade
                                                    * picture (0x2400 bytes, or NULL). 0 = they are no view: the last stays, the time goes on */
 int      pc_fx_slot_new(void);                    /* -1 = all taken */

@@ -98,7 +98,7 @@ static void test_trigger(void)
 {
     static const int fps[] = { 30, 60, 144, 300, 17 };
     pcg_rules r; pcg_defaults(&r);
-    pcg_weapon w = r.w[PC_GUN_GLOCK];
+    pcg_weapon w = r.w[PC_GUN_SHORT_FUSE];
     for (int hi = 0; hi < 2; hi++) {
         w.rate = hi ? 13.0f : 4.5f;
         for (int k = 0; k < 5; k++) {
@@ -121,25 +121,25 @@ static void test_zap(void)
     room(); add(1, 1500, 0, 100); begin(1);
     pcg_aim a = aim_at(1500, 0, 120);
     OK(a.hits && a.under.enemy, "the reticle is on him");
-    pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_ZAP, &a, 1); pcg_step(&S, &V, &R);
+    pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP, &a, 1); pcg_step(&S, &V, &R);
     OK(W.m[0].hits == 1 && fabsf(W.m[0].hp - 25) < 0.01f, "zap: %d hits, %g left", W.m[0].hits, (double)W.m[0].hp);
     int tr = 0; for (int i = 0; i < S.n_shot; i++) if (S.shot[i].kind == PC_SHOT_TRACER) { tr++; OK(pcg_apart(S.shot[i].b, a.aim) < 0.01f, "ends off the reticle"); OK(S.shot[i].what & PC_HIT_ENEMY, "tracer says %d", S.shot[i].what); }
     OK(tr == 1, "%d tracers", tr);
     /* degenerate: aim point on the muzzle, no direction at all, not a number */
-    memcpy(a.aim, a.muzzle, 12); a.hits = 0; pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_ZAP, &a, 1);
-    memset(a.ahead, 0, 12); a.ahead[0] = 1; a.aim[0] = NAN; pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_PINBALL, &a, 1);
-    a.aim[0] = INFINITY; a.wide = 3; pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_TRIPWIRE, &a, 1);
+    memcpy(a.aim, a.muzzle, 12); a.hits = 0; pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP, &a, 1);
+    memset(a.ahead, 0, 12); a.ahead[0] = 1; a.aim[0] = NAN; pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_PINBALL, &a, 1);
+    a.aim[0] = INFINITY; a.wide = 3; pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_TRIPWIRE, &a, 1);
     pcg_step(&S, &V, &R);
     OK(fine_shots() && !W.nan, "a number that is none got out (%d)", W.nan);
     /* the wire he rides, right before the muzzle, does not catch the shot; a wall does, there and at 4 m */
     room(); add(1, 1500, 0, 100); begin(1);
     a = aim_at(1500, 0, 120);
     W.wall[W.n_wall][0] = -1; W.wall[W.n_wall][3] = -110; W.n_wall++;      /* x = 110, the muzzle is at 60 */
-    pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_ZAP, &a, 1);
+    pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP, &a, 1);
     OK(W.m[0].hits == 0, "it went through a wall at the muzzle");
-    a.wire = 1; pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_ZAP, &a, 1);
+    a.wire = 1; pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP, &a, 1);
     OK(W.m[0].hits == 1, "the wire he is on caught the shot");
-    W.wall[4][3] = -500; pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_ZAP, &a, 1);
+    W.wall[4][3] = -500; pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP, &a, 1);
     OK(W.m[0].hits == 1, "it went through a wall 4 m away");
 }
 static void test_pinball(void)
@@ -152,7 +152,7 @@ static void test_pinball(void)
         begin(t);
         pcg_aim a = aim_at(3000, 200, 400);              /* the wall, not a man */
         OK(a.hits && !a.under.enemy, "aims at the wall");
-        pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_PINBALL, &a, t);
+        pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_PINBALL, &a, t);
         for (int i = 0; i < 3 * fps[k]; i++) { t += dt; begin(t); pcg_step(&S, &V, &R); int live = 0; for (int b = 0; b < PCG_BALLS; b++) live += S.ball[b].live; if (live) done[k] = S.ball[0].t; OK(fine_shots(), "not a number"); }
         hits[k] = 0; for (int i = 0; i < W.n; i++) { hits[k] += W.m[i].hits; OK(W.m[i].hits <= 1, "man %d met %d times", i, W.m[i].hits); }
         OK(hits[k] == 4 && S.n_bounce == 4, "pinball at %d fps: %d men, %u bounces", fps[k], hits[k], S.n_bounce);
@@ -161,14 +161,14 @@ static void test_pinball(void)
     }
     /* nobody there: it leaves the wall as it came, and dies after its bounces */
     room(); begin(0); pcg_aim a = aim_at(3000, 700, 300); a.under.object = 0;
-    pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_PINBALL, &a, 0);
+    pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_PINBALL, &a, 0);
     const float dy = S.ball[0].d[1];
     begin(0.6); pcg_step(&S, &V, &R);
     OK(S.n_bounce >= 1 && (!S.ball[0].live || S.ball[0].n > 1 || (S.ball[0].d[0] < 0 && fabsf(S.ball[0].d[1] - dy) < 1e-4f)), "mirrored wrongly");
     begin(10); pcg_step(&S, &V, &R); OK(S.n_bounce <= 4 && !S.ball[0].live, "%u bounces", S.n_bounce);
     /* a man behind the wall it hits is not seen */
     room(); add(1, 3300, 0, 100); begin(0); a = aim_at(3000, 0, 100);
-    pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_PINBALL, &a, 0); begin(5); pcg_step(&S, &V, &R);
+    pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_PINBALL, &a, 0); begin(5); pcg_step(&S, &V, &R);
     OK(W.m[0].hits == 0, "it went through the wall");
 }
 static void test_tripwire(void)
@@ -177,9 +177,9 @@ static void test_tripwire(void)
     for (int speed = 200; speed <= 6000; speed *= 5) for (int k = 0; k < 4; k++) {
         room(); add(1, 800, -1200, 1000); double t = 0; const double dt = 1.0 / fps[k];
         begin(t);
-        pcg_aim a = aim_at(1200, 0, 0); a.under.object = 0; pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_TRIPWIRE, &a, t);
+        pcg_aim a = aim_at(1200, 0, 0); a.under.object = 0; pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_TRIPWIRE, &a, t);
         OK(S.waiting && S.mine[0].live, "the first one sticks");
-        a = aim_at(400, 10, 0); pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_TRIPWIRE, &a, t);
+        a = aim_at(400, 10, 0); pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_TRIPWIRE, &a, t);
         OK(S.fence[0].live && !S.waiting, "the second one makes a fence");
         const float need = 2400.0f / (float)speed;
         for (int i = 0; (float)t < need && t < 12; i++) { t += dt; W.m[0].at[1] = -1200 + (float)(speed * t); W.m[0].at[2] = 85; begin(t); pcg_step(&S, &V, &R); OK(fine_shots(), "not a number"); }
@@ -251,7 +251,7 @@ static void look(float yaw, float pitch, int bullet, const char* what)
     a.eyes[2] = 165; a.has_eyes = 1;
     pcg_hit h; const int barrel = pcg_blocked(&V, a.muzzle, a.aim, &a.under, &h), eyes = pcg_blocked(&V, a.eyes, a.aim, &a.under, &h);
     const uint32_t bent = S.n_bent, cover = S.n_cover; S.n_shot = 0;
-    S.now = 5; pcg_fire(&S, &V, &R, PC_GUN_GLOCK, bullet, &a, 5);
+    S.now = 5; pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, bullet, &a, 5);
     const pc_shot *e = 0, *first = 0; for (int i = 0; i < S.n_shot; i++) if (S.shot[i].kind == PC_SHOT_TRACER) { if (!first) first = &S.shot[i]; e = &S.shot[i]; }
     s_shots++;
     OK(e && fine_shots(), "%s: no shot", what); if (!e) return;
@@ -304,7 +304,7 @@ static void test_later(void)
             pcg_foe f = { 7, { 1000, 0, 95 } }; pcg_begin(&S, 1.0, &f, 1);
             pcg_aim a; memset(&a, 0, sizeof a); a.muzzle[2] = 95; a.aim[0] = 1000; a.aim[2] = 95; a.ahead[0] = 1;
             S.later = late;
-            pcg_fire(&S, &V, &R, PC_GUN_GLOCK, b, &a, 1.0);
+            pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, b, &a, 1.0);
             S.later = 0;
             if (late) { OK(W.m[0].hits == 0, "bullet %d: hurt too early", b); pcg_begin(&S, 1.016, &f, 1); pcg_land(&S, &V); OK(!S.n_late && !S.later, "bullet %d: %d left", b, S.n_late); }
             for (int k = 0; k < 30; k++) { pcg_step(&S, &V, &R); pcg_begin(&S, 1.016 + 0.004 * k, &f, 1); }
@@ -317,7 +317,7 @@ static void test_later(void)
     }
     room(); W.m[0] = (man){ 7, { 1000, 0, 95 }, 1e9f, 0 }; W.n = 1; S.now = 1;      /* more than there is room for: nothing is written past the end */
     pcg_aim a; memset(&a, 0, sizeof a); a.muzzle[2] = 95; a.aim[0] = 1000; a.aim[2] = 95; a.ahead[0] = 1;
-    S.later = 1; for (int i = 0; i < 100; i++) pcg_fire(&S, &V, &R, PC_GUN_GLOCK, PC_BULLET_ZAP, &a, 1.0);
+    S.later = 1; for (int i = 0; i < 100; i++) pcg_fire(&S, &V, &R, PC_GUN_SHORT_FUSE, PC_BULLET_ZAP, &a, 1.0);
     OK(S.n_late == PCG_LATE, "%d wait", S.n_late); pcg_land(&S, &V); OK(W.m[0].hits == PCG_LATE, "%d hits", W.m[0].hits);
 }
 /* the camera comes in: slowing down, from a far view; the first shot waits, never longer than PCG_COME */
@@ -353,7 +353,7 @@ static void test_files(const char* dir)
     OK(pcg_parse(kPcgWeapon, &r.w[1].rate, "# x\r\nrate = 7 # so\r\n damage=1e9\nspread = nan\nfoo = 1\nrange 5\n", err, sizeof err) == 2 && r.w[1].rate == 7 && r.w[1].damage == 100000 && r.w[1].spread == d.w[1].spread && err[0], "a bad file: %s", err);
     OK(isfinite(r.w[1].damage), "bounds");
     for (int i = 0; dir && i < 1 + PC_BULLET_COUNT; i++) {
-        char p[400], t[4000]; snprintf(p, sizeof p, "%s/%s.txt", dir, i ? kPcgBulletName[i - 1] : "glock");
+        char p[400], t[4000]; snprintf(p, sizeof p, "%s/%s.txt", dir, i ? kPcgBulletName[i - 1] : "short_fuse");
         FILE* f = fopen(p, "rb"); OK(f != 0, "no %s", p); if (!f) continue;
         t[fread(t, 1, sizeof t - 1, f)] = 0; fclose(f);
         pcg_defaults(&r);

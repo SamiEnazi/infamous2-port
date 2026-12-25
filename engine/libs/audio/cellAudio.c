@@ -18,6 +18,7 @@
 #include "cellAudio.h"
 #include "../../include/ps3emu/ps3_toggles.h"   /* PS3_AUDIO_VOLUME live (PS3_TOGGLE_FILE) */
 #include "pc_guns_sound.h"
+#include "pc_fp_air.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_read64, vm_write32 */
 #include <stdio.h>
 #include <string.h>
@@ -939,9 +940,16 @@ static void audio_mix_one_block(void)
     mutex_unlock(&s_audio_mutex);
 
     pc_guns_sound_mix(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);   /* (guns) PS3_PC_GUNS: Cole's guns, pc_guns_sound.c */
+    pc_fp_air_mix(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);       /* (first person) the air at his ears, pc_fp_air.c */
 
     /* Clip to [-1.0, 1.0] */
     for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) s_mix_buffer[i] = audio_clip(s_mix_buffer[i]);
+
+    {   /* PS3_PC_FILM_SOUND=<file> (a film, rsx_vulkan_backend.c vk_film_record): every block with the pictures' clock, u64 ms, then the samples */
+        static FILE* film; static int asked; extern unsigned long long ps3_ms_now(void);
+        if (!asked) { const char* e = getenv("PS3_PC_FILM_SOUND"); asked = 1; if (e && *e) { film = fopen(e, "wb"); if (film) setvbuf(film, NULL, _IOFBF, 1u << 20); } }
+        if (film) { const unsigned long long ms = ps3_ms_now(); fwrite(&ms, 8, 1, film); fwrite(s_mix_buffer, sizeof(float) * 2u, CELL_AUDIO_BLOCK_SAMPLES, film); }
+    }
 }
 
 /* ---------------------------------------------------------------------------

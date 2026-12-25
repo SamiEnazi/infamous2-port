@@ -39,6 +39,7 @@ extern uint8_t* vm_base;
 extern void* _sys_malloc(uint32_t size);      /* the guest heap; returns a guest address */
 extern void* ps3_module_ppu_fn(uint32_t guest_addr);
 extern unsigned long long ps3_ms_now(void);
+extern int ps3_lang_arabic(void);              /* runtime/ppu/ppu_fs_lang.h: the game is given Arabic text */
 
 typedef uint32_t __attribute__((aligned(1))) u32u;
 static inline uint32_t R32(uint32_t ea) { return __builtin_bswap32(*(volatile const u32u*)(vm_base + ea)); }
@@ -281,16 +282,16 @@ static void page_build(ppu_context* c)
     pc_guns_own_chosen(&gun, &bullet);
     icons_out(c);
     s_n = 0; s_gun = gun; s_shown = -2;
-    text(c, SL_TITLE, child(s_menu, ID_TITLE), "Weapons");
+    text(c, SL_TITLE, child(s_menu, ID_TITLE), ps3_lang_arabic() ? "الأسلحة" : "Weapons");
     show(c, child(s_menu, ID_XP), 0);
     float y = 134.0f;                         /* where the first row begins; a row takes 52, a bar 24 */
     for (int kind = PC_OWN_GUNS; kind <= PC_OWN_BULLETS; kind++) {
         const int n = pc_guns_own_list(kind, list);
         if (kind == PC_OWN_BULLETS) {
             if (gun == PC_GUN_AMP || !n || s_n >= ROWS) break;   /* the AMP has none */
-            pc_guns_words w; char t[80];
+            pc_guns_words w; char t[120];
             pc_guns_own_words(PC_OWN_GUNS, gun, &w);
-            snprintf(t, sizeof t, "Bullets: %s", w.name);
+            snprintf(t, sizeof t, ps3_lang_arabic() ? "الطلقات: %s" : "Bullets: %s", w.name);
             const uint32_t b = gcall(c, FN_ROW, s_column, s_t_bar, 0, 0);
             if (!gptr(b)) break;
             text(c, SL_BAR, child(b, ID_BAR_TEXT), t);
@@ -434,7 +435,7 @@ uint16_t pc_guns_page_pad(uint16_t b)
 {
     static struct { unsigned long long at; int mine; } d[2];
     static uint16_t was;
-    if (!pc_guns_on()) return 0;
+    if (!pc_guns_on() || !pc_guns_own_used()) return 0;     /* (who never picked a gun has the game's own D-pad) */
     const unsigned long long now = ps3_ms_now();
     uint16_t keep = 0;
     int gun, bullet; pc_guns_chosen(&gun, &bullet);
@@ -472,7 +473,7 @@ void pc_guns_page_play(struct ppu_context* c)
     const int r = pc_guns_own_next(g ? PC_OWN_GUNS : PC_OWN_BULLETS, 1);
     int gun, bullet; pc_guns_own_chosen(&gun, &bullet);
     pc_guns_words w, q; pc_guns_own_words(PC_OWN_GUNS, gun, &w); pc_guns_own_words(PC_OWN_BULLETS, bullet, &q);
-    char t[120];
+    char t[160];
     if (gun == PC_GUN_AMP) snprintf(t, sizeof t, "%s", w.name); else snprintf(t, sizeof t, "%s: %s", w.name, q.name);
     say(c, t);
     fprintf(stderr, "[weapons] next %s: %s%s\n", g ? "gun" : "bullet", t, r < 0 ? " (there is no other)" : "");

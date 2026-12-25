@@ -2,7 +2,9 @@
 #pragma once
 #include <cstddef>
 struct ImFont;
-enum FontId { FontBody, FontBold, FontHead, FontCount, DataSettings = FontCount };   // Comic Neue, Comic Neue Bold, Anton; the settings table
+enum FontId { FontBody, FontBold, FontHead, FontCount,          // Comic Neue, Comic Neue Bold, Anton
+              FontArabic = FontCount, FontArabicBold,           // Noto Sans Arabic, Bold: the Arabic letters of the three above
+              DataSettings, DataMenuWords, DataWords };         // the settings table; the F2 menu's words in Arabic, this program's
 const void* Fonts_Data(FontId id, size_t* size);   // the file as it is; nullptr: not in the program
 bool Fonts_Load();              // after ImGui::CreateContext; false: a font is missing from the program
 ImFont* Fonts_Get(FontId id);

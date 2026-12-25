@@ -33,6 +33,8 @@
 #include "inf2_worldclock.h"
 #include "pc_blend.h"                             /* (track W2a) the same blend for rigid parts and what is held; the rule for both */
 #include "pc_skin_core.h"
+#include "pc_fp.h"
+#include "pc_gun_model.h"
 
 #include <emmintrin.h>
 #include <tmmintrin.h>
@@ -68,6 +70,8 @@ static psk_pool s_pool;                           /* main thread, except each po
 static uint8_t* s_map;                            /* the GPU's */
 static float*   s_ram;                            /* the same poses in ordinary memory */
 static uint32_t s_row0;
+static uint32_t s_place_ea[PC_SKIN_PLACES];      /* (first person) behind the pool: poses of its own; the palettes they were made from */
+#define PLACES_BYTES (PC_SKIN_PLACES * 16u * PSK_UNIT)
 static volatile uint32_t s_ready, s_wanted, s_done;   /* the renderer gave the memory; the mesh store asks for poses; frames finished */
 
 static void touch_tables(void);
@@ -77,7 +81,7 @@ void pc_skin_pool(void* mapped, uint32_t first_row, uint32_t bytes)
     if (!pc_skin_on()) return;
     if (!s_ram) {
         s_ram = (float*)malloc(bytes);
-        if (!s_ram || !psk_pool_init(&s_pool, bytes)) { free(s_ram); s_ram = NULL; return; }
+        if (!s_ram || !psk_pool_init(&s_pool, bytes - PLACES_BYTES)) { free(s_ram); s_ram = NULL; return; }
         /* the memory is really there from now on, not page by page at the first characters */
         memset(s_ram, 0, bytes);
         touch_tables();
@@ -146,6 +150,7 @@ static void pose_copy(uint32_t unit)
         bad = _mm_or_si128(bad, _mm_cmpeq_epi32(_mm_and_si128(v, top), top));
         _mm_storeu_si128((__m128i*)(out + 4u * r), v);
     }
+    if (q->bones == g_pc_gun_bones && pc_gun_model_mine(q->ea)) pc_gun_model_shot(out, q->bones);     /* the parts of the gun in his hand */
     memcpy(s_map + (size_t)unit * PSK_UNIT, out, 16u * (size_t)rows);
     const int nan = _mm_movemask_epi8(bad) != 0;
     COUNT(N_COPIES, 1); COUNT(N_BYTES, 16u * rows);
@@ -201,7 +206,7 @@ static void ask_whose(uint32_t ea)
         if (is == ea) return;
     }
 }
-int pc_skin_find(uint32_t desc_ea, uint32_t pal_ea, uint32_t bytes, pc_skin_ref* out)
+static int find_pose(uint32_t desc_ea, uint32_t pal_ea, uint32_t bytes, pc_skin_ref* out)
 {
     if (!pc_skin_on()) return 0;
     if (__builtin_expect(!s_wanted, 0)) __atomic_store_n(&s_wanted, 1u, __ATOMIC_RELEASE);   /* (the main thread starts with its next frame) */
@@ -234,20 +239,56 @@ int pc_skin_find(uint32_t desc_ea, uint32_t pal_ea, uint32_t bytes, pc_skin_ref*
         if (e.lprev != e.lcur && __atomic_load_n(&s_pool.pose[e.lprev - 1u].state, __ATOMIC_ACQUIRE) == PSK_READY) { out->lprev = PLACE_ROW(e.lprev - 1u); out->lw = e.lw; }
     }
 #undef PLACE_ROW
+    if (!desc_ea && __builtin_expect(g_pc_fp_body, 0)) {   /* (first person) the job's own piece asks for matrices: all of the pose made for the picture (p, with w 0), checked against c */
+        const float* own;
+        if (pc_fp_own(out->cur, out->bones, &own)) { out->p = own; out->w = 0.0f; if (out->prev == out->cur) out->prev = out->cur + 1u; }
+    }
     COUNT(N_PIECES, 1);
     return 1;
+}
+
+/* (first person, tests) what becomes of his own pieces: by the way they ask and what they get */
+static void fp_said(uint32_t desc_ea, uint32_t pal_ea, uint32_t bytes, int got, const pc_skin_ref* r)
+{
+    static int log = -1; static uint32_t n[2][2][3], all;
+    if (log < 0) { const char* v = getenv("PS3_PC_FP_LOG"); log = v && atoi(v) > 1; }
+    if (!log) return;
+    int his = 0; for (uint32_t k = 0; k < PC_SKIN_PLACES; k++) his |= pal_ea && __atomic_load_n(&s_place_ea[k], __ATOMIC_RELAXED) == pal_ea;
+    if (!his) return;
+    const float* own; const int place = got ? pc_fp_own(r->cur, r->bones, &own) ? 2 : 1 : 0;      /* 0 nobody's, 1 named but no pose of ours for it, 2 as it should be */
+    __atomic_fetch_add(&n[desc_ea != 0][bytes > 48u][place], 1u, __ATOMIC_RELAXED);
+    if (__atomic_add_fetch(&all, 1u, __ATOMIC_RELAXED) % 3000u == 0) fprintf(stderr, "[first-person] his pieces ask (nobody's / no pose of ours / ours): owned meshes %u %u %u, with bones of their own %u %u %u, the job's %u %u %u\n",
+        n[1][1][0], n[1][1][1], n[1][1][2], n[1][0][0], n[1][0][1], n[1][0][2], n[0][0][0] + n[0][1][0], n[0][0][1] + n[0][1][1], n[0][0][2] + n[0][1][2]);
+}
+int pc_skin_find(uint32_t desc_ea, uint32_t pal_ea, uint32_t bytes, pc_skin_ref* out)
+{
+    const int got = find_pose(desc_ea, pal_ea, bytes, out);
+    if (__builtin_expect(g_pc_fp_body, 0)) fp_said(desc_ea, pal_ea, bytes, got, out);
+    return got;
 }
 
 const float* pc_skin_ram(uint32_t row)
 {
     const uint32_t at = row - s_row0;
-    return __atomic_load_n(&s_ready, __ATOMIC_ACQUIRE) && at < s_pool.units * PSK_UNIT_ROWS ? s_ram + 4u * (size_t)at : NULL;
+    return __atomic_load_n(&s_ready, __ATOMIC_ACQUIRE) && at < (s_pool.units + PC_SKIN_PLACES * 16u) * PSK_UNIT_ROWS ? s_ram + 4u * (size_t)at : NULL;
 }
 
 uint32_t pc_skin_row_ea(uint32_t row)        /* (guns) whose pose lies there: the palette it was copied from; 0 = none */
 {
-    const uint32_t at = row - s_row0;
-    return __atomic_load_n(&s_ready, __ATOMIC_ACQUIRE) && at < s_pool.units * PSK_UNIT_ROWS ? __atomic_load_n(&s_pool.pose[at / PSK_UNIT_ROWS].ea, __ATOMIC_RELAXED) : 0u;
+    const uint32_t at = (row - s_row0) / PSK_UNIT_ROWS;
+    if (!__atomic_load_n(&s_ready, __ATOMIC_ACQUIRE)) return 0u;
+    if (at < s_pool.units) return __atomic_load_n(&s_pool.pose[at].ea, __ATOMIC_RELAXED);
+    /* (first person) a place of 16 units: his own pose is at its start, what he carries behind it */
+    const uint32_t in = row - s_row0 - s_pool.units * PSK_UNIT_ROWS;
+    return at - s_pool.units < PC_SKIN_PLACES * 16u && !(in % (16u * PSK_UNIT_ROWS)) ? __atomic_load_n(&s_place_ea[(at - s_pool.units) / 16u], __ATOMIC_RELAXED) : 0u;
+}
+float* pc_skin_place(uint32_t k, uint32_t ea, uint32_t* row, uint8_t** gpu)
+{
+    if (k >= PC_SKIN_PLACES || !__atomic_load_n(&s_ready, __ATOMIC_ACQUIRE)) return NULL;
+    const uint32_t unit = s_pool.units + 16u * k;
+    __atomic_store_n(&s_place_ea[k], ea, __ATOMIC_RELAXED);
+    *row = s_row0 + unit * PSK_UNIT_ROWS; *gpu = s_map + (size_t)unit * PSK_UNIT;
+    return s_ram + (size_t)unit * (PSK_UNIT / 4u);
 }
 
 /* ---- the characters (main thread) ----------------------------------------------------------------------------------------- */
@@ -290,6 +331,13 @@ static void ch_sweep(void)
     }
 }
 int pc_skin_blending(void) { return s_active && pcb_on(); }
+const float* pc_skin_now(uint32_t model, uint32_t* row, uint32_t* bones)
+{
+    const psk_char* t = s_active ? ch_find(model, 0) : NULL;
+    if (!t || t->gen != s_gen || !t->cur || !pose_ready(t->cur - 1u)) return NULL;
+    *row = s_row0 + (t->cur - 1u) * PSK_UNIT_ROWS; *bones = t->bones;
+    return s_ram + (size_t)(t->cur - 1u) * (PSK_UNIT / 4u);
+}
 
 /* the pose t shows is the "before" of the next one: in the buffer already, or still in the game's other palette record */
 static int pose_save(void* ctx, const psk_char* t, const psk_in* in)
@@ -339,13 +387,25 @@ static int pose_out(uint32_t m)
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     return 0;
 }
+/* First person draws Cole and what he holds with poses of its own (pc_fp.c), which it finds by the row of the pose they were made from. While the
+ * job of a new pose is still at work there would be no row, and the piece would come with the game's own palette: the Amp out of his hand for a
+ * picture or for many. Then both of its palettes stand for the last pose that is done */
+#define LED_N 24u
+static uint32_t s_led[LED_N], s_led_n;
+static int is_led(uint32_t m) { for (uint32_t i = 0; i < s_led_n; i++) if (s_led[i] == m) return 1; return 0; }
+static void show_late(const psk_char* t, uint32_t model)
+{
+    if (!t || !t->cur || t->gen != s_gen || !pose_ready(t->cur - 1u)) return;
+    psk_char late = *t; late.w = late.lw = 1.0f; late.prev = 0; late.lprev = 0;
+    for (uint32_t slot = 0; slot < 2u; slot++) { late.ea = R32(model + 0x1F0u + 96u * slot + 0x48u); if (gok(late.ea) && !(late.ea & 15u)) show(&late); }
+}
 static void character(uint32_t model)
 {
     psk_char* t = ch_find(model, 1);
     if (!t || t->gen == s_gen) return;            /* its first look of the frame did all of this */
     t->gen = s_gen;
     if (t->cur && t->frame == s_frame) { show(t); return; }   /* (the pool changed halves inside a frame) */
-    if (pose_out(model)) { s_n[N_OUT]++; return; }
+    if (pose_out(model)) { s_n[N_OUT]++; if (s_led_n && is_led(model)) show_late(t, model); return; }
     psk_in in;
     memset(&in, 0, sizeof in);
     in.model = model;
@@ -436,6 +496,21 @@ static void look_for_them(void)
     for (uint32_t i = 0; i < n; i++) if (ask[i]) { const uint32_t at = nobody_at(ask[i]); s_nobody[at].ea = ask[i]; s_nobody[at].until = s_walk + 600u; s_n[N_NOBODY]++; }
 }
 
+/* (first person) somebody nobody lists, by name: what Cole carries hangs on him and is in neither tick list. Its pose of this walk is ready
+ * after this, and its pieces are drawn from it from the next frame on */
+void pc_skin_follow(uint32_t model)
+{
+    if (!s_active || !gok(model) || !has_pose(model)) return;
+    uint32_t k = 0;
+    while (k < s_more_n && s_more[k].model != model) k++;
+    if (k == s_more_n) { if (k >= MORE_N) return; s_more[k].model = model; s_more_n++; }
+    s_more[k].idle = 0;
+    if (!is_led(model) && s_led_n < LED_N) s_led[s_led_n++] = model;
+    s_frame_open = 1;
+    character(model);
+    show_late(ch_find(model, 0), model);          /* (what is in the table already stays) */
+}
+
 /* The scene walk begins (main thread, after pcb_walk_begin): every character, whoever queues its pieces. */
 void pc_skin_walk(void)
 {
@@ -445,6 +520,7 @@ void pc_skin_walk(void)
     const uint32_t n = wc_objects(keys, 8192u, 0);
     for (uint32_t i = 0; i < n; i++) if (has_pose(keys[i])) { s_frame_open = 1; character(keys[i]); }
     look_for_them();
+    s_led_n = 0;
     for (uint32_t i = 0; i < s_more_n;) {
         const uint32_t m = s_more[i].model;
         const psk_char* t = ch_find(m, 0);
@@ -454,6 +530,7 @@ void pc_skin_walk(void)
         character(m);
         i++;
     }
+    pc_fp_walk();
 }
 static ppu_hook_fn s_next_184170, s_next_351738, s_next_2E7BEC;
 static void hk_2E7BEC(ppu_context* c, ppu_hook_body body)

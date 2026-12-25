@@ -16,11 +16,13 @@ static const char kVkGunsFxVS[] = GFX_GLSL_BLOCK
 "void main()\n"
 "{\n"
 "    o_uv = i_uv; o_c = i_c; o_k = i_k; o_p = i_k.y;\n"
-"    if (i_k.x > 4.5) gl_Position = vec4(i_p.x, -i_p.y, 0.5, 1.0);\n"
+"    if (i_k.x > 4.5 && i_k.x < 5.5) gl_Position = vec4(i_p.x, -i_p.y, 0.5, 1.0);\n"
 "    else gl_Position = vec4(i_p.x * u.view.x + u.view.z * i_p.z, -(i_p.y * u.view.y + u.view.w * i_p.z), 0.5 * i_p.z, i_p.z);\n"
 "}\n";
 
+#define FPX_SRC(...) #__VA_ARGS__ "\n"      /* (# keeps the names from being expanded: windows.h has a min and a max) */
 static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
+#include "../pc_fp_fx_eval.h"
 "layout(set = 0, binding = 1) uniform sampler2D t_z;\n"
 "layout(location = 0) in vec2 uv; layout(location = 1) in vec4 c; layout(location = 2) flat in vec3 k; layout(location = 3) in float share;\n"
 "layout(location = 0) out vec4 o;\n"
@@ -32,7 +34,8 @@ static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 /* a wreath of n values around the circle, straight between them */
 "float wreath(float a, float n, float s) { float x = (a / 6.2831853 + 0.5) * n, i = floor(x), f = x - i;\n"
 "    return mix(h1(mod(i, n) + s * 7.31), h1(mod(i + 1.0, n) + s * 7.31), f); }\n"
-"float scene_z(vec2 at) { if (u.misc.x < 0.5) return 1.0e6; float d = texelFetch(t_z, ivec2(at), 0).r; return 10.0001 / max(1.00001 - d, 1.0e-5); }\n"
+"float scene_z(vec2 at) { if (u.misc.x < 0.5) return 1.0e6; float d = texelFetch(t_z, ivec2(at), 0).r; float n = u.misc.z, e = 1.0e-6 * n; return n * (1.0 + e) / max(1.0 + e - d, 1.0e-5); }\n"
+"vec3 heat(float h, vec3 tint) { return mix(tint * tint, tint, clamp(h * 1.7, 0.0, 1.0)) * h * 1.25 + vec3(0.75 * h * h); }\n"      /* deep at the edge, white where it is hot */
 "void main()\n"
 "{\n"
 "    int kind = int(k.x + 0.5);\n"
@@ -50,11 +53,16 @@ static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 "        vec3 p = vec3((nd.x - u.view.z) / u.view.x, (-nd.y - u.view.w) / u.view.y, 1.0) * sz - m.at.xyz;\n"
 "        float h = dot(p, m.n.xyz); vec3 q = p - m.n.xyz * h; float r = length(q) / m.at.w;\n"
 "        float on = 1.0 - smoothstep(0.18, 0.45, abs(h) / m.at.w);\n"
+"        if (m.t.w > 0.0) on *= smoothstep(m.t.w * 0.88, m.t.w, sz);\n"
 "        if (r >= 1.0 || on <= 0.0 || u.misc.x < 0.5) discard;\n"
 "        vec3 s = normalize(abs(m.n.y) < 0.8 ? cross(m.n.xyz, vec3(0, 1, 0)) : cross(m.n.xyz, vec3(1, 0, 0))), w = cross(s, m.n.xyz);\n"
 "        vec2 g = vec2(dot(q, s), dot(q, w)) / m.at.w; float an = atan(g.y, g.x);\n"
 "        float big = max(m.col.r, max(m.col.g, m.col.b));\n"
-"        if (m.col.w < 0.5) {\n"                              /* a scorch: soot, and sparks that creep in its cracks */
+"        if (m.col.w > 1.5) {\n"                              /* current under the skin; the flesh around it lets a little red through */
+"            float ca = cos(m.t.z), sa = sin(m.t.z); vec2 y = vec2(dot(g, vec2(ca, sa)), dot(g, vec2(-sa, ca)));\n"
+"            float fade = 1.0 - smoothstep(0.45, 1.0, r), v = fp_vein(y.x, y.y, u.misc.y, fract(m.n.w * 0.137) * 9.0);\n"
+"            add = (m.col.rgb * v * 0.95 + big * vec3(0.55, 0.13, 0.10) * fp_flesh(y.x, y.y, u.misc.y, fract(m.n.w * 0.137) * 9.0)) * fade;\n"
+"        } else if (m.col.w < 0.5) {\n"                              /* a scorch: soot, and sparks that creep in its cracks */
 "            float t = m.t.x, rag = r + 0.28 * (n2(g * 5.0 + m.n.w) - 0.5) + 0.12 * (n2(g * 14.0 + m.n.w) - 0.5);\n"
 "            float soot = 1.0 - smoothstep(0.18, 0.72, rag);\n"
 "            float cr = abs(n2(g * 6.5 + m.n.w * 1.7) - 0.5), cr2 = abs(n2(g * 13.0 - m.n.w) - 0.5);\n"
@@ -76,6 +84,12 @@ static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 "        add = c.rgb * halo * 0.8 + mix(c.rgb, vec3(top), 0.9 * smoothstep(0.25, 1.5, top)) * core * 1.6;\n"
 "        a = c.a * max(core, 0.45 * halo);\n"
 "        float b = 4.0 + 0.0015 * z; float s = smoothstep(-2.0 * b, 0.5 * b, sz - z); add *= s; a *= s;\n"
+"    } else if (kind == 6) {\n"                              /* strands */
+"        float h = fp_live(uv.x, uv.y, share, fwidth(uv.y) * share, 1.0, u.misc.y, k.z) * top; add = heat(h, c.rgb / max(top, 1.0e-3)); a = c.a * min(h, 1.0);\n"
+"        float s = smoothstep(-1.6, 0.3, sz - z); add *= s; a *= s;\n"
+"    } else if (kind == 7) {\n"                              /* the ball */
+"        float h = fp_ball(uv.x * 2.0, uv.y * 2.0, u.misc.y, share) * top; add = heat(h, c.rgb / max(top, 1.0e-3)); a = c.a * min(h * 0.8, 1.0);\n"
+"        float s = smoothstep(-0.55, 0.15, (sz - z) / max(k.z, 1.0)); add *= s; a *= s;\n"
 "    } else {\n"
 "        float r = length(uv); if (r >= 1.0) discard;\n"
 "        float f, hot = 0.0;\n"
@@ -100,4 +114,5 @@ static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 "    if (!(l.r + l.g + l.b + a > 0.0009)) discard;\n"                                                         /* (a not-a-number goes too) */
 "    o = MASK == 1 ? vec4(clamp(1.3 * max(a, max(l.r, max(l.g, l.b))), 0.0, 0.9)) : vec4(l, clamp(a, 0.0, 1.0));\n"
 "}\n";
+#undef FPX_SRC
 #endif

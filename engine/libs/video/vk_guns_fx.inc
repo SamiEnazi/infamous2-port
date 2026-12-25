@@ -145,7 +145,7 @@ static void vk_eng_gfx_run(void* user, const rsx_be_gfx* p)
     s_gfxv.r[f].nv += p->nv; s_gfxv.r[f].ni += p->ni;
     memcpy((pc_gfx_vert*)s_gfxv.r[f].vb.ptr + v0, p->v, p->nv * sizeof(pc_gfx_vert));
     memcpy((u16*)s_gfxv.r[f].ib.ptr + i0, p->ix, p->ni * sizeof(u16));
-    float u[4][4] = { { p->view[0], p->view[1], p->view[2], p->view[3] }, { (float)w, (float)h, 1.0f / (float)w, 1.0f / (float)h }, { hidden ? 1.0f : 0.0f, p->time, 0, 0 } };
+    float u[4][4] = { { p->view[0], p->view[1], p->view[2], p->view[3] }, { (float)w, (float)h, 1.0f / (float)w, 1.0f / (float)h }, { hidden ? 1.0f : 0.0f, p->time, p->near_ > 0.0f ? p->near_ : 10.0f, 0 } };
     u8* const b = (u8*)s_gfxv.r[f].ubo.ptr + s_gfxv.step * at;
     memcpy(b, u, sizeof u);
     if (p->n_mark) memcpy(b + sizeof u, p->marks, (p->n_mark < PC_GFX_MARKS ? p->n_mark : PC_GFX_MARKS) * sizeof(pc_gfx_mark));

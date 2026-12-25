@@ -83,3 +83,4 @@ NOP(vk_postfx_fsr2_set_max) NOP(vk_postfx_fsr2_dead) NOP(vk_postfx_hud_after) NO
 NOP(vk_postfx_set_resolved) NOP(vk_postfx_set_spatial_only) NOP(vk_postfx_shutdown) NOP(vk_postfx_split_active) NOP(vk_postfx_steps)
 NOP(vk_postfx_steps_prepare) NOP(vk_postfx_views_gone) NOP(pc_city_src_textures)
 void pc_city_src_moves(unsigned n[2]) { n[0] = n[1] = 0; }
+#include "pc_fp_test_stubs.h"

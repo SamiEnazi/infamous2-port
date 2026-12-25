@@ -110,7 +110,8 @@ static int vk_post_init(void)
         [RSX_BE_POST_LAYER_UP] = { kVkPostLayerUpFS, "[post] soft layer over the effects" },
         [RSX_BE_POST_BLOOM]    = { kVkPostBloomFS,   "[post] glow source" },
         [RSX_BE_POST_BLUR]     = { kVkPostBlurFS,    "[post] glow blur" },
-        [RSX_BE_POST_DOF]      = { kVkPostDofFS,     "[post] depth of field source" } };
+        [RSX_BE_POST_DOF]      = { kVkPostDofFS,     "[post] depth of field source" },
+        [RSX_BE_POST_RUSH]     = { kVkPostRushFS,    "[post] rushing by (first person)" } };
     for (u32 i = 0; i < RSX_BE_POST_COUNT; i++) if (vk_post_pipeline(i, k[i].glsl, k[i].what)) return -1;
     VkSamplerCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
                                 .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
@@ -274,6 +275,7 @@ static void vk_eng_post_run(void* user, const rsx_be_post* p)
     pvkCmdEndRenderPass(s_vk.cmd);
     vk_gprof_stamp(GP_BPASS, s_gp.on == 2 ? (900u + p->prog) * 4u : w, h);
     s_vp.ran[p->prog]++;
+    if (p->prog == RSX_BE_POST_RUSH) vk_barrier_all();           /* what reads it next may be a draw of the game */
     if (o->ms.img) { o->ms_ok = 0; vk_ms_dirty(o, w, h); }       /* [aa] its multisampled twin is copied anew */
     if (!s_batch.recording) vk_submit_and_wait();
 }

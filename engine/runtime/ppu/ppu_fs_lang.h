@@ -60,6 +60,19 @@
  *    dub the copy lacks leaves the movies' voice the game's; a fallback for
  *    the game's own missing dub moves them to the fallback).
  *
+ * Arabic (PS3_TEXT_LANG=arabic, or ar) is no language of the disc: its files
+ * are made on the player's PC from their own English ones and our letters and
+ * texts (ppu_fs_arabic.h):
+ *     lang_arabic.xpps   served as a loose file: the lang_*.xpps names are
+ *                        hidden from the archives (as a game mod's are,
+ *                        ppu_fs_mods.h), so the game asks for the loose one and
+ *                        gets ours; an unpacked copy asks for it anyway
+ *     text_<id>.psarc    for each *_text.psarc the game opens (the update's and
+ *                        the disc's), made when it is opened first; an unpacked
+ *                        copy's loose *.bsub likewise
+ * The lines are put into drawing order by libs/game/inf2_rtl.c, which asks
+ * ps3_lang_arabic(). Without the files the text stays the game's.
+ *
  * Each redirect is logged once ("[lang] ..."). Only the cellFs layer of
  * ppu_fs.cpp does this: it is the one inFAMOUS 2 opens its data through.
  */
@@ -162,6 +175,7 @@ static void lang_norm(const char* in, char* out, const char* var)
         out[n++] = c;
     }
     out[n] = 0;
+    if (!strcmp(out, "ar")) snprintf(out, LANG_NAME_MAX, "arabic");
     if (!strcmp(out, "same") || !strcmp(out, "auto") || !strcmp(out, "default")) out[0] = 0;
 }
 
@@ -217,6 +231,27 @@ static bool lang_file_exists(const char* p)
     return stat(p, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG;
 #endif
 }
+
+/* ppu_fs_arabic.h: the folder with lang_arabic.xpps, made now if need be ("" =
+ * it cannot be), and the Arabic file for a subtitle archive or file ("" = none). */
+static std::string lang_ar_make(void);
+static std::string lang_ar_text(const char* path);
+static bool lang_ar_have(void);          /* our part of it is with the port: Arabic can be offered */
+
+/* The folder of the Arabic files ("" = Arabic is not chosen or cannot be made).
+ * Settled once, at the start, before the game opens anything. */
+static const std::string& lang_ar_dir(void)
+{
+    static std::string dir;
+    static std::once_flag once;
+    lang_init();
+    std::call_once(once, [] { if (!strcmp(g_lang.text, "arabic")) dir = lang_ar_make(); });
+    return dir;
+}
+/* 1 = the game is given Arabic text (libs/game/inf2_rtl.c). */
+extern "C" int ps3_lang_arabic(void) { return !lang_ar_dir().empty(); }
+
+static bool lang_is_xpps(const char* nm, size_t len) { return len > 10 && lang_ieq_n(nm, "lang_", 5) && lang_ieq_n(nm + len - 5, ".xpps", 5); }
 
 /* The dubs in a folder (dir ends in '/'): each <name>.psarc with its
  * <name>_text.psarc beside it, sorted. */
@@ -288,6 +323,16 @@ static void lang_redirect_host(char* path, size_t cap)
     const size_t tl = sizeof kText - 1, vl = sizeof kVoice - 1;
     const bool is_text = bl > tl && !strcmp(base + bl - tl, kText);
     const bool is_voice = !is_text && bl > vl && !strcmp(base + bl - vl, kVoice);
+    if (lang_is_xpps(base, bl) && ps3_lang_arabic()) {   /* hidden from the archives by lang_scan_psarc: asked for as a loose file */
+        lang_log_once("ar:xpps", "text: %s -> lang_arabic.xpps", base);
+        snprintf(path, cap, "%s/lang_arabic.xpps", lang_ar_dir().c_str());
+        return;
+    }
+    if (bl > 5 && lang_ieq_n(base + bl - 5, ".bsub", 5) && ps3_lang_arabic() && lang_file_exists(path)) {   /* an unpacked copy */
+        const std::string f = lang_ar_text(path);
+        if (!f.empty() && f.size() < cap) { lang_log_once("ar:bsub", "text: %s -> %s", base, f.c_str()); snprintf(path, cap, "%s", f.c_str()); }
+        return;
+    }
     if (!is_text && !is_voice) return;
     const size_t sl = bl - (is_text ? tl : vl);
     if (sl >= LANG_NAME_MAX) return;
@@ -314,6 +359,10 @@ static void lang_redirect_host(char* path, size_t cap)
         snprintf(g_lang.used_text, sizeof g_lang.used_text, "%s", stem);
     }
     if (!want[0] || !strcmp(want, stem)) return;
+    if (ps3_lang_arabic()) {
+        if (!lang_file_exists(path)) return;           /* a folder without this archive (the game goes on to the next) */
+        snprintf(cand, sizeof cand, "%s", lang_ar_text(path).c_str());
+    } else
     snprintf(cand, sizeof cand, "%.*s%s%s", (int)dl, path, want, kText);
     char key[160];
     snprintf(key, sizeof key, "file:%s", cand);
@@ -324,7 +373,7 @@ static void lang_redirect_host(char* path, size_t cap)
             lang_log_once(key, "text: %s is not in this copy, keeping %s", cand, base);
         return;
     }
-    lang_log_once(key, "text: %s -> %s%s", path, want, kText);
+    lang_log_once(key, "text: %s -> %s", path, cand);
     snprintf(path, cap, "%s", cand);
     std::lock_guard<std::mutex> lk(g_lang.mx);
     snprintf(g_lang.used_text, sizeof g_lang.used_text, "%s", want);
@@ -380,6 +429,7 @@ static void lang_scan_psarc(FILE* f, const char* hpath, std::vector<LangPatch>& 
     /* Find lang_<B>.xpps and every other lang_*.xpps. */
     char target[64];
     snprintf(target, sizeof target, "lang_%s.xpps", g_lang.text);
+    const bool arabic = ps3_lang_arabic() != 0;
     std::vector<uint32_t> others;
     int64_t t = -1;
     uint32_t idx = 1;
@@ -388,7 +438,7 @@ static void lang_scan_psarc(FILE* f, const char* hpath, std::vector<LangPatch>& 
         while (e < names.size() && names[e] != '\n') e++;
         const char* nm = names.data() + s; size_t len = e - s;
         if (len && nm[0] == '/') { nm++; len--; }
-        if (len > 10 && lang_ieq_n(nm, "lang_", 5) && lang_ieq_n(nm + len - 5, ".xpps", 5)) {
+        if (lang_is_xpps(nm, len)) {
             if (len == strlen(target) && lang_ieq_n(nm, target, len)) t = idx;
             else others.push_back(idx);
         }
@@ -398,6 +448,16 @@ static void lang_scan_psarc(FILE* f, const char* hpath, std::vector<LangPatch>& 
     const char* base = strrchr(hpath, '/'); base = base ? base + 1 : hpath;
     char key[160];
     snprintf(key, sizeof key, "xpps:%s", hpath);
+    if (arabic) {
+        for (uint32_t j : others) {
+            uint8_t md5[16];
+            memcpy(md5, toc.data() + (size_t)j * esz, 16);
+            for (int k = 15; k >= 0 && ++md5[k] == 0; k--) { }   /* one larger: the lookup misses */
+            lang_add_patch(out, 32 + (uint64_t)j * esz, md5, 16);
+        }
+        lang_log_once(key, "text: %zu lang_*.xpps entries of %s hidden, the Arabic file is read instead", others.size(), base);
+        return;
+    }
     if (t < 0) {
         lang_log_once(key, "text: %s has no %s, its menus stay the game's", base, target);
         return;
@@ -516,6 +576,7 @@ extern "C" void ps3_lang_missing(int kind, char* out, size_t n)
 /* The languages this copy has: kind 0 voice (<name>.psarc beside its
  * <name>_text.psarc), 1 text (<name>_text.psarc). Read from the folder the
  * game opened its voice archive in, else <vfs root>/PS3_GAME/USRDIR/cache/psarc.
+ * Text: Arabic too, which no copy has but every one can have (ppu_fs_arabic.h).
  * Fills out[max][LANG_NAME_MAX] sorted; returns the count. */
 extern "C" int ps3_lang_available(int kind, char (*out)[LANG_NAME_MAX], int max)
 {
@@ -533,6 +594,7 @@ extern "C" int ps3_lang_available(int kind, char (*out)[LANG_NAME_MAX], int max)
             found.insert(std::string(nm, l - 11));
         }
         closedir(d);
+        if (!found.empty() && lang_ar_have()) found.insert("arabic");
     }
     int i = 0;
     for (const std::string& s : found) {

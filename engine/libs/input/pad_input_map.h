@@ -122,6 +122,7 @@ enum {
     PIM_L2, PIM_R2, PIM_L1, PIM_R1, PIM_TRIANGLE, PIM_CIRCLE, PIM_CROSS, PIM_SQUARE,
     PIM_LS_UP, PIM_LS_DOWN, PIM_LS_LEFT, PIM_LS_RIGHT,
     PIM_RS_UP, PIM_RS_DOWN, PIM_RS_LEFT, PIM_RS_RIGHT,
+    PIM_VIEW,                 /* the port's own, no PS3 button: first person and back (libs/game/pc_fp.c) */
     PIM_N_CONTROLS
 };
 
@@ -181,6 +182,7 @@ static const PimName pim_controls[] = {
     {"triangle", PIM_TRIANGLE}, {"circle", PIM_CIRCLE}, {"cross", PIM_CROSS}, {"square", PIM_SQUARE},
     {"ls_up", PIM_LS_UP}, {"ls_down", PIM_LS_DOWN}, {"ls_left", PIM_LS_LEFT}, {"ls_right", PIM_LS_RIGHT},
     {"rs_up", PIM_RS_UP}, {"rs_down", PIM_RS_DOWN}, {"rs_left", PIM_RS_LEFT}, {"rs_right", PIM_RS_RIGHT},
+    {"view", PIM_VIEW},
     /* aliases */
     {"dpad_up", PIM_UP}, {"dpad_down", PIM_DOWN}, {"dpad_left", PIM_LEFT}, {"dpad_right", PIM_RIGHT},
     {"left_stick_up", PIM_LS_UP}, {"left_stick_down", PIM_LS_DOWN},
@@ -323,6 +325,7 @@ static void pim_key_set(uint32_t m[4], unsigned vk) { m[(vk >> 5) & 3] |= 1u << 
  *            Purchase Powers, Switch Powers), also the arrow keys (menus);
  *            wheel up = up (Precision Mode)
  *   START    Esc              SELECT  M, Tab (World Map)
+ *   (view)   T                First person and back: the port's own
  *   Esc is the game's pause menu, like on any PC game; Enter is free to
  *   bind (it was START before layout 2). The port's own menu is F2.
  *
@@ -350,6 +353,7 @@ static void pim_defaults(PadInputMap* m)
         {PIM_UP, 0x7E}, {PIM_DOWN, 0x7D}, {PIM_LEFT, 0x7B}, {PIM_RIGHT, 0x7C},   /* arrows */
         {PIM_START, 0x35},                              /* Escape */
         {PIM_SELECT, 0x2E}, {PIM_SELECT, 0x30},         /* M, Tab */
+        {PIM_VIEW, 0x11},                               /* T; on a controller a tap of R3, until the player gives it a button */
     };
     for (int i = 0; i < PIM_COUNT(keys); i++) pim_key_set(m->key[keys[i].ctl], keys[i].vk);
     m->mouse[PIM_R1] = 1;                   /* left: Bolt (with aim) / use */
@@ -747,6 +751,7 @@ static const int pim_write_order[PIM_N_CONTROLS] = {
     PIM_CROSS, PIM_CIRCLE, PIM_SQUARE, PIM_TRIANGLE, PIM_L1, PIM_R1, PIM_L2, PIM_R2,
     PIM_L3, PIM_R3, PIM_START, PIM_SELECT, PIM_UP, PIM_DOWN, PIM_LEFT, PIM_RIGHT,
     PIM_LS_UP, PIM_LS_DOWN, PIM_LS_LEFT, PIM_LS_RIGHT, PIM_RS_UP, PIM_RS_DOWN, PIM_RS_LEFT, PIM_RS_RIGHT,
+    PIM_VIEW,
 };
 
 /* The file's name of a PS3 control ("cross", "ls_up"). */

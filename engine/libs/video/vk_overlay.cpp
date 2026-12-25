@@ -16,6 +16,7 @@
  * same pad navigation from cellPad's g_pad_overlay_nav).
  */
 #include "vk_overlay.h"
+#include "../game/pc_fp.h"   /* [first person] its settings */
 
 #include <SDL3/SDL.h>
 
@@ -46,6 +47,8 @@
 #endif
 #include "rsx_button_icons.h"
 #include "vk_overlay_theme.h"   /* the inFAMOUS look: Hero (blue) / Infamous (red) */
+#include "vk_overlay_lang.h"    /* [lang] the menu in Arabic, from right to left */
+#include "vk_overlay_ar.h"
 #include "../../include/ps3emu/ps3_pad_icons.h"
 #include "../../runtime/spu/spu_patch.h"   /* [trim] the SPU instruction alternatives (Mesh trimming) */
 #if defined(__clang__)
@@ -107,6 +110,8 @@ void  ps3_sysutil_host_language(char* out, size_t n);   /* cellSysutil.c: "Autom
 int   ps3_sysutil_language_in_use(void);                /* CELL_SYSUTIL_LANG_* the game was told, -1 */
 void  ps3_lang_in_use(int kind, char* asked, char* given, size_t n);   /* runtime/ppu/ppu_fs_lang.h */
 int   ps3_lang_available(int kind, char (*out)[24], int max);
+int   ps3_lang_arabic(void);                    /* 1 = the game is given Arabic text */
+int   ps3_lang_arabic_fault(void);              /* Arabic chosen, not in use: 1 its pack, 2 this copy of the game (ppu_fs_arabic.h) */
 void  ps3_lang_missing(int kind, char* out, size_t n);   /* the dub wanted but not on the disc */
 int   vk_overlay_cheats_count(void);            /* vk_overlay_cheats.cpp: the title's cheats (ps3_cheats.h) */
 int   ps3_overlay_cheat_set(const char* id, double v);   /* below: "cheat=id=value" in the timed script */
@@ -118,6 +123,7 @@ void  vk_overlay_cheats_hotkey(void);                    /* [spot] F7: the PS3_C
 /* [saves] the system's save-data list (vk_overlay_saves.cpp, include/ps3emu/ps3_savedlg.h): it
  * takes the menu's window while up -- the same input hold, cursor and RSX-thread drawing */
 int   vk_overlay_saves_active(void);
+int   vk_overlay_saves_osk_top(void);   /* [lang] */
 int   vk_overlay_saves_poll(void);                 /* 1: open the window for it, 2: close it */
 void  vk_overlay_saves_draw(float scale);
 void  vk_overlay_saves_pad(uint32_t buttons, int lx, int ly);
@@ -191,6 +197,8 @@ enum {
     V_DRS, V_DRS_FLOOR,       /* [drs] dynamic resolution (vk_drs.inc), live */
     V_HUD_SCALE,              /* (GitHub #174) the game's HUD size, percent (rsx_draw_engine.c eng_hs_*), live */
     V_VK_THREADED,            /* Vulkan recording on a second thread (vk_threaded_rec.h), read at start */
+    V_MENU_LANG,              /* [lang] this menu's own language: auto | en | ar, live */
+    V_FP, V_FP_FOV, V_FP_MOVE, V_FP_SPEED,   /* [first person] libs/game/pc_fp.c, live */
     V_N
 };
 static const char* const kVar[V_N] = {
@@ -217,6 +225,8 @@ static const char* const kVar[V_N] = {
     "PS3_PC_DRS", "PS3_PC_DRS_FLOOR",                 /* [drs] 0 | 1; percent of the setting */
     "PS3RECOMP_HUD_SCALE",                            /* (GitHub #174) percent of the game's HUD size (100 = the game's) */
     "PS3RECOMP_VK_THREADED",                          /* 1 = record on a second thread, 0 = on the RSX thread; unset = per CPU */
+    "PS3_MENU_LANG",                                  /* [lang] vk_overlay_lang.h */
+    "PS3_FIRST_PERSON", "PS3_FIRST_PERSON_FOV", "PS3_FIRST_PERSON_MOVE", "PS3_FIRST_PERSON_SPEED",   /* 0 | 1; degrees across at 16:9; percent; percent */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
  * main (zero-initialised storage exists before any of it runs). */
@@ -577,10 +587,14 @@ static void extra_set(const char* name, const char* value)
  * one is put in at the start of the next frame, never inside one: a colour
  * pushed before the switch would be popped back to the old look. -1 = none. */
 static volatile int s_theme_want = -1;
+static volatile int s_mlang_want = -1;   /* [lang] the same for the menu's language */
+static char s_text_lang0[32];            /* [lang] PS3_TEXT_LANG as the game started with it: a new one counts at the next start, for the text and the menu */
+static int mlang_of(const char* menu) { return vk_ov_lang_pick(menu, s_text_lang0); }
 static int apply_setting(int v, const char* value)
 {
     set_value(v, "%s", value);
     if (v == V_THEME) s_theme_want = vk_ov_theme_parse(value);   /* [theme] the look is the overlay's own */
+    if (v == V_MENU_LANG) s_mlang_want = mlang_of(value);   /* [lang] */
     return ps3_setting_apply(kVar[v], value);
 }
 
@@ -813,6 +827,7 @@ static void set_hud(bool on)
 
 /* [theme] the applier (so the menu marks the setting "live" and ps3_setting_apply takes it) */
 static int theme_apply(const char* value) { s_theme_want = vk_ov_theme_parse(value); return 1; }
+static int mlang_apply(const char* value) { s_mlang_want = mlang_of(value); return 1; }   /* [lang] */
 
 static void toggle_fullscreen(void)
 {
@@ -838,14 +853,14 @@ enum { TAB_MODS = 7, TAB_UPDATE = 8, TAB_TROPHIES = 9, TAB_CHEATS = 10, TAB_ABOU
  * only when the title has cheats). s_tab counts along the visible groups. */
 struct MGroup { const char* name; const char* key; int page; const char* rows; };
 static const MGroup kGroups[] = {
-    { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#Advanced,0:capture,1:vkthr" },
+    { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#First person,0:fpv,0:fpfov,0:fpmove,0:fpspeed,#Advanced,0:capture,1:vkthr" },
     { "Quality",              "quality",   1,            "1:preset,1:res,1:drs,1:drsmin,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,1:bench,#Advanced,1:up,1:thin" },
     { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,#Advanced,1:trim" },
     { "Lighting and effects", "lighting",  5,            "5:shadowres,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
     { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:mouse,3:sens,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
-    { "Audio and language",   "audio",     2,            "2:vol,2:musicvol,2:lang,2:voice,2:text" },
+    { "Audio and language",   "audio",     2,            "2:vol,2:musicvol,2:lang,2:voice,2:text,2:menulang" },
     { "Interface",            "interface", 0,            "0:theme,0:hudscale,11:discord,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
     { "Mods",                 "mods",      TAB_MODS,     "7:*" },
     { "Cheats",               "cheats",    TAB_CHEATS,   "10:*" },
@@ -905,13 +920,14 @@ static int tab_from_name(const char* e)
     return -1;
 }
 
+static int s_le_integrated;            /* (lowend) an integrated graphics chip, known once the device is chosen */
 static void lowend_preset(bool low);   /* (lowend) vk_overlay_lowend.inc */
 static void menu_script(const char* w);   /* [menu-e] the timed script's menu verbs (vk_overlay_menu.inc) */
 static void quality_preset_script(const char* level);   /* [preset] vk_overlay_menu.inc */
 static void rows_tick(double now);       /* the same rows for the game's own menu (vk_overlay_rows.inc) */
 static bool s_rows_only;                 /* ... being built: no pictures */
 /* PS3RECOMP_OVERLAY_MENU_AT="40:display,50:audio,60:close" (tests). */
-enum { SCRIPT_N = 16 };
+enum { SCRIPT_N = 32 };
 static struct { double t; char what[64]; bool done; } s_script[SCRIPT_N];
 static int s_n_script;
 static void script_load(void)
@@ -1496,6 +1512,7 @@ static bool imgui_setup(void)
         "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf", NULL };
 #endif
       s_font_semi_load = add_menu_font(io, fdir, "NotoSans-SemiBold.ttf", sysSemi, true); }
+    vk_ov_lang_faces(fdir, font, s_font_semi_load, vk_ov_theme_bold());   /* [lang] where Arabic letters go, once they are needed */
 
     ImGuiStyle& st = ImGui::GetStyle();
     vk_ov_theme_style(st);
@@ -1570,6 +1587,7 @@ struct Ui {
     int dof;                  /* (dofov) the game's depth of field: index in kDof (rsx_draw_engine.c ENG_DOF_BLEND_FP) */
     bool edge_blur;           /* the game's own edge blur (the same pass) */
     int fov;                  /* (dofov) PS3_FOV: percent of the game's field of view (kFovMin..kFovMax) */
+    int fpfov, fpmove, fpspeed;        /* [first person] */
     int hudscale;             /* (GitHub #174) PS3RECOMP_HUD_SCALE: percent (kHudScaleMin..kHudScaleMax) */
     int shadow_lod;           /* (deck) 0 = the game's far shadow detail, 1 = reduced (PS3RECOMP_SHADOW_LOD=20) */
     bool vk_threaded;         /* PS3RECOMP_VK_THREADED, or this CPU's default (vk_tq_default_on) */
@@ -1617,6 +1635,7 @@ static void ui_load(void)
     { const char* e = getenv(kVar[V_FOV]);   /* (dofov) */
       int f = e && *e ? atoi(e) : 100;
       s_ui.fov = f < kFovMin ? kFovMin : f > kFovMax ? kFovMax : f; }
+    { int on, fov, move, speed; pc_fp_settings(&on, &fov, &move, &speed); s_ui.fpfov = fov; s_ui.fpmove = move; s_ui.fpspeed = speed; }   /* [first person] */
     { const char* e = getenv(kVar[V_HUD_SCALE]);   /* (GitHub #174) percent; a multiplier (0.75) is read as one too */
       const double d = e && *e ? atof(e) : 100.0;
       int f = (int)((d > 0.0 && d <= 3.0 ? d * 100.0 : d) + 0.5);
@@ -1754,6 +1773,7 @@ static const struct { const char* name; const char* code; const char* label; con
     { "korean",     "ko",     "Korean",                                    "Korean" },
     { "chinese",    "zh-t",   "Chinese, traditional",                      "Chinese (traditional)" },
     { "chinese_s",  "zh-s",   "Chinese, simplified",                       "Chinese (simplified)" },
+    { "arabic",     "-",      "Arabic",                                    "Arabic" },   /* ours, text only (assets/lang/ar): no PS3 language, so no PS3_LANG code */
 };
 
 struct LangUi {
@@ -1822,6 +1842,14 @@ static bool lang_same(int v, const char* a, const char* b)
 {
     const bool ua = lang_unset(v, a), ub = lang_unset(v, b);
     return (ua || ub) ? ua == ub : !SDL_strcasecmp(a, b);
+}
+
+/* Arabic is chosen and the game started without it: what the player is told, at the start and in F2 > Text. NULL = nothing to tell. */
+static const char* arabic_fault_text(void)
+{
+    const int f = ps3_lang_arabic_fault();
+    return !f ? NULL : f == 1 ? "The Arabic texts are missing or damaged, so the game keeps its own language. Install the port again to get them."
+                              : "The Arabic texts could not be made from this copy of the game, so it keeps its own language. The log says why.";
 }
 
 /* The menu's choice: this session's, else the one in effect at start. */
@@ -2331,6 +2359,8 @@ static void quit_confirm(void)
 #include "vk_overlay_rows.inc"  /* the same rows for the game's own menu (ps3_menu_rows.h) */
 #include "vk_overlay_debug.inc"  /* [debug] the debug tool (F4) */
 #include "vk_overlay_guns.inc"   /* [guns] the bullets of Cole's guns, F8 and F9 */
+/* [lang] the HUD's corner as the mirrored parts count it (0 top left, 1 top right, 2 bottom left, 3 bottom right) */
+static int hud_corner_seen(void) { return vk_ov_rtl() ? s_hud_corner ^ 1 : s_hud_corner; }
 #include "vk_overlay_trophies.inc"  /* [trophies] the unlock popup, the grade badges, the icons (the page: vk_overlay_menu.inc) */
 
 static void draw_hud(void)
@@ -2363,7 +2393,7 @@ static void draw_notices(double now)
     { std::lock_guard<std::mutex> g(s_notice_lock); memcpy(n, s_notice, sizeof n); }
     const ImGuiIO& io = ImGui::GetIO();
     /* bottom right (bottom left when the HUD is there) */
-    const bool left = (s_hud_corner == 3) && !s_open;
+    const bool left = (hud_corner_seen() == 3) && !s_open;
     float y = io.DisplaySize.y - S(14.0f);
     if (s_open && s_card_top > 0.0f) y = s_card_top - S(10.0f);   /* [menu-e] above the menu's card */
     for (int i = 0; i < 3; i++) {
@@ -2533,6 +2563,10 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     { const char* e = getenv("PS3_OVERLAY_PAD"); s_pad_chord = !(e && e[0] == '0'); }
     vk_ov_theme_select(vk_ov_theme_parse(getenv(kVar[V_THEME])));   /* [theme] default Hero */
     ps3_setting_register("PS3_OVERLAY_THEME", theme_apply);
+    { const char* e = getenv(kVar[V_TEXT_LANG]); snprintf(s_text_lang0, sizeof s_text_lang0, "%s", e ? e : ""); }
+    s_mlang_want = mlang_of(getenv(kVar[V_MENU_LANG]));             /* [lang] default automatic: Arabic with Arabic text, else English */
+    ps3_setting_register("PS3_MENU_LANG", mlang_apply);
+    vk_ov_lang_game(ps3_lang_arabic() != 0);                        /* [lang] its questions and names can be read in an English menu too */
     { const int t = tab_from_name(getenv("PS3RECOMP_OVERLAY_TAB")); if (t >= 0) s_tab_want = t; }
     if (p_vkGetPhysicalDeviceProperties) {
         VkPhysicalDeviceProperties pp;
@@ -2557,6 +2591,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     vk_overlay_saves_attach();       /* [saves] the save-data list dialog for cellSaveData */
     update_attach();                 /* [update] the launcher's answer about a newer version (F2 > Update) */
     about_attach();                  /* [about] the supporters list (F2 > About) */
+    if (const char* t = arabic_fault_text()) notice_for(t, 20.0);
     menu_census();                   /* [menu-e] every setting has a row (else a loud warning), the startup line */
     dbg_attach();                    /* [debug] the report folder; PS3_PC_DEBUG=1 */
     update_active();
@@ -2660,6 +2695,9 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
     was_open = s_open;
 
     ImGuiIO& io = ImGui::GetIO();
+    /* [lang] a new language, between two frames; and which way the mouse, left and right go: the menu may be mirrored */
+    if (s_mlang_want >= 0) { const int l = s_mlang_want; s_mlang_want = -1; vk_ov_lang_set(l); }
+    vk_ov_lang_input(io.DisplaySize.x, s_open && !vk_overlay_saves_osk_top());
     if (s_ev_n) {
         static SDL_Event ev[128];
         int n;
@@ -2693,17 +2731,19 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
     if (ui) { io.BackendFlags |= ImGuiBackendFlags_HasGamepad; feed_pad(io); }
 
     ImGui::NewFrame();
+    vk_ov_lang_begin();              /* [lang] */
     pics_tick();                     /* [modsui] the mods' pictures: made, or freed off the Mods page */
-    if (guns && !s_open) draw_guns();   /* [guns] */
+    if (guns && !s_open) { VkOvLtr ltr; draw_guns(); }   /* [guns] */
     if (s_open) draw_menu(now);
     else if (bench) draw_bench();    /* instead of the HUD */
-    else if (s_hud) draw_hud();
-    if (s_dbg && !s_open) dbg_draw(now);   /* [debug] */
+    else if (s_hud) { VkOvLtr ltr; draw_hud(); }   /* numbers, short names and a graph over time: the same in every language */
+    if (s_dbg && !s_open) { VkOvLtr ltr; dbg_draw(now); }   /* [debug] */
     trophies_tick(now);              /* [trophies] the icons: loaded, or freed when nothing shows them */
     if (notices) { draw_notices(now); draw_trophy_popup(now); }
-    if (movie) draw_movie_ring();
+    if (movie) { VkOvLtr ltr; draw_movie_ring(); }
     else inf2_movie_skip_mouse(0);
     ImGui::Render();
+    vk_ov_lang_end();                /* [lang] */
 
     /* Save a change made in the menu soon after it, not only when it closes. */
     if (s_dirty && now - s_dirty_t > 1.0) settings_save();

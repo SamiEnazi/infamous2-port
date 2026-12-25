@@ -116,6 +116,7 @@
   },
   "groups": [
     {"id": "Display"},
+    {"id": "First person"},
     {"id": "Quality"},
     {"id": "World"},
     {"id": "Lighting and effects"},
@@ -186,6 +187,38 @@
       "help": "100% is the game's own camera.",
       "slider": {"key": "PS3_FOV", "min": 70, "max": 130, "step": 5, "format": "%d"},
       "defaults": {"PS3_FOV": "100"}
+    },
+    {
+      "id": "fpv",
+      "label": "First person",
+      "group": "First person",
+      "help": "Play through Cole's own eyes. R3 or the T key changes it while you play.",
+      "choices": [{"label": "On", "set": {"PS3_FIRST_PERSON": "1"}}, {"label": "Off", "set": {"PS3_FIRST_PERSON": "0"}}],
+      "defaults": {"PS3_FIRST_PERSON": "0"}
+    },
+    {
+      "id": "fpfov",
+      "label": "First person view",
+      "group": "First person",
+      "help": "How much you see from side to side.",
+      "slider": {"key": "PS3_FIRST_PERSON_FOV", "min": 70, "max": 120, "step": 2, "format": "%d"},
+      "defaults": {"PS3_FIRST_PERSON_FOV": "100"}
+    },
+    {
+      "id": "fpmove",
+      "label": "View movement",
+      "group": "First person",
+      "help": "Steps, landings and hits. 0% is a still view.",
+      "slider": {"key": "PS3_FIRST_PERSON_MOVE", "min": 0, "max": 100, "step": 10, "format": "%d"},
+      "defaults": {"PS3_FIRST_PERSON_MOVE": "100"}
+    },
+    {
+      "id": "fpspeed",
+      "label": "Sense of speed",
+      "group": "First person",
+      "help": "The wider view, the wind and the soft edges when Cole flies, falls or rides. 0% is off.",
+      "slider": {"key": "PS3_FIRST_PERSON_SPEED", "min": 0, "max": 100, "step": 10, "format": "%d"},
+      "defaults": {"PS3_FIRST_PERSON_SPEED": "100"}
     },
     {
       "id": "capture",
@@ -843,7 +876,7 @@
       "id": "text",
       "label": "Text",
       "group": "Audio and language",
-      "help": "Menus, HUD and subtitles. A language your copy doesn't have is ignored.",
+      "help": "Menus, HUD and subtitles. A change applies when the game starts again. A language your copy doesn't have is ignored.",
       "choices": [
         {"label": "Same as the game language", "set": {"PS3_TEXT_LANG": "same"}},
         {"label": "English", "set": {"PS3_TEXT_LANG": "english"}},
@@ -869,6 +902,18 @@
         {"label": "Chinese (simplified)", "set": {"PS3_TEXT_LANG": "chinese_s"}}
       ],
       "defaults": {"PS3_TEXT_LANG": "same"}
+    },
+    {
+      "id": "menulang",
+      "label": "Menu language",
+      "group": "Audio and language",
+      "help": "The language of this menu and its messages.",
+      "choices": [
+        {"label": "Automatic", "set": {"PS3_MENU_LANG": "auto"}},
+        {"label": "English", "set": {"PS3_MENU_LANG": "en"}},
+        {"label": "Arabic", "set": {"PS3_MENU_LANG": "ar"}}
+      ],
+      "defaults": {"PS3_MENU_LANG": "auto"}
     },
     {
       "id": "theme",
@@ -952,6 +997,14 @@
       "help": "Turn all game mods on or off.",
       "choices": [{"label": "On", "set": {"PS3_GAME_MODS": "1"}}, {"label": "Off", "set": {"PS3_GAME_MODS": "0"}}],
       "defaults": {"PS3_GAME_MODS": "1"}
+    },
+    {
+      "id": "guns",
+      "label": "Cole's guns",
+      "group": "Mods",
+      "help": "A Weapons tab in the Powers menu. Nothing changes until you pick a gun there.",
+      "choices": [{"label": "On", "set": {"PS3_PC_GUNS": "1"}}, {"label": "Off", "set": {"PS3_PC_GUNS": "0"}}],
+      "defaults": {"PS3_PC_GUNS": "1"}
     },
     {
       "id": "dump",

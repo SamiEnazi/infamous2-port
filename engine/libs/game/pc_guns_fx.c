@@ -10,6 +10,9 @@
 #include "pc_guns_core.h"
 #include "pc_guns_game.h"
 #include "pc_guns_fx.h"
+#include "pc_fp_sparks.h"
+#include "pc_fp.h"
+#include "pc_gun_model.h"
 
 /* ---- the looks: a new bullet or gun is a new row ---------------------------------------------------------------------------------- */
 typedef struct {
@@ -28,9 +31,10 @@ static const look k_look[] = {
     { { 1.00f, 0.52f, 0.06f }, { 1.00f, 0.20f, 0.28f }, 1.10f, 11.0f, 0.12f,  96, 0.120f, 0.0f, 40.0f, 0.95f, 1.2f, 1.00f },     /* Pinball */
     { { 1.00f, 0.10f, 0.24f }, { 0.75f, 0.12f, 1.00f }, 1.05f, 10.0f, 0.12f, 128, 0.090f, 0.0f, 24.0f, 0.75f, 0.7f, 0.80f },     /* Tripwire */
 };
-/* how large the flash is, how strong the lightning down the arm */
-typedef struct { float flash, arm; } gun_look;
-static const gun_look k_gun[PC_GUN_COUNT] = { { 1.0f, 1.0f }, { 1.0f, 1.0f }, { 1.05f, 1.0f }, { 1.6f, 1.4f }, { 1.9f, 1.5f } };
+/* how large the flash is, how strong the lightning down the arm; the fuses in the gun's drum: cm behind the muzzle from .. to, how far
+ * from its middle line (0 = this gun has none); cm behind the muzzle where its spark rod is */
+typedef struct { float flash, arm, fuse_from, fuse_to, ring, rod; } gun_look;
+static const gun_look k_gun[PC_GUN_COUNT] = { { 1.0f, 1.0f }, { 1.0f, 1.0f, 19.3f, 22.7f, 1.58f, 6.3f }, { 1.05f, 1.0f }, { 1.6f, 1.4f }, { 1.9f, 1.5f } };
 static const look* look_of(int bullet) { return &k_look[bullet >= 0 && bullet < (int)(sizeof k_look / sizeof k_look[0]) ? bullet : 0]; }
 
 /* ---- numbers ----------------------------------------------------------------------------------------------------------------------- */
@@ -61,6 +65,8 @@ typedef struct {
     float down[3];                  /* the world's down, from the camera */
     float cm;                       /* pixels of a cm at 1 cm */
     double now;
+    int own;                        /* first person: the gun is in his own hand, right before the eye */
+    float room;                     /* .. how much of a light's strength is left: with a wall right before him it would be all white */
 } pen;
 static void see(const pen* g, const float p[3], float o[3])
 {
@@ -72,7 +78,7 @@ static int room(pen* g, int v, int i) { if (g->s->nv + v <= PC_GFX_VERTS && g->s
 #define NEAR_CM 6.0f
 
 /* the open line: points one after the other; w = half width with its glow, core = the core's share, i = how bright */
-typedef struct { float was[3], at[3], side[3], w, i; int n; const float* tint; float core, solid, least; } line;
+typedef struct { float was[3], at[3], side[3], w, i; int n; const float* tint; float core, solid, least; int live; float run, hair, last[3]; } line;      /* live: strands in it (PC_GFX_LIVE), from `run` on */
 static void line_begin(line* l, const float* tint, float core, float solid, float least) { memset(l, 0, sizeof *l); l->tint = tint; l->core = core; l->solid = solid; l->least = least; }
 static void line_put(pen* g, line* l, const float p[3], const float t[3], float w, float i)
 {
@@ -86,6 +92,7 @@ static void line_put(pen* g, line* l, const float p[3], const float t[3], float 
     if (have < l->least) { w = l->least / px; i *= pcg_clamp(sqrtf(have / l->least), 0.3f, 1.0f); }     /* far away: thinner than the picture's points */
     const float full = w * px;
     if (core > 0.0f) { if (core < 0.75f) core = 0.75f; share = pcg_clamp(core / full, 0.02f, 1.0f); }
+    if (l->live) { if (l->n) l->run += pcg_apart(p, l->last); memcpy(l->last, p, 12); }
     pc_gfx_vert* v = &g->s->v[g->s->nv];
     for (int k = 0; k < 2; k++, v++) {
         const float s = k ? w : -w;
@@ -93,6 +100,7 @@ static void line_put(pen* g, line* l, const float p[3], const float t[3], float 
         v->u = 0; v->v = k ? 1.0f : -1.0f;
         v->r = l->tint[0] * i; v->g = l->tint[1] * i; v->b = l->tint[2] * i; v->a = l->solid * (i < 1.0f ? i : 1.0f);
         v->kind = PC_GFX_BOLT; v->p = share; v->q = w;
+        if (l->live) { v->kind = PC_GFX_LIVE; v->u = l->run; v->p = w; v->q = l->hair; }
     }
     if (l->n) {
         const uint16_t b = (uint16_t)(g->s->nv - 2); uint16_t* x_ = &g->s->ix[g->s->ni];
@@ -145,6 +153,9 @@ static void mark(pen* g, int kind, const float p[3], const float n[3], float r, 
     pc_gfx_mark* m = &g->s->mark[g->s->n_mark];
     memset(m, 0, sizeof *m);
     memcpy(m->at, p, 12); m->radius = r; memcpy(m->n, n, 12); m->seed = (float)(seed & 1023u) * 0.37f; m->kind = (float)kind; m->t = t; m->wide = wide;
+    /* his own eyes: he stands right before the wall he shoots at. The mark is on the wall and never on his arm, which is drawn at half the way to it
+     * or nearer; and it is as bright as it is far, or it is all he sees */
+    if (g->own && kind != 2) { m->from = 0.62f * p[2] > 42.0f ? 0.62f * p[2] : 42.0f; i *= pcg_clamp(pcg_len(p) / 260.0f, 0.10f, 1.0f); }
     for (int k = 0; k < 3; k++) m->col[k] = col[k] * i;
     /* the piece of the picture it can be in */
     if (!room(g, 4, 6)) return;
@@ -160,6 +171,7 @@ static void mark(pen* g, int kind, const float p[3], const float n[3], float r, 
 /* a light in the world; the weakest goes when there are too many */
 static void light(pen* g, const float at[3], float out, const float col[3], float i)
 {
+    if (g->own) i *= g->room;
     if (!pcg_fine(at) || !(i > 0.01f) || !(out > 30.0f)) return;
     pc_gfx_light l; memcpy(l.at, at, 12); l.in = out * 0.04f; l.out = out;
     for (int k = 0; k < 3; k++) l.col[k] = col[k] * i;
@@ -282,6 +294,7 @@ struct pc_gfx_keep {
     double last;                    /* the clock of the last picture */
     uint32_t dry, dry_seen; double dry_at;
     float muzzle[3], muzzle_dir[3], arm[3][3]; int have_muzzle, have_arm;       /* this picture's: filled by pc_guns_fx_build */
+    int own, set; float close, over[3], turned;  /* own: first person: the gun is drawn that much nearer to the eye. set: what is up for it, in the world; degrees its drum has turned */
 };
 unsigned pc_guns_fx_keep_bytes(void) { return (unsigned)sizeof(pc_gfx_keep); }
 
@@ -387,7 +400,7 @@ static void flash(pen* g, const pc_shot* e, const float at[3], const float dir[3
     if (e->bullet == PC_BULLET_TRIPWIRE) scale *= 0.7f;       /* (it throws a small thing) */
     const float out = (7.0f + 9.0f * (1.0f - alone)) * scale; scale *= 0.5f + 0.5f * alone;
     if (!(t < T)) return;
-    const float left = 1.0f - t / T, hot = expf(-t / 0.035f);
+    const float left = 1.0f - t / T, hot = expf(-t / 0.035f) * (g->own ? pcg_clamp(0.30f + 1.3f * g->room, 0, 1) : 1.0f);
     float p[3], d[3]; see(g, at, p); see_dir(g, dir, d);
     const uint32_t seed = mix(e->id * 40503u);
     float q[3]; pcg_mad(q, p, d, out);
@@ -404,7 +417,7 @@ static void flash(pen* g, const pc_shot* e, const float at[3], const float dir[3
         strike(g, &z, p, r, 0, 1.0e6f, 0, k & 1 ? L->edge : L->tint);
     }
     float w[3]; pcg_mad(w, at, dir, 25.0f);
-    light(g, w, 1000.0f, L->tint, 2.6f * L->light * scale * expf(-t / 0.045f));
+    light(g, w, g->own ? 700.0f : 1000.0f, L->tint, 2.6f * L->light * scale * expf(-t / 0.045f));
 }
 static void dry(pen* g, const float at[3], const float dir[3], float t, uint32_t seed)
 {
@@ -419,6 +432,66 @@ static void dry(pen* g, const float at[3], const float dir[3], float t, uint32_t
     sparks(g, mix(seed + 5u), p, d, 5, 190.0f, t, warm, 0.8f);
 }
 
+/* The fuses shine by themselves (the material of Cole's that the gun is drawn with cannot): they are as bright as he has energy, a shot
+ * takes their light, and it is back when the gun is ready again */
+static void fuses(pen* g, const gun_look* G, const float mz[3], const float dir[3], const float* over, float turned, const pc_guns_state* st, const float tint[3])
+{
+    if (!(G->ring > 0)) return;
+    const float t = st->shot_age, full = pcg_clamp(st->refire, 0, 1);
+    float i = (0.25f + 0.75f * pcg_clamp(st->energy, 0, 1)) * (0.30f + 0.70f * full * full);
+    if (t >= 0 && t < 0.2f) i += 1.3f * expf(-t / 0.045f);
+    i *= pcg_clamp(st->out_time / 0.3f, 0, 1);
+    if (!(i > 0.01f)) return;
+    float up[3] = { 0, 0, 1 }, side[3], a[3], b[3], c[3], p[3];
+    const float y[3] = { 0, 1, 0 };
+    if (over) memcpy(up, over, 12);
+    cross3(side, up, dir); pcg_unit(side, y); cross3(up, dir, side);
+    pcg_mad(a, mz, dir, -G->fuse_from); pcg_mad(b, mz, dir, -G->fuse_to);
+    see(g, a, c);
+    if (c[2] > 2500.0f || c[2] < NEAR_CM) return;          /* (25 m off nobody sees a fuse) */
+    for (int k = 0; k < 6; k++) {
+        float off[3], o[3], q[3]; const float w = (float)k * 1.0471976f - turned * 0.0174533f, cw = cosf(w), sw = sinf(w);
+        for (int n = 0; n < 3; n++) off[n] = up[n] * cw + side[n] * sw;
+        see_dir(g, off, o);
+        const float face = -pcg_dot(o, c) / pcg_len(c);     /* 1: on our side of the drum */
+        if (face < -0.1f) continue;
+        const float out = G->ring + 0.75f;
+        for (int n = 0; n < 3; n++) { p[n] = a[n] + off[n] * out; q[n] = b[n] + off[n] * out; }
+        float pa[3], pb[3]; see(g, p, pa); see(g, q, pb);
+        uint32_t h; const float now = beat(st->time + (double)h01(71u, (uint32_t)k), 17.0f, 0.55f, &h);
+        const zap z = { .seed = mix(h * 31u + (uint32_t)k), .amp = 0.55f, .lam = 1.7f, .core = 0.10f, .halo = 1.0f, .hold_a = 1, .hold_b = 1,
+                        .i = 1.5f * i * now * pcg_clamp((face + 0.1f) * 2.0f, 0, 1), .solid = 0.1f, .least = 0.8f };
+        strike(g, &z, pa, pb, 0, 1.0e6f, 0, tint);
+    }
+    for (int n = 0; n < 3; n++) p[n] = 0.5f * (a[n] + b[n]);
+    see(g, p, c); c[2] -= 3.2f; glow(g, c, 7.5f, tint, 0.34f * i, 2.0f, 1.0f);
+    pcg_mad(p, mz, dir, -G->rod); see(g, p, c); c[2] -= 0.6f; glow(g, c, 3.6f, tint, 0.55f * i, 2.0f, 1.0f);
+}
+/* what was drawn since then goes nearer to the eye, on the same lines, and as much smaller: as his own arms and the gun in his hand are (pc_fp.c) */
+static void scene_nearer(pc_gfx_scene* sc, int v0, int m0, float close)
+{
+    if (!(close < 1.0f)) return;
+    for (int i = v0; i < sc->nv; i++) {
+        pc_gfx_vert* const o = &sc->v[i]; const int kind = (int)(o->kind + 0.5f);
+        o->x *= close; o->y *= close; o->z *= close;
+        if (kind == PC_GFX_GLOW || kind == PC_GFX_BURST || kind == PC_GFX_RING || kind == PC_GFX_BALL) o->q *= close;
+    }
+    for (int i = m0; i < sc->n_mark; i++) { for (int k = 0; k < 3; k++) sc->mark[i].at[k] *= close; sc->mark[i].radius *= close; sc->mark[i].wide *= close; }
+}
+/* what was drawn since then has its places against the eye his pose was made for: into this picture, whose eye may be a little beside it and turned (the
+ * view shakes, bobs): so it is where the hands and what they hold are drawn */
+static void scene_true(const pc_gfx_view* w, const pc_fp_sparks* h, pc_gfx_scene* sc, int v0, int m0)
+{
+    const float* ax[3] = { w->right, w->up, w->ahead }; float R[3][3], off[3], d[3];
+    for (int k = 0; k < 3; k++) d[k] = h->eye[k] + g_pc_fp_moved[k] - w->eye[k];
+    if (!pcg_fine(d) || !(pcg_len(d) < 60.0f)) return;
+    for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) R[i][j] = pcg_dot(ax[i], h->ax[j]); off[i] = pcg_dot(ax[i], d); if (!pcg_fine(R[i]) || !(R[i][i] > 0.8f)) return; }
+    #define TURN(p, o) { const float x_ = (p)[0], y_ = (p)[1], z_ = (p)[2]; for (int i_ = 0; i_ < 3; i_++) (p)[i_] = R[i_][0] * x_ + R[i_][1] * y_ + R[i_][2] * z_ + (o)[i_]; }
+    const float none[3] = { 0, 0, 0 };
+    for (int i = v0; i < sc->nv; i++) { float p[3] = { sc->v[i].x, sc->v[i].y, sc->v[i].z }; TURN(p, off); sc->v[i].x = p[0]; sc->v[i].y = p[1]; sc->v[i].z = p[2]; }
+    for (int i = m0; i < sc->n_mark; i++) { TURN(sc->mark[i].at, off); TURN(sc->mark[i].n, none); }
+    #undef TURN
+}
 /* the lightning that runs down his arm: from the shoulder to the muzzle. `front` 0 .. 1: how far it has come, i = how bright */
 static void arm(pen* g, const float joint[4][3], const look* L, float front, float i, uint32_t seed)
 {
@@ -463,7 +536,8 @@ static void impact(pen* g, const pc_shot* e, float t)
     const int foe = (e->what & PC_HIT_ENEMY) != 0, head = (e->what & PC_HIT_HEAD) != 0, down = (e->what & PC_HIT_DEFEATED) != 0;
     float p[3], n[3]; see(g, e->a, p); see_dir(g, e->dir, n); const float back[3] = { 0, 0, -1 }; pcg_unit(n, back);
     const uint32_t seed = mix(e->id * 69069u);
-    const float T = foe ? 0.42f : 0.30f, left = pcg_clamp(1.0f - t / T, 0, 1), hot = expf(-t / 0.045f), S = L->hit * (down ? 1.5f : head ? 1.25f : foe ? 1.1f : 1.0f) * (e->n > 0 ? 0.85f : 1.0f);
+    float left = pcg_clamp(1.0f - t / (foe ? 0.42f : 0.30f), 0, 1), hot = expf(-t / 0.045f); const float S = (g->own ? pcg_clamp(pcg_len(p) / 600.0f, 0.30f, 1.0f) : 1.0f) * L->hit * (down ? 1.5f : head ? 1.25f : foe ? 1.1f : 1.0f) * (e->n > 0 ? 0.85f : 1.0f);
+    const float dim = g->own ? pcg_clamp(pcg_len(p) / 450.0f, 0.16f, 1.0f) : 1.0f; left *= dim; hot *= dim;      /* (a wall at arm's length: it would be all there is to see) */
     float q[3]; pcg_mad(q, p, n, 9.0f);
     glow(g, q, 115.0f * S, L->tint, (foe ? 0.75f : 0.55f) * hot, 2.4f, 7.0f);
     glow(g, q, 24.0f * S, L->tint, 3.0f * hot, 2.0f, 3.0f);
@@ -494,8 +568,8 @@ static void impact(pen* g, const pc_shot* e, float t)
         }
     }
     sparks(g, seed, q, n, (int)((foe ? 16.0f : 13.0f) * L->spark * (down ? 1.6f : 1.0f)), foe ? 620.0f : 520.0f, t, L->tint, 1.0f);
-    float w[3]; pcg_mad(w, e->a, e->dir, 35.0f);
-    light(g, w, down ? 1100.0f : 800.0f, L->tint, (foe ? 2.6f : 2.0f) * L->light * S * expf(-t / 0.07f));
+    float w[3]; pcg_mad(w, e->a, e->dir, g->own ? pcg_clamp(0.15f * pcg_len(p), 8.0f, 35.0f) : 35.0f);        /* (as far out as it looks from there) */
+    light(g, w, down ? 1100.0f : 800.0f, L->tint, (foe ? 2.6f : 2.0f) * L->light * S * dim * expf(-t / 0.07f));
 }
 /* the scorch that is left on a wall: t = its age */
 #define SCORCH 2.6f
@@ -663,6 +737,9 @@ static const pc_shot* at_the_tip(const pc_shot* e, const pc_gfx_keep* m, int out
     return own;
 }
 
+/* the drum goes on with every shot (pc_gun_parts.h) */
+static float drum_at(const pc_guns_state* st) { pc_gun_move m; memset(&m, 0, sizeof m); pc_gun_shot(st->shot_count, st->shot_age, &m); return m.drum; }
+
 /* ---- one picture --------------------------------------------------------------------------------------------------------------------- */
 static int view_ok(const pc_gfx_view* w)
 {
@@ -691,7 +768,7 @@ void pc_guns_fx_make(const pc_gfx_view* view, const pc_guns_state* st, const pc_
     s->nv = s->ni = s->tick_i = s->tick_n = s->n_mark = s->n_light = s->lost = 0; s->time = 0;
     if (!view_ok(view) || !(st->time >= 0.0) || !(st->time < 1.0e9)) return;
     pen P, *g = &P; memset(g, 0, sizeof *g);
-    g->s = s; g->w = view; g->now = st->time; g->cm = 0.5f * view->px / view->tan[1];
+    g->s = s; g->w = view; g->now = st->time; g->own = m->own; g->room = pcg_clamp(pcg_apart(st->reticle, view->eye) / 900.0f, 0.08f, 0.55f); if (!(g->room > 0)) g->room = 0.3f; g->cm = 0.5f * view->px / view->tan[1];
     { const float down[3] = { 0, 0, -1 }; see_dir(g, down, g->down); }
     s->time = (float)fmod(st->time, 64.0);
     if (st->time < m->last - 0.5) { m->n_mark = m->n_hit = 0; memset(m->mark, 0, sizeof m->mark); memset(m->hit, 0, sizeof m->hit); m->dry_seen = 0; }       /* another game: the clock went back */
@@ -729,7 +806,9 @@ void pc_guns_fx_make(const pc_gfx_view* view, const pc_guns_state* st, const pc_
             if (i == newest && m->have_muzzle && pcg_apart(m->muzzle, e->a) < 250.0f) { memcpy(at, m->muzzle, 12); memcpy(dir, m->muzzle_dir, 12); }
             else if (i == newest) for (int k = 0; k < 3; k++) at[k] += pcg_clamp(st->cole[k] - m->flash.cole[k], -200, 200);
             pcg_unit(dir, x);
-            flash(g, e, at, dir, k_gun[e->weapon > 0 && e->weapon < PC_GUN_COUNT ? e->weapon : 1].flash, i == newest ? m->flash.alone : 0.0f);
+            const int v0 = s->nv, m0 = s->n_mark; const int in_hand = m->own && i == newest;
+            flash(g, e, at, dir, k_gun[e->weapon > 0 && e->weapon < PC_GUN_COUNT ? e->weapon : 1].flash * (in_hand ? 0.42f : 1.0f), i == newest ? m->flash.alone : 0.0f);
+            if (in_hand) scene_nearer(s, v0, m0, m->close);
             break; }
         case PC_SHOT_HIT: {
             const float late = hit_late(m, e, shot, n, st->time), t = e->age - late;
@@ -749,6 +828,7 @@ void pc_guns_fx_make(const pc_gfx_view* view, const pc_guns_state* st, const pc_
     for (int i = 0; i < n; i++) if (shot[i].kind == PC_SHOT_MINE && shot_ok(&shot[i])) mine(g, &shot[i], i == waits);
     for (uint32_t k = 0; k < KEEP_MARKS; k++) if (m->mark[k].id) scorch(g, m->mark[k].at, m->mark[k].n, m->mark[k].size, (float)(st->time - m->mark[k].born), m->mark[k].bullet, m->mark[k].id);
 
+    const int v0 = s->nv, m0 = s->n_mark;
     if (out && m->have_muzzle) {
         float j[4][3]; arm_of(st, m, j);
         const float t = st->shot_age;
@@ -758,10 +838,11 @@ void pc_guns_fx_make(const pc_gfx_view* view, const pc_guns_state* st, const pc_
         if (t >= 0 && t < 0.16f) { i = 1.25f * expf(-t / 0.055f); front = pcg_clamp(0.55f + t / 0.05f, 0, 1); }
         if (st->aiming && t > 0.07f && t < 0.32f && st->refire > 0.35f && st->refire < 0.999f) { const float x = (st->refire - 0.35f) / 0.65f; if (x > i) { i = 0.75f * x; front = x; } }
         if (st->charge > 0.02f) { const float x = pcg_clamp(st->charge, 0, 1); if (0.35f + 0.9f * x > i) { i = 0.35f + 0.9f * x; front = 1; } }
-        arm(g, j, L, front, i * G->arm, seed);
+        if (!m->own) arm(g, j, L, front, i * G->arm, seed);    /* (over his own hands the current is another: pc_fp_sparks.inc) */
+        fuses(g, G, m->muzzle, m->muzzle_dir, m->set ? m->over : 0, m->set ? m->turned : st->shot_count ? drum_at(st) : 0.0f, st, L->tint);
         if (st->charge > 0.02f) { float p[3]; see(g, m->muzzle, p); const float x = pcg_clamp(st->charge, 0, 1); glow(g, p, 12.0f + 34.0f * x, L->tint, 0.6f + 2.0f * x, 2.0f, 2.0f); crackle(g, seed, p, (float[3]){ 0, 0, -1 }, 2 + (int)(4 * x), 16.0f + 26.0f * x, 1.0f, 0.7f, 1.0f + 1.4f * x, L->edge, g->now, 24.0f); }
         /* held still it is not dead: now and then an arc creeps over the gun */
-        if (i < 0.05f && st->out_time > 0.25f) {
+        if (i < 0.05f && st->out_time > 0.25f && !m->own) {
             const double x = st->time * (st->aiming ? 2.4 : 1.1); const uint32_t k = (uint32_t)(int64_t)floor(x); const float f = (float)(x - floor(x));
             if (h01(k, 1) < 0.62f && f < 0.30f) {
                 float p[3], q[3], o[3]; const float c = h01(k, 2);
@@ -777,6 +858,7 @@ void pc_guns_fx_make(const pc_gfx_view* view, const pc_guns_state* st, const pc_
     if (!m->dry_seen) { m->dry_seen = 1; m->dry = st->dry_count; m->dry_at = -1.0; }
     if (m->dry != st->dry_count) { m->dry = st->dry_count; m->dry_at = st->time; }
     if (m->dry_at >= 0 && m->have_muzzle) dry(g, m->muzzle, m->muzzle_dir, (float)(st->time - m->dry_at), m->dry * 977u + 3u);
+    if (m->own) scene_nearer(s, v0, m0, m->close);
 
     s->tick_i = s->ni;
     tick(g, st, shot, n);
@@ -802,6 +884,7 @@ void pc_guns_fx_set_arm(const float shoulder[3], const float elbow[3], const flo
     __atomic_store_n(&s_arm[k].seq, q + 2u, __ATOMIC_RELEASE);
 }
 static int arm_at(uint32_t frame, float j[3][3]);
+static volatile int s_own_now;      /* the last picture was from his own eyes, with the gun in his hand */
 /* The game keeps a bright ball and a blue light at his hand while he aims, ready for its own bolt. With a gun in that hand it hides the grip and
  * paints the wall beside him white. So with a gun out only a part of it is drawn; nothing of the game's own data is changed.
  * PS3_PC_GUNS_GLOW = how much of it is left, in hundredths (30; 100 = as the game has it) */
@@ -817,7 +900,7 @@ float pc_guns_fx_hand(float hand[3])
     else if (pc_guns_muzzle(hand, d, &f)) pcg_mad(hand, hand, d, -21.0f);
     else return 1.0f;
     if (!pcg_fine(hand)) return 1.0f;
-    return 1.0f - (1.0f - 0.01f * (float)left) * smooth(0.0f, 0.2f, st.out_time);
+    return (1.0f - (1.0f - 0.01f * (float)left) * smooth(0.0f, 0.2f, st.out_time)) * (s_own_now ? 0.2f : 1.0f);      /* (from his own eyes it is all there is to see) */
 }
 /* is this place on him: at the gun hand, or anywhere about his body (the game has the same light at his other hand) */
 int pc_guns_fx_on_him(const float p[3], const float hand[3])
@@ -843,8 +926,57 @@ static int arm_at(uint32_t frame, float j[3][3])
     }
     return best >= 0;
 }
+#include "pc_fp_sparks.inc"
+/* the same when there is a tick already: its indexes go behind the new ones again */
+static void fp_sparks_under(const pc_gfx_view* view, const pc_fp_sparks* sp, pc_gfx_scene* s)
+{
+    static uint16_t tick[512];
+    const int n = s->tick_n, at = s->tick_i;
+    if (n > 512 || n <= 0) return;
+    memcpy(tick, s->ix + at, (size_t)n * sizeof *tick);
+    s->ni = at; fp_sparks(view, sp, s);
+    if (s->ni + n > PC_GFX_IDX) s->ni = PC_GFX_IDX - n;
+    memcpy(s->ix + s->ni, tick, (size_t)n * sizeof *tick); s->tick_i = s->ni; s->ni += n;
+}
+static pc_fp_sparks s_hands; static int s_hands_on;
+static pc_gfx_view s_drawn_view; static int s_drawn_on;
+int pc_gfx_drawn_of(const uint32_t rows[4][4], const float org[3], pc_gfx_view* o)
+{
+    float m[4][4]; memcpy(m, rows, sizeof m);
+    {   /* the game sends it column by column: the place ahead is then in the fourth numbers */
+        const float c = m[0][3] * m[0][3] + m[1][3] * m[1][3] + m[2][3] * m[2][3], r = m[3][0] * m[3][0] + m[3][1] * m[3][1] + m[3][2] * m[3][2];
+        if (c > 0.96f && c < 1.04f && !(r > 0.96f && r < 1.04f && fabsf(m[2][3]) > 2.0f)) for (int i = 0; i < 4; i++) for (int j = 0; j < i; j++) { const float t = m[i][j]; m[i][j] = m[j][i]; m[j][i] = t; }
+    }
+    if (!pcg_fine(m[0]) || !pcg_fine(m[1]) || !pcg_fine(m[3]) || !pcg_fine(org)) return 0;
+    const float at[3] = { m[0][3], m[1][3], m[3][3] }; if (!pcg_fine(at)) return 0;
+    const float x = pcg_len(m[0]), y = pcg_len(m[1]), w = pcg_len(m[3]);
+    if (!(x > 0.05f && x < 50.0f && y > 0.05f && y < 50.0f && w > 0.98f && w < 1.02f)) return 0;
+    for (int k = 0; k < 3; k++) { o->right[k] = m[0][k] / x; o->up[k] = m[1][k] / y; o->ahead[k] = m[3][k] / w; }
+    if (fabsf(pcg_dot(o->right, o->up)) > 0.01f || fabsf(pcg_dot(o->right, o->ahead)) > 0.01f || fabsf(pcg_dot(o->up, o->ahead)) > 0.01f) return 0;
+    for (int k = 0; k < 3; k++) o->eye[k] = org[k] - o->right[k] * at[0] / x - o->up[k] * at[1] / y - o->ahead[k] * at[2] / w;
+    o->tan[0] = 1.0f / x; o->tan[1] = 1.0f / y; o->px = 0;
+    return pcg_fine(o->eye);
+}
+void pc_gfx_drawn_at(const pc_gfx_view* v) { s_drawn_view = *v; s_drawn_on = 1; }
+void pc_gfx_drawn_none(void) { s_drawn_on = 0; }
+int pc_gfx_drawn_is(pc_gfx_view* c)
+{
+    const pc_gfx_view* const d = &s_drawn_view;
+    if (!s_drawn_on || !(pcg_dot(d->ahead, c->ahead) > 0.94f) || !(pcg_dot(d->right, c->right) > 0.94f) || !(pcg_apart(d->eye, c->eye) < 80.0f)) return 0;
+    if (fabsf(d->tan[0] / c->tan[0] - 1.0f) > 0.05f || fabsf(d->tan[1] / c->tan[1] - 1.0f) > 0.05f) return 0;
+    static int on = -1; if (on < 0) { const char* e = getenv("PS3_PC_GUNS_LOG"), *f = getenv("PS3_PC_FP_LOG"); on = (e && atoi(e)) || (f && atoi(f)); }
+    if (on) {
+        static uint32_t n, big; static float most[2]; const float a = pcg_apart(d->eye, c->eye), t = acosf(pcg_clamp(pcg_dot(d->ahead, c->ahead), -1, 1)) * 57.29578f;
+        if (a > most[0]) most[0] = a;
+        if (t > most[1]) most[1] = t;
+        big += a > 0.3f;
+        if (++n % 300u == 0) { fprintf(stderr, "[guns] the drawn view beside the game's camera, 300 pictures: %u with its eye more than 3 mm off, %.2f cm and %.2f degrees at most\n", big, (double)most[0], (double)most[1]); big = 0; memset(most, 0, sizeof most); }
+    }
+    memcpy(c->eye, d->eye, 12); memcpy(c->ahead, d->ahead, 12); memcpy(c->right, d->right, 12); memcpy(c->up, d->up, 12);
+    return 1;
+}
 static double s_stood_since; static int s_stands;        /* when (wall clock) the game last gave a new frame; it has not for a moment: a pause, a loading picture, the title */
-int pc_guns_fx_take(double wall)
+static int guns_take(double wall)
 {
     if (pc_guns_fx_test_on()) return 1;
     if (!pc_guns_on()) return 0;
@@ -872,7 +1004,28 @@ int pc_guns_fx_take(double wall)
     for (uint32_t k = 0; k < KEEP_MARKS; k++) if (s_keep.k.mark[k].id && s->time - s_keep.k.mark[k].born < SCORCH) return 1;
     return 0;
 }
-void pc_guns_fx_build(const pc_gfx_view* view, pc_gfx_scene* s)
+/* PS3_PC_GUNS_LOG: how far from the drawn gun its light would be by the old ways, and how far the picture's eye is from the pose's */
+static void beside(const pc_gfx_keep* m, const pc_gfx_view* view, const float p[3], const pc_guns_state* st)
+{
+    static int on = -1; if (on < 0) { const char* e = getenv("PS3_PC_GUNS_LOG"); on = e && atoi(e); }
+    if (!on) return;
+    static uint32_t n; static float most[4]; static double sum[2];
+    if (m->own) {
+        float q[3], d[3], w[3]; const pc_fp_sparks* h = &s_hands;
+        for (int k = 0; k < 3; k++) { d[k] = h->close * (h->ax[0][k] * h->muzzle[0] + h->ax[1][k] * h->muzzle[1] + h->ax[2][k] * h->muzzle[2]); q[k] = h->eye[k] + g_pc_fp_moved[k] + d[k]; w[k] = view->eye[k] + h->close * (view->right[k] * h->muzzle[0] + view->up[k] * h->muzzle[1] + view->ahead[k] * h->muzzle[2]); }
+        const float a = pcg_apart(q, p) / h->close, b = pcg_apart(w, p) / h->close, c = pcg_apart(h->eye, view->eye), t = acosf(pcg_clamp(pcg_dot(h->ax[2], view->ahead), -1, 1)) * 57.29578f;
+        if (a > most[0]) most[0] = a;
+        if (b > most[1]) most[1] = b;
+        if (c > most[2]) most[2] = c;
+        if (t > most[3]) most[3] = t;
+        sum[0] += a; sum[1] += b;
+    } else { const float a = m->have_muzzle ? pcg_apart(m->muzzle, p) : 0.0f; if (a > most[0]) most[0] = a; if (st->speed > most[1]) most[1] = st->speed; sum[0] += a; }
+    if (++n % 120u) return;
+    if (m->own) fprintf(stderr, "[guns] light beside the drawn gun, 120 pictures, cm: from the pose %.2f (most %.2f), on the view %.2f (most %.2f) | the eye off by %.2f cm, %.2f degrees at most, moved %.2f\n", sum[0] / 120, (double)most[0], sum[1] / 120, (double)most[1], (double)most[2], (double)most[3], (double)pcg_len(g_pc_fp_moved));
+    else fprintf(stderr, "[guns] light beside the drawn gun, 120 pictures, cm: by the pose's own word %.2f (most %.2f), he went %.0f cm/s\n", sum[0] / 120, (double)most[0], (double)most[1]);
+    memset(most, 0, sizeof most); memset(sum, 0, sizeof sum);
+}
+static void guns_build(const pc_gfx_view* view, pc_gfx_scene* s)
 {
     pc_gfx_keep* const m = &s_keep.k;
     if (pc_guns_fx_test_on()) {
@@ -902,7 +1055,33 @@ void pc_guns_fx_build(const pc_gfx_view* view, pc_gfx_scene* s)
     { uint32_t near_ = 9;
       for (uint32_t k = 0; k < 8 && k < s_mz_n; k++) { const uint32_t f = s_mz[k].frame, d = f > st->frame ? f - st->frame : st->frame - f; if (d < near_) { near_ = d; memcpy(m->muzzle, s_mz[k].pos, 12); memcpy(m->muzzle_dir, s_mz[k].dir, 12); m->have_muzzle = 1; } } }
     m->have_arm = arm_at(st->frame, m->arm);
-    if (!m->have_muzzle && st->out) {        /* no pose yet: where the shooting lets its shots start */
+    m->own = s_hands_on && s_hands.gun; m->set = 0;
+    /* where this picture has drawn the gun and his arm. What the pose has said (above) is of a moment before or after: at a run that is a hand's breadth beside them */
+    pc_gun_drawn dr; const pc_gun_grip* const gr = pc_gun_model_grip(); const int drawn = gr && pc_gun_model_drawn(&dr);
+    if (drawn) {
+        float p[3], d[3], o[3]; const float x1[3] = { 1, 0, 0 }, z1[3] = { 0, 0, 1 };
+        for (int k = 0; k < 3; k++) { const float* r = dr.at + 4 * k; p[k] = r[0] * gr->muzzle[0] + r[1] * gr->muzzle[1] + r[2] * gr->muzzle[2] + r[3]; d[k] = r[0]; o[k] = r[2]; }
+        pcg_unit(d, x1); pcg_unit(o, z1);
+        const float close = m->own && s_hands.close > 0.05f && s_hands.close < 1.0f ? s_hands.close : 1.0f;
+        if (pcg_fine(p) && pcg_fine(d) && pcg_fine(o) && pcg_apart(p, view->eye) < 1.0e5f) {
+            beside(m, view, p, st);
+            for (int k = 0; k < 3; k++) { m->muzzle[k] = view->eye[k] + (p[k] - view->eye[k]) / close; m->muzzle_dir[k] = d[k]; m->over[k] = o[k]; }
+            m->have_muzzle = m->set = 1; m->turned = dr.turned; m->close = close;
+            if (m->own) m->have_arm = 0; else if (dr.arm) { memcpy(m->arm, dr.joint, sizeof m->arm); m->have_arm = 1; }
+        }
+    } else if (m->own) {
+        const pc_fp_sparks* const h = &s_hands;
+        for (int k = 0; k < 3; k++) {
+            m->muzzle[k] = view->eye[k] + view->right[k] * h->muzzle[0] + view->up[k] * h->muzzle[1] + view->ahead[k] * h->muzzle[2];
+            m->muzzle_dir[k] = view->right[k] * h->way[0] + view->up[k] * h->way[1] + view->ahead[k] * h->way[2]; m->over[k] = view->right[k] * h->over[0] + view->up[k] * h->over[1] + view->ahead[k] * h->over[2];
+        }
+        if (pcg_fine(m->muzzle) && pcg_fine(m->muzzle_dir) && pcg_fine(m->over) && isfinite(h->turned) && h->close > 0.05f) { m->have_muzzle = m->set = 1; m->have_arm = 0; m->turned = h->turned; m->close = h->close; } else m->own = 0;
+    }
+    s_own_now = m->own;
+    /* from his own eyes: the shooting has it out already and it is not in his hand yet (he climbs, he has just struck): there is nothing that could shine */
+    const int bare = g_pc_fp_body && !drawn && !m->own;
+    if (bare) m->have_muzzle = m->have_arm = 0;
+    if (!m->have_muzzle && st->out && !bare) {        /* no pose yet: where the shooting lets its shots start */
         float d[3]; const float yaw = st->cole_yaw * 0.0174533f, f[3] = { cosf(yaw), sinf(yaw), 0 };
         const float sh[3] = { st->cole[0], st->cole[1], st->cole[2] + 140.0f };
         pcg_sub(d, st->reticle, sh); pcg_unit(d, f);
@@ -912,4 +1091,38 @@ void pc_guns_fx_build(const pc_gfx_view* view, pc_gfx_scene* s)
     }
     pc_guns_fx_make(view, st, s_past[at].shot, s_past[at].n, m, s);
     if (s_stands) { s->ni = s->tick_i; s->tick_n = 0; }     /* no tick over a menu */
+}
+int pc_guns_fx_take(double wall)
+{
+    s_hands_on = pc_fp_sparks_get(&s_hands, 0);
+    return guns_take(wall) | s_hands_on;
+}
+volatile uint32_t g_pc_gfx_tint;
+/* blue -> the tint: as bright as it was, as pale as it was */
+static void tinted(float* c, const float t[3])
+{
+    const float top = c[2];
+    if (!(top > 1.0e-4f) || !(c[0] < 0.7f * top) || !(c[1] < 0.95f * top)) return;
+    const float pale = pcg_clamp((c[0] < c[1] ? c[0] : c[1]) / top, 0.0f, 1.0f);
+    for (int k = 0; k < 3; k++) c[k] = top * (pale + (1.0f - pale) * t[k]);
+}
+static void tint_all(pc_gfx_scene* s)
+{
+    const uint32_t v = g_pc_gfx_tint;
+    if (!v) return;
+    const float t[3] = { (float)(v >> 16 & 255u) / 255.0f, (float)(v >> 8 & 255u) / 255.0f, (float)(v & 255u) / 255.0f };
+    for (int i = 0; i < s->nv; i++) if (s->v[i].kind != (float)PC_GFX_FLAT) tinted(&s->v[i].r, t);
+    for (int i = 0; i < s->n_mark; i++) tinted(s->mark[i].col, t);
+    for (int i = 0; i < s->n_light; i++) tinted(s->light[i].col, t);
+}
+void pc_guns_fx_build(const pc_gfx_view* view, pc_gfx_scene* s)
+{
+    if (s_hands_on) s_hands_on = pc_fp_sparks_get(&s_hands, g_pc_fp_drawn);      /* (the pose is drawn by now) */
+    guns_build(view, s);
+    if (s_hands_on) {                                    /* before the reticle's tick, which has to stay the last */
+        const int tick = s->tick_n;
+        if (!tick) { fp_sparks(view, &s_hands, s); s->tick_i = s->ni; }
+        else fp_sparks_under(view, &s_hands, s);
+    }
+    tint_all(s);
 }

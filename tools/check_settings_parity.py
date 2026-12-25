@@ -66,6 +66,10 @@ INI = {
     "vkthr":     dict(ini="PS3RECOMP_VK_THREADED", values=("toggle", "1", "0"), default="1"),
     "aspect":    dict(ini="PS3RECOMP_ASPECT", values=("array", "kAspect"), default="16:9"),
     "fov":       dict(ini="PS3_FOV", values=("slider", 1, "%d"), default="100"),
+    "fpv":       dict(ini="PS3_FIRST_PERSON", values=("toggle", "1", "0"), default="0"),
+    "fpfov":     dict(ini="PS3_FIRST_PERSON_FOV", values=("slider", 1, "%d"), default="100"),
+    "fpmove":    dict(ini="PS3_FIRST_PERSON_MOVE", values=("slider", 1, "%d"), default="100"),
+    "fpspeed":   dict(ini="PS3_FIRST_PERSON_SPEED", values=("slider", 1, "%d"), default="100"),
     "theme":     dict(ini="PS3_OVERLAY_THEME", values=("list", ["hero", "infamous"]), default="hero"),
     "hudscale":  dict(ini="PS3RECOMP_HUD_SCALE", values=("slider", 1, "%d"), default="100"),
     # Quality
@@ -132,6 +136,7 @@ INI = {
     "lang":      dict(ini="PS3_LANG", values=("dynamic", "auto, then the kLang codes of the languages on this disc"), default="auto"),
     "voice":     dict(ini="PS3_VOICE_LANG", values=("dynamic", "same, then the kLang names of the dubs on this disc"), default="same"),
     "text":      dict(ini="PS3_TEXT_LANG", values=("dynamic", "same, then the kLang names of the text languages on this disc"), default="same"),
+    "menulang":  dict(ini="PS3_MENU_LANG", values=("list", ["auto", "en", "ar"]), default="auto"),
     # Interface
     "discord":   dict(ini="PS3_DISCORD", values=("toggle", "1", "0"), default="1"),
     "hud":       dict(ini="PS3_OVERLAY_HUD", values=("toggle", "1", "0"), default="1"),
@@ -142,6 +147,7 @@ INI = {
     # Mods (page 7: the static rows; the mods' own rows are a list)
     "mods":      dict(ini="PS3_GAME_MODS", values=("toggle", "1", "0"), default="1"),
     "restart":   dict(ini=None, values=("action", None), default=None, game_only=True),
+    "guns":      dict(ini="PS3_PC_GUNS", values=("toggle", "1", "0"), default="1"),
     "folder":    dict(ini=None, values=("action", None), default=None),
     "scan":      dict(ini=None, values=("action", None), default=None),
     "zip":       dict(ini=None, values=("action", None), default=None),
@@ -305,7 +311,7 @@ def parse_rows(menu, cpp, arrays, en):
                         r["choices"] = r["choices"][:cnt]
             if kind == "slider":
                 r["min"], r["max"], r["step"] = num(a[4], en), num(a[5], en), num(a[6], en)
-            d = re.search(r"\.d\(\s*((?:" + LIT + r"\s*)+|\w+)\s*\)", region)
+            d = re.search(r"\.d\(\s*(?:\w+\s*\?\s*\w+\s*:\s*)?((?:" + LIT + r"\s*)+|\w+)\s*\)", region)   # (a ? b : c: the usual one, c)
             if d:
                 r["hint"] = c_str(lits(d.group(1))) if d.group(1).startswith('"') else hints.get(d.group(1))
             kv = None

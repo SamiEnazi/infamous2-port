@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-enum { PC_GUN_AMP, PC_GUN_GLOCK, PC_GUN_M16HZ, PC_GUN_COLERAY, PC_GUN_BOLTACTION, PC_GUN_COUNT };
+enum { PC_GUN_AMP, PC_GUN_SHORT_FUSE, PC_GUN_M16HZ, PC_GUN_COLERAY, PC_GUN_BOLTACTION, PC_GUN_COUNT };
 enum { PC_BULLET_ZAP, PC_BULLET_PINBALL, PC_BULLET_TRIPWIRE, PC_BULLET_COUNT };
 
 /* why the chosen gun is not in his hand now (`away`); 0 = it is, or none is chosen */
@@ -68,6 +68,7 @@ int pc_guns_on(void);               /* the switch */
 /* The muzzle in the world, from the pose: `frame` = the pc_guns_state.frame the pose was made from. Not a number, a zero direction or
  * more than 3 m from Cole = ignored. A muzzle a few frames old still counts: it moves with Cole. None = Cole's hand is used. */
 void pc_guns_set_muzzle(const float pos[3], const float dir[3], uint32_t frame);
+void pc_guns_lead_muzzle(const float pos[3], const float dir[3], uint32_t frame);     /* first person: his hand is led there. For the next frames only this counts */
 
 /* ---- what flies, for the effects and the sounds ---------------------------------------------------------------------------------- */
 enum { PC_SHOT_NONE,
@@ -96,6 +97,7 @@ typedef struct {
 int pc_guns_shots_read(pc_shot* out, int max, uint32_t* frame);
 
 /* ---- choosing (the page, the temporary keys): any thread; taken over in the next frame ------------------------------------------- */
+int  pc_guns_awake(void);                                /* a gun was picked since the program started: until then Cole's pose, his pad and the picture are the game's own */
 void pc_guns_choose(int weapon, int bullet);            /* -1 = leave as it is */
 
 #ifdef __cplusplus

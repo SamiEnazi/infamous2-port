@@ -18,6 +18,7 @@
  * +0x130 ends of its own, +0x190 next, +0x198 the job's token (stays -1: no job, nobody waits). */
 #include "inf2_fx_seam.h"
 #include "inf2_worldclock.h"
+#include "pc_fp.h"
 
 /* ---- the game's functions ---- */
 #define FN_STEP  0x002CFAB8u
@@ -168,8 +169,14 @@ static void hook_hand(ppu_context* c, ppu_hook_body body)
         next = R32(node + 0x190u);
         if (!R8(node + 0xBBu) || !R32(node + 0xB0u)) { gcall(c, FN_FREE, e, node, 0); continue; }
         if (!R16(node + 0xB8u)) continue;
+        if (g_pc_fp_body && pc_fp_arc(e, node)) continue;       /* (first person) */
         W32(tmp, gcall(c, FN_VARI, e, node, 0));
         for (uint32_t k = 0; k < 4u; k++) { W32(tmp + 0x10u + 4u * k, R32(node + 4u * k)); W32(tmp + 0x20u + 4u * k, R32(node + 0xCu + 4u * k)); }
+        if (g_pc_fp_body) {                              /* (first person: the box follows it to his hands) */
+            float box[2][3]; for (uint32_t k = 0; k < 6u; k++) { const uint32_t v = R32(node + 4u * k); memcpy(&box[k / 3u][k % 3u], &v, 4); }
+            pc_fp_arc_box(box[0], box[1]);
+            for (uint32_t k = 0; k < 6u; k++) { uint32_t v; memcpy(&v, &box[k / 3u][k % 3u], 4); W32(tmp + (k < 3u ? 0x10u + 4u * k : 0x20u + 4u * (k - 3u)), v); }
+        }
         c->gpr[6] = tmp; c->gpr[7] = R32(R32(e + 0x14u) + 0x120u); c->gpr[8] = node; c->gpr[9] = tmp + 0x10u;
         c->lr = LR_PASS;
         gcall(c, FN_PASS, e, pass, 1);
@@ -192,6 +199,7 @@ static uint32_t node_record(uint32_t node)                  /* the record for th
     if (n->rec_id && n->rec_now == s_fr.now && n->rec_serial == n->serial && n->rec_eye == eye && n->rec_blend == blend && pc_arcs_fresh(n->rec_id)) return n->rec_id;
     static float rec[PC_ARC_RECROWS(PC_ARC_MAX)][4];
     const uint32_t rows = arc_record(n, s, &s_fr, blend, rec);
+    if (rows && g_pc_fp_body) pc_fp_arc_lead(rec + PC_ARC_HEAD, (rows - PC_ARC_HEAD) / PC_ARC_ROWS, PC_ARC_ROWS);      /* (first person) */
     n->rec_id = rows ? pc_arcs_publish((const float (*)[4])rec, rows) : 0u;
     n->rec_now = s_fr.now; n->rec_serial = n->serial; n->rec_eye = eye; n->rec_blend = blend;
     if (rows) { s_n_rec++; s_n_recarcs += (rows - PC_ARC_HEAD) / PC_ARC_ROWS; }

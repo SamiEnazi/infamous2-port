@@ -1440,6 +1440,8 @@ static std::vector<Arc> archives()
             walk(join(join(gd, titles[i]), "USRDIR"), ".psarc_s", w);
             for (const std::string& p : w)
                 if (ieq(base_of(p), "infamous2.psarc_s")) { id = titles[i].substr(0, 9); break; }
+            /* (no copy made: the archive is only in the disc folder; ppu_fs_install.h's file names the game) */
+            { struct stat st; if (id.empty() && titles[i].size() > 9 && stat(join(join(join(gd, titles[i]), "USRDIR"), "port-from-disc.bv").c_str(), &st) == 0) id = titles[i].substr(0, 9); }
         }
         for (const std::string& t : titles)
             if (id.empty() || (t.size() >= id.size() && lang_ieq_n(t.c_str(), id.c_str(), id.size())))

@@ -356,6 +356,18 @@ static void at_the_gun(uint8_t* S, uint32_t def, uint32_t owner, uint32_t e, con
     int k = 0; while (k < n && seen[k] != def) k++;
     if (log && k == n && n < 16) { seen[n++] = def; fprintf(stderr, "[guns] the game's glow at the gun hand drawn at %.2f: effect %08X, %.0f cm from it, %s, colours %08X %08X\n", left, def, sqrtf(d2), R32(owner + 0x180u) ? "hangs on it" : "loose", R32(def + 0x144u), R32(def + 0x184u)); }
 }
+/* (first person) the glow the game hangs on its own hands: 0 .. 1 of it is left (pc_fp.c). Where it is born, else the middle of what lives of it */
+float pc_fp_glow(const float at[3], uint32_t def, int hangs);
+extern volatile int g_pc_fp_body;
+static void at_his_hands(uint8_t* S, uint32_t def, uint32_t owner, uint32_t e, const mat* P)
+{
+    float at[3]; const uint32_t blk = R32(e + 0x134u); const int hangs = R32(owner + 0x180u) != 0;
+    if (gok(blk) && R8(blk + 0xF8u)) for (uint32_t k = 0; k < 3u; k++) at[k] = RF(blk + 0x30u + 4u * k);
+    else if (hangs) for (int k = 0; k < 3; k++) at[k] = P->m[3][k];
+    else for (uint32_t k = 0; k < 3u; k++) at[k] = 0.5f * (RF(e + 4u * k) + RF(e + 0xCu + 4u * k));
+    const float left = pc_fp_glow(at, def, hangs); if (!(left < 1.0f)) return;
+    for (uint32_t i = 0; i < 16u; i++) { uint8_t* a = S + 0x1E0 + 0x14 + 0x20 * (i >> 2) + 8 * (i & 3u) + 3; *a = (uint8_t)((float)*a * left + 0.5f); }
+}
 /* PS3_PC_FXGPU_LOG=1: every kind of emitter once a place, with its script, its rate and its particles' life; =<id, hex>: each turn of the kind at
  * that address (its def) */
 static uint32_t s_log;
@@ -469,6 +481,7 @@ static int node_update(ppu_context* c, uint32_t node, int32_t rec, int32_t step,
     double inv[3][3];
     ok = ok && inverse3(&P, inv);
     if (ok && __builtin_expect(g_pc_fx_hand_hook != 0, 0)) at_the_gun(S, def, owner, list[0], &P);
+    if (ok && __builtin_expect(g_pc_fp_body, 0)) at_his_hands(S, def, owner, list[0], &P);
     /* the planes it falls on */
     uint32_t npl = 0;
     uint8_t planes[16 * PLANES];

@@ -31,6 +31,8 @@
 #include "../../include/ps3emu/ps3_pad_icons.h"   /* the last device used, for the prompt glyphs */
 #include "../game/pc_guns_game.h"           /* Cole's guns: their trigger */
 #include "../game/inf2_guns_page.h"         /* ...and the next one on the D-pad */
+#include "../game/pc_fp.h"                  /* first person: a tap of R3, or the control the player gave it */
+extern volatile int g_pad_overlay_open;
 
 /* ---------------------------------------------------------------------------
  * Backend selection
@@ -1252,6 +1254,7 @@ static void pad_poll_sdl(void)
         const PadSdlRaw* rw = &raw[i];
         if (!rw->connected) {
             s_host_state[i].connected = 0;
+            pc_fp_button(1 + i, 0, 0);    /* first person: its own button went with it */
             continue;
         }
 
@@ -1284,6 +1287,7 @@ static void pad_poll_sdl(void)
         uint32_t ctl = 0;
         for (int c = 0; c < PIM_N_CONTROLS; c++)
             if (bind[c] & in) ctl |= 1u << c;
+        pc_fp_button(1 + i, ctl >> PIM_VIEW & 1u && !g_pad_overlay_open, bind[PIM_VIEW] != 0u);   /* first person: the button the player gave it */
         u16 btns = (u16)(ctl & 0xFFFFu);
 
         s_host_state[i].buttons = btns;
@@ -2654,6 +2658,7 @@ static void pad_poll_keys(int merge)
     if (cellPad_host_input_mode() == PAD_MODE_CONTROLLER) { ctl = 0; mrx = mry = -1; }
     else if ((ctl || mrx >= 0 || mry >= 0) && g_ps3_pad_icons.source != 0)
         g_ps3_pad_icons.source = 0;   /* the prompt glyphs: keys and mouse in use */
+    pc_fp_button(0, ctl >> PIM_VIEW & 1u && !g_pad_overlay_open, 0);   /* first person: its key */
     u16 btns = (u16)(ctl & 0xFFFFu);
     /* Stick axes: 0 = left/up, 255 = right/down. */
     int lx = pad_dir_axis(ctl, PIM_LS_LEFT, PIM_LS_RIGHT, 128);
@@ -3493,7 +3498,7 @@ skip_inject: ;
           for (int i = 0; i < n_ev; i++) {
               const double tn = ev[i].world ? now_world : now;
               if (ev[i].world && now_world < 0) continue;
-              if (!fired[i] && tn >= ev[i].t) { fired[i] = 1; held[i] = 40; }
+              if (!fired[i] && tn >= ev[i].t) { fired[i] = 1; held[i] = ev[i].hold > 0 && ev[i].hold < 0.09 ? 5 : 40; }   /* below 0.09 s: a tap, for taps in a row */
               const int down = held[i] > 0 ||
                   (ev[i].hold > 0 && tn >= ev[i].t && tn < ev[i].t + ev[i].hold);
               if (held[i] > 0) held[i]--;
@@ -3681,6 +3686,10 @@ skip_inject: ;
             data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] = (uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] | (add & 0xFF)) & ~(keep & 0xFF));
             data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] = (uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] | (add >> 8)) & ~(keep >> 8));
         }
+    }
+    if (port_no == 0) {   /* a tap of R3: from his eyes and back (libs/game/pc_fp.c) */
+        const uint16_t keep = pc_fp_pad((uint16_t)((data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & 0xFF) | ((data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] & 0xFF) << 8)));
+        data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] &= (uint16_t)~(keep & 0xFF);
     }
     /* a cutscene movie skips when a held START / CROSS fills its ring (libs/game/inf2_movie_skip.c; PS3_MOVIE_SKIP=0 = off) */
     if (port_no == 0) {

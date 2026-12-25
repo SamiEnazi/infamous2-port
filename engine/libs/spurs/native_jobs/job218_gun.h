@@ -433,11 +433,12 @@ static int gun_layer(anim* a, const uint8_t* p15, const uint8_t* ib, gun_live* L
         gun_free_arm(a, ib, L, &K, now, w, &T);
     }
 
-    /* 4: to the holster and back. Empty, the hand goes there straight; with the gun it takes the enemies' own way (the pack's), which
-     * starts in front of the hip, and from there to where the arm belongs */
+    /* 4: to the holster and back. Empty, the hand goes there straight; with the gun it takes the pack's way: up out of
+     * the holster, round in front of the hip, and from there to where the arm belongs */
     if (b > 1e-4f) {
         jnt was[4]; gun_keep(a, was);
-        v4 bq, bt; gun_quat(g->belt, &bq, &bt);
+        float bm[12]; if (!pc_gun_model_belt(ib, g, bm)) return 0;
+        v4 bq, bt; gun_quat(bm, &bq, &bt);
         const jnt* P = MP(a, GJ_PELVIS);
         const v4 hips = norm4(qmul(P->q, conj4(bp)));                    /* his hips against the rest pose */
         v4 Q = norm4(qmul(P->q, bq)), at = add4(P->t, qrot(P->q, mul4(bt, P->s)));
@@ -449,13 +450,11 @@ static int gun_layer(anim* a, const uint8_t* p15, const uint8_t* ib, gun_live* L
             const v4 ti = lerp(V(g->way_t[i][0], g->way_t[i][1], g->way_t[i][2], 0), V(g->way_t[k][0], g->way_t[k][1], g->way_t[k][2], 0), fr);
             const v4 te = V(g->way_t[e][0], g->way_t[e][1], g->way_t[e][2], 0), o0 = MP(a, AIM_C_1F0)->t;
             qi = norm4(slerp(qi, dot4(qi, qk) < 0 ? neg4(qk) : qk, fr));
-            /* the clip's holster is not where ours is: the difference goes along and fades */
+            /* the way ends where the holster is in his rest pose: what his hips do to it goes along and fades */
             const float keep = 1.0f - gease(s);
             const v4 dq = aim_short(norm4(qmul(Q, conj4(norm4(qmul(hips, qe)))))), dt = sub4(at, add4(o0, qrot(hips, te)));
             Q = norm4(qmul(norm4(slerp(IDQ, dq, keep)), qmul(hips, qi)));
-            /* first a little up and off his hip, then the clip's way */
-            const float lift = gease(s / 0.22f) * (1.0f - gease((s - 0.22f) / 0.45f));
-            at = add4(add4(o0, qrot(hips, ti)), add4(scale(dt, keep), qrot(hips, V(0, 2.5f * lift, 7.0f * lift, 0))));
+            at = add4(add4(o0, qrot(hips, ti)), scale(dt, keep));
         }
         const v4 hq = norm4(qmul(Q, conj4(gq))), pole = qrot(hips, V(-0.85f, 0.5f, 0.1f, 0));
         if (!gun_reach(a, limb, hq, sub4(at, qrot(hq, gt)), pole, &T)) return 0;

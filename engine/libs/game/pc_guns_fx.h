@@ -16,6 +16,13 @@ extern "C" {
 
 /* the camera of the picture: ahead, right, up of length 1; tan = tangents of half the view; px = the picture's height in pixels */
 typedef struct { float eye[3], ahead[3], right[3], up[3], tan[2], px; } pc_gfx_view;
+/* (draw thread) the view a draw call really has, out of its own matrix (rows x, y, w; places are against org): the game shakes the eye a few cm after its
+ * camera is written down, and at arm's length that is half a hand. 0 = not a view. pc_gfx_drawn_at: Cole was drawn with it; pc_gfx_drawn_is: c -> that view,
+ * when it is the same camera; pc_gfx_drawn_none: a new picture begins */
+int pc_gfx_drawn_of(const uint32_t rows[4][4], const float org[3], pc_gfx_view* o);
+void pc_gfx_drawn_at(const pc_gfx_view* v);
+int pc_gfx_drawn_is(pc_gfx_view* c);
+void pc_gfx_drawn_none(void);
 
 /* what a triangle is of (`kind`) */
 enum { PC_GFX_BOLT,                 /* a piece of a line of light: v -1 .. 1 across, p = the core's share of the half width */
@@ -23,15 +30,22 @@ enum { PC_GFX_BOLT,                 /* a piece of a line of light: v -1 .. 1 acr
        PC_GFX_BURST,                /* a flash with rays: p = which one, q = its radius */
        PC_GFX_RING,                 /* round, only the edge: p = thickness (share), q = its radius */
        PC_GFX_MARK,                 /* on a surface: p = which mark; the pixel's own place decides (pc_gfx_mark) */
-       PC_GFX_FLAT };               /* on the finished picture: x, y in -1 .. 1 (y up), v across, no depth */
+       PC_GFX_FLAT,                 /* on the finished picture: x, y in -1 .. 1 (y up), v across, no depth */
+       PC_GFX_LIVE,                 /* a ribbon in which strands run (../video/pc_fp_fx_eval.h): u = cm along it, v -1 .. 1 across, p = its half width, q = how much hair */
+       PC_GFX_BALL };               /* round: a ball of strands of half that radius; p = how wild, q = its radius */
 typedef struct { float x, y, z;     /* from the camera: right, up, ahead (cm) */
                  float u, v, r, g, b;    /* light it adds; above 1 = burnt out */
                  float a;           /* how much of the picture behind it goes away at the middle (0 .. 1) */
                  float kind, p, q; } pc_gfx_vert;
-/* a mark on whatever surface is there: from the camera as above; kind 0 a scorch with dying sparks in it, 1 a wave going out */
-typedef struct { float at[3], radius; float n[3], seed; float col[3], kind; float t, wide, spare[2]; } pc_gfx_mark;
+/* a mark on whatever surface is there: from the camera as above; kind 0 a scorch with dying sparks in it, 1 a wave going out,
+ * 2 current under the skin (along: which way it runs) */
+typedef struct { float at[3], radius; float n[3], seed; float col[3], kind; float t, wide, along, from; } pc_gfx_mark;      /* from: what is nearer to the eye than this is not marked (0: all is) */
 /* a round light in the world. in: full up to there, out: nothing from there on */
 typedef struct { float at[3], in, out, col[3]; } pc_gfx_light;
+
+/* what colour Cole's electricity has (any thread): 0 = as it was made, blue; else 0x01RRGGBB: what is blue in all this takes that colour, with its whites kept.
+ * The game's side sets it: the player's lightning colour, else red-orange while he is infamous. Bullets with a colour of their own keep it */
+extern volatile uint32_t g_pc_gfx_tint;
 
 #define PC_GFX_VERTS 12288
 #define PC_GFX_IDX   36864

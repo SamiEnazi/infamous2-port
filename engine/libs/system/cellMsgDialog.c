@@ -15,6 +15,7 @@
 #include <ctype.h>   /* tolower: the yes/no auto-answer heuristic */
 #include "../../runtime/platform/win32_compat.h"   /* GetTickCount64 on POSIX too */
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_read/vm_write: guest EA -> host */
+#include "ps3emu/ps3_plain_text.h"
 #include "ps3emu/ps3_msgdlg.h"   /* the player answers Yes/No and OK dialogs (vk_overlay_saves.cpp) */
 
 /* Pointer parameters here are GUEST addresses, and the dialog callback is a
@@ -160,8 +161,10 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
                         CellMsgDialogCallback callback, void* userdata,
                         void* extParam)
 {
+    char plain[2048];                                             /* [arabic] letters the port's window has */
+    const char* const text = ps3_plain_text_copy(guest_str(msgString), plain, sizeof plain);
     printf("[cellMsgDialog] Open2(type=0x%08X, msg='%s')\n",
-           type, guest_str(msgString));
+           type, text);
 
     if (s_dialog_open) {
         printf("[cellMsgDialog] WARNING: dialog already open, closing previous\n");
@@ -182,7 +185,7 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
     /* Print the message so developers can see it */
     if (msgString) {
         printf("========================================\n");
-        printf("[DIALOG] %s\n", guest_str(msgString));
+        printf("[DIALOG] %s\n", text);
         printf("========================================\n");
     }
 
@@ -199,7 +202,7 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
      * save first, and backing out of that save cancelled the load. */
     if (!has_progress && (button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_YESNO ||
                           button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_OK) && dialog_ui_on() &&
-        g_ps3_msgdlg.open(id, msgString ? guest_str(msgString) : "",
+        g_ps3_msgdlg.open(id, msgString ? text : "",
                           button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_YESNO ? PS3_MSGDLG_YESNO : PS3_MSGDLG_OK,
                           (type & CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_NO) != 0,
                           (type & CELL_MSGDIALOG_TYPE_DISABLE_CANCEL_ON) == 0,
@@ -212,7 +215,7 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
     }
     if (!has_progress && button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_NONE && msgString &&
         dialog_ui_on() && g_ps3_msgdlg.notice)
-        g_ps3_msgdlg.notice(guest_str(msgString));   /* a no-button notice: its text on screen for a while */
+        g_ps3_msgdlg.notice(text);   /* a no-button notice: its text on screen for a while */
 
     /* A BUTTON_TYPE_NONE dialog is an informational notice with no buttons: on
      * hardware it stays on screen until the TITLE takes it down with
@@ -297,7 +300,7 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
                 else if (e && (e[0] == 'a' || e[0] == 'A')) forced = 2;   /* heuristic */
                 else                                        forced = 0;   /* always YES (default) */
             }
-            int auto_no = (forced == 2) ? msg_offers_to_abort(guest_str(msgString)) : 0;
+            int auto_no = (forced == 2) ? msg_offers_to_abort(text) : 0;
             int no_ = (forced == 2) ? auto_no : forced;
             result = no_ ? CELL_MSGDIALOG_BUTTON_NO : CELL_MSGDIALOG_BUTTON_YES;
             printf("[cellMsgDialog] Auto-responding: %s%s\n", no_ ? "NO" : "YES",

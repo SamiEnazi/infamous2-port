@@ -455,6 +455,8 @@ static void take_results(void)
     }
 }
 
+int g_pc_fx_reach;                                                  /* .. 1: and nothing of it within his arms' reach */
+float g_pc_fx_near;                                                  /* first person (pc_fp.c): 0 .. 1 */
 /* ---- a frame -------------------------------------------------------------------------------------------------------------- */
 int pc_fx_frame(const uint8_t* S, const uint8_t* picture)
 {
@@ -479,7 +481,7 @@ int pc_fx_frame(const uint8_t* S, const uint8_t* picture)
     }
     M.now = g.misc[0];
     g.misc[1] = (int32_t)M.open;
-    g.ramp0[3] = 0;
+    g.ramp0[3] = 0; g.eye[3] = g_pc_fx_near + (g_pc_fx_reach && g_pc_fx_near > 0.0f ? 2.0f : 0.0f);
     g.misc[3] = 0;                                                   /* the picture stands at the data's start, its place is always kept */
     if (!picture) g.misc[2] &= ~(int32_t)FXG_PIC;
     else if (g.misc[2] & (int32_t)FXG_PIC) memcpy(p->data, picture, PIC_WORDS * 4u);

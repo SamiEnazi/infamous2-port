@@ -23,3 +23,9 @@
 # candidates still sorts them but keeps all N (S+0x5F0 then points at a bigger guest buffer); set per frame.
 001BAFAC 42 3AE00030 60000000   # li r23,48 (the kept count) -> nop: r23 stays N
 001BAFBC 42 38800030 7EE4BB78   # li r4,48 -> mr r4,r23: set_count(S+0x5F0, N)
+# [first person] (engine/libs/game/pc_fp.c): he walks sideways and backwards facing where he looks, as he does when he aims, without the
+# aiming arm. The three places that ask "is there a reason to face the view?" ask for the melee mode last: lwz r0,0x7B0(r31) -> li r0,0
+# ("yes"). Set per frame, only while the stick is moved.
+0017E570 43 801F07B0 38000000   # from standing / running into it
+0017E610 43 801F07B0 38000000   # from it back to running
+00180BC4 43 801F07B0 38000000   # in it: no reason = to standing

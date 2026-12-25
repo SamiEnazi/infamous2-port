@@ -259,6 +259,7 @@ int pc_guns_people(const float from[3], int all, pcg_foe* out, int cap)
 static pcg_sim s_sim;
 static pcg_trigger s_trigger;
 static pc_guns_state s_st;
+static uint32_t s_skill;                                 /* the gun skill itself */
 static int s_state = -1;                                 /* the gun skill's, of the last frame */
 static pcg_wait s_wait;                                  /* a pull that waits for the gun */
 static int s_why; static double s_why_since;
@@ -492,8 +493,19 @@ int pc_guns_test_sees(const float at[3], uint32_t who)
     return !ray(0, from, at, 0, &h) || h.object == who;
 }
 
+/* (first person, pc_fp.c) how far one gets from a towards b before something that is no person: 0 .. 1 */
+float pc_guns_way(struct ppu_context* ctx, uint32_t cole, const float a[3], const float b[3])
+{
+    ppu_context* const was = s_ctx; s_ctx = ctx;
+    pcg_hit h; float d[3], w = 1.0f;
+    if (!s_cole) s_cole = cole;
+    if (ray(0, a, b, cole, &h) && !is_person(class_at(s_met))) { pcg_sub(d, h.at, a); w = pcg_len(d) / fmaxf(pcg_apart(a, b), 1.0f); }
+    s_ctx = was;
+    return w >= 0.0f && w < 1.0f ? w : 1.0f;
+}
 int pc_guns_test_clear(const float a[3], const float b[3], uint32_t who) { pcg_hit h; return !ray(0, a, b, 0, &h) || h.object == who; }
 int pc_guns_test_state(void) { return s_state; }
+uint32_t pc_guns_test_offer(void) { return ok(s_skill, 0x1180u) ? R32(s_skill + 0xC2Cu) : 0u; }      /* who lies there to be helped, tied up or drained: the game's choice (its 0x175420) */
 uint32_t pc_guns_test_down(void) { return s_down_by[0] + s_down_by[1] + s_down_by[2]; }
 
 static void off(void)
@@ -567,7 +579,7 @@ static void frame(uint32_t c)
     if (!place_of(c + O_PLACE, at) || !place_of(c + O_WORLD, row)) { off(); return; }
     const float yaw = fabsf(row[0]) + fabsf(row[1]) > 1e-4f ? atan2f(row[1], row[0]) : 0.0f;
     const uint32_t gun = call_r3(FN_SKILL, R32(c + C_SKILLS), 406u);
-    const int state = ok(gun, 0x1180u) ? (int32_t)R32(gun + 0x724u) : -1; s_state = state;
+    const int state = ok(gun, 0x1180u) ? (int32_t)R32(gun + 0x724u) : -1; s_state = state; s_skill = gun;
     if (logs() && gun >= IMAGE_END && ok(gun, 0x1180u)) {   /* the case that took the gun away until 2026-12-23, to see that it does come */
         static uint32_t said_of; const unsigned m = g_ppu_st_pmap[gun >> 12], e = g_ppu_st_pmap[(gun + 0x117Fu) >> 12];
         if ((m != 1u || e != 1u) && said_of != gun) { said_of = gun; fprintf(stderr, "[guns] his gun skill %08X lies on a page with a lock (marks %u, %u): it counts\n", gun, m, e); }

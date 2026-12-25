@@ -7,6 +7,15 @@
 static int s_pass, s_fail;
 #define OK(c, ...) do { if (c) s_pass++; else { s_fail++; if (s_fail < 40) { printf("[FAIL] line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } } while (0)
 
+/* the guns are not there either (../pc_gun_model.c) */
+volatile uint32_t g_pc_gun_bones;
+void pc_gun_model_shot(float* palette, uint32_t bones) { (void)palette; (void)bones; }
+int pc_gun_model_mine(uint32_t ea) { (void)ea; return 0; }
+/* first person is off here (../pc_fp.c) */
+volatile int g_pc_fp_body;
+void pc_fp_walk(void) {}
+int pc_fp_own(uint32_t cur, uint32_t bones, const float** rows) { (void)cur; (void)bones; (void)rows; return 0; }
+
 #define GUEST (64u << 20)
 uint8_t* vm_base;
 static uint32_t s_brk = 0x00B00000u;

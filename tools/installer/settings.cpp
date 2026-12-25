@@ -1,6 +1,7 @@
 // settings.cpp -- see settings.h.
 #include "settings.h"
 #include "fonts.h"
+#include "lang.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -234,6 +235,7 @@ static const char* const Langs[][3] = {   // the setting's name, PS3_LANG's code
     { "swedish", "sv", "Swedish" }, { "danish", "da", "Danish" }, { "norwegian", "no", "Norwegian" },
     { "japanese", "ja", "Japanese" }, { "korean", "ko", "Korean" }, { "chinese", "zh-t", "Chinese (traditional)" },
     { "chinese_s", "zh-s", "Chinese (simplified)" } };
+static const char* const ArabicPack = "/assets/lang/ar/game.pak";   // the port's own Arabic text: on no disc, for every one
 
 // the lists F2 makes at run time: this copy's languages, the texture packs
 void Settings::FillDynamic(SettingRow& r)
@@ -281,6 +283,7 @@ void Settings::FillDynamic(SettingRow& r)
     }
     std::set<std::string>& have = key == "PS3_VOICE_LANG" ? voice : text;
     add("As game", "same");
+    if (key == "PS3_TEXT_LANG" && !text.empty() && fs::exists(fs::u8path(root + ArabicPack), e)) add("Arabic", "arabic");
     for (const auto& l : Langs) if (have.erase(l[0])) add(l[2], l[0]);
     for (const std::string& h : have) add(h, h);
 }
@@ -465,6 +468,7 @@ std::string Settings::Value(const SettingRow& r) const
 std::string Settings::Help(const SettingRow& r) const
 {
     if (r.kind == SettingRow::InGame) return r.hint + " Only while the game runs: press F2 there.";
+    if (r.key == "menulang") return Tr(r.hint) + " " + Tr("Automatic: Arabic when the game's text is Arabic, else English.");
     if (r.kind != SettingRow::Choice || r.ini.size() != 1 || r.ini[0] != presetIni || levels.empty()) return r.hint;
     int l = Level();
     std::string lv = levels[l >= 0 ? (size_t)l : std::min<size_t>(2, levels.size() - 1)], s;
@@ -473,9 +477,9 @@ std::string Settings::Help(const SettingRow& r) const
         const SettingRow* q = Row(p.first);
         auto w = p.second.find(lv);
         if (!q || w == p.second.end()) continue;
-        for (const auto& m : w->second) if (m.first == "label") s += (s.empty() ? "" : ", ") + q->label + " " + m.second;
+        for (const auto& m : w->second) if (m.first == "label") s += (s.empty() ? "" : Rtl() ? "\xD8\x8C " : ", ") + Tr(q->label) + " " + Tr(m.second);
     }
-    return r.hint + (l >= 0 ? " Now: " : " High sets: ") + s + ".";
+    return Tr(r.hint) + " " + Tr(l >= 0 ? "Now:" : "High sets:") + " " + s + ".";
 }
 
 bool Settings::Dim(const SettingRow& r) const

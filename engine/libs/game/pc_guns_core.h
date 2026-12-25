@@ -58,13 +58,13 @@ static const pcg_field kPcgBullet[] = {
     { "bounces", PCG_AT(pcg_bullet, bounces), 0, 16 }, { "keep", PCG_AT(pcg_bullet, keep), 0, 2 }, { "seek", PCG_AT(pcg_bullet, seek), 0, 20000 },
     { "life", PCG_AT(pcg_bullet, life), 0.5f, 600 }, { "reach", PCG_AT(pcg_bullet, reach), 50, 20000 }, { "fences", PCG_AT(pcg_bullet, fences), 1, 8 },
     { "fence_damage", PCG_AT(pcg_bullet, fence_damage), 0, 100000 }, { "fence_every", PCG_AT(pcg_bullet, fence_every), 0.05f, 60 }, { 0, 0, 0, 0 } };
-static const char* const kPcgWeaponName[PC_GUN_COUNT] = { "amp", "glock", "m16hz", "coleray", "boltaction" };
+static const char* const kPcgWeaponName[PC_GUN_COUNT] = { "amp", "short_fuse", "m16hz", "coleray", "boltaction" };
 static const char* const kPcgBulletName[PC_BULLET_COUNT] = { "zap", "pinball", "tripwire" };
 
 static inline void pcg_defaults(pcg_rules* r)
 {
-    static const pcg_weapon glock = { 4.5f, 9.0f, 1, 75, 1.2f, 0.0f, 0.5f, 10000, 8000, 2.5f, 1.0f, 2.5f, 0.5f, 0.1f };
-    for (int i = 0; i < PC_GUN_COUNT; i++) r->w[i] = glock;
+    static const pcg_weapon first = { 4.5f, 9.0f, 1, 75, 1.2f, 0.0f, 0.5f, 10000, 8000, 2.5f, 1.0f, 2.5f, 0.5f, 0.1f };
+    for (int i = 0; i < PC_GUN_COUNT; i++) r->w[i] = first;
     static const pcg_bullet b[PC_BULLET_COUNT] = {
         { 1, 1, 30000, 0, 0, 0, 1, 100, 1, 0, 1 },
         { 0.85f, 1.5f, 7000, 4, 0.9f, 2500, 1, 100, 1, 0, 1 },

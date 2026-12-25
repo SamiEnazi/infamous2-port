@@ -147,6 +147,10 @@ def make(table):
     _ROWS.clear()
     _ROWS.update({r["key"]: r for r in table["rows"] if "kind" in r})
     settings, groups, seen = [], [], set()
+    placed = {k for p in table["pages"] for sec in p["sections"] for k in sec["rows"]}
+    lost = sorted(k for k in _ROWS if k not in placed)
+    if lost:
+        raise SystemExit("make_rl_settings: no section of settings_table.json lists %s" % ", ".join(lost))
     for page in table["pages"]:
         if page["name"] in SKIP_PAGES or page.get("game_only"):
             continue

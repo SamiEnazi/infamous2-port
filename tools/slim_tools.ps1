@@ -181,6 +181,8 @@ function Install-SlimTools([string[]]$Roles = @("python", "pycrypto", "toolchain
                         $p = [int]$Matches[1]
                         "  progress: {0}% downloading the port's tools ({1})" -f [int][Math]::Min(99, 100 * ($doneBytes + $a.size * $p / 100) / [Math]::Max(1, $total)), $a.name
                     } else { $_ }
+                    # the copy of the game beside it stops when nobody reads what it says (tools\setup_copy.ps1)
+                    if (Get-Command Update-GameCopy -ErrorAction SilentlyContinue) { Update-GameCopy }
                 }
             } catch {
                 if ($a.optional) { "  note: $($a.name) could not be downloaded ($($_.Exception.Message)): ps3tool works without it, only slower"; continue }

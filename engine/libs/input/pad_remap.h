@@ -60,6 +60,7 @@ static const PrmRow prm_rows[PIM_N_CONTROLS] = {
     { PIM_LS_LEFT, "Left stick left", "Move left" },    { PIM_LS_RIGHT, "Left stick right", "Move right" },
     { PIM_RS_UP, "Right stick up", "Look up" },         { PIM_RS_DOWN, "Right stick down", "Look down" },
     { PIM_RS_LEFT, "Right stick left", "Look left" },   { PIM_RS_RIGHT, "Right stick right", "Look right" },
+    { PIM_VIEW, "First person", "On and off. Controller: tap R3, or set a button" },
 };
 static inline const PrmRow* prm_row_of(int ctl)
 {

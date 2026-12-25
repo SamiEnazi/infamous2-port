@@ -93,7 +93,7 @@ void pc_guns_fx_test_play(const pc_gfx_view* w, double now, const char* steps, p
         const float eye[3] = { 0, 0, 175 }; float to[3], d[3]; pcg_sub(d, look, eye); pcg_mad(to, eye, d, 1.3f);
         aim.hits = ray(0, eye, to, 0, &aim.under); memcpy(aim.aim, aim.hits ? aim.under.at : to, 12);
         const double when = T.start + (double)at * STEP + (T.kind == 'z' ? hold[T.fired] : T.kind == 'e' ? 0.4 + 0.7 * T.fired : T.kind == 'p' ? 0.4 + 1.1 * T.fired : 0.3 + 0.55 * T.fired);
-        pcg_fire(&T.sim, &W, &T.rules, PC_GUN_GLOCK, bullet, &aim, when);
+        pcg_fire(&T.sim, &W, &T.rules, PC_GUN_SHORT_FUSE, bullet, &aim, when);
         T.shot_at = when; T.shots++; T.fired++;
     }
     if (T.kind == 'd' && T.fired < 3 && in >= 0.4 + 0.6 * T.fired) { T.dry++; T.fired++; }
@@ -102,10 +102,10 @@ void pc_guns_fx_test_play(const pc_gfx_view* w, double now, const char* steps, p
     memset(o, 0, sizeof *o);
     pc_guns_state* s = &o->st;
     s->frame = ++T.frame; s->dt = (float)(now - T.last); s->time = now; T.last = now;
-    s->weapon = PC_GUN_GLOCK; s->out = 1; s->out_time = 5; s->aiming = 1; s->aim_time = 5; s->energy = 1; s->charge = 0;
+    s->weapon = PC_GUN_SHORT_FUSE; s->out = 1; s->out_time = 5; s->aiming = 1; s->aim_time = 5; s->energy = 1; s->charge = 0;
     s->bullet = T.kind == 'p' ? PC_BULLET_PINBALL : T.kind == 't' ? PC_BULLET_TRIPWIRE : PC_BULLET_ZAP;
     s->shot_count = T.shots; s->shot_age = T.shot_at > 0 ? (float)(now - T.shot_at) : 1.0e9f; s->shot_strength = 1; s->dry_count = T.dry;
-    s->refire = pcg_clamp(s->shot_age * T.rules.w[PC_GUN_GLOCK].rate, 0, 1);
+    s->refire = pcg_clamp(s->shot_age * T.rules.w[PC_GUN_SHORT_FUSE].rate, 0, 1);
     float r[3] = { T.back, look[1], look[2] }; out_of(r, s->reticle);
     for (int k = 0; k < 3; k++) s->reticle[k] = w->eye[k] + w->ahead[k] * 1500.0f;          /* the tick belongs in the middle */
     out_of(cole, s->cole); s->cole_yaw = atan2f(T.x[1], T.x[0]) * 57.29578f;

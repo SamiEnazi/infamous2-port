@@ -5,6 +5,7 @@
  * programs and state, our mesh, our pictures, and Cole's own pose (PCR_OP_POSE). So it is lit, shadowed, fogged and blended
  * between two poses exactly as his hand is, and it cannot slip out of it: its vertices hang on the hand's own bone. */
 #include "../game/pc_gun_model.h"
+#include "../game/pc_fp.h"
 int pc_guns_on(void);                           /* game/pc_guns.c */
 static const pcr_mesh* s_gun_piece;             /* the owned mesh of the piece being drawn */
 #include "../../include/ps3emu/pc_skin.h"
@@ -105,8 +106,9 @@ static void gun_draw(rsx_dispatch* e, u32 ix_off, u32 ix_fmt, u32 nidx)
     s_gun_near.seen = 0;
     if (!depth && (unit < 0 || r[(0x1740 + 12) >> 2] != 0xA44u || r[(0x1740 + 32) >> 2] != 0xA33u)) return;
     pc_gun_look look;
-    const pcr_mesh* const m = pc_gun_model_mesh(pc_skin_row_ea(ps->cur), &look);
+    const pcr_mesh* const m = pc_gun_model_mesh(pc_skin_row_ea(ps->cur), pc_fp_gun_at(ps->cur), &look);
     if (!m) { s_gun_n[2]++; return; }
+    if (!depth) pc_gun_model_draws(pc_skin_ram(ps->cur), pc_skin_ram(ps->prev), ps->prev != ps->cur ? ps->w : 1.0f, ps->move, bones, m->idx && pc_gun_model_belted(m) ? PC_GUN_AT_BELT : PC_GUN_AT_HAND);
     /* the piece's own state, but for its arrays and its picture */
     static const u16 at[5] = { 0x1680 + 12, 0x1680 + 32, 0x1A00, 0x1A04, 0x1A18 };
     u32 reg[5 + 3 * 4], was[5 + 3 * 4], n = 0;

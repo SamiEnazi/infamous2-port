@@ -228,6 +228,7 @@ static u32 trophy_count_unlocked(TrophyContext* ctx)
 #include "ps3emu/ps3_achievements.h"
 #include "ps3emu/ps3_settings.h"      /* ps3_setting_read */
 #include "ps3emu/ps3_trophy_ui.h"
+#include "ps3emu/ps3_plain_text.h"    /* g_ps3_trophy_text */
 
 extern const char* ppu_vfs_root;
 #if defined(PS3RECOMP_RSX_VULKAN)
@@ -360,6 +361,12 @@ static int trophy_ui_fill(const trophy_def* d, ps3_trophy_info* out)
     }
     snprintf(out->name, sizeof out->name, "%s", d->name);
     snprintf(out->detail, sizeof out->detail, "%s", d->detail);
+    const trophy_def* en = g_ps3_trophy_text ? trophy_set_find(&s_set_en, d->id) : NULL;
+    if (en) {                                            /* [arabic] as the game's own text has it; what it does not know stays */
+        char t[sizeof out->detail];
+        if (g_ps3_trophy_text(en->name, t, sizeof out->name)) snprintf(out->name, sizeof out->name, "%s", t);
+        if (g_ps3_trophy_text(en->detail, t, sizeof out->detail)) snprintf(out->detail, sizeof out->detail, "%s", t);
+    }
     return 1;
 }
 

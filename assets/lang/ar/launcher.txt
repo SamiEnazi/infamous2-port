@@ -1,0 +1,1126 @@
+# The launcher (tools/installer) in Arabic. Made by tools/menu_lang.py launcher; how it is read: engine/libs/video/vk_overlay_words.h
+# Plain letters in reading order: the menu joins them, orders the line and mirrors the page itself.
+
+# ---- the launcher ----
+en: Builds the game from your own copy. Your copy is not changed, and nothing is installed in Windows.
+ar: يبني اللعبة من نسختك الخاصة. لا تتغيّر نسختك، ولا يُثبَّت شيء في Windows.
+en: Meanwhile, on your PC... New Marais, built from your own game, is ready.
+ar: وفي هذه الأثناء، على جهازك… نيو ماريه، المبنية من لعبتك أنت، جاهزة.
+en: Check your game and this PC
+ar: فحص لعبتك وجهازك
+en: Unpack the port's tools
+ar: فك ضغط أدوات نسخة PC
+en: Get Sony's update and system files
+ar: جلب تحديث Sony وملفات النظام
+en: Unlock the game's files
+ar: فك تشفير ملفات اللعبة
+en: Build the game (the long part)
+ar: بناء اللعبة (الجزء الأطول)
+en: Finish up
+ar: اللمسات الأخيرة
+en: Ready: inFAMOUS 2
+ar: جاهزة: inFAMOUS 2
+en: This can't be opened.
+ar: لا يمكن فتح هذا.
+en: No PS3 game here. Choose the folder that holds PS3_GAME.
+ar: لا توجد لعبة PS3 هنا. اختر المجلد الذي فيه PS3_GAME.
+en: A disc image. It is checked when you press Install.
+ar: صورة قرص. تُفحص حين تضغط «ثبّت».
+en: A PSN package. It is checked when you press Install.
+ar: حزمة PSN. تُفحص حين تضغط «ثبّت».
+en: Choose the game's folder, its .iso or its .pkg file.
+ar: اختر مجلد اللعبة أو ملفها (.iso أو .pkg).
+en: Setup was stopped before it was done. Press Install: it goes on from there.
+ar: توقف التثبيت قبل أن يكتمل. اضغط «ثبّت» ليكمل من حيث توقف.
+en: First choose your game, on the right.
+ar: اختر لعبتك أولًا، من الجهة اليسرى.
+en: This one can't be used. Choose your inFAMOUS 2.
+ar: لا يمكن استخدام هذه. اختر لعبة inFAMOUS 2 التي تملكها.
+en: The HD textures could not be added: tools\\add_hdtex.ps1 did not start.
+ar: تعذّرت إضافة أنسجة HD: لم يبدأ tools\\add_hdtex.ps1.
+en: Your game is ready. Only its shaders are still being prepared. Stop that?\n\nThe game makes the rest at its first title screen.
+ar: لعبتك جاهزة، ولم يبقَ إلا تجهيز Shaders. أتريد إيقافه؟\n\nستجهّز اللعبة الباقي في شاشة البداية أول مرة.
+en: It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.
+ar: العمل ما زال جاريًا. أتريد إيقافه؟\n\nما اكتمل حتى الآن محفوظ. شغّل البرنامج مجددًا ليكمل.
+en: Stop it
+ar: إيقاف
+en: Keep going
+ar: متابعة
+en: Your game is ready. Press Play!
+ar: لعبتك جاهزة. اضغط «العب»!
+en: Stopped. Press Update to go on.
+ar: توقف العمل. اضغط «حدّث» ليكمل.
+en: Stopped. Press Install to go on.
+ar: توقف العمل. اضغط «ثبّت» ليكمل.
+en: The game is already open.
+ar: اللعبة مفتوحة أصلًا.
+en: Here we go! Starting the game...
+ar: هيا بنا! جارٍ تشغيل اللعبة…
+en: The HD textures are in and turned on.
+ar: أُضيفت أنسجة HD وهي مفعّلة.
+en: The HD textures could not be added. Drop the zip on this window again.
+ar: تعذّرت إضافة أنسجة HD. أفلت ملف zip على هذه النافذة من جديد.
+en: The report could not be made. Please add the file work\\setup.log yourself.
+ar: تعذّر إعداد البلاغ. أرفق الملف work\\setup.log بنفسك من فضلك.
+en: Your browser opens with the report. Read it, press Ctrl+V to add the details, then press Submit there.
+ar: يُفتح البلاغ في متصفحك. اقرأه، واضغط Ctrl+V لإضافة التفاصيل، ثم اضغط Submit هناك.
+en: The game did not start. Press Play to try again. Its log is in work\\logs.
+ar: لم تبدأ اللعبة. اضغط «العب» للمحاولة مجددًا. سجلها في work\\logs.
+en: Up to date. Press Play!
+ar: لديك أحدث إصدار. اضغط «العب»!
+en: Done! Your game is ready. Press Play!
+ar: اكتمل كل شيء! لعبتك جاهزة. اضغط «العب»!
+en: The game was built, but its files are gone from work\\port\\build again. Most likely your antivirus removed them: a program built on your own PC is new to it. Look in its history for what it took and why. If you decide to allow it, press Try again.
+ar: بُنيت اللعبة، لكن ملفاتها اختفت من work\\port\\build. الأرجح أن برنامج مكافحة الفيروسات حذفها، فهو لا يعرف برنامجًا بُني للتو على جهازك. انظر في سجله لتعرف ما حذفه ولماذا. وإن قررت السماح به، فاضغط «أعد المحاولة».
+en: PC PORT
+ar: نسخة PC
+en: Getting ready
+ar: جارٍ التجهيز
+en: Preparing the game's shaders
+ar: جارٍ تجهيز Shaders اللعبة
+en: Your game is ready. Its shaders are made now, so you don't wait for them in the game. Skip this, and the game makes them at its first title screen.
+ar: لعبتك جاهزة. تُجهَّز Shaders الآن كي لا تنتظرها أثناء اللعب. إن تخطيت هذه الخطوة، جهّزتها اللعبة في شاشة البداية أول مرة.
+en: Your saves, settings and mods stay.
+ar: تبقى ملفات الحفظ والإعدادات والمودات.
+en: You can use your PC meanwhile. Your own copy of the game is not changed.
+ar: يمكنك استخدام جهازك في هذه الأثناء. نسختك من اللعبة لا تتغيّر.
+en: The port can't write in this folder.
+ar: لا تستطيع نسخة PC الكتابة في هذا المجلد.
+en: This program needs the rest of the zip.
+ar: يحتاج هذا البرنامج إلى بقية ملف zip.
+en: It stopped. The reason is on the right. What is done so far is kept.
+ar: توقف العمل. السبب على اليسار. ما اكتمل حتى الآن محفوظ.
+en: Point at a setting to see what it does.
+ar: ضع المؤشر على أي إعداد لترى ما يفعله.
+en: Install again
+ar: إعادة التثبيت
+en: Your saves, settings, controls and mods stay. A copy of your saves is made first.
+ar: تبقى ملفات الحفظ والإعدادات والأزرار والمودات. وتُؤخذ نسخة من ملفات الحفظ أولًا.
+en: Builds the game again from the copy in this folder. Your saves and settings stay.
+ar: يبني اللعبة من جديد من النسخة الموجودة في هذا المجلد. تبقى ملفات الحفظ والإعدادات.
+en: PLAY!
+ar: العب!
+en: UPDATE!
+ar: حدّث!
+en: CLOSE
+ar: إغلاق
+en: TRY\nAGAIN!
+ar: أعد\nالمحاولة!
+en: INSTALL!
+ar: ثبّت!
+en: Disc key or license
+ar: مفتاح القرص أو الترخيص
+en: Disc image or PSN package
+ar: صورة قرص أو حزمة PSN
+en: All files
+ar: كل الملفات
+en: Looking at your game...
+ar: جارٍ فحص لعبتك…
+en: YOUR GAME
+ar: لعبتك
+en: Drop its folder, its .iso or its .pkg file on this window, or choose it:
+ar: أفلت مجلدها أو ملفها (.iso أو .pkg) على هذه النافذة، أو اخترها:
+en: CHOOSE THE FILE
+ar: اختيار الملف
+en: CHOOSE A FOLDER
+ar: اختيار مجلد
+en: CHOOSE AN .ISO OR .PKG
+ar: اختيار ملف .ISO أو .PKG
+en: HD textures: unpacking
+ar: أنسجة HD: جارٍ فك الضغط
+en: HD textures: they go in when the game is built
+ar: أنسجة HD: تُضاف حين يكتمل بناء اللعبة
+en: HD textures: drop the downloaded zip on this window
+ar: أنسجة HD: أفلت ملف zip الذي نزّلته على هذه النافذة
+en: HD textures (opens their download page, about 900 MB)
+ar: أنسجة HD (يفتح صفحة تنزيلها، نحو 900 MB)
+en: Built from your own game
+ar: مبنية من لعبتك أنت
+en: Time
+ar: الوقت
+en: Space
+ar: المساحة
+en: Downloads
+ar: التنزيلات
+en: WHAT WILL HAPPEN
+ar: ما الذي سيحدث
+en: OPTIONS
+ar: الخيارات
+en: Show what I'm playing on Discord
+ar: إظهار ما ألعبه على Discord
+en: Check GitHub for updates when I play
+ar: البحث عن التحديثات في GitHub عند اللعب
+en: To remove it all later: delete this folder and the desktop shortcut.
+ar: لإزالة كل شيء لاحقًا: احذف هذا المجلد واختصار سطح المكتب.
+en: Updating
+ar: جارٍ التحديث
+en: Building your game
+ar: جارٍ بناء لعبتك
+en: THE STEPS
+ar: الخطوات
+en: Get the new version, keep a copy of your saves
+ar: جلب الإصدار الجديد ونسخ ملفات حفظك
+en: WHAT THE SCRIPT SAYS
+ar: رسائل السكربت
+en: Skip this step
+ar: تخطي هذه الخطوة
+en: Stop
+ar: إيقاف
+en: The update stopped
+ar: توقف التحديث
+en: The install stopped
+ar: توقف التثبيت
+en: This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied.
+ar: صورة القرص هذه مشفّرة، ولا يوجد مفتاحها داخلها ولا بجانبها. اختر ملف المفتاح (.dkey أو .ird)، وقد أُنشئ عند نسخ القرص.
+en: WHAT HAPPENED
+ar: ما الذي حدث
+en: ONE MOMENT...
+ar: لحظة…
+en: REPORT THE PROBLEM
+ar: بلّغ عن المشكلة
+en: OPEN THE LOG
+ar: فتح السجل
+en: Choose another game
+ar: اختيار لعبة أخرى
+en: Back. The game you had still works.
+ar: رجوع. لعبتك السابقة ما زالت تعمل.
+en: Get the newest version of this installer, then try again
+ar: اجلب أحدث إصدار من برنامج التثبيت، ثم حاول مجددًا
+en: The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.
+ar: يُفتح البلاغ معبّأً في صفحة نسخة PC على GitHub، من دون اسمك ومجلداتك. لا يُرسل شيء قبل أن تضغط Submit هناك.
+en: Stuck? Ask on the port's GitHub page and add the file work\\setup.log.
+ar: تحتاج إلى مساعدة؟ اسأل في صفحة نسخة PC على GitHub وأرفق الملف work\\setup.log.
+en: WHAT IT DOES
+ar: ماذا يفعل التحديث
+en: Gets the newest version of the port from its GitHub page (about 150 MB), checks it, and builds the game again from the copy in this folder. This takes a few minutes. If it doesn't work out, the game you have now stays.
+ar: يجلب أحدث إصدار من نسخة PC من صفحتها على GitHub (نحو 150 MB)، ويفحصه، ثم يبني اللعبة من جديد من النسخة الموجودة في هذا المجلد. يستغرق ذلك بضع دقائق. وإن لم ينجح، بقيت لعبتك الحالية كما هي.
+en: Move it to another folder
+ar: انقله إلى مجلد آخر
+en: Windows doesn't let the port write in this folder:
+ar: لا يسمح Windows لنسخة PC بالكتابة في هذا المجلد:
+en: Close this window and move the whole folder to one of your own, for example C:\\Games\\inFAMOUS2. Don't use Program Files. Then start this program again from there.
+ar: أغلق هذه النافذة وانقل المجلد كله إلى مجلد خاص بك، مثل C:\\Games\\inFAMOUS2. لا تستخدم Program Files. ثم شغّل هذا البرنامج من مكانه الجديد.
+en: WHAT TO DO
+ar: ما عليك فعله
+en: Unpack the whole zip first
+ar: فك ضغط ملف zip كله أولًا
+en: The folder "tools" is not next to this program. Right-click the zip you downloaded, choose "Extract All", and start this program from the new folder.\n\nUse a folder of its own, for example C:\\Games\\inFAMOUS2.
+ar: المجلد «tools» ليس بجانب هذا البرنامج. انقر بالزر الأيمن على ملف zip الذي نزّلته، واختر «استخراج الكل» (Extract All)، ثم شغّل هذا البرنامج من المجلد الجديد.\n\nاستخدم مجلدًا خاصًا به، مثل C:\\Games\\inFAMOUS2.
+en: Saved. The game uses it when it starts.
+ar: حُفظ. تستخدمه اللعبة عند تشغيلها.
+en: settings.ini can't be written. Is this folder read-only?
+ar: تعذّرت الكتابة في settings.ini. هل هذا المجلد للقراءة فقط؟
+en: Click: next value.  Right click: back.
+ar: نقرة: القيمة التالية.  الزر الأيمن: السابقة.
+en: SURE? PRESS AGAIN
+ar: متأكد؟ اضغط مجددًا
+en: RESET THIS PAGE
+ar: إعادة ضبط الصفحة
+en: This page is back to its defaults.
+ar: عادت هذه الصفحة إلى الإعدادات الافتراضية.
+en: The HD textures are still being unpacked. Stop it?\n\nDrop the zip on this window again to go on.
+ar: ما زال فك ضغط أنسجة HD جاريًا. أتريد إيقافه؟\n\nللمتابعة لاحقًا، أفلت ملف zip على هذه النافذة من جديد.
+en: The window can't be opened.
+ar: لا يمكن فتح النافذة.
+en: The window can't be drawn.
+ar: لا يمكن رسم النافذة.
+en: A font is missing from this program.
+ar: ملف الخط مفقود من هذا البرنامج.
+en: Unpack the whole zip first: right-click it and choose "Extract All". Then start "inFAMOUS 2" from the new folder.\n\n(SDL3.dll is not next to this program.)
+ar: فك ضغط ملف zip كله أولًا: انقر عليه بالزر الأيمن واختر «استخراج الكل» (Extract All). ثم شغّل «inFAMOUS 2» من المجلد الجديد.\n\n(الملف SDL3.dll ليس بجانب هذا البرنامج.)
+en: This is %s, not inFAMOUS 2.
+ar: هذه %s، وليست inFAMOUS 2.
+en: Step %d of %d  (%d%)
+ar: الخطوة %d من %d، التقدم %d%
+en: %s  (%d%)
+ar: %s، التقدم %d%
+en: It takes %s. You can use your PC meanwhile. If you close this, it goes on from there the next time.
+ar: المدة: %s. يمكنك استخدام جهازك في هذه الأثناء. إن أغلقت هذه النافذة، أكمل البرنامج من حيث توقف في المرة القادمة.
+en: At the same time: copy your game in (%s)
+ar: في الوقت نفسه: نسخ لعبتك إلى هنا (%s)
+en: Prepare the shaders for your graphics card (%s)
+ar: تجهيز Shaders لبطاقة الرسوميات (%s)
+en: It was at step %d of %d:
+ar: كان عند الخطوة %d من %d:
+en: The digital (PSN) version is unlocked with your own license for it. Choose your .rap file, the one your PS3 or RPCS3 uses for this game.
+ar: النسخة الرقمية (PSN) يُفك تشفيرها بترخيصك أنت. اختر ملف .rap، وهو الذي يستخدمه جهاز PS3 أو برنامج RPCS3 لهذه اللعبة.
+en: Nothing: it is all in this folder.
+ar: لا شيء: كل ما يلزم في هذا المجلد.
+en: on this PC (%d core)
+ar: على جهازك (أنوية المعالج: %d)
+en: on this PC (%d cores)
+ar: على جهازك (أنوية المعالج: %d)
+en: 2 to %d minutes%s: only what changed is made again.
+ar: المدة بالدقائق: من 2 إلى %d%s. يُبنى ما تغيّر فقط.
+en: About %d to %d minutes%s, once; a few more from a hard disk or with a slow internet connection.
+ar: المدة بالدقائق: من %d إلى %d تقريبًا%s، مرة واحدة. وتزيد قليلًا مع القرص الصلب أو الإنترنت البطيء.
+en: About %d GB while it works, and %d GB are free here.
+ar: يلزم نحو %d GB أثناء العمل، والمتاح هنا %d GB.
+en: About %d GB while it works.
+ar: يلزم نحو %d GB أثناء العمل.
+en: Free some space first, or move this folder to another drive.
+ar: أفرغ بعض المساحة أولًا، أو انقل هذا المجلد إلى قرص آخر.
+en: %d MB from Sony (the game's update, the PS3's system files)
+ar: %d MB من Sony (تحديث اللعبة وملفات نظام PS3)
+en: One small script from GitHub
+ar: سكربت صغير واحد من GitHub
+en: %s, one small script from GitHub
+ar: %s، وسكربت صغير واحد من GitHub
+en: The port's tools from GitHub (%d MB)
+ar: أدوات نسخة PC من GitHub (%d MB)
+en: %s, the port's tools from GitHub (%d MB)
+ar: %s، وأدوات نسخة PC من GitHub (%d MB)
+en: %s.
+ar: %s.
+en: On Linux use "Install inFAMOUS 2" (setup.sh).
+ar: على Linux استخدم «Install inFAMOUS 2» (setup.sh).
+en: this step stood still, so it was started again by itself
+ar: توقفت هذه الخطوة عن الحركة، فأُعيد تشغيلها تلقائيًا
+en: Windows PowerShell did not run the install script (tools\\run_steps.ps1). On a PC of a school or a company its rules may forbid scripts. Otherwise unpack the zip again into a new folder and press Try again there.
+ar: لم يشغّل Windows PowerShell سكربت التثبيت (tools\\run_steps.ps1). قد تمنع أجهزة المدارس والشركات السكربتات. وإن لم يكن هذا هو السبب، ففك ضغط ملف zip مجددًا في مجلد جديد واضغط هناك «أعد المحاولة».
+en: The script was closed before it was done. Press Try again: it goes on from there.
+ar: أُغلق السكربت قبل أن يكتمل. اضغط «أعد المحاولة» ليكمل من حيث توقف.
+en: On Linux start the game with "Play inFAMOUS 2".
+ar: على Linux شغّل اللعبة من «Play inFAMOUS 2».
+en: Windows PowerShell could not be started (error %d).
+ar: تعذّر تشغيل Windows PowerShell (خطأ %d).
+en: Now:
+ar: القيم الحالية:
+en: High sets:
+ar: المستوى العالي يضبط:
+en: Only while the game runs: press F2 there.
+ar: أثناء تشغيل اللعبة فقط: اضغط F2 فيها.
+en: In game (F2)
+ar: داخل اللعبة (F2)
+en: Menus, HUD and subtitles.
+ar: القوائم وواجهة اللعب والترجمة.
+
+# ---- the scripts ----
+en: Windows PowerShell could not be started (error
+ar: تعذّر تشغيل Windows PowerShell (خطأ
+en: The reason is on the right.
+ar: السبب على اليسار.
+en: %d MB from Sony (the game's update, the PS3's system files).
+ar: %d MB من Sony (تحديث اللعبة وملفات نظام PS3).
+en: Prepare the shaders for your graphics card
+ar: تجهيز Shaders لبطاقة الرسوميات
+en: At the same time: copy your game in
+ar: في الوقت نفسه: نسخ لعبتك إلى هنا
+en: It takes about %d to %d minutes on this PC (%s). You can use your PC meanwhile. If you close this, it goes on from there the next time.
+ar: المدة بالدقائق: من %d إلى %d على جهازك (%s). يمكنك استخدامه في هذه الأثناء. إن أغلقت هذه النافذة، أكمل البرنامج من حيث توقف في المرة القادمة.
+en: It takes 2 to %d minutes on this PC (%s): only what changed is made again. You can use your PC meanwhile. If you close this, it goes on from there the next time.
+ar: المدة بالدقائق: من 2 إلى %d على جهازك (%s)، فلا يُبنى إلا ما تغيّر. يمكنك استخدامه في هذه الأثناء. إن أغلقت هذه النافذة، أكمل البرنامج من حيث توقف في المرة القادمة.
+en: %d cores, a hard disk
+ar: أنوية المعالج: %d، قرص صلب
+en: %d cores, an SSD
+ar: أنوية المعالج: %d، قرص SSD
+en: %d core, a hard disk
+ar: أنوية المعالج: %d، قرص صلب
+en: %d core, an SSD
+ar: أنوية المعالج: %d، قرص SSD
+en: %d cores
+ar: أنوية المعالج: %d
+en: %d core
+ar: أنوية المعالج: %d
+en: checking
+ar: الفحص
+en: the port's tools: the prebuilt engine, clang + lld and Python (about 110 MB, nothing is installed)
+ar: أدوات نسخة PC: المحرك الجاهز وclang + lld وPython (نحو 110 MB، ولا يُثبَّت شيء)
+en: the port's tools
+ar: أدوات نسخة PC
+en: the game's update and the PS3 firmware files (from RPCS3 when it has them, else from Sony's servers)
+ar: تحديث اللعبة وملفات نظام PS3 (من RPCS3 إن وُجدت فيه، وإلا فمن خوادم Sony)
+en: the game's update and the PS3 firmware files
+ar: تحديث اللعبة وملفات نظام PS3
+en: decrypting the game's 1.04 EBOOT (tools\\ps3tool.py, else RPCS3, or your own decryptor: tools\\decrypt.ps1)
+ar: فك تشفير ملف EBOOT من الإصدار 1.04 (بالأداة tools\\ps3tool.py أو برنامج RPCS3 أو أداتك الخاصة: tools\\decrypt.ps1)
+en: decrypting the game's 1.04 EBOOT
+ar: فك تشفير ملف EBOOT من الإصدار 1.04
+en: the build's Python
+ar: برنامج Python اللازم للبناء
+en: SDL3, Vulkan headers and glslang
+ar: ملفات SDL3 وVulkan وglslang
+en: the shortcut's icon
+ar: أيقونة الاختصار
+en: translating the game and compiling it (the long part)
+ar: تحويل شيفرة اللعبة وبناؤها (الجزء الأطول)
+en: translating the game and compiling it
+ar: تحويل شيفرة اللعبة وبناؤها
+en: translating the game
+ar: تحويل شيفرة اللعبة
+en: compiling the game
+ar: بناء اللعبة
+en: compiling the game, optimised for this PC
+ar: بناء اللعبة محسّنة لجهازك
+en: the rest of your game's files, and the desktop shortcut
+ar: بقية ملفات لعبتك واختصار سطح المكتب
+en: cleaning up, then the game's shaders
+ar: التنظيف ثم تجهيز Shaders اللعبة
+en: cleaning up
+ar: التنظيف
+en: looking for the newest version on GitHub
+ar: البحث عن أحدث إصدار على GitHub
+en: unpacking the new version
+ar: فك ضغط الإصدار الجديد
+en: keeping a copy of your saves and settings
+ar: نسخ ملفات حفظك وإعداداتك احتياطيًا
+en: putting the new version in place
+ar: وضع الإصدار الجديد في مكانه
+en: == [%d/%d] %s   (%d min so far)
+ar: == الخطوة %d من %d: %s (مضى بالدقائق: %d)
+en: == [%d/%d] %s
+ar: == الخطوة %d من %d: %s
+en: progress: %d% %s
+ar: التقدم %d%: %s
+en: copy: %d% %s
+ar: في الوقت نفسه، التقدم %d%: %s
+en: shaders: %d% %s
+ar: تجهيز Shaders، التقدم %d%، وعددها %s
+en: %s: %d of %d files, %s so far
+ar: %s (الملفات: %d من %d)، مضى %s
+en: %s: %d of %d files of translated code written, %s so far
+ar: %s (كتابة الملفات: %d من %d)، مضى %s
+en: %s: %d of %d functions, %s so far
+ar: %s (الدوال: %d من %d)، مضى %s
+en: %s: all %d functions translated, now joining them up, %s so far
+ar: %s (ضم الدوال معًا، عددها: %d)، مضى %s
+en: %s: finding the functions in it, %s so far
+ar: %s (البحث عن الدوال)، مضى %s
+en: %s, %s so far
+ar: %s، مضى %s
+en: Checking the game's files
+ar: فحص ملفات اللعبة
+en: Preparing the port's files
+ar: تجهيز ملفات نسخة PC
+en: Translating the PS3 system modules
+ar: تحويل وحدات نظام PS3
+en: Translating the game's code
+ar: تحويل شيفرة اللعبة
+en: Translating the game's helper programs
+ar: تحويل برامج اللعبة المساعدة
+en: Translating the game's job programs
+ar: تحويل برامج المهام في اللعبة
+en: Compiling the game for your PC
+ar: بناء اللعبة لجهازك
+en: Compiling the engine
+ar: بناء المحرك
+en: copying your game (%s of %s)
+ar: نسخ لعبتك (%s من %s)
+en: extracting your disc image (%s of %s)
+ar: استخراج صورة القرص (%s من %s)
+en: decrypting your disc image (%s of %s)
+ar: فك تشفير صورة القرص (%s من %s)
+en: unpacking your PSN package (%s of %s)
+ar: فك ضغط حزمة PSN (%s من %s)
+en: your game's files
+ar: ملفات لعبتك
+en: your game is in the port's folder
+ar: لعبتك الآن في مجلد نسخة PC
+en: downloading the port's tools (%s)
+ar: تنزيل أدوات نسخة PC (%s)
+en: the port's tools (%s)
+ar: أدوات نسخة PC (%s)
+en: the port's tools are ready
+ar: أدوات نسخة PC جاهزة
+en: the new version (%s of %s MB)
+ar: تنزيل الإصدار الجديد (%s من %s MB)
+en: downloading the game's update %s from Sony (%s of %s)
+ar: تنزيل تحديث اللعبة %s من Sony (%s من %s)
+en: downloading the PS3 system software 4.93 from Sony (%s of %s)
+ar: تنزيل نظام PS3 4.93 من Sony (%s من %s)
+en: downloading the PS3 system software from Sony (%s of %s)
+ar: تنزيل نظام PS3 من Sony (%s من %s)
+en: the game's update and the firmware files are ready
+ar: تحديث اللعبة وملفات النظام جاهزة
+en: preparing the game's shaders, about %d min left
+ar: جارٍ تجهيز Shaders اللعبة، المتبقي بالدقائق: %d تقريبًا
+en: preparing the game's shaders, less than a minute left
+ar: جارٍ تجهيز Shaders اللعبة، بقي أقل من دقيقة
+en: the game's shaders are ready
+ar: صارت Shaders اللعبة جاهزة
+en: %d of %d, about %d min left
+ar: %d من %d، المتبقي بالدقائق: %d تقريبًا
+en: %d of %d, less than a minute left
+ar: %d من %d، بقي أقل من دقيقة
+en: %d of %d
+ar: %d من %d
+en: %d of %d files
+ar: الملفات: %d من %d
+en: step: %s (%s)
+ar: الآن: %s (%s)
+en: a few seconds
+ar: بضع ثوانٍ
+en: about half a minute
+ar: نحو نصف دقيقة
+en: about a minute
+ar: نحو دقيقة
+en: about %d minutes
+ar: بالدقائق: نحو %d
+en: done in %ds
+ar: تم (بالثواني: %d)
+en: unchanged since the last build: kept (%d output(s))
+ar: لم يتغيّر منذ آخر بناء، فبقي كما هو (الملفات: %d)
+en: copying your game into the port's folder (%s): from then on the port needs nothing outside its folder
+ar: نسخ لعبتك (%s) إلى مجلد نسخة PC، ولن تحتاج بعدها إلى شيء خارجه
+en: your game: %s are here already from the last time, the rest follows
+ar: لعبتك: %s موجودة هنا من المرة السابقة، والباقي يُنسخ الآن
+en: the game's HDD install (%s): the game makes it itself at its first start
+ar: تثبيت اللعبة على القرص (%s): تُنشئه اللعبة بنفسها عند أول تشغيل
+en: from Sony's servers: %s (RPCS3 is not used)
+ar: من خوادم Sony: %s (لا يُستخدم RPCS3)
+en: from Sony's servers: %s (RPCS3 does not have them)
+ar: من خوادم Sony: %s (ليست في RPCS3)
+en: from Sony's servers: the update and the system software (%s)
+ar: من خوادم Sony: نظام PS3 والتحديث (%s)
+en: from Sony's servers: the update (%s)
+ar: من خوادم Sony: التحديث (%s)
+en: from Sony's servers: the system software (%s)
+ar: من خوادم Sony: برنامج النظام (%s)
+en: the update %s: unpacked (%d s)
+ar: فُك ضغط التحديث %s (بالثواني: %d)
+en: the system software: unpacked (%d s)
+ar: فُك ضغط نظام PS3 (بالثواني: %d)
+en: the firmware modules: %s
+ar: وحدات النظام: %s
+en: Sony's files: %s in %d s
+ar: ملفات Sony: %s (بالثواني: %d)
+en: the 1.04 update: %s
+ar: التحديث 1.04 في %s
+en: the 1.04 update: already in %s
+ar: التحديث 1.04 موجود من قبل في %s
+en: the PS3 firmware files: already in %s
+ar: ملفات نظام PS3 موجودة من قبل في %s
+en: the port's tools: %d file(s), %s MB, all here already: nothing to download
+ar: أدوات نسخة PC (الملفات: %d، %s MB): كلها هنا، ولا حاجة إلى تنزيل
+en: %s: %s MB, SHA-256 checked
+ar: فُحص %s (%s MB، SHA-256)
+en: after-update: nothing left over from an earlier version
+ar: لا بقايا من إصدار سابق
+en: ready: %s (the embeddable Python, from step 2)
+ar: جاهز: %s (برنامج Python من الخطوة 2)
+en: not needed: the engine comes prebuilt (%s)
+ar: لا حاجة إليها: المحرك جاهز من قبل (%s)
+en: later: from your copy's ICON0.PNG, when your game's files are all here
+ar: لاحقًا: من الملف ICON0.PNG في نسختك، حين تكتمل ملفات لعبتك هنا
+en: prebuilt engine: %s
+ar: المحرك الجاهز: %s
+en: compile log: %s
+ar: سجل البناء: %s
+en: the game: %s and its game module are there
+ar: اللعبة جاهزة: %s ومعه وحدة اللعبة
+en: DLC: none found (optional: install it in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)
+ar: لا توجد إضافات DLC (اختيارية: ضع ملفاتها *.edat في المجلد dlc، أو ثبّتها في RPCS3 ثم أعد التثبيت)
+en: cleaning up: logs and leftovers; the port's tools and the build files stay for quick updates
+ar: تُحذف السجلات والبقايا، وتبقى الأدوات وملفات البناء لتحديثات أسرع
+en: freed: %s; kept for quick updates: %s of tools and build files (tools\\setup_cleanup.ps1 deletes them); the game folder uses %s
+ar: أُفرغ %s، وبقي %s لتحديثات أسرع (يحذفها tools\\setup_cleanup.ps1)، وحجم المجلد %s
+en: preparing the game's shaders for this PC's graphics card, so you don't wait for them in the game (skip it, and the game makes the rest at its first title screen)
+ar: تُجهَّز Shaders الآن كي لا تنتظرها أثناء اللعب (إن تخطيت ذلك، جهّزت اللعبة الباقي في أول شاشة بداية)
+en: preparing the game's shaders
+ar: تجهيز Shaders اللعبة
+en: shaders: done
+ar: اكتمل تجهيز Shaders
+en: newest version: %s, %s, %d MB
+ar: أحدث إصدار: %s (%s، %d MB)
+en: %s: size and SHA-256 checked
+ar: فُحص الحجم وSHA-256: %s
+en: %d files in %s
+ar: الملفات: %d، في %s
+en: this folder has these files already (%s): checking them
+ar: هذه الملفات موجودة هنا من قبل (%s): تُفحص الآن
+en: %d files new or changed, %d unchanged, %d old ones removed, %d left alone
+ar: الملفات الجديدة أو المتغيّرة: %d، كما هي: %d، القديمة المحذوفة: %d، المتروكة: %d
+en: your saves and settings: all there; a copy is in %s
+ar: ملفات حفظك وإعداداتك كلها موجودة، ومنها نسخة في %s
+en: == looking for the newest version on GitHub
+ar: == البحث عن أحدث إصدار على GitHub
+en: == unpacking the new version
+ar: == فك ضغط الإصدار الجديد
+en: == keeping a copy of your saves and settings
+ar: == نسخ ملفات حفظك وإعداداتك احتياطيًا
+en: == putting the new version in place
+ar: == وضع الإصدار الجديد في مكانه
+en: engine: ok
+ar: المجلد engine سليم
+en: base: ok
+ar: المجلد base سليم
+en: your game: %s (%s)
+ar: لعبتك: %s (%s)
+en: your game: in game/disc (%s)
+ar: لعبتك في game/disc (%s)
+en: your game: already in game/disc (%s)
+ar: لعبتك موجودة من قبل في game/disc (%s)
+en: time: %s
+ar: %s
+en: ok    Time: %s
+ar: صالح: %s
+en: ok    %s: %s
+ar: صالح: %s: %s
+en: note  %s: %s
+ar: ملاحظة: %s: %s
+en: MISS  %s: %s
+ar: ناقص: %s: %s
+en: about %d to %d minutes on this PC (%s)
+ar: المدة بالدقائق: من %d إلى %d على جهازك (%s)
+en: 2 to %d minutes on this PC (%s): only what changed is made again
+ar: المدة بالدقائق: من 2 إلى %d على جهازك (%s)، فلا يُبنى إلا ما تغيّر
+en: 64-bit Windows
+ar: نظام Windows بمعمارية 64 بت
+en: Microsoft Windows NT %s
+ar: الإصدار NT %s
+en: Processor
+ar: المعالج
+en: AVX2: yes
+ar: يدعم AVX2
+en: no AVX2: Setup builds the version for older processors (slower, but it plays)
+ar: لا يدعم AVX2، فتُبنى النسخة المخصصة للمعالجات الأقدم (أبطأ، لكنها تعمل)
+en: Memory
+ar: الذاكرة
+en: %d GB (16 GB or more recommended: the build is large)
+ar: %d GB (يُنصح بذاكرة 16 GB أو أكثر، فالبناء كبير)
+en: Free disk space on %s:
+ar: المساحة المتاحة على القرص %s
+en: %d GB (about %d GB needed: your game's files, about 9 GB, are copied into the port's folder; the build needs about 5 GB, and keeps about 3 GB for quick updates)
+ar: %d GB (يلزم نحو %d GB)
+en: %d GB (about %d GB needed: the build needs about 5 GB, and keeps about 3 GB for quick updates)
+ar: %d GB (يلزم نحو %d GB)
+en: Port folder's drive
+ar: قرص مجلد نسخة PC
+en: a local drive
+ar: قرص محلي
+en: Vulkan graphics driver
+ar: تعريف Vulkan لبطاقة الرسوميات
+en: found
+ar: موجود
+en: update your graphics driver (NVIDIA, AMD or Intel)
+ar: حدّث تعريف بطاقة الرسوميات (NVIDIA أو AMD أو Intel)
+en: tools-cache\\slim (the engine, clang + lld, Python)
+ar: في tools-cache\\slim (المحرك وclang + lld وPython)
+en: in this folder already (setup-files): the prebuilt engine, clang + lld and Python (%d MB, nothing to download, nothing is installed)
+ar: موجودة في setup-files (الحجم %d MB)، ولا حاجة إلى تنزيل
+en: Game folder
+ar: مجلد اللعبة
+en: %s (tested)
+ar: %s (مجرّبة)
+en: Game files
+ar: ملفات اللعبة
+en: the game's archives are there and readable
+ar: موجودة وقابلة للقراءة
+en: not used (not needed: the game's update and the PS3 firmware files come from Sony's servers)
+ar: لا حاجة إليه، فتحديث اللعبة وملفات النظام من خوادم Sony
+en: PS3 firmware files
+ar: ملفات نظام PS3
+en: Game update 1.04
+ar: تحديث اللعبة 1.04
+en: in game\\dev_flash
+ar: في game\\dev_flash
+en: in game\\dev_hdd0\\game\\%s
+ar: في game\\dev_hdd0\\game\\%s
+en: downloaded from Sony's servers during the build: the system software 4.93 (197 MB), of which the 3 modules the build translates are kept
+ar: تُنزَّل من خوادم Sony أثناء العمل (الحجم 197 MB)
+en: downloaded from Sony's servers during the build: the updates 1.01, 1.03 and 1.04 (236 MB)
+ar: يُنزَّل من خوادم Sony أثناء العمل (الحجم 236 MB)
+en: none (optional: install your DLC in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)
+ar: لا يوجد (اختياري: ضع ملفاته *.edat في المجلد dlc، أو ثبّته في RPCS3 ثم أعد التثبيت)
+en: downloaded from GitHub during the build (tools\\ps3tool.py: unpacks and decrypts your game's files)
+ar: يُنزَّل من GitHub أثناء العمل (tools\\ps3tool.py: يفك ضغط ملفات لعبتك وتشفيرها)
+en: tools\\ps3tool.py (unpacks and decrypts your game's files)
+ar: موجود (tools\\ps3tool.py: يفك ضغط ملفات لعبتك وتشفيرها)
+en: ps3tool: tools/ps3tool.py from GitHub (%s)
+ar: تنزيل tools/ps3tool.py من GitHub (%s)
+en: %s: ready (%s)
+ar: جاهز: %s (%s)
+en: == done in %d min: play with the desktop shortcut or 'Play inFAMOUS 2.cmd'. Everything the game needs is in this folder (copy or move it anywhere).
+ar: == اكتمل العمل (بالدقائق: %d). العب من اختصار سطح المكتب أو من «Play inFAMOUS 2.cmd». كل ما تحتاجه اللعبة في هذا المجلد، ويمكنك نسخه أو نقله إلى أي مكان.
+en: Press Try again: what is done so far is kept, and it goes on from there.
+ar: اضغط «أعد المحاولة»: ما اكتمل حتى الآن محفوظ، ويكمل العمل من حيث توقف.
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+ar: إن توقف هنا مجددًا، فأعد تشغيل الجهاز وحاول مرة أخرى، أو اسأل في صفحة نسخة PC على GitHub وأرفق السجل work\\setup.log.
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add work\\setup.log.
+ar: إن توقف هنا مجددًا، فأعد تشغيل الجهاز وحاول مرة أخرى، أو اسأل في صفحة نسخة PC على GitHub وأرفق الملف work\\setup.log.
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add work\\setup.log and the newest file in work\\logs.
+ar: إن توقف هنا مجددًا، فأعد تشغيل الجهاز وحاول مرة أخرى، أو اسأل في صفحة نسخة PC على GitHub وأرفق الملف work\\setup.log وأحدث ملف في work\\logs.
+en: It stopped in step %d of %d (%s).
+ar: توقف العمل في الخطوة %d من %d (%s).
+en: It stopped while %s.
+ar: توقف العمل أثناء هذه الخطوة: %s.
+en: It stopped before it started.
+ar: توقف العمل قبل أن يبدأ.
+en: The drive with the port's folder is full.
+ar: القرص الذي فيه مجلد نسخة PC ممتلئ.
+en: Free some space on it (about 16 GB are needed in all), or move the port's folder to another drive.
+ar: أفرغ بعض المساحة فيه (يلزم نحو 16 GB إجمالًا)، أو انقل مجلد نسخة PC إلى قرص آخر.
+en: Windows ran out of memory.
+ar: ذاكرة الجهاز لا تكفي.
+en: Close other programs (a browser, games).
+ar: أغلق البرامج الأخرى (المتصفح والألعاب).
+en: A part of the port's tools is missing (tools-cache\\slim).
+ar: جزء من أدوات نسخة PC مفقود (tools-cache\\slim).
+en: If an antivirus program is on this PC, look in its history for what it took and why.
+ar: إن كان على جهازك برنامج مكافحة فيروسات، فانظر في سجله لتعرف ما حذفه ولماذا.
+en: Another program holds a file of the port open.
+ar: برنامج آخر يستخدم ملفًا من ملفات نسخة PC.
+en: Another program holds a file of the port open (%s).
+ar: برنامج آخر يستخدم ملفًا من ملفات نسخة PC (%s).
+en: Close the game and any program that looks into the port's folder.
+ar: أغلق اللعبة وأي برنامج يستخدم مجلد نسخة PC.
+en: Windows did not let Setup write a file of the port.
+ar: لم يسمح Windows لبرنامج التثبيت بكتابة ملف من ملفات نسخة PC.
+en: Windows did not let Setup write in the port's folder (%s).
+ar: لم يسمح Windows لبرنامج التثبيت بالكتابة في مجلد نسخة PC (%s).
+en: Is the folder one of your own (not Program Files), and is the game closed?.
+ar: هل المجلد خاص بك (وليس Program Files)، وهل اللعبة مغلقة؟
+en: Windows reports a fault of the drive: a file could not be read or written.
+ar: أبلغ Windows عن خلل في القرص: تعذّرت قراءة ملف أو كتابته.
+en: The compiler crashed.
+ar: تعطّل برنامج البناء.
+en: If it crashes again at another place, the PC may not be stable (an overclocked processor or memory).
+ar: إن تعطّل مجددًا في موضع آخر، فقد يكون جهازك غير مستقر (بسبب كسر سرعة المعالج أو الذاكرة).
+en: A download did not work (%s).
+ar: تعذّر أحد التنزيلات (%s).
+en: Check your internet connection.
+ar: تحقق من اتصالك بالإنترنت.
+en: Check the internet connection and try again.
+ar: تحقق من اتصالك بالإنترنت وحاول مجددًا.
+en: Check the internet connection, then press Try again.
+ar: تحقق من اتصالك بالإنترنت، ثم اضغط «أعد المحاولة».
+en: An unexpected error: %s. It stopped in step %d of %d (%s). Press Try again: what is done so far is kept, and it goes on from there. If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+ar: خطأ غير متوقع: %s. توقف العمل في الخطوة %d من %d (%s). اضغط «أعد المحاولة»: ما اكتمل حتى الآن محفوظ، ويكمل العمل من حيث توقف. إن توقف هنا مجددًا، فأعد تشغيل الجهاز وحاول مرة أخرى، أو اسأل في صفحة نسخة PC على GitHub وأرفق السجل work\\setup.log.
+en: An unexpected error: %s. It stopped while %s. Press Try again: what is done so far is kept, and it goes on from there. If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+ar: خطأ غير متوقع: %s. توقف العمل أثناء هذه الخطوة: %s. اضغط «أعد المحاولة»: ما اكتمل حتى الآن محفوظ، ويكمل العمل من حيث توقف. إن توقف هنا مجددًا، فأعد تشغيل الجهاز وحاول مرة أخرى، أو اسأل في صفحة نسخة PC على GitHub وأرفق السجل work\\setup.log.
+en: Translating or compiling the game did not work.
+ar: تعذّر تحويل شيفرة اللعبة أو بناؤها.
+en: Translating or compiling the game did not work (%s).
+ar: تعذّر تحويل شيفرة اللعبة أو بناؤها (%s).
+en: GitHub could not be reached (%s).
+ar: تعذّر الاتصال مع GitHub (%s).
+en: Only %s GB free on this drive: the update needs about 3 GB.
+ar: المتاح على هذا القرص %s GB فقط، والتحديث يحتاج إلى نحو 3 GB.
+en: The game is still open from this folder: close it, then press Try again.
+ar: اللعبة ما زالت مفتوحة من هذا المجلد: أغلقها ثم اضغط «أعد المحاولة».
+en: The game is still open from this folder (Infamous2Recomp.exe): close it, then press Try again.
+ar: اللعبة ما زالت مفتوحة من هذا المجلد (Infamous2Recomp.exe): أغلقها ثم اضغط «أعد المحاولة».
+en: Not enough free space: your game's files need %s and the build about %s more, the drive has %s free.
+ar: المساحة المتاحة لا تكفي: ملفات لعبتك تحتاج إلى %s والبناء إلى نحو %s أخرى، والمتاح على القرص %s.
+en: Free some space, or put the port's folder on another drive.
+ar: أفرغ بعض المساحة، أو ضع مجلد نسخة PC على قرص آخر.
+en: Getting the game's %s from Sony's servers failed: %s. Check your internet connection and run Setup again: it goes on where it stopped. (Only if Sony's servers can't be reached from your network at all: an RPCS3 on this PC that has the game's 1.04 update and firmware 4.93 installed works too, Setup copies them from it.).
+ar: تعذّر جلب هذا من خوادم Sony: %s (%s). تحقق من اتصالك بالإنترنت وشغّل التثبيت مجددًا، فيكمل من حيث توقف. (إن تعذّر الوصول إلى خوادم Sony من شبكتك نهائيًا، فيكفي أن يكون على جهازك برنامج RPCS3 وفيه تحديث اللعبة 1.04 وبرنامج النظام 4.93، وعندها يأخذهما برنامج التثبيت منه.)
+en: Getting the game's %s from Sony's servers failed: %s. Check your internet connection and run Setup again: it goes on where it stopped. (Only if Sony's servers can't be reached from your network at all: an RPCS3 on this PC that has the game's 1.04 update and firmware 4.93 installed works too, Setup copies them from it.)
+ar: تعذّر جلب هذا من خوادم Sony: %s (%s). تحقق من اتصالك بالإنترنت وشغّل التثبيت مجددًا، فيكمل من حيث توقف. (إن تعذّر الوصول إلى خوادم Sony من شبكتك نهائيًا، فيكفي أن يكون على جهازك برنامج RPCS3 وفيه تحديث اللعبة 1.04 وبرنامج النظام 4.93، وعندها يأخذهما برنامج التثبيت منه.)
+en: update and firmware
+ar: تحديث اللعبة وملفات النظام
+en: firmware
+ar: ملفات النظام
+en: the game's update %s
+ar: تحديث اللعبة %s
+en: the PS3 system software 4.93
+ar: برنامج نظام PS3 ذو الإصدار 4.93
+en: the PS3 system software
+ar: برنامج نظام PS3
+en: The port's game engine was unpacked, but it is gone again (%s).
+ar: فُك ضغط محرك نسخة PC، لكنه اختفى بعد ذلك (%s).
+en: The compiler was unpacked, but it is gone again (%s).
+ar: فُك ضغط برنامج البناء، لكنه اختفى بعد ذلك (%s).
+en: The port's Python was unpacked, but it is gone again (%s).
+ar: فُك ضغط برنامج Python، لكنه اختفى بعد ذلك (%s).
+en: An antivirus program on this PC?
+ar: هل على جهازك برنامج مكافحة فيروسات؟
+en: Look in its history for what it took and why.
+ar: انظر في سجله لتعرف ما حذفه ولماذا.
+en: If you decide to allow it, press Try again.
+ar: وإن قررت السماح به، فاضغط «أعد المحاولة».
+en: The game was built, but %s is gone from work\\port\\build: most likely your antivirus removed it. Add the port's folder (%s) as an exclusion in Windows Security (Virus & threat protection > Manage settings > Exclusions), restore it from Protection history if it is there, then run Setup again.
+ar: بُنيت اللعبة، لكن %s اختفى من work\\port\\build: الأرجح أن برنامج مكافحة الفيروسات حذفه. انظر في سجل الحماية لتعرف ما حذفه ولماذا. وإن قررت السماح به، فاستعده من هناك، وأضف مجلد نسخة PC (%s) إلى الاستثناءات في «أمن Windows»، ثم شغّل التثبيت مجددًا.
+en: The game was built, but %s are gone from work\\port\\build: most likely your antivirus removed it. Add the port's folder (%s) as an exclusion in Windows Security (Virus & threat protection > Manage settings > Exclusions), restore it from Protection history if it is there, then run Setup again.
+ar: بُنيت اللعبة، لكن هذه الملفات اختفت من work\\port\\build: %s. الأرجح أن برنامج مكافحة الفيروسات حذفها. انظر في سجل الحماية لتعرف ما حذفه ولماذا. وإن قررت السماح بها، فاستعدها من هناك، وأضف مجلد نسخة PC (%s) إلى الاستثناءات في «أمن Windows»، ثم شغّل التثبيت مجددًا.
+en: Setup's script ended before it could say why.
+ar: انتهى سكربت التثبيت قبل أن يذكر السبب.
+en: Setup's script ended before it could say why (its last line: %s).
+ar: انتهى سكربت التثبيت قبل أن يذكر السبب (آخر سطر فيه: %s).
+en: Press Try again: what is done so far is kept.
+ar: اضغط «أعد المحاولة»: ما اكتمل حتى الآن محفوظ.
+en: If it stops again, ask on the port's GitHub page and add the log, work\\setup.log.
+ar: إن توقف مجددًا، فاسأل في صفحة نسخة PC على GitHub وأرفق السجل work\\setup.log.
+en: The copy of your game in the port's folder is not whole: Setup was stopped before it was done, and the game you chose then is not where it was.
+ar: نسخة لعبتك في مجلد نسخة PC غير مكتملة: توقف التثبيت قبل أن ينتهي، واللعبة التي اخترتها وقتها ليست في مكانها.
+en: Choose your game again (its folder, .iso or .pkg).
+ar: اختر لعبتك مجددًا (مجلدها أو ملفها .iso أو .pkg).
+en: What was copied already is kept.
+ar: ما نُسخ حتى الآن محفوظ.
+en: Close RPCS3 first (it decrypts one file per start).
+ar: أغلق RPCS3 أولًا (فهو يفك تشفير ملف واحد في كل تشغيل).
+en: This disc image is encrypted (a raw copy of the disc), and the ps3tool in this folder is an older one that can't decrypt disc images.
+ar: صورة القرص هذه مشفّرة (نسخة خام من القرص)، وأداة ps3tool في هذا المجلد قديمة ولا تستطيع فك تشفيرها.
+en: Run Setup again to get the newest port, or choose your game's decrypted folder (the one that holds PS3_GAME) or a decrypted .iso instead.
+ar: شغّل التثبيت مجددًا لجلب أحدث إصدار، أو اختر مجلد لعبتك بعد فك تشفيره (الذي يحتوي على PS3_GAME) أو ملف .iso غير مشفّر.
+en: Fix the MISS items first: %s.
+ar: أصلح هذا أولًا: %s.
+en: Vulkan graphics driver: update your graphics driver (NVIDIA, AMD or Intel)
+ar: حدّث تعريف بطاقة الرسوميات (NVIDIA أو AMD أو Intel)، فهي تحتاج إلى دعم Vulkan
+en: Port folder's drive: the port's folder is on a network drive. Put it in a folder on a drive in this PC, for example C:\\Games\\inFAMOUS2, and run Setup again
+ar: مجلد نسخة PC على قرص شبكة. ضعه في مجلد على قرص داخل جهازك، مثل C:\\Games\\inFAMOUS2، ثم شغّل التثبيت مجددًا
+en: One small file is missing: tools\\ps3tool.py, which unpacks and decrypts your game's files.
+ar: ملف صغير مفقود: tools\\ps3tool.py، وهو يفك ضغط ملفات لعبتك وتشفيرها.
+en: The game's decrypted program was damaged or of another version.
+ar: برنامج اللعبة بعد فك تشفيره تالف أو من إصدار آخر.
+en: Ready: inFAMOUS 2, %s (%s)
+ar: جاهزة: inFAMOUS 2، %s (%s)
+en: Ready: inFAMOUS 2, %s
+ar: جاهزة: inFAMOUS 2، %s
+en: Europe
+ar: أوروبا
+en: USA
+ar: أمريكا
+en: Turkey
+ar: تركيا
+en: Asia
+ar: آسيا
+en: HD textures: unpacking...
+ar: أنسجة HD: جارٍ فك الضغط…
+en: HD textures: unpacking (%d%)
+ar: أنسجة HD: جارٍ فك الضغط (%d%)
+en: If the game is running, close it and start it again.
+ar: إن كانت اللعبة تعمل، فأغلقها وشغّلها من جديد.
+en: The HD textures are in.
+ar: أُضيفت أنسجة HD.
+en: Turn them on in the game: F2 > Quality > HD texture pack.
+ar: فعّلها داخل اللعبة: F2 > الجودة > حزمة أنسجة HD.
+en: No file was chosen.
+ar: لم يُختر أي ملف.
+en: Choose the HD texture pack's zip, the one from the link in the README (about 894 MB).
+ar: اختر ملف zip الخاص بحزمة أنسجة HD، من الرابط الموجود في README (نحو 894 MB).
+en: Download it again from the link in the README, wait until the browser says it is finished, and choose the new file.
+ar: نزّله مجددًا من الرابط الموجود في README، وانتظر حتى يعلن المتصفح اكتمال التنزيل، ثم اختر الملف الجديد.
+en: The file is not there: %s.
+ar: الملف غير موجود: %s.
+en: %s is empty: the download did not finish.
+ar: الملف %s فارغ: لم يكتمل التنزيل.
+en: %s is a web page, not the pack: Google Drive did not send the file.
+ar: الملف %s صفحة ويب وليس الحزمة: لم يرسل Google Drive الملف.
+en: %s is not a zip file.
+ar: الملف %s ليس ملف zip.
+en: %s is not a zip file, or the download is broken.
+ar: الملف %s ليس ملف zip، أو أن التنزيل تالف.
+en: The zip is broken or only partly downloaded.
+ar: ملف zip تالف أو لم يكتمل تنزيله.
+en: %s holds a file that would land outside the port's folder, so nothing was unpacked.
+ar: في %s ملف كان سيُوضع خارج مجلد نسخة PC، لذلك لم يُفك ضغط شيء.
+en: %s is not the HD texture pack: it has no hdtex folder with textures in it.
+ar: الملف %s ليس حزمة أنسجة HD: لا يوجد فيه مجلد hdtex يحتوي على أنسجة.
+en: Not enough free space on %s: the textures need %.1f GB and %.1f GB is free.
+ar: لا توجد مساحة كافية على %s: تحتاج الأنسجة إلى %.1f GB، والمتاح %.1f GB.
+en: Free some space, then add the pack again.
+ar: وفّر بعض المساحة، ثم أضف الحزمة مجددًا.
+en: The textures are unpacked, but settings.ini could not be written.
+ar: فُك ضغط الأنسجة، لكن تعذّرت الكتابة في settings.ini.
+en: Another program holds a file open.
+ar: برنامج آخر يستخدم أحد الملفات.
+en: Close the game, wait until the download is finished, then add the pack again.
+ar: أغلق اللعبة، وانتظر حتى يكتمل التنزيل، ثم أضف الحزمة مجددًا.
+en: Windows did not let us write in the port's folder.
+ar: لم يسمح Windows بالكتابة في مجلد نسخة PC.
+en: Close the game, check that the folder is one of your own (not Program Files), then add the pack again.
+ar: أغلق اللعبة، وتأكد من أن المجلد من مجلداتك أنت (وليس Program Files)، ثم أضف الحزمة مجددًا.
+en: The textures could not be unpacked: %s Add the pack again: it goes on where it stopped.
+ar: تعذّر فك ضغط الأنسجة: %s أضف الحزمة مجددًا: يكمل العمل من حيث توقف.
+en: Few players have tried this edition so far.
+ar: لم يجرّب هذه النسخة إلا قليل من اللاعبين حتى الآن.
+en: Please tell us on the port's GitHub page how it goes.
+ar: أخبرنا في صفحة نسخة PC على GitHub كيف سار الأمر.
+en: These editions work: %s.
+ar: النسخ التي تعمل: %s.
+en: Whether this key fits your disc is checked first thing after you press Install.
+ar: يُفحص تطابق هذا المفتاح مع قرصك أول شيء بعد أن تضغط «ثبّت».
+en: %s is too short to be a disc key.
+ar: الملف %s أقصر من أن يكون مفتاح قرص.
+en: Choose this disc's key file: .dkey or .ird.
+ar: اختر ملف مفتاح هذا القرص (.dkey أو .ird).
+en: %s is not a license file (one has 16 bytes).
+ar: الملف %s ليس ملف ترخيص (حجم ملف الترخيص 16 بايت).
+en: Choose the .rap file your PS3 or RPCS3 uses for this game.
+ar: اختر ملف .rap الذي يستخدمه جهاز PS3 أو برنامج RPCS3 لهذه اللعبة.
+en: The digital (PSN) version is unlocked with your own license for it.
+ar: النسخة الرقمية (PSN) يُفك تشفيرها بترخيصك أنت.
+en: Choose your %s.rap file, the one your PS3 or RPCS3 uses for this game.
+ar: اختر ملف %s.rap، وهو الذي يستخدمه جهاز PS3 أو برنامج RPCS3 لهذه اللعبة.
+en: This disc image is not complete: %s of it are missing.
+ar: صورة القرص هذه غير مكتملة: ينقصها %s.
+en: This disc image is not complete: parts of it are still empty.
+ar: صورة القرص هذه غير مكتملة: ما زالت أجزاء منها فارغة.
+en: Wait until its download or copy is done, or copy it again.
+ar: انتظر حتى يكتمل تنزيلها أو نسخها، أو انسخها من جديد.
+en: This disc image is not a PS3 game disc.
+ar: صورة القرص هذه ليست لقرص لعبة PS3.
+en: This disc image is missing some of the game's files (%s).
+ar: صورة القرص هذه تنقصها بعض ملفات اللعبة (%s).
+en: This disc image is damaged (%s can't be read).
+ar: صورة القرص هذه تالفة (تتعذّر قراءة %s).
+en: Copy the disc again.
+ar: انسخ القرص من جديد.
+en: This is not a PS3 package.
+ar: هذه ليست حزمة PS3.
+en: This package (%s) is not one of the inFAMOUS 2 packages the port knows.
+ar: هذه الحزمة (%s) ليست من حزم inFAMOUS 2 التي تعرفها نسخة PC.
+en: Choose the package of the game itself.
+ar: اختر حزمة اللعبة نفسها.
+en: This package is an update or DLC for the disc version, not the game.
+ar: هذه الحزمة تحديث أو محتوى إضافي لنسخة القرص، وليست اللعبة.
+en: Choose your game's folder or its .iso: the port gets the updates by itself.
+ar: اختر مجلد لعبتك أو ملف .iso: نسخة PC تجلب التحديثات بنفسها.
+en: This package is not complete: %s of it are missing.
+ar: هذه الحزمة غير مكتملة: ينقصها %s.
+en: Wait until its download is done, or download it again from your PlayStation account.
+ar: انتظر حتى يكتمل تنزيلها، أو نزّلها مجددًا من حسابك في PlayStation.
+en: This package is only an update or DLC for the PSN version (%s), not the game.
+ar: هذه الحزمة مجرد تحديث أو محتوى إضافي لنسخة PSN (%s)، وليست اللعبة.
+en: The port needs version 01.03 of the PSN game.
+ar: تحتاج نسخة PC إلى الإصدار 01.03 من لعبة PSN.
+en: Which version is in the package shows only when it is unpacked.
+ar: لا يُعرف الإصدار الموجود في الحزمة إلا بعد فك ضغطها.
+en: This file is not finished yet (%s).
+ar: هذا الملف لم يكتمل بعد (%s).
+en: Wait until its download or copy is done, then choose the finished file.
+ar: انتظر حتى يكتمل تنزيله أو نسخه، ثم اختر الملف المكتمل.
+en: This file is still being downloaded.
+ar: ما زال هذا الملف قيد التنزيل.
+en: Wait until that is done, then choose it again.
+ar: انتظر حتى يكتمل، ثم اختره مجددًا.
+en: This file is empty (0 bytes).
+ar: هذا الملف فارغ (0 بايت).
+en: Download or copy it again.
+ar: نزّله أو انسخه من جديد.
+en: This is a packed file (zip, rar or 7z).
+ar: هذا ملف مضغوط (zip أو rar أو 7z).
+en: Unpack it first, then choose the folder or the .iso that comes out.
+ar: فك ضغطه أولًا، ثم اختر المجلد أو ملف .iso الذي يخرج منه.
+en: This is a key file, not the game.
+ar: هذا ملف مفتاح، وليس اللعبة.
+en: Choose the game first: its folder, its .iso or its .pkg file.
+ar: اختر اللعبة أولًا: مجلدها أو ملفها (.iso أو .pkg).
+en: This is only one file of the game.
+ar: هذا ملف واحد فقط من ملفات اللعبة.
+en: Choose the whole folder instead: %s
+ar: اختر المجلد كاملًا بدلًا منه: %s
+en: This is not a PS3 game.
+ar: هذه ليست لعبة PS3.
+en: This file can't be read as a disc image.
+ar: لا يمكن قراءة هذا الملف كصورة قرص.
+en: Copy the disc again, as an .iso file.
+ar: انسخ القرص من جديد في ملف .iso.
+en: This folder is empty.
+ar: هذا المجلد فارغ.
+en: Choose the folder that holds PS3_GAME, or the game's .iso or .pkg file.
+ar: اختر المجلد الذي فيه PS3_GAME، أو ملف اللعبة (.iso أو .pkg).
+en: Choose the folder that holds PS3_GAME, or the game's .iso.
+ar: اختر المجلد الذي فيه PS3_GAME، أو ملف .iso الخاص باللعبة.
+en: The game is in this folder as a file.
+ar: اللعبة موجودة في هذا المجلد كملف.
+en: Choose the file itself: %s
+ar: اختر الملف نفسه: %s
+en: This is only a part of the game.
+ar: هذا جزء من اللعبة فقط.
+en: The game is deeper inside this folder.
+ar: اللعبة في مجلد أعمق داخل هذا المجلد.
+en: Choose this instead: %s
+ar: اختر هذا بدلًا منه: %s
+en: This is about the file %s in this folder.
+ar: المقصود هو الملف %s في هذا المجلد.
+en: This copy is damaged or not complete (its PARAM.SFO can't be read).
+ar: هذه النسخة تالفة أو غير مكتملة (تتعذّر قراءة PARAM.SFO).
+en: This copy is not complete (PS3_GAME\\PARAM.SFO is missing).
+ar: هذه النسخة غير مكتملة (الملف PS3_GAME\\PARAM.SFO مفقود).
+en: Copy the whole game again.
+ar: انسخ اللعبة كاملة من جديد.
+en: This PSN copy is not complete (USRDIR\\EBOOT.BIN is missing).
+ar: نسخة PSN هذه غير مكتملة (الملف USRDIR\\EBOOT.BIN مفقود).
+en: Copy the whole %s folder again.
+ar: انسخ المجلد %s كاملًا من جديد.
+en: Choose the %s folder itself.
+ar: اختر المجلد %s نفسه.
+en: These are the files of the game's PS3_GAME folder.
+ar: هذه هي ملفات مجلد PS3_GAME الخاص باللعبة.
+en: Name this folder PS3_GAME again, then choose it.
+ar: أعد تسمية هذا المجلد إلى PS3_GAME، ثم اختره.
+en: This is only the game's update, as RPCS3 keeps it, not the game.
+ar: هذا تحديث اللعبة فقط كما يحفظه RPCS3، وليس اللعبة.
+en: There is only an unfinished file in this folder (%s).
+ar: لا يوجد في هذا المجلد إلا ملف غير مكتمل (%s).
+en: Wait until its download or copy is done.
+ar: انتظر حتى يكتمل تنزيله أو نسخه.
+en: There is only a packed file in this folder (%s).
+ar: لا يوجد في هذا المجلد إلا ملف مضغوط (%s).
+en: The PSN version's folder is named NPUA80638 or NPEA00318.
+ar: مجلد نسخة PSN اسمه NPUA80638 أو NPEA00318.
+en: An .iso or a .pkg file works too.
+ar: يمكنك أيضًا اختيار ملف .iso أو .pkg.
+en: The game was found in %s.
+ar: وُجدت اللعبة في %s.
+en: This PSN copy is version %s, and the port needs 01.03.
+ar: إصدار نسخة PSN هذه %s، وتحتاج نسخة PC إلى 01.03.
+en: Install the game's update in RPCS3 or on your PS3, then choose the %s folder again.
+ar: ثبّت تحديث اللعبة في RPCS3 أو على جهاز PS3، ثم اختر المجلد %s مجددًا.
+en: The game's files in this folder are still encrypted or damaged.
+ar: ملفات اللعبة في هذا المجلد ما زالت مشفّرة أو أنها تالفة.
+en: The port needs a decrypted copy, the same kind RPCS3 uses.
+ar: تحتاج نسخة PC إلى نسخة مفكوكة التشفير، من النوع الذي يستخدمه RPCS3.
+en: This copy is missing some of the game's files.
+ar: تنقص هذه النسخة بعض ملفات اللعبة.
+en: This copy is missing some of the game's files (%s).
+ar: تنقص هذه النسخة بعض ملفات اللعبة (%s).
+en: No game is chosen yet.
+ar: لم تُختر لعبة بعد.
+en: Setup was stopped before it was done.
+ar: توقف التثبيت قبل أن يكتمل.
+en: It goes on with the game you chose then: %s
+ar: يكمل باللعبة التي اخترتها وقتها: %s
+en: The copy of your game in the port's folder is not whole, because Setup was stopped.
+ar: نسخة لعبتك في مجلد نسخة PC غير مكتملة، لأن التثبيت توقف.
+en: Choose your game again: its folder, .iso or .pkg.
+ar: اختر لعبتك مجددًا: مجلدها أو ملفها (.iso أو .pkg).
+en: The path of %s is too long for Windows.
+ar: مسار %s أطول مما يسمح به Windows.
+en: Move your game to a folder with a short path, for example C:\\Games, and choose it there.
+ar: انقل لعبتك إلى مجلد مساره قصير، مثل C:\\Games، ثم اخترها من هناك.
+en: %s is not there any more.
+ar: لم يعد %s موجودًا.
+en: Is its drive still connected?
+ar: هل ما زال قرصه موصولًا؟
+en: Your game is on a network drive: copying it into the port's folder can take longer.
+ar: لعبتك على قرص شبكة: قد يستغرق نسخها إلى مجلد نسخة PC وقتًا أطول.
+en: This game could not be checked now (%s).
+ar: تعذّر فحص هذه اللعبة الآن (%s).
+en: It is checked when you press Install.
+ar: تُفحص حين تضغط «ثبّت».
+en: This edition of inFAMOUS 2 (%s) is not known to the port yet.
+ar: هذا الإصدار من inFAMOUS 2 (%s) غير معروف لنسخة PC بعد.
+en: Please tell us about it on the port's GitHub page.
+ar: أخبرنا عنه من فضلك في صفحة نسخة PC على GitHub.
+en: This is the first inFAMOUS, not inFAMOUS 2.
+ar: هذه inFAMOUS الأولى، وليست inFAMOUS 2.
+en: This copy doesn't say which game it is.
+ar: لا يظهر في هذه النسخة أي لعبة هي.
+en: Copy your game again.
+ar: انسخ لعبتك من جديد.
+en: Windows doesn't let the port read %s.
+ar: لا يسمح Windows لنسخة PC بقراءة %s.
+en: Copy your game to a folder of your own, and choose it there.
+ar: انسخ لعبتك إلى مجلد خاص بك، ثم اخترها من هناك.
+en: Another program has %s open.
+ar: ثمة برنامج آخر يستخدم %s.
+en: Close it, or wait until its download or copy is done, then choose the file again.
+ar: أغلقه، أو انتظر حتى يكتمل التنزيل أو النسخ، ثم اختر الملف مجددًا.
+en: %s can't be read: %s.
+ar: تتعذّر قراءة %s: %s.
+en: Copy your game to another drive, and choose it there.
+ar: انسخ لعبتك إلى قرص آخر، ثم اخترها من هناك.
+en: There is a key file with another name next to it: %s.
+ar: بجانبها ملف مفتاح باسم مختلف: %s.
+en: Choose it if it belongs to this disc.
+ar: اختره إن كان يخص هذا القرص.
+en: Your RPCS3 has it: choose %s.
+ar: هو موجود في RPCS3 لديك: اختر %s.
+en: There is a license with another name next to it: %s.
+ar: بجانبها ملف ترخيص باسم مختلف: %s.
+en: Choose it if it belongs to this game.
+ar: اختره إن كان يخص هذه اللعبة.
+en: This disc image can't be read.
+ar: تتعذّر قراءة صورة القرص هذه.
+en: Copy it to another drive, or copy the disc again.
+ar: انقلها إلى قرص آخر، أو انسخ القرص من جديد.
+en: For DLC, put its *.edat files into the port's folder dlc, or install the package in RPCS3.
+ar: للمحتوى الإضافي (DLC)، ضع ملفات *.edat في مجلد dlc داخل مجلد نسخة PC، أو ثبّت الحزمة في RPCS3.
+en: There is an unfinished file in this folder (%s), but no game yet.
+ar: في هذا المجلد ملف لم يكتمل بعد (%s)، ولا توجد لعبة حتى الآن.
+en: There is a packed file in this folder (%s), but no game.
+ar: في هذا المجلد ملف مضغوط (%s)، ولا توجد لعبة.
+en: If you have the disc's .iso and its key file (.dkey or .ird), choose the .iso: the port decrypts it for you.
+ar: إن كان لديك ملف القرص (.iso) وملف مفتاحه (.dkey أو .ird)، فاختر ملف .iso: تفك نسخة PC تشفيره لك.
+en: the new version
+ar: الإصدار الجديد
+en: the list of versions
+ar: قائمة الإصدارات
+en: no internet connection, trying again (%d)
+ar: لا يوجد اتصال بالإنترنت، تُعاد المحاولة (%d)
+en: %s has a problem (%d), trying again (%d)
+ar: في %s مشكلة (%d)، تُعاد المحاولة (%d)
+en: %s can't be continued, trying again (%d)
+ar: تعذّر إكمال %s، تُعاد المحاولة (%d)
+en: the drive is full: there is no room for %s.
+ar: القرص ممتلئ: لا مكان لـ%s.
+en: Free some space on it, then press Try again: what is done so far is kept.
+ar: أفرغ بعض المساحة فيه، ثم اضغط «أعد المحاولة»: ما اكتمل حتى الآن محفوظ.
+en: Windows could not make a safe connection for %s.
+ar: تعذّر على Windows إجراء اتصال آمن لتنزيل %s.
+en: Are the PC's date and time right?
+ar: هل التاريخ والوقت في الجهاز صحيحان؟
+en: If they are, try another internet connection, then press Try again.
+ar: إن كانا صحيحين، فجرّب اتصالًا آخر بالإنترنت، ثم اضغط «أعد المحاولة».
+en: GitHub has answered too many questions from this internet connection.
+ar: كثرت الطلبات إلى GitHub من هذا الاتصال بالإنترنت.
+en: Try again in %d minutes.
+ar: حاول مجددًا بعد %d دقيقة.
+en: %s is not on %s any more (%d).
+ar: لم يعد %s موجودًا على %s (%d).
+en: Get the newest version of the port from %s.
+ar: اجلب أحدث إصدار من نسخة PC من %s.
+en: %s does not give out %s (%d).
+ar: رفض %s إرسال %s (%d).
+en: If this is a school's or company's internet connection, try another one, then press Try again.
+ar: إن كان هذا اتصال مدرسة أو شركة، فجرّب اتصالًا آخر، ثم اضغط «أعد المحاولة».
+en: %s could not be written (%s).
+ar: تعذّرت كتابة %s (%s).
+en: Is the port's folder one of your own (not Program Files), and is there room on the drive?
+ar: هل مجلد نسخة PC مجلد خاص بك (وليس Program Files)، وهل في القرص مساحة كافية؟
+en: Then press Try again.
+ar: ثم اضغط «أعد المحاولة».
+en: %s has a problem (%d), so %s could not be downloaded.
+ar: في %s مشكلة (%d)، فتعذّر تنزيل %s.
+en: %s has a problem (%d).
+ar: في %s مشكلة (%d).
+en: Wait a while, then press Try again: what is done so far is kept.
+ar: انتظر قليلًا، ثم اضغط «أعد المحاولة»: ما اكتمل حتى الآن محفوظ.
+en: Wait a while, then press Try again.
+ar: انتظر قليلًا، ثم اضغط «أعد المحاولة».
+en: no internet connection for %d minutes while downloading %s, after %d MB of it.
+ar: انقطع الاتصال بالإنترنت مدة %d دقائق أثناء تنزيل %s، بعد وصول %d MB منه.
+en: no internet connection for %d minutes while downloading %s.
+ar: انقطع الاتصال بالإنترنت مدة %d دقائق أثناء تنزيل %s.
+en: Check the connection, then press Try again: what is done so far is kept.
+ar: تحقق من الاتصال، ثم اضغط «أعد المحاولة»: ما اكتمل حتى الآن محفوظ.
+en: %s arrived damaged twice, so it is not used.
+ar: وصل %s تالفًا مرتين، فلن يُستخدم.
+en: Something on the way changes it.
+ar: ثمة ما يغيّره في الطريق.
+en: Try again later, or with another internet connection.
+ar: حاول لاحقًا، أو باتصال آخر بالإنترنت.
+en: %s could not be reached: there is no internet connection.
+ar: تعذّر الوصول إلى %s: لا يوجد اتصال بالإنترنت.
+en: Check it, then press Try again.
+ar: تحقق منه، ثم اضغط «أعد المحاولة».
+en: Setup stood still for %d minutes at "%s", so it was started again by itself.
+ar: توقف التثبيت عن الحركة %d دقائق عند «%s»، فأُعيد تشغيله تلقائيًا.
+en: Setup stood still for %d minutes at its start, so it was started again by itself.
+ar: توقف التثبيت عن الحركة %d دقائق عند بدايته، فأُعيد تشغيله تلقائيًا.
+en: What is done so far is kept.
+ar: ما اكتمل حتى الآن محفوظ.
+en: Setup stood still %d times, the last time at "%s".
+ar: توقف التثبيت عن الحركة %d مرات، آخرها عند «%s».
+en: Setup stood still %d times, the last time at its start.
+ar: توقف التثبيت عن الحركة %d مرات، آخرها عند بدايته.
+en: Setup stood still at "%s", and Windows could not end it.
+ar: توقف التثبيت عن الحركة عند «%s»، وتعذّر على Windows إنهاؤه.
+en: Restart the PC, then start this again: what is done so far is kept.
+ar: أعد تشغيل الجهاز، ثم ابدأ من جديد: ما اكتمل حتى الآن محفوظ.
+en: The drive is full: there is no room for %s.
+ar: القرص ممتلئ: لا مكان لـ%s.
+en: No internet connection for %d minutes while downloading %s, after %d MB of it.
+ar: انقطع الاتصال بالإنترنت مدة %d دقائق أثناء تنزيل %s، بعد وصول %d MB منه.
+en: No internet connection for %d minutes while downloading %s.
+ar: انقطع الاتصال بالإنترنت مدة %d دقائق أثناء تنزيل %s.
+en: If it stops again, ask on the port's GitHub page and add the log, work\\setup.log
+ar: إن توقف مجددًا، فاسأل في صفحة نسخة PC على GitHub وأرفق السجل work\\setup.log
+en: downloading %s from Sony failed: %s. Check the internet connection, then press Try again (what was downloaded so far is kept)
+ar: تعذّر تنزيل %s من Sony: %s. تحقق من اتصال الإنترنت، ثم اضغط «أعد المحاولة» (ما نُزّل حتى الآن محفوظ)
+en: downloading %s from Sony failed: %s, twice. Try again later, or with another internet connection
+ar: تعذّر تنزيل %s من Sony مرتين: %s. حاول لاحقًا، أو باتصال آخر بالإنترنت

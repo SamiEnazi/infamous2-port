@@ -20,12 +20,12 @@
 #define TAU 6.2831853f
 
 /* ---- the sounds -------------------------------------------------------------------------------------------------------------------- */
-enum { SND_GLOCK, SND_M16HZ, SND_COLERAY, SND_BOLTACTION,                       /* the gun's own part of a shot */
+enum { SND_SHORT_FUSE, SND_M16HZ, SND_COLERAY, SND_BOLTACTION,                       /* the gun's own part of a shot */
        SND_ZAP, SND_PINBALL, SND_TRIPWIRE,                                      /* the bullet's */
        SND_BOUNCE, SND_WALL, SND_STICK, SND_BODY, SND_HEAD, SND_KILL, SND_DRY, SND_SNAP, SND_FENCE, SND_CHARGE,
        SND_TICK, SND_TICK_HEAD, SND_TICK_KILL, SND_COUNT };
 static const struct { const char* name; float sec; int many; float peak; } k_snd[SND_COUNT] = {
-    { "gun_glock", 0.42f, 5, 0.80f }, { "gun_m16hz", 0.30f, 5, 0.70f }, { "gun_coleray", 0.70f, 4, 0.90f }, { "gun_boltaction", 1.10f, 4, 0.95f },
+    { "gun_short_fuse", 0.42f, 5, 0.80f }, { "gun_m16hz", 0.30f, 5, 0.70f }, { "gun_coleray", 0.70f, 4, 0.90f }, { "gun_boltaction", 1.10f, 4, 0.95f },
     { "zap", 0.55f, 6, 0.85f }, { "pinball", 0.55f, 5, 0.80f }, { "tripwire", 0.45f, 5, 0.75f },
     { "bounce", 0.40f, 6, 0.75f }, { "wall", 0.45f, 6, 0.70f }, { "stick", 0.40f, 4, 0.70f }, { "body", 0.45f, 6, 0.85f }, { "head", 0.35f, 4, 0.80f },
     { "kill", 1.10f, 4, 0.95f }, { "dry", 0.22f, 5, 0.50f }, { "fence_snap", 0.60f, 4, 0.90f }, { "fence_hum", 4.0f, 2, 0.60f }, { "charge", 2.0f, 1, 0.50f },
@@ -128,7 +128,7 @@ static void make(desk* d, int kind)
 {
     switch (kind) {
     /* the gun: crack, push, and its moving parts */
-    case SND_GLOCK:
+    case SND_SHORT_FUSE:
         spark(d, 0, 1.3f, 1.6f, 3200, 0.8f); rush(d, 0, 0.09f, 2600, 700, 0.8f, 0.9f, 0.0005f, 0.018f);
         push_(d, 0, vary(d, 210, 0.05f), 58, 0.022f, 1.25f, 0.050f);
         ring_(d, 0.034f, vary(d, 2350, 0.04f), k_metal, 5, 0.10f, 0.011f); ring_(d, 0.071f, vary(d, 1780, 0.04f), k_metal, 5, 0.085f, 0.014f);
@@ -330,9 +330,9 @@ void pc_guns_sound_feed(const pc_guns_state* st, const pc_shot* shot, int n)
         const int foe = (e->what & PC_HIT_ENEMY) != 0, down = (e->what & PC_HIT_DEFEATED) != 0, head = (e->what & PC_HIT_HEAD) != 0;
         switch (e->kind) {
         case PC_SHOT_FLASH: if (is_new) {
-            const int w = e->weapon > PC_GUN_AMP && e->weapon < PC_GUN_COUNT ? e->weapon : PC_GUN_GLOCK, b = e->bullet >= 0 && e->bullet < PC_BULLET_COUNT ? e->bullet : 0;
+            const int w = e->weapon > PC_GUN_AMP && e->weapon < PC_GUN_COUNT ? e->weapon : PC_GUN_SHORT_FUSE, b = e->bullet >= 0 && e->bullet < PC_BULLET_COUNT ? e->bullet : 0;
             const float big = w == PC_GUN_BOLTACTION || w == PC_GUN_COLERAY ? 1.15f : 1.0f;
-            say(SND_GLOCK + w - PC_GUN_GLOCK, e->a, 0.46f * g * big, 900, p, 0);
+            say(SND_SHORT_FUSE + w - PC_GUN_SHORT_FUSE, e->a, 0.46f * g * big, 900, p, 0);
             say(SND_ZAP + b, e->a, 0.62f * g * big, 900, p * (0.98f + 0.04f * chance()), 0);
             } break;
         case PC_SHOT_HIT: if (is_new) {
@@ -432,6 +432,12 @@ static void begin(void)
 #endif
     fprintf(stderr, "[guns] own sounds: being made\n");
 }
+float pc_effects_volume(void)
+{
+    float v = 1.0f;
+    if (vm_base) { const unsigned char* p = vm_base + EFFECTS_VOLUME; const uint32_t w = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; float g; memcpy(&g, &w, 4); if (g >= 0.0f && g <= 1.0f) v = g; }
+    return v;
+}
 void pc_guns_sound_mix(float* out, int frames)
 {
     const int now = __atomic_load_n(&s_state, __ATOMIC_ACQUIRE);
@@ -439,7 +445,5 @@ void pc_guns_sound_mix(float* out, int frames)
     static pc_guns_state st; static pc_shot shot[PC_SHOTS_MAX];
     if (!pc_guns_read(&st)) return;
     if (st.frame != s_m.frame || !s_m.first) { uint32_t f; const int n = pc_guns_shots_read(shot, PC_SHOTS_MAX, &f); pc_guns_sound_feed(&st, shot, n); }
-    float v = 1.0f;
-    if (vm_base) { const unsigned char* p = vm_base + EFFECTS_VOLUME; const uint32_t w = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; float g; memcpy(&g, &w, 4); if (g >= 0.0f && g <= 1.0f) v = g; }
-    pc_guns_sound_render(out, frames, v * s_volume * LEVEL);
+    pc_guns_sound_render(out, frames, pc_effects_volume() * s_volume * LEVEL);
 }

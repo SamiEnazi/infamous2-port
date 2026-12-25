@@ -9,16 +9,16 @@
 #      step 9 waits for the rest of it (tools\setup_copy.ps1). Only a PSN package is waited for before step 4: the
 #      program to translate is in it.
 #   3. the game's 1.04 update and the PS3 firmware files into game\: the port's own, else RPCS3's copies when it has
-#      them, else Sony's own servers, unpacked with tools\ps3tool.py (tools\sony_files.py). The game makes its 2.4 GB
-#      HDD install itself at its first start (RPCS3's copy is used when there is one).
+#      them, else Sony's own servers, unpacked with tools\ps3tool.py (tools\sony_files.py). The game's own 2.4 GB HDD
+#      install is not needed: the engine reads those files from the port's copy of the game (engine: ppu_fs_install.h).
 #   4. decrypt the 1.04 EBOOT (tools\ps3tool.py, else RPCS3, or your own decryptor: tools\decrypt.ps1)
 #                                                                    -> eboot\EBOOT_upd104.elf
 #   5. (the build's Python: the embeddable one from step 2)   6. (SDL3, Vulkan, glslang: not needed, the engine is prebuilt)
 #   7. (the shortcut's icon: in step 9)
 #   8. translate the game and compile it into the game module beside the engine
 #                                                                    -> work\port\build\Infamous2Game.dll (+ the engine)
-#   9. the rest of the copy, your DLC, the shortcut's icon from the player's own ICON0.PNG (work\icon\app.ico), a
-#      desktop shortcut
+#   9. the rest of the copy, your DLC, the shortcut's icon from the player's own ICON0.PNG (work\icon\app.ico),
+#      "inFAMOUS 2.exe" for an install that has none or an older one (tools\launcher.ps1), a desktop shortcut
 #  10. with -Cleanup: delete what only this build needed (tools\setup_cleanup.ps1). The port's tools (about 220 MB
 #      unpacked) and the build files stay for the next update: an update that changes a few files then downloads only
 #      a changed tool and rebuilds only what changed, in minutes. -NoBuildCache (or PORT_BUILD_CACHE=0:
@@ -78,7 +78,14 @@ $stepNow = "before its first step"
 . (Join-Path $PSScriptRoot "setup_common.ps1")
 . (Join-Path $PSScriptRoot "slim_tools.ps1")
 . (Join-Path $PSScriptRoot "shortcut.ps1")
+. (Join-Path $PSScriptRoot "launcher.ps1")
 . (Join-Path $PSScriptRoot "setup_copy.ps1")
+. (Join-Path $PSScriptRoot "game_before.ps1")
+# The old game stays at hand until this one is whole (a game chosen anew: a new install, nothing to go back to)
+try {
+    if ($Source -and $Source.TrimEnd('\') -notin (Join-Path $root "game\disc"), (Join-Path $root "game\psn")) { Complete-GameBefore $root }
+    elseif (-not (Test-GameBeforeBusy $root)) { if (Get-GameBefore $root) { Set-GameBefore $root (Get-GameBefore $root) } else { Save-GameBefore $root } }
+} catch { "  note: the game from before is not kept ($($_.Exception.Message))" }
 . (Join-Path $PSScriptRoot "setup_shaders.ps1")
 $sw = [Diagnostics.Stopwatch]::StartNew()
 # the training run on this PC only with PORT_TRAIN_PGO=1 (the old way); else the release's shipped module profile
@@ -142,14 +149,20 @@ if (-not $Source -or (& $nameOf $Source)) {
                "Choose your game again (its folder, .iso or .pkg). What was copied already is kept")
     }
 }
-if ((Test-Path -LiteralPath $Source -PathType Container)) { $Source = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\') }
-elseif (Test-Path -LiteralPath $Source -PathType Leaf) { $Source = (Resolve-Path -LiteralPath $Source).Path }
+if ((Test-Path -LiteralPath $Source -PathType Container)) { $Source = (Resolve-Path -LiteralPath $Source).ProviderPath.TrimEnd('\') }   # (ProviderPath: .Path of a \\server\folder is no path a program can open)
+elseif (Test-Path -LiteralPath $Source -PathType Leaf) { $Source = (Resolve-Path -LiteralPath $Source).ProviderPath }
 if ($Rpcs3) {
-    if (Test-Path -LiteralPath (Join-Path $Rpcs3 "rpcs3.exe")) { $Rpcs3 = (Resolve-Path -LiteralPath $Rpcs3).Path.TrimEnd('\') }
+    if (Test-Path -LiteralPath (Join-Path $Rpcs3 "rpcs3.exe")) { $Rpcs3 = (Resolve-Path -LiteralPath $Rpcs3).ProviderPath.TrimEnd('\') }
     else { "  note: no rpcs3.exe in ${Rpcs3}: RPCS3 is not used"; $Rpcs3 = "" }
 }
 $src = Get-GameSource $Source $Rpcs3
 if ($src.Kind -eq "folder" -and $src.Folder) { $Source = $src.Folder }
+# no RPCS3 named, and the digital game chosen lies in one: its license is there too
+# (tools\recomplauncher.ps1, which sets PORT_BUILD_CACHE=0, has looked for it already: no -Rpcs3 from there means none, or --no-rpcs3)
+if (-not $Rpcs3 -and $env:PORT_SETUP_NO_RPCS3 -ne "1" -and $env:PORT_BUILD_CACHE -ne "0") {
+    $Rpcs3 = [string](Get-Rpcs3OfGame $Source)
+    if ($Rpcs3) { "  RPCS3: your game is in its folder ($Rpcs3): its license, update and firmware are used where they are there" }
+}
 # (GitHub #89) Is an old link the game this run works with? Not when its folder is gone (it was inside an RPCS3
 # folder that was removed since, or on a drive that is not there) and the player chose another copy now.
 $linkIsSource = $false
@@ -259,6 +272,18 @@ if (-not (Test-Path -LiteralPath $ps3tool) -and -not (Test-Path -LiteralPath (Jo
 if (($src.Kind -eq "iso" -and $src.Encrypted) -or ($isPsn -and -not (Test-Path -LiteralPath (Join-Path $root "eboot\EBOOT_upd104.elf")))) {
     $modes = Get-Ps3ToolModes
     if ($null -eq $modes) { $modes = @() }
+    if ($modes -notcontains $(if ($src.Kind -eq "iso") { "iso" } else { "psn-rap" }) -and (Test-Path -LiteralPath $ps3tool)) {
+        # an older one, left there by a zip unpacked over an old folder: the newest from GitHub takes its place (offline: it stays)
+        "  the ps3tool in this folder is an older one: getting the newest"
+        Move-Item -LiteralPath $ps3tool "$ps3tool.old" -Force
+        $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        try { & $py -I (Join-Path $PSScriptRoot "sony_files.py") ps3tool --root $root 2>&1 | ForEach-Object { "  $_" } } finally {
+            $ErrorActionPreference = $eap
+            if (Test-Path -LiteralPath $ps3tool) { Remove-Item -LiteralPath "$ps3tool.old" -Force } else { Move-Item -LiteralPath "$ps3tool.old" $ps3tool -Force }
+        }
+        $modes = Get-Ps3ToolModes
+        if ($null -eq $modes) { $modes = @() }
+    }
     "  this ps3tool offers: $(if ($modes.Count) { $modes -join ', ' } else { '(nothing it could say)' })"
     if ($src.Kind -eq "iso" -and $src.Encrypted) {
         if ($modes -notcontains "iso") { throw $script:IsoCant }
@@ -326,12 +351,21 @@ if ($isLink) {
     }
 }
 $hdd = Get-Rpcs3Dir $Rpcs3 "dev_hdd0" "game\$title\PARAM.SFO"
-# The game copies 2.4 GB to the HDD on its first boot (<title>_INSTALL): RPCS3's copy if there is one, else the
-# game does the install itself (about a minute, behind the title screen).
+# The game copies 2.4 GB of its files to the HDD on its first boot (<title>_INSTALL). The port reads them from its own copy
+# of the game instead (engine: runtime\ppu\ppu_fs_install.h), so nothing is copied, except when that can't be: the game's
+# folder stays elsewhere as a link (on another drive the game still installs itself), or its archives are unpacked.
+# Then RPCS3's copy is taken if there is one.
 $instDst = Join-Path $game "dev_hdd0\game\${title}_INSTALL"
 $inst = if ($hdd) { Join-Path $hdd "game\${title}_INSTALL" } else { $null }
 if ($inst -and -not (Test-Path -LiteralPath $inst)) { $inst = $null }
-if (-not $inst -and -not (Test-Path -LiteralPath $instDst)) { "  the game's HDD install (2.4 GB): the game makes it itself at its first start" }
+$packed = $true
+if (Test-Path -LiteralPath $Source -PathType Container) {
+    $packed = @("PS3_GAME\USRDIR", "USRDIR", ".") | Where-Object { Test-Path -LiteralPath (Join-Path $Source "$_\cache\psarc\install2\infamous2.psarc_s") }
+}
+if ($packed -and -not ($isLink -and $keep)) {
+    if ($inst -or -not (Test-Path -LiteralPath $instDst)) { "  the game's HDD install (2.4 GB): not needed, its files are read from the port's copy of your game" }
+    $inst = $null
+}
 $copying = -not ($isLink -and $keep)
 $pickFile = Join-Path $root "work\setup-source.txt"
 if ($copying) {
@@ -488,6 +522,8 @@ $env:PORT_PYTHON = $py
 # (specs) compile jobs from the cores and the free memory Windows reports (Get-BuildJobs); -Jobs / PORT_JOBS override
 # PORT_JOBS set by the player (a cooler, slower build; GitHub #139) counts for the translation too, which else takes every thread
 if (-not $env:PORT_LIFT_JOBS) { if ($Jobs -gt 0) { $env:PORT_LIFT_JOBS = "$Jobs" } elseif ($env:PORT_JOBS) { $env:PORT_LIFT_JOBS = $env:PORT_JOBS } }
+# started again after a step that stood still (tools\run_steps.ps1): half of the threads, which needs half of the memory
+if (-not $env:PORT_LIFT_JOBS -and $env:PORT_SETUP_AGAIN) { $env:PORT_LIFT_JOBS = "$([Math]::Max(1, [int][Math]::Floor([Environment]::ProcessorCount / 2)))" }
 $bj = Get-BuildJobs $Jobs
 $env:PORT_JOBS = [string]$bj.Jobs
 "  build jobs: $($bj.Why)"
@@ -701,6 +737,7 @@ $iconRoot = Get-GameRoot $discDir   # ($null: game\disc holds no game; never a r
 if ($iconRoot) { try { & (Join-Path $PSScriptRoot "make_icon.ps1") -Icon0 (Join-Path $iconRoot "ICON0.PNG") } catch { "  no icon: $_ (the game still builds)" } }
 else { "  no icon: no game found in game\disc (the game still builds)" }
 
+Update-PortLauncher $realRoot (Split-Path $slim.Engine)   # (before the shortcut, which opens it)
 if (-not $NoShortcut) {
     # tools\play.ps1 makes it again at each start when the port's folder was moved or copied (work\shortcut.txt)
     $lnkPath = New-PortShortcut $realRoot
@@ -715,6 +752,7 @@ else { "  kept the build tools and files (no -Cleanup): tools\setup_cleanup.ps1 
 Start-Sleep -Seconds 5
 Assert-GameFiles
 Remove-Item -LiteralPath $pickFile -Force -ErrorAction SilentlyContinue   # done: nothing to go on with
+Complete-GameBefore $root
 "  the game: work\port\build\Infamous2Recomp.exe and its game module are there"
 # from here on the install is complete: stopped, skipped or not possible, the shaders are only a convenience
 Invoke-ShaderStep $root

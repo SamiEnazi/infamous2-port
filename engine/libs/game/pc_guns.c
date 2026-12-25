@@ -1,6 +1,6 @@
 /* pc_guns.c -- Cole's guns: what is published (pc_guns.h), the weapon files, the trigger. No game in here (pc_guns_game.c).
  *
- *   PS3_PC_GUNS=1          on
+ *   PS3_PC_GUNS=0          off (F2 > Mods > Cole's guns). On, nothing of it runs in the pose, the pad or the picture until a gun is picked (pc_guns_awake)
  *   PS3_PC_GUNS_DIR=<dir>  the weapon files (else the folder "guns" beside the program, else the shipped assets/guns beside it or up to four folders above; without files the built-in numbers)
  *   PS3_PC_GUNS_START=w,b  the gun and the bullet he starts with (tests)
  *
@@ -19,6 +19,8 @@
 unsigned long long ps3_ms_now(void);
 
 static int s_on = -1;
+static volatile int s_awake;
+int pc_guns_awake(void) { return __atomic_load_n(&s_awake, __ATOMIC_RELAXED); }
 static volatile int s_weapon, s_bullet;
 static void start(void);
 int pc_guns_on(void)
@@ -28,8 +30,9 @@ int pc_guns_on(void)
         const char* b = getenv("PS3_PC_GUNS_START");
         int w = 0, k = 0;
         if (b && sscanf(b, "%d,%d", &w, &k) >= 1) pc_guns_choose(w, k);
-        __atomic_store_n(&s_on, e && e[0] == '1', __ATOMIC_RELEASE);
-        if (s_on) fprintf(stderr, "[guns] on\n");
+        const int on = !(e && e[0] == '0' && !e[1]);
+        __atomic_store_n(&s_on, on, __ATOMIC_RELEASE);
+        fprintf(stderr, "[guns] %s\n", on ? "on" : "off (PS3_PC_GUNS=0)");
     }
     return s_on;
 }
@@ -126,7 +129,8 @@ int pc_guns_shots_read(pc_shot* out, int max, uint32_t* frame)
 }
 
 static struct { volatile uint32_t seq; float pos[3], dir[3]; uint32_t frame; } s_muzzle;
-void pc_guns_set_muzzle(const float pos[3], const float dir[3], uint32_t frame)
+static volatile uint32_t s_led;                          /* 1 + the last frame in which first person said it */
+static void muzzle_is(const float pos[3], const float dir[3], uint32_t frame)
 {
     if (!pos || !dir || !pcg_fine(pos) || !pcg_fine(dir) || pcg_len(dir) < 1.0e-3f) return;
     uint32_t q = __atomic_load_n(&s_muzzle.seq, __ATOMIC_RELAXED);
@@ -134,6 +138,13 @@ void pc_guns_set_muzzle(const float pos[3], const float dir[3], uint32_t frame)
     memcpy(s_muzzle.pos, pos, 12); memcpy(s_muzzle.dir, dir, 12); s_muzzle.frame = frame;
     __atomic_store_n(&s_muzzle.seq, q + 2u, __ATOMIC_RELEASE);
 }
+void pc_guns_set_muzzle(const float pos[3], const float dir[3], uint32_t frame)
+{
+    const uint32_t led = __atomic_load_n(&s_led, __ATOMIC_ACQUIRE);
+    if (led && frame - (led - 1u) + 1u < 5u) return;
+    muzzle_is(pos, dir, frame);
+}
+void pc_guns_lead_muzzle(const float pos[3], const float dir[3], uint32_t frame) { __atomic_store_n(&s_led, frame + 1u, __ATOMIC_RELEASE); muzzle_is(pos, dir, frame); }
 int pc_guns_muzzle(float pos[3], float dir[3], uint32_t* frame)
 {
     for (int tries = 0; tries < 16; tries++) {
@@ -150,6 +161,7 @@ int pc_guns_muzzle(float pos[3], float dir[3], uint32_t* frame)
 /* ---- choosing --------------------------------------------------------------------------------------------------------------------- */
 void pc_guns_choose(int weapon, int bullet)
 {
+    if (weapon > PC_GUN_AMP && weapon < PC_GUN_COUNT) __atomic_store_n(&s_awake, 1, __ATOMIC_RELEASE);     /* (before the gun is there) */
     if (weapon >= 0 && weapon < PC_GUN_COUNT) __atomic_store_n(&s_weapon, weapon, __ATOMIC_RELAXED);
     if (bullet >= 0 && bullet < PC_BULLET_COUNT) __atomic_store_n(&s_bullet, bullet, __ATOMIC_RELAXED);
 }
@@ -197,7 +209,7 @@ static char s_dir[700];
 #define FILES (PC_GUN_COUNT - 1 + PC_BULLET_COUNT)
 static const char* file_name(int i) { return i < PC_GUN_COUNT - 1 ? kPcgWeaponName[i + 1] : kPcgBulletName[i - (PC_GUN_COUNT - 1)]; }
 static char s_base[600];                                 /* the program's folder with its slash; empty: s_dir is given */
-static int holds(const char* dir) { char p[800]; struct stat st; snprintf(p, sizeof p, "%s/glock.txt", dir); return !stat(p, &st); }
+static int holds(const char* dir) { char p[800]; struct stat st; snprintf(p, sizeof p, "%s/short_fuse.txt", dir); return !stat(p, &st); }
 static void find_dir(void)                               /* the reader's thread */
 {
     char d[700], up[16] = "";

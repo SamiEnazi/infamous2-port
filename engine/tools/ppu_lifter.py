@@ -5706,11 +5706,20 @@ class _Pool:
             self.pool = None
 
     def stop(self) -> None:
-        """After an error: do not wait for the tasks still running."""
-        if self.pool is not None:
-            self.pool.terminate()
-            self.pool.join()
-            self.pool = None
+        """After an error: end the workers; nothing is waited for (Pool.terminate() waits for a lock that a
+        worker which was killed may still hold: it stood still in 2 of 3 trials)."""
+        pool, self.pool = self.pool, None
+        if pool is None:
+            return
+        try:
+            pool._terminate.cancel()
+            pool._worker_handler._state = "TERMINATE"   # no new workers
+            pool._change_notifier.put(None)
+            pool._worker_handler.join(5)
+        except Exception:                               # (another Python's Pool: the workers are ended all the same)
+            pass
+        for p in list(pool._pool):
+            p.kill()
 
 
 def _lift_planned(lifter, pool, jobs: int, segs, big_endian: bool, out_dir: str) -> None:

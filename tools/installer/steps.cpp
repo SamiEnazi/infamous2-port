@@ -42,6 +42,19 @@ static HANDLE RunScript(const std::string& root, const std::string& script, cons
     return pi.hProcess;
 }
 
+// the script and all it starts in one group, so that Cancel (or the end of this program) stops all of it
+static HANDLE Group(HANDLE p)
+{
+    HANDLE j = CreateJobObjectW(nullptr, nullptr);
+    if (!j) return nullptr;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = {};
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(j, JobObjectExtendedLimitInformation, &info, sizeof info);
+    if (AssignProcessToJobObject(j, p)) return j;
+    CloseHandle(j);
+    return nullptr;
+}
+
 static bool Over(HANDLE p, int* code)
 {
     DWORD c = 1;
@@ -91,14 +104,7 @@ bool Steps::Start(const std::string& args)
     HANDLE p = RunScript(root, "run_steps.ps1", args, &why);
     if (!p) return false;
     process = p;
-    // the script and all it starts in one group, so that Cancel (or the end of this program) stops all of it
-    if (HANDLE j = CreateJobObjectW(nullptr, nullptr))
-    {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = {};
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(j, JobObjectExtendedLimitInformation, &info, sizeof info);
-        if (AssignProcessToJobObject(j, p)) job = j; else CloseHandle(j);
-    }
+    job = Group(p);
     running = true;
     return true;
 #else
@@ -108,16 +114,113 @@ bool Steps::Start(const std::string& args)
 #endif
 }
 
-void Steps::Stop()
+static bool Begins(const std::string& s, const char* what) { return s.rfind(what, 0) == 0; }
+
+// ends the script and all it started, when it still runs
+static void End(bool running, void** process, void** job)
 {
 #ifdef _WIN32
-    if (running && job) TerminateJobObject((HANDLE)job, 1);
-    else if (running && process) TerminateProcess((HANDLE)process, 1);
-    if (job) CloseHandle((HANDLE)job);
-    if (process) CloseHandle((HANDLE)process);
+    if (running && *job) TerminateJobObject((HANDLE)*job, 1);
+    else if (running && *process) TerminateProcess((HANDLE)*process, 1);
+    if (*job) CloseHandle((HANDLE)*job);
+    if (*process) CloseHandle((HANDLE)*process);
 #endif
-    process = job = nullptr;
-    running = false;
+    (void)running;
+    *process = *job = nullptr;
+}
+
+void Steps::Stop() { End(running, &process, &job); running = false; }
+void Task::Stop() { End(running, &process, &job); running = false; }
+
+bool Task::Start(const std::string& root, const std::string& script, const std::vector<std::string>& args)
+{
+    Stop();
+    code = -1;
+    text.clear();
+    std::error_code e;
+    std::filesystem::create_directories(std::filesystem::u8path(root + "/work"), e);
+    const std::string name = script.substr(0, script.rfind('.')) + "-lines.txt";
+    file = root + "/work/" + name;
+    std::filesystem::remove(std::filesystem::u8path(file), e);   // not the last run's
+    if (!std::filesystem::exists(std::filesystem::u8path(root + "/tools/" + script), e)) return false;
+#ifdef _WIN32
+    std::string line, why;
+    for (const std::string& a : args) line += Arg(a);
+    line += " -Out" + Arg(root + "\\work\\" + name);
+    HANDLE p = RunScript(root, script, line, &why);
+    if (!p) return false;
+    process = p;
+    job = Group(p);
+    running = true;
+#else
+    (void)args;
+#endif
+    return running;
+}
+
+bool Task::Poll()
+{
+    if (!running) return false;
+    int c = -1;
+    bool over = false;
+#ifdef _WIN32
+    over = Over((HANDLE)process, &c);   // first: what it wrote at its end is then in the file
+#endif
+    std::ifstream f(std::filesystem::u8path(file), std::ios::binary);
+    std::string now((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const bool changed = now.size() != text.size();
+    if (changed) text = now;
+    if (over)
+    {
+        const size_t at = text.rfind("== exit ");
+        code = at == std::string::npos ? -1 : std::atoi(text.c_str() + at + 8);
+        running = false;
+        Stop();
+    }
+    return over || changed;
+}
+
+std::string Task::Value(const std::string& name) const
+{
+    std::string found;
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);)
+    {
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        const size_t at = l.find_first_not_of(' ');
+        if (at != std::string::npos && l.compare(at, name.size() + 2, name + ": ") == 0) found = l.substr(at + name.size() + 2);
+    }
+    return found;
+}
+
+std::string Task::Said() const
+{
+    std::string found;
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);)
+    {
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        const size_t at = l.find_first_not_of(' ');
+        if (at != std::string::npos && l.back() == '.' && !Begins(l.substr(at), "== ")) found = l.substr(at);
+    }
+    return found;
+}
+
+bool StartLauncher(const std::string& root)
+{
+#ifdef _WIN32
+    std::wstring exe = Wide(root + "\\inFAMOUS 2.exe"), line = L"\"" + exe + L"\" --updated", dir = Wide(root);
+    STARTUPINFOW si = {};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+#else
+    (void)root;
+    return false;
+#endif
 }
 
 void Steps::SkipShaders() { std::ofstream(std::filesystem::u8path(root + "/work/skip-shaders")) << ""; }
@@ -129,7 +232,6 @@ static const double CopyShare = 0.25, ShaderShare = 0.05;   // (the shaders: the
 static const struct { const char* line; int from, size; } Parts[] = { { "[inputs]", 0, 1 }, { "[port]", 1, 1 }, { "[firmware]", 2, 5 },
     { "[ppu]", 7, 13 }, { "[spu]", 20, 2 }, { "[jobs]", 22, 14 }, { "[compile]", 36, 64 } };
 
-static bool Begins(const std::string& s, const char* what) { return s.rfind(what, 0) == 0; }
 
 void Steps::Read()
 {
@@ -193,7 +295,10 @@ void Steps::Read()
             bool now = t[9] >= '0' && t[9] <= '9' && p != std::string::npos;
             shaders = now ? std::atoi(t.c_str() + 9) : -1;
             shaderWhat = now ? t.substr(p + 2) : "";
+            if (shaderWhat == "0 of 0") shaderWhat = "";   // (not counted yet)
         }
+        else if (Begins(t, "waiting: ")) wh = t.substr(9);
+        else if (Begins(t, "again: ")) wh = "this step stood still, so it was started again by itself";   // (run_steps.ps1; its whole line is in the log)
         else if (Begins(t, "time: ")) time = t.substr(6);
         else if (Begins(t, "needs: disc-key")) needs = "disc-key";
         else if (Begins(t, "needs: rap")) { needs = "rap"; needId = t.size() > 11 ? t.substr(11) : ""; }

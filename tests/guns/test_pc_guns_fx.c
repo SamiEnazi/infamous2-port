@@ -96,16 +96,16 @@ int main(void)
       int live = 0;
       memset(&g_st, 0, sizeof g_st); g_n = 0;
       check(!pc_guns_fx_take(wall), "nothing yet: nothing to do");
-      g_st.time = 50; g_st.weapon = PC_GUN_GLOCK; g_st.bullet = PC_BULLET_TRIPWIRE; g_st.shot_age = 1e9f;
+      g_st.time = 50; g_st.weapon = PC_GUN_SHORT_FUSE; g_st.bullet = PC_BULLET_TRIPWIRE; g_st.shot_age = 1e9f;
       memcpy(g_st.cam_eye, eye, 12); g_st.cam_ahead[0] = 1; g_st.cam_right[1] = -1; g_st.cam_up[2] = 1; g_st.cam_tan[0] = 0.72f; g_st.cam_tan[1] = 0.405f; g_st.reticle[0] = 900; g_st.reticle[2] = 140;
       for (int i = 0; i < 8; i++) FRAME(0.016);
       check(!live, "a gun is chosen but put away: nothing to do");
       g_st.out = 1; FRAME(0.016); check(live, "the gun is out");
-      memset(g_shot, 0, sizeof g_shot[0]); g_shot[0].id = 5; g_shot[0].kind = PC_SHOT_FENCE; g_shot[0].bullet = PC_BULLET_TRIPWIRE; g_shot[0].weapon = PC_GUN_GLOCK; g_shot[0].life = 8; g_shot[0].age = 1;
+      memset(g_shot, 0, sizeof g_shot[0]); g_shot[0].id = 5; g_shot[0].kind = PC_SHOT_FENCE; g_shot[0].bullet = PC_BULLET_TRIPWIRE; g_shot[0].weapon = PC_GUN_SHORT_FUSE; g_shot[0].life = 8; g_shot[0].age = 1;
       g_shot[0].a[0] = g_shot[0].b[0] = 600; g_shot[0].a[1] = -150; g_shot[0].b[1] = 150; g_shot[0].a[2] = g_shot[0].b[2] = 100; g_n = 1;
       FRAME(0.016); check(live && s.ni > 100, "a fence is seen");
       { const pc_shot was = g_shot[0]; const float tip[3] = { 40, -20, 135 }, old[3] = { 60, 45, 90 };      /* (tip: what pc_guns_muzzle says above) */
-        memset(&g_shot[0], 0, sizeof g_shot[0]); g_shot[0].id = 7; g_shot[0].kind = PC_SHOT_TRACER; g_shot[0].weapon = PC_GUN_GLOCK; g_shot[0].life = 0.3f; g_shot[0].speed = 30000; g_shot[0].dir[0] = 1;
+        memset(&g_shot[0], 0, sizeof g_shot[0]); g_shot[0].id = 7; g_shot[0].kind = PC_SHOT_TRACER; g_shot[0].weapon = PC_GUN_SHORT_FUSE; g_shot[0].life = 0.3f; g_shot[0].speed = 30000; g_shot[0].dir[0] = 1;
         memcpy(g_shot[0].a, old, 12); g_shot[0].b[0] = 1200; g_shot[0].b[2] = 120; float far_ = 0, near_ = 1e9f;
         for (int i = 0; i < 6; i++) {
             g_shot[0].age = 0.02f + 0.03f * (float)i; FRAME(0.03); float a = 1e9f, b = 1e9f;
@@ -120,7 +120,7 @@ int main(void)
       { const pc_shot was = g_shot[0]; float size[4], gone[4]; static const float after[4] = { 5.0f, 0.15f, 0.15f, 2.0f };      /* one shot, two more in a row, one much later */
         for (int k = 0; k < 4; k++) {
             g_shot[0].kind = PC_SHOT_NONE; for (float t = 0; t < after[k] - 0.11f; t += 0.02f) FRAME(0.02);
-            memset(&g_shot[0], 0, sizeof g_shot[0]); g_shot[0].id = 900u + (uint32_t)k; g_shot[0].kind = PC_SHOT_FLASH; g_shot[0].weapon = PC_GUN_GLOCK; g_shot[0].life = 0.2f; g_shot[0].dir[0] = 1; g_shot[0].a[0] = 40; g_shot[0].a[1] = -20; g_shot[0].a[2] = 135;
+            memset(&g_shot[0], 0, sizeof g_shot[0]); g_shot[0].id = 900u + (uint32_t)k; g_shot[0].kind = PC_SHOT_FLASH; g_shot[0].weapon = PC_GUN_SHORT_FUSE; g_shot[0].life = 0.2f; g_shot[0].dir[0] = 1; g_shot[0].a[0] = 40; g_shot[0].a[1] = -20; g_shot[0].a[2] = 135;
             size[k] = gone[k] = 0;
             for (int i = 0; i < 11; i++) { g_shot[0].age = 0.01f * (float)i; FRAME(0.01); for (int q = 0; q < s.nv; q++) if (v[q].kind == (float)PC_GFX_BURST) { if (i < 2 && v[q].q > size[k]) size[k] = v[q].q; gone[k] = 0.01f * (float)i; } } }
         printf("   the flash: %.0f cm for %.2f s alone; %.0f cm for %.2f s and %.0f cm in a row; %.0f cm after a pause\n", size[0], gone[0], size[1], gone[1], size[2], size[3]);
@@ -137,7 +137,7 @@ int main(void)
       const uint32_t f = g_st.frame; const double at = g_st.time; g_n = 0;
       memset(&g_st, 0, sizeof g_st); g_st.frame = f + 1; g_st.shot_age = 1e9f;       /* as pc_guns_game.c off(): once */
       int seen = 0; for (int i = 0; i < 50; i++) { STANDS(0.016); seen += live || s.ni; } check(!seen, "the guns are off: nothing stays behind");
-      g_st.time = at; g_st.weapon = PC_GUN_GLOCK; g_st.out = 1; memcpy(g_st.cam_eye, eye, 12); g_st.cam_ahead[0] = 1; g_st.cam_tan[0] = 0.72f; g_st.cam_tan[1] = 0.405f; g_shot[0].id = 6; g_n = 1;
+      g_st.time = at; g_st.weapon = PC_GUN_SHORT_FUSE; g_st.out = 1; memcpy(g_st.cam_eye, eye, 12); g_st.cam_ahead[0] = 1; g_st.cam_tan[0] = 0.72f; g_st.cam_tan[1] = 0.405f; g_shot[0].id = 6; g_n = 1;
       FRAME(0.016); FRAME(0.016); check(live && s.ni > 100, "on again"); }
     printf("%s\n", fails ? "FAILED" : "all passed");
     return fails != 0;

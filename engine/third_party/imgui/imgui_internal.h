@@ -445,6 +445,19 @@ enum ImDrawTextFlags_
     ImDrawTextFlags_StopOnNewLine       = 1 << 2,
 };
 IMGUI_API ImVec2        ImFontCalcTextSizeEx(ImFont* font, float size, float max_width, float wrap_width, const char* text_begin, const char* text_end_display, const char* text_end, const char** out_remaining, ImVec2* out_offset, ImDrawTextFlags flags);
+// [port] The menu in a language written from right to left (libs/video/vk_overlay_lang.cpp). All of it is unset in English,
+// and then nothing here runs. Lists with ImDrawListFlags_Mirrored are flipped left to right by the port after Render().
+#define ImDrawListFlags_Mirrored (1 << 16)
+struct ImTextHook
+{
+    void    (*Text)(const char** begin, const char** end);  // a whole text, before it is measured or drawn: the words shown for it
+    void    (*Lines)(ImFont* font, float size, const char** begin, const char** end, float wrap_width, ImDrawTextFlags flags, bool mirrored); // before it is drawn: its lines, wrapped, each in the order of drawing
+    float   LineStep;                                       // > 0: from one line of a text to the next, in font sizes (Arabic reaches far below its line)
+    float   MouseWidth;                                     // > 0: the mouse is over a mirrored picture of this width
+    bool    NavMirrored;                                    // left and right change places for the keyboard and the pad
+};
+extern IMGUI_API ImTextHook GImTextHook;
+
 IMGUI_API const char*   ImFontCalcWordWrapPositionEx(ImFont* font, float size, const char* text, const char* text_end, float wrap_width, ImDrawTextFlags flags = 0);
 IMGUI_API const char*   ImTextCalcWordWrapNextLineStart(const char* text, const char* text_end, ImDrawTextFlags flags = 0); // trim trailing space and find beginning of next line
 

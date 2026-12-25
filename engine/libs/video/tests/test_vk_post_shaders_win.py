@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_rsx_draw_delta_win as dw  # noqa: E402  (the compiler and its environment)
 
-PASSES = ["ZDown", "LayerUp", "Bloom", "Blur", "Dof"]
+PASSES = ["ZDown", "LayerUp", "Bloom", "Blur", "Dof", "Rush"]
 
 COMPILE = r"""
 #include <cstdio>
@@ -21,12 +21,12 @@ COMPILE = r"""
 #include "../vulkan/rsx_vk_post_glsl.h"
 int post_compile(void)
 {
-    const char* const t[11] = { kVkPostZDownFS, kVkPostLayerUpFS, kVkPostBloomFS, kVkPostBlurFS, kVkPostDofFS, kVkPostAoHdFS, kVkPostAo1FS, kVkPostAo2FS,
-                                kVkPostAoBlurHFS, kVkPostAoBlurVFS, kVkPostAoUpFS };
-    const char* const n[11] = { "depth, smaller", "soft layer over the effects", "glow source", "glow blur", "depth of field source", "occlusion depth", "occlusion (12)",
-                                "occlusion (24)", "occlusion blur h", "occlusion blur v", "occlusion, full size" };
+    const char* const t[12] = { kVkPostZDownFS, kVkPostLayerUpFS, kVkPostBloomFS, kVkPostBlurFS, kVkPostDofFS, kVkPostAoHdFS, kVkPostAo1FS, kVkPostAo2FS,
+                                kVkPostAoBlurHFS, kVkPostAoBlurVFS, kVkPostAoUpFS, kVkPostRushFS };
+    const char* const n[12] = { "depth, smaller", "soft layer over the effects", "glow source", "glow blur", "depth of field source", "occlusion depth", "occlusion (12)",
+                                "occlusion (24)", "occlusion blur h", "occlusion blur v", "occlusion, full size", "rushing by" };
     int bad = 0;
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 12; i++) {
         static u32 w[65536]; u32 c = 0; char log[4096] = "";
         const int r = rsx_glsl_to_spirv(t[i], RSX_SHADER_STAGE_FRAGMENT, w, 65536, &c, log, sizeof log);
         printf("%-28s %s, %u words\n", n[i], r ? "FAILED" : "ok", c);
@@ -68,6 +68,7 @@ static ivec2 clamp(ivec2 a, ivec2 l, ivec2 h) { return min(max(a, l), h); }
 static vec2 clamp(vec2 a, vec2 l, vec2 h) { return mk2(clamp(a.x, l.x, h.x), clamp(a.y, l.y, h.y)); }
 static vec3 clamp(vec3 a, float l, float h) { a.x = clamp(a.x, l, h); a.y = clamp(a.y, l, h); a.z = clamp(a.z, l, h); return a; }
 static vec4 clamp(vec4 a, float l, float h) { return mk4(clamp(a.x, l, h), clamp(a.y, l, h), clamp(a.z, l, h), clamp(a.w, l, h)); }
+static float length(vec2 a) { return sqrtf(a.x * a.x + a.y * a.y); }
 static vec2 mix(vec2 a, vec2 b, vec2 t) { return a + (b - a) * t; }
 struct sampler2D { int w, h; std::vector<vec4> p; void make(int W, int H) { w = W; h = H; p.assign((size_t)W * H, mk4(0.f)); } vec4& at(int x, int y) { return p[(size_t)y * w + x]; } };
 static int s_outside;
@@ -145,6 +146,34 @@ int main()
         run(fs_Dof, 320, 180, got);
         say(sc == 2 ? "depth of field source 720p: colour" : "depth of field source 1080p: colour", diff(got, want, 0, 3), 2.0 / 255);
         say(sc == 2 ? "depth of field source 720p: the sky mask" : "depth of field source 1080p: the sky mask", diff(got, want, 3, 4), 2.0 / 255);
+    }
+    /* --- rushing by: 18 cm on in a picture that is one wall, 8 m away; the sky over it, his hand in the middle --- */
+    for (int sc = 2; sc <= 3; sc++) {
+        const float k = sc * .5f; const int W = (int)bigger(k, 1280), H = (int)bigger(k, 720);
+        sampler2D got; char n[96];
+        auto dep = [](float cm) { return cm > 1e6f ? 1.f : 1.000004f - 4.f * 1.000001f / cm; };
+        s_rng = 7; picture(t0, W, H, W, H, 0.3f, 1); t1.make(W, H);
+        auto hand = [&](int x, int y) { return fabsf((float)x / W - .3f) < .05f && y > H / 2; };
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) t1.at(x, y) = mk4(y < H / 4 ? 1.f : hand(x, y) ? dep(25) : dep(800));
+        c[0] = mk4(0, 0, 18, 0); c[1] = mk4(1.03f, .58f, .016f, 4); c[2] = mk4(75, 0, 0, 0);
+        sizes(W, H, W, H, W, H); run(fs_Rush, W, H, got);
+        double sky = 0, mine = 0, mid = 0, edge = 0, wrong = 0; int m = 0, e = 0;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            double q = 0; for (int j = 0; j < 4; j++) { q = std::max(q, (double)fabsf(got.at(x, y)[j] - t0.at(x, y)[j])); if (!(got.at(x, y)[j] >= 0 && got.at(x, y)[j] <= 1.0001f)) wrong++; }
+            if (y < H / 4) sky = std::max(sky, q); else if (hand(x, y)) mine = std::max(mine, q);
+            else if (hypotf(x - W * .5f, y - H * .5f) < H * .03f) { mid += q; m++; } else if (x < W / 20 || x > W - W / 20) { edge += q; e++; }
+        }
+        snprintf(n, sizeof n, "rushing by %dp: the sky and his hands stay", H); say(n, std::max(sky, mine), 0);
+        snprintf(n, sizeof n, "rushing by %dp: what he goes to stays sharp", H); say(n, mid / m, 0.002);
+        snprintf(n, sizeof n, "rushing by %dp: the walls beside him are soft", H); say(n, edge / e > 0.03 ? 0 : 1, 0);
+        snprintf(n, sizeof n, "rushing by %dp: numbers out of 0 .. 1", H); say(n, wrong, 0);
+        /* a flat colour stays that colour, whatever the depth says and however fast he is */
+        for (auto& v : t0.p) v = q8(mk4(.3f, .6f, .1f, .5f));
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { const float a[6] = { 0, 1, 2, -1, NAN, dep(90) }; t1.at(x, y) = mk4(a[(x + 3 * y) % 6]); }
+        c[0] = mk4(400, -900, 2000, 0); run(fs_Rush, W, H, got);
+        snprintf(n, sizeof n, "rushing by %dp: a flat colour, mad depths", H); say(n, diff(got, t0), 1e-5);
+        s_rng = 9; picture(t0, W, H, W, H, 0.3f, 0); c[0] = mk4(0, 0, 0, 1); run(fs_Rush, W, H, got);
+        snprintf(n, sizeof n, "rushing by %dp: brought back as it was", H); say(n, diff(got, t0), 0);
     }
     /* --- the glow's source: copy into the display (x c1 + c0, x alpha), four point taps down, the effects over it --- */
     for (int lines = 0; lines < 2; lines++) for (int sc = 2; sc <= 3; sc++) {

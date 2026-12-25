@@ -5251,6 +5251,7 @@ static void* vk_shot_encode(void* p)
     free(j->px); free(j);
     return 0;
 }
+static void vk_film_ask(int pictures, const char* file);
 /* the log writer's side: take a request, encode a finished copy */
 static void vk_shot_poll(void)
 {
@@ -5345,6 +5346,8 @@ static void vk_shot_poll(void)
     size_t k = strlen(p);
     while (k && (p[k - 1] == '\r' || p[k - 1] == '\n' || p[k - 1] == ' ' || p[k - 1] == '\t')) p[--k] = 0;
     if (!k) return;
+    { int fn = 0, used = 0;                               /* (first person) "film <pictures> <file>" */
+      if (!strncmp(p, "film ", 5) && sscanf(p + 5, "%d %n", &fn, &used) >= 1 && used > 0 && fn > 0) { vk_film_ask(fn > 36000 ? 36000 : fn, p + 5 + used); return; } }
     { int cn = 0, ce = 0, used = 0;
       if (!strncmp(p, "clip ", 5) && sscanf(p + 5, "%d %d %n", &cn, &ce, &used) >= 2 && used > 0 && cn > 0 &&
           strlen(p + 5 + used) < sizeof s_clip.prefix) {
@@ -5527,6 +5530,136 @@ static void vk_luma_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int b
     s_luma.frame[slot] = rsx_draw_engine_frame_no();
     s_luma.bgra[slot] = (u8)(bgra != 0);
     s_luma.n++;
+}
+/* (first person, 2026-12-24) a request "film <pictures> <file>" (PS3RECOMP_SHOT_REQ): every shown picture in a row, half size, BGR without a gap, for tests that
+ * look at movement: each is u32 number, u32 engine frame, u32 w, u32 h, u64 ms, then the pixels. The copy goes with the picture's own commands and is read
+ * 6 presents later; a thread of its own writes the file, a picture it has no room for is left out (its number is missing). Off: one test of a number.
+ * PS3_PC_FILM=1 (a film to watch): the whole size, w with bit 31 set, then Y, U and V (BT.709, 4:2:0) instead of BGR; the writer's thread converts */
+#define VK_FILM_SLOTS 6u
+#define VK_FILM_ROOM 60u
+static struct { volatile int want, on; char path[560]; vk_buffer buf; u32 w, h, n, left, frame[VK_FILM_SLOTS]; u8 bgra[VK_FILM_SLOTS]; unsigned long long ms[VK_FILM_SLOTS];
+                u8* room; size_t one; volatile u32 in, out; volatile int end, cut; u32 lost; int whole; } s_film;
+#ifdef _WIN32
+static size_t vk_film_yuv(const u8* s, u8* o, u32 w, u32 h, int bgra)
+{
+    const int r = bgra ? 2 : 0, b = 2 - r; u8* y = o; u8* u = o + (size_t)w * h; u8* v = u + (size_t)w * h / 4u; const size_t row = (size_t)w * 4u;
+    for (u32 j = 0; j < h; j++) { const u8* a = s + j * row; u8* d = y + (size_t)j * w; for (u32 i = 0; i < w; i++) d[i] = (u8)((11966 * a[4u * i + (u32)r] + 40254 * a[4u * i + 1u] + 4064 * a[4u * i + (u32)b] + (16 << 16) + 32768) >> 16); }
+    for (u32 j = 0; j < h / 2u; j++) {
+        const u8* a = s + 2u * j * row; const u8* c = a + row; u8* du = u + (size_t)j * (w / 2u); u8* dv = v + (size_t)j * (w / 2u);
+        for (u32 i = 0; i < w / 2u; i++) {
+            const u32 k = 8u * i; const int R = a[k + (u32)r] + a[k + 4u + (u32)r] + c[k + (u32)r] + c[k + 4u + (u32)r], G = a[k + 1u] + a[k + 5u] + c[k + 1u] + c[k + 5u], B = a[k + (u32)b] + a[k + 4u + (u32)b] + c[k + (u32)b] + c[k + 4u + (u32)b];
+            du[i] = (u8)((-6596 * R - 22189 * G + 28784 * B + (128 << 18) + 131072) >> 18); dv[i] = (u8)((28784 * R - 26145 * G - 2639 * B + (128 << 18) + 131072) >> 18);
+        }
+    }
+    return (size_t)w * h * 3u / 2u;
+}
+static DWORD WINAPI vk_film_write(LPVOID p)
+{
+    (void)p; u8* yuv = s_film.whole ? (u8*)malloc(s_film.one) : NULL;
+    FILE* f = fopen(s_film.path, "wb");
+    for (;;) {
+        const u32 o = s_film.out;
+        if (__atomic_load_n(&s_film.in, __ATOMIC_ACQUIRE) == o) { if (__atomic_load_n(&s_film.end, __ATOMIC_ACQUIRE)) break; Sleep(2); continue; }
+        const u8* const q = s_film.room + (size_t)(o % VK_FILM_ROOM) * s_film.one;
+        if (f && s_film.whole && yuv) { memcpy(yuv, q, 24); const size_t n = vk_film_yuv(q + 24, yuv + 24, s_film.w, s_film.h, q[7]); yuv[7] = 0; yuv[11] |= 0x80u; fwrite(yuv, 1, 24u + n, f); }
+        else if (f) fwrite(q, 1, s_film.one, f);
+        __atomic_store_n(&s_film.out, o + 1u, __ATOMIC_RELEASE);
+    }
+    if (f) fclose(f);
+    free(yuv);
+    vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] [film] %s: %u pictures, %u left out\n", s_film.path, s_film.out, s_film.lost);
+    char done[600]; snprintf(done, sizeof done, "%s.done", s_film.path); f = fopen(done, "wb"); if (f) fclose(f);
+    free(s_film.room); s_film.room = NULL;
+    __atomic_store_n(&s_film.on, 0, __ATOMIC_RELEASE);
+    return 0;
+}
+static void vk_film_take(u32 slot, u32 number)           /* a finished copy: half size, into the writer's room */
+{
+    if (s_film.in - __atomic_load_n(&s_film.out, __ATOMIC_ACQUIRE) >= VK_FILM_ROOM) { s_film.lost++; return; }
+    const u32 w = s_film.w / 2u, h = s_film.h / 2u; const size_t row = (size_t)s_film.w * 4u;
+    const u8* src = (const u8*)s_film.buf.ptr + (size_t)slot * row * s_film.h;
+    u8* o = s_film.room + (size_t)(s_film.in % VK_FILM_ROOM) * s_film.one;
+    const u32 hd[4] = { number, s_film.frame[slot], w, h }; memcpy(o, hd, 16); memcpy(o + 16, &s_film.ms[slot], 8); o += 24;
+    if (s_film.whole) {
+        const u32 all[2] = { s_film.w, s_film.h }; memcpy(o - 16, all, 8); o[-17] = s_film.bgra[slot];
+        const size_t n = row * s_film.h; size_t i = 0;
+        if (!((uintptr_t)src & 15u)) for (; i + 16u <= n; i += 16u) _mm_storeu_si128((__m128i*)(o + i), _mm_stream_load_si128((__m128i*)(uintptr_t)(src + i)));
+        memcpy(o + i, src + i, n - i);
+        __atomic_store_n(&s_film.in, s_film.in + 1u, __ATOMIC_RELEASE); return;
+    }
+    const int r = s_film.bgra[slot] ? 2 : 0, b = 2 - r;
+    /* that memory is slow to read a value at a time: two rows at once into ordinary memory, 16 bytes a read */
+    static u8* two; static size_t two_n; if (two_n < 2u * row) { free(two); two = (u8*)malloc(2u * row + 64u); two_n = two ? 2u * row : 0u; if (!two) return; }
+    u8* const t = (u8*)(((uintptr_t)two + 15u) & ~(uintptr_t)15u);
+    for (u32 y = 0; y < h; y++) {
+        const u8* const s2 = src + (size_t)(2u * y) * row;
+        if (!((uintptr_t)s2 & 15u)) for (size_t i = 0; i + 16u <= 2u * row; i += 16u) _mm_store_si128((__m128i*)(t + i), _mm_stream_load_si128((__m128i*)(uintptr_t)(s2 + i)));
+        else memcpy(t, s2, 2u * row);
+        const u8* a = t; const u8* c = a + row;
+        for (u32 x = 0; x < w; x++, a += 8, c += 8, o += 3) { o[0] = (u8)((a[b] + a[4 + b] + c[b] + c[4 + b] + 2) >> 2); o[1] = (u8)((a[1] + a[5] + c[1] + c[5] + 2) >> 2); o[2] = (u8)((a[r] + a[4 + r] + c[r] + c[4 + r] + 2) >> 2); }
+    }
+    __atomic_store_n(&s_film.in, s_film.in + 1u, __ATOMIC_RELEASE);
+}
+static void vk_film_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int bgra)
+{
+    if (__builtin_expect(__atomic_load_n(&s_film.want, __ATOMIC_ACQUIRE) != 0, 0) && !s_film.on && !s_film.left) {
+        const VkDeviceSize need = (VkDeviceSize)VK_FILM_SLOTS * w * h * 4u;
+        if (s_film.buf.size < need) { if (s_film.buf.buf) { s_film.want = 0; return; } if (vk_create_host_buffer(&s_film.buf, need, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) { s_film.want = 0; return; } s_film.buf.size = need; }
+        s_film.w = w & ~1u; s_film.h = h & ~1u; s_film.one = 24u + (size_t)(w / 2u) * (h / 2u) * 3u;
+        { const char* e = getenv("PS3_PC_FILM"); s_film.whole = e && *e == '1'; if (s_film.whole) s_film.one = 24u + (size_t)w * h * 4u; }
+        s_film.room = (u8*)malloc(s_film.one * VK_FILM_ROOM);
+        s_film.n = s_film.in = s_film.out = s_film.lost = 0; s_film.end = 0; s_film.cut = 0; s_film.left = (u32)s_film.want + VK_FILM_SLOTS; s_film.want = 0;
+        s_film.on = s_film.room != NULL;
+        HANDLE t = s_film.on ? CreateThread(NULL, 1u << 20, vk_film_write, NULL, 0, NULL) : NULL;
+        if (t) CloseHandle(t); else { s_film.on = 0; s_film.left = 0; }
+    }
+    if (!s_film.left) return;
+    if (!img || (w & ~1u) != s_film.w || (h & ~1u) != s_film.h) return;
+    const u32 slot = s_film.n % VK_FILM_SLOTS;
+    if (s_film.n >= VK_FILM_SLOTS) { vk_invalidate(&s_film.buf); vk_film_take(slot, s_film.n - VK_FILM_SLOTS); }
+    if (s_film.cut && s_film.left > VK_FILM_SLOTS) s_film.left = VK_FILM_SLOTS;
+    if (!--s_film.left) { __atomic_store_n(&s_film.end, 1, __ATOMIC_RELEASE); return; }
+    VkImageMemoryBarrier b = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+    };
+    pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    const VkBufferImageCopy rg = { .bufferOffset = (VkDeviceSize)slot * s_film.w * s_film.h * 4u, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { s_film.w, s_film.h, 1 } };
+    pvkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_GENERAL, s_film.buf.buf, 1, &rg);
+    const VkBufferMemoryBarrier hb = { .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = s_film.buf.buf, .offset = 0, .size = VK_WHOLE_SIZE };
+    b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 1, &hb, 1, &b);
+    s_film.frame[slot] = rsx_draw_engine_frame_no(); s_film.bgra[slot] = (u8)(bgra != 0); { extern unsigned long long ps3_ms_now(void); s_film.ms[slot] = s_film.whole ? ps3_ms_now() : vk_shot_ms(); } s_film.n++;
+}
+#else
+static void vk_film_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int bgra) { (void)cmd; (void)img; (void)w; (void)h; (void)bgra; }
+#endif
+static void vk_film_ask(int pictures, const char* file)
+{
+#ifdef _WIN32
+    if (s_film.on || s_film.want) return;
+    snprintf(s_film.path, sizeof s_film.path, "%s", file); __atomic_store_n(&s_film.want, pictures, __ATOMIC_RELEASE);
+#else
+    (void)pictures; (void)file;
+#endif
+}
+/* the film player (pc_player.c): "roll" and "cut" */
+int vk_film_roll(const char* file, int pictures); void vk_film_cut(void);
+int vk_film_roll(const char* file, int pictures)
+{
+#ifdef _WIN32
+    if (s_film.on || s_film.want) return 0;
+#endif
+    vk_film_ask(pictures, file); return 1;
+}
+void vk_film_cut(void)
+{
+#ifdef _WIN32
+    s_film.cut = 1;
+#endif
 }
 /* Backend init: the request file, its .ready marker, the writer's poll */
 static void vk_shot_init(void)
@@ -6312,6 +6445,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
         if (!ov)
             pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                   0, 0, NULL, 0, NULL, 1, &b);
+        vk_film_record(cmd, cimg, cw, ch, s_shot.disp_bgra);
         vk_luma_record(cmd, cimg, cw, ch, s_shot.disp_bgra);   /* (glitch064) PS3RECOMP_VK_LUMALOG */
         /* (rsx5) a test's screenshot: what the window gets */
         if (s_shot.can_read_sc)
@@ -6639,6 +6773,7 @@ static void vk_present_window_body(void)
         pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                               0, 0, NULL, 0, NULL, 1, &b);
     vk_gprof_stamp(GP_BLIT, s_vk.sc_extent.width, s_vk.sc_extent.height);
+    vk_film_record(s_vk.cmd, di->img, di_w, di_h, s_shot.disp_bgra);
     vk_luma_record(s_vk.cmd, di->img, di_w, di_h, s_shot.disp_bgra);   /* (glitch064) PS3RECOMP_VK_LUMALOG */
     if (s_shot.can_read_sc)                  /* (rsx5) a test's screenshot: what the window gets */
         vk_shot_record(s_vk.cmd, s_vk.sc_images[idx], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,

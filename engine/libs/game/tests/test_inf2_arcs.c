@@ -5,6 +5,10 @@
  */
 #include "../inf2_arcs.c"
 #include "fx_fake_guest.h"
+volatile int g_pc_fp_body;                                /* pc_fp.c: not from his eyes here */
+int  pc_fp_arc(uint32_t e, uint32_t node) { (void)e; (void)node; return 0; }
+void pc_fp_arc_box(float lo[3], float hi[3]) { (void)lo; (void)hi; }
+void pc_fp_arc_lead(float (*row)[4], uint32_t arcs, uint32_t rows) { (void)row; (void)arcs; (void)rows; }
 
 void inf2_trails_install(void) {}
 int wc_on(void) { return 0; }

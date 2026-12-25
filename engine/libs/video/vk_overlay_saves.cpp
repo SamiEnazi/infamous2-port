@@ -51,6 +51,7 @@
 #include "../../include/ps3emu/ps3_oskdlg.h"
 #include "rsx_image_io.h"
 #include "vk_overlay_theme.h"   /* the menu's look (Hero blue / Infamous red) */
+#include "vk_overlay_lang.h"    /* [lang] the menu in Arabic */
 
 #include <atomic>
 #include <chrono>
@@ -392,6 +393,8 @@ static void os_close(unsigned id)
 }
 
 /* ---- vk_overlay.cpp's side ---------------------------------------------------- */
+/* [lang] the on-screen keyboard has the input: it is never mirrored (its letters stand as on any keyboard) */
+extern "C" int vk_overlay_saves_osk_top(void) { return s_os.load() != OS_IDLE && s_md.load() == MD_IDLE; }
 extern "C" int vk_overlay_saves_active(void)
 {
     return s_win || s_phase.load() != PH_IDLE || s_md.load() != MD_IDLE || s_os.load() != OS_IDLE;
@@ -642,10 +645,11 @@ static void draw_row(int i, const SdRow& r, float k, bool live, double now, unsi
         dl->AddText(f, small, ImVec2(p1.x - pad - date_w, ty + (big - small) * 0.5f), col_dim(), when);
     }
     dl->PushClipRect(ImVec2(tx, p0.y), ImVec2(p1.x - pad - date_w - 12.0f * k, p1.y), true);
-    dl->AddText(f, big, ImVec2(tx, ty), col_text(), row_name(r));
+    { VkOvNames own(!r.is_new); dl->AddText(f, big, ImVec2(tx, ty), col_text(), row_name(r)); }   /* [lang] a save's own words stay */
     dl->PopClipRect();
     ty += big + 3.0f * k;
     const char* d = r.is_new ? (r.title.empty() ? "Make a new save." : r.title.c_str()) : r.detail.c_str();
+    VkOvNames own(!r.is_new || !r.title.empty());
     for (int line = 0; line < 4 && *d && ty + small <= p1.y - 2.0f * k; line++) {
         const char* e = strchr(d, '\n');
         if (!e) e = d + strlen(d);
@@ -676,7 +680,7 @@ static void draw_confirm(float k, unsigned* act)
             char when[40];
             fmt_time(r->mtime, when, sizeof when);
             ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
-            ImGui::TextUnformatted(row_name(*r));
+            { VkOvNames own(true); ImGui::TextUnformatted(row_name(*r)); }
             if (when[0]) ImGui::TextUnformatted(when);
             ImGui::PopStyleColor();
         }
@@ -808,7 +812,7 @@ static void draw_msg(float k, unsigned act, double now, ps3_msgdlg_answer_fn* fi
                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
         ImGui::PushFont(NULL, ImGui::GetStyle().FontSizeBase * 1.15f);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(s_md_text.c_str());
+        { VkOvNames own; ImGui::TextUnformatted(s_md_text.c_str()); }   /* [lang] mostly the game's words */
         ImGui::PopTextWrapPos();
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(1.0f, 12.0f * k));
@@ -893,6 +897,7 @@ static int os_press(int kx, int ky)
 static void draw_osk(float k, unsigned act, double now, bool input, ps3_oskdlg_done_fn* fire, unsigned* fire_id,
                      int* fire_ok, std::string* fire_text)
 {
+    VkOvLtr ltr(true);   /* [lang] */
     const ImGuiIO& io = ImGui::GetIO();
     const bool live = s_os.load() == OS_SHOWING && s_os_done != NULL && input && now - s_os_open_t >= kGrace;
     int done = 0;   /* 1 entered, -1 cancelled */
@@ -943,7 +948,7 @@ static void draw_osk(float k, unsigned act, double now, bool input, ps3_oskdlg_d
         /* the title's prompt */
         ImGui::PushFont(vk_ov_theme_bold(), ImGui::GetStyle().FontSizeBase * 1.15f);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(s_os_title.empty() ? "Enter text" : s_os_title.c_str());
+        ImGui::TextUnformatted(s_os_title.empty() ? vk_ov_tr("Enter text") : s_os_title.c_str());
         ImGui::PopTextWrapPos();
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(1.0f, 6.0f * k));
@@ -985,10 +990,10 @@ static void draw_osk(float k, unsigned act, double now, bool input, ps3_oskdlg_d
             const int n = y < 4 ? 10 : 4;
             for (int x = 0; x < n; x++) {
                 if (x) ImGui::SameLine();
-                char label[16];
+                char label[48];
                 if (y < 4) { label[0] = kOsKeys[s_os_shift ? 1 : 0][y][x]; label[1] = 0; }
-                else snprintf(label, sizeof label, "%s", x == 0 ? (s_os_shift ? "SHIFT" : "Shift") : x == 1 ? "Space"
-                                                       : x == 2 ? "Delete" : "Done");
+                else snprintf(label, sizeof label, "%s", vk_ov_tr(x == 0 ? (s_os_shift ? "SHIFT" : "Shift") : x == 1 ? "Space"
+                                                       : x == 2 ? "Delete" : "Done"));
                 ImGui::PushID(y * 16 + x);
                 const bool hl = s_os_kx == x && s_os_ky == y;
                 if (vk_ov_choice(label, hl, ImVec2(y < 4 ? kw : ww, kh)) && live) {
@@ -1001,8 +1006,8 @@ static void draw_osk(float k, unsigned act, double now, bool input, ps3_oskdlg_d
         ImGui::PopStyleVar();
         ImGui::Dummy(ImVec2(1.0f, 4.0f * k));
         ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
-        ImGui::TextUnformatted("Keyboard: type, then Enter. Esc: cancel.");
-        ImGui::TextUnformatted("Pad: Cross types a key, Square deletes, Triangle = space, L1 = shift, Start = done, Circle = cancel.");
+        ImGui::TextUnformatted(vk_ov_tr("Keyboard: type, then Enter. Esc: cancel."));
+        ImGui::TextUnformatted(vk_ov_tr("Pad: Cross types a key, Square deletes, Triangle = space, L1 = shift, Start = done, Circle = cancel."));
         ImGui::PopStyleColor();
     }
     ImGui::End();
