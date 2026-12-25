@@ -257,6 +257,7 @@ engine/include/ps3emu/pc_debug_world.h
 engine/include/ps3emu/pc_fpslab.h
 engine/include/ps3emu/pc_phys_host.h
 engine/include/ps3emu/pc_pose_host.h
+engine/include/ps3emu/pc_saves.h
 engine/include/ps3emu/pc_skin.h
 engine/include/ps3emu/pc_stats.h
 engine/include/ps3emu/ppu_hooks.h
@@ -293,6 +294,7 @@ engine/include/ps3emu/ps3types.h
 engine/include/ps3emu/spu_fallback.h
 engine/include/ps3emu/yz_frontier_trace.h
 engine/include/ps3emu/yz_runtime_config.h
+engine/libs/audio/audio_surround.h
 engine/libs/audio/cellAudio.c
 engine/libs/audio/cellAudio.h
 engine/libs/audio/cellMic.c
@@ -307,6 +309,7 @@ engine/libs/audio/tests/sheet_pc_guns_sound.py
 engine/libs/audio/tests/test_audio_nan.c
 engine/libs/audio/tests/test_audio_ring.c
 engine/libs/audio/tests/test_audio_settings.c
+engine/libs/audio/tests/test_audio_surround.c
 engine/libs/audio/tests/test_pc_guns_sound.c
 engine/libs/codec/cellAdec.c
 engine/libs/codec/cellAdec.h
@@ -382,8 +385,10 @@ engine/libs/game/inf2_music.c
 engine/libs/game/inf2_physics.c
 engine/libs/game/inf2_pop.c
 engine/libs/game/inf2_pose_rate.c
+engine/libs/game/inf2_quicksave.c
 engine/libs/game/inf2_rthread.c
 engine/libs/game/inf2_rtl.c
+engine/libs/game/inf2_savestate.c
 engine/libs/game/inf2_script.c
 engine/libs/game/inf2_script.h
 engine/libs/game/inf2_script_lua.c
@@ -396,6 +401,7 @@ engine/libs/game/inf2_tick_run.h
 engine/libs/game/inf2_trails.c
 engine/libs/game/inf2_transforms.c
 engine/libs/game/inf2_transforms.h
+engine/libs/game/inf2_triggers.c
 engine/libs/game/inf2_worldclock.c
 engine/libs/game/inf2_worldclock.h
 engine/libs/game/pc_arc_sim.h
@@ -440,6 +446,7 @@ engine/libs/game/pc_light_kicks.h
 engine/libs/game/pc_occluder_need.h
 engine/libs/game/pc_player.c
 engine/libs/game/pc_player.h
+engine/libs/game/pc_playtime.c
 engine/libs/game/pc_shadow.c
 engine/libs/game/pc_shadow.h
 engine/libs/game/pc_shadow_filter.h
@@ -485,7 +492,10 @@ engine/libs/game/tests/test_pc_skin_held.c
 engine/libs/game/tests/test_pc_skin_walk.c
 engine/libs/game/tests/test_pose_odd.c
 engine/libs/game/tests/test_pose_rigs.c
+engine/libs/game/tests/test_quicksave.c
+engine/libs/game/tests/test_savestate.c
 engine/libs/game/tests/test_shadowcache_loads.c
+engine/libs/game/tests/test_triggers.c
 engine/libs/guest_struct.h
 engine/libs/hardware/cellCamera.c
 engine/libs/hardware/cellCamera.h
@@ -505,6 +515,8 @@ engine/libs/input/pad_input_map.h
 engine/libs/input/pad_mouse_direct.h
 engine/libs/input/pad_remap.h
 engine/libs/input/pad_stick.h
+engine/libs/input/pad_triggers.h
+engine/libs/input/pad_triggers_sdl.h
 engine/libs/input/tests/test_pad_hotplug.c
 engine/libs/input/tests/test_pad_input_map.c
 engine/libs/input/tests/test_pad_keymap.c
@@ -513,6 +525,7 @@ engine/libs/input/tests/test_pad_remap.c
 engine/libs/input/tests/test_pad_rumble.c
 engine/libs/input/tests/test_pad_stick.c
 engine/libs/input/tests/test_pad_thread.c
+engine/libs/input/tests/test_pad_triggers.c
 engine/libs/input/tests/test_stick_hold.c
 engine/libs/misc/cellAvconfExt.c
 engine/libs/misc/cellAvconfExt.h
@@ -717,6 +730,8 @@ engine/libs/system/cellSysutilNpEula.h
 engine/libs/system/cellUserInfo.c
 engine/libs/system/cellUserInfo.h
 engine/libs/system/pc_lwmutex.c
+engine/libs/system/savedata_pc.h
+engine/libs/system/savedata_slots.h
 engine/libs/system/sys_interrupt.c
 engine/libs/system/sys_interrupt.h
 engine/libs/system/sysPrxForUser.c
@@ -730,6 +745,7 @@ engine/libs/system/tests/test_savedata_fixed.c
 engine/libs/system/tests/test_savedata_io.c
 engine/libs/system/tests/test_savedata_noicon.c
 engine/libs/system/tests/test_savedata_root.c
+engine/libs/system/tests/test_savedata_slots.c
 engine/libs/system/tests/test_static_lwmutex.c
 engine/libs/video/cellGcmSys.c
 engine/libs/video/cellGcmSys.h
@@ -743,6 +759,7 @@ engine/libs/video/mod_preview.h
 engine/libs/video/pc_arc_eval.h
 engine/libs/video/pc_arcs.cpp
 engine/libs/video/pc_arcs.h
+engine/libs/video/pc_backing.h
 engine/libs/video/pc_city.c
 engine/libs/video/pc_city.h
 engine/libs/video/pc_city_ahead.inc
@@ -775,6 +792,7 @@ engine/libs/video/pc_fx_build.h
 engine/libs/video/pc_fx_gpu.h
 engine/libs/video/pc_fx_screen.h
 engine/libs/video/pc_gun_draw.inc
+engine/libs/video/pc_jpeg.h
 engine/libs/video/pc_light_list.h
 engine/libs/video/pc_light_shadow.c
 engine/libs/video/pc_light_shadow.h
@@ -876,6 +894,8 @@ engine/libs/video/tests/test_overlay_lang.cpp
 engine/libs/video/tests/test_pc_arcs.c
 engine/libs/video/tests/test_pc_arcs_draw.c
 engine/libs/video/tests/test_pc_arcs_win.py
+engine/libs/video/tests/test_pc_backing.c
+engine/libs/video/tests/test_pc_backing_win.py
 engine/libs/video/tests/test_pc_city.c
 engine/libs/video/tests/test_pc_city_cull.c
 engine/libs/video/tests/test_pc_city_cull_win.py
@@ -895,6 +915,8 @@ engine/libs/video/tests/test_pc_drs.c
 engine/libs/video/tests/test_pc_fx_screen.c
 engine/libs/video/tests/test_pc_guns_fx_vk.c
 engine/libs/video/tests/test_pc_guns_fx_vk_win.py
+engine/libs/video/tests/test_pc_jpeg.c
+engine/libs/video/tests/test_pc_jpeg_win.py
 engine/libs/video/tests/test_pc_occluder_need.c
 engine/libs/video/tests/test_pc_occluder_need_win.py
 engine/libs/video/tests/test_pc_shadow_sched.c
@@ -995,6 +1017,7 @@ engine/libs/video/vk_overlay_about_file.h
 engine/libs/video/vk_overlay_ar.h
 engine/libs/video/vk_overlay_bench.inc
 engine/libs/video/vk_overlay_cheats.cpp
+engine/libs/video/vk_overlay_cn.h
 engine/libs/video/vk_overlay_debug.inc
 engine/libs/video/vk_overlay_guns.inc
 engine/libs/video/vk_overlay_lang.cpp
@@ -1003,8 +1026,10 @@ engine/libs/video/vk_overlay_light.inc
 engine/libs/video/vk_overlay_lowend.inc
 engine/libs/video/vk_overlay_menu.inc
 engine/libs/video/vk_overlay_mouse.inc
+engine/libs/video/vk_overlay_quick.inc
 engine/libs/video/vk_overlay_remap.inc
 engine/libs/video/vk_overlay_rows.inc
+engine/libs/video/vk_overlay_savelist.inc
 engine/libs/video/vk_overlay_saves.cpp
 engine/libs/video/vk_overlay_shadow.inc
 engine/libs/video/vk_overlay_theme.cpp
@@ -1020,6 +1045,7 @@ engine/libs/video/vk_post.inc
 engine/libs/video/vk_postfx.c
 engine/libs/video/vk_postfx.h
 engine/libs/video/vk_samp_fade.h
+engine/libs/video/vk_saveshot.inc
 engine/libs/video/vk_skin_inst_hlsl.h
 engine/libs/video/vk_skin_motion.h
 engine/libs/video/vk_skin_motion.inc

@@ -80,6 +80,7 @@
 #include "../game/inf2_script.h"       /* [script] mods' scripts (engine/libs/game; found from engine/libs/video) */
 extern "C" int pc_gun_test_game(float* yaw, float* pitch, float* lift);
 #include "../game/pc_fp.h"              /* [first person] (PS3_PC_FP; engine/libs/game) */
+extern "C" void pc_triggers_frame(struct ppu_context* ctx, uint32_t cole);   /* [triggers] a DualSense's trigger motors (PS3_TRIGGER_EFFECTS; engine/libs/game/inf2_triggers.c) */
 #include "../game/pc_guns_game.h"      /* [guns] Cole's guns (PS3_PC_GUNS; engine/libs/game) */
 #include "../game/inf2_guns_page.h"
 #if defined(__has_include)
@@ -459,6 +460,7 @@ void hook_cole_update(struct ppu_context* ctx, ppu_hook_body body)
     arc_tint_tick();                                /* our own electricity (hands, guns) in his lightning's colour */
     pc_guns_game_frame(ctx, c);                     /* [guns] Cole's guns (libs/game/pc_guns_game.c): one test when off */
     pc_fp_frame(ctx, c);                            /* [first person] what he is doing (libs/game/pc_fp.c): one test when off */
+    pc_triggers_frame(ctx, c);                      /* [triggers] the same for a DualSense's triggers (libs/game/inf2_triggers.c): one test when off */
     pc_guns_page_play(ctx);                         /* [guns] next gun / next bullet (libs/game/inf2_guns_page.c) */
     if (s_timeline) timeline_poll(ctx, c);
     if (s_probe) { probe_tick(c); glide_probe(c); }

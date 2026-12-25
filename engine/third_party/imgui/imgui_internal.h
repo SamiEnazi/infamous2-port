@@ -455,6 +455,7 @@ struct ImTextHook
     float   LineStep;                                       // > 0: from one line of a text to the next, in font sizes (Arabic reaches far below its line)
     float   MouseWidth;                                     // > 0: the mouse is over a mirrored picture of this width
     bool    NavMirrored;                                    // left and right change places for the keyboard and the pad
+    bool    (*Break)(unsigned int before, unsigned int c);  // may a wrapped line end between these two, with no space there? (Chinese)
 };
 extern IMGUI_API ImTextHook GImTextHook;
 

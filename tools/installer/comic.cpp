@@ -6,6 +6,7 @@
 #include "../../engine/libs/video/vk_overlay_lang.h"
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace Comic
 {
@@ -43,7 +44,7 @@ static bool Arabic(const std::string& s) { return Rtl() && HasArabic(vk_ov_tr(s.
 std::string Upper(const std::string& s)
 {
     std::string o = Tr(s);
-    if (Rtl() && HasArabic(o)) return o;
+    if ((Rtl() && HasArabic(o)) || vk_ov_chinese(o.c_str())) return o;
     for (char& ch : o) if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
     return o;
 }
@@ -154,10 +155,19 @@ static void Caps(FontId f, float em, float* top, float* bottom)
     *bottom = g->Y1 * scale / K;
 }
 
-// the same for the text in Arabic: an alef from its top to the line, and a little of what hangs below it
+// the same for the text in Arabic: an alef from its top to the line, and a little of what hangs below it; in Chinese: a square letter
 static void InkOf(const std::string& s, FontId f, float em, float* top, float* bottom)
 {
     Caps(f, em, top, bottom);
+    if (vk_ov_chinese(s.c_str()))
+    {
+        ImFontBaked* b = Fonts_Get(f)->GetFontBaked(Fonts_Size(f, em * K));
+        const ImFontGlyph* g = b->FindGlyph(0x56FD);
+        const float scale = Fonts_Size(f, em * K) / b->Size;
+        *top = g->Y0 * scale / K;
+        *bottom = g->Y1 * scale / K;
+        return;
+    }
     if (!Arabic(s)) return;
     ImFontBaked* b = Fonts_Get(f)->GetFontBaked(Fonts_Size(f, em * K));
     ImFontGlyph* g = b->FindGlyph(0xFE8D);
@@ -231,18 +241,24 @@ bool BurstHit(Rect r, ImVec2 p)
     return in;
 }
 
+static std::vector<std::string> LettersOf(const std::string& s)
+{
+    std::vector<std::string> o;
+    for (char ch : s) if (((unsigned char)ch & 0xC0) == 0x80 && !o.empty()) o.back() += ch; else o.push_back(std::string(1, ch));
+    return o;
+}
+
 static float WordWidth(const std::string& s, float em, float gap)
 {
     float w = 0;
-    for (char ch : s) w += TextSize(FontHead, em, std::string(1, ch)).x + gap;
+    for (const std::string& one : LettersOf(s)) w += TextSize(FontHead, em, one).x + gap;
     return w - gap;
 }
 
 static void Word(const std::string& s, float em, float gap, float x, float y, ImU32 c)
 {
-    for (char ch : s)
+    for (const std::string& one : LettersOf(s))
     {
-        std::string one(1, ch);
         Text(FontHead, em, x, y, c, one);
         x += TextSize(FontHead, em, one).x + gap;
     }
@@ -294,12 +310,12 @@ void Burst(Rect r, const char* word, bool hover, bool press, bool focus)
     if (Rtl()) { ArabicWord(lines, n, r, grow, off); return; }
     float em = 44 * grow, wide = 1, top, bottom;
     for (int i = 0; i < n; i++) wide = std::max(wide, WordWidth(lines[i], em, 2.5f));
-    Caps(FontHead, em, &top, &bottom);
+    InkOf(lines[0], FontHead, em, &top, &bottom);
     float tall = (bottom - top) + (float)(n - 1) * em * 1.02f;
     // the word stays inside the burst's middle
     float k = std::min(1.0f, std::min(r.w * 0.60f * grow / wide, r.h * 0.46f * grow / tall));
     em *= k;
-    Caps(FontHead, em, &top, &bottom);
+    InkOf(lines[0], FontHead, em, &top, &bottom);
     tall = (bottom - top) + (float)(n - 1) * em * 1.02f;
     float gap = 2.5f * k, cx = r.x + r.w / 2 + off, y = r.y + r.h / 2 + off + 2 - tall / 2 - top, line = 2.4f * std::max(0.6f, k);
     for (int i = 0; i < n; i++, y += em * 1.02f)

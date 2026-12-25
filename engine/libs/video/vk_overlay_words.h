@@ -1,7 +1,7 @@
 /* The menu's words in another language: assets/lang/<language>/menu.txt, looked up by the English text. No ImGui.
  *
  * The file (tools/menu_lang.py build makes it):      en: This display: %d Hz.
- *                                                    ar: هذه الشاشة: %d Hz.
+ *                                                    ar: هذه الشاشة: %d Hz.        (or zh: ...)
  * UTF-8, one pair of lines each, "\n" in a text is a new line, lines that begin with # are remarks.
  * An English text with places (%d %u %.1f %x %s) stands for every text that is made from it: the finished text is matched
  * against it, and the numbers and names go into the translation by their place (the same order, or numbered: %2$s). A name
@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "vk_overlay_cn.h"
 
 class MenuWords {
 public:
@@ -28,6 +29,7 @@ public:
     int load(const char* text, size_t n)          /* how many texts; what was there before is gone */
     {
         exact_.clear(); lower_.clear(); forms_.clear(); told_.clear();
+        chinese_ = false;
         std::string en;
         for (size_t i = 0; i < n; ) {
             size_t e = i;
@@ -40,6 +42,7 @@ public:
             const std::string v = unescape(l.substr(4));
             if (!l.compare(0, 2, "en")) { en = v; continue; }
             if (en.empty() || v.empty()) continue;
+            chinese_ |= !l.compare(0, 2, "zh");
             Form f;
             if (parse(en, f)) { f.to = v; forms_.push_back(f); }
             else { exact_[en] = v; lower_.emplace(low(en), v); }
@@ -49,6 +52,7 @@ public:
         return (int)(exact_.size() + forms_.size());
     }
     bool empty() const { return exact_.empty() && forms_.empty(); }
+    const char* comma() const { return chinese_ ? "\xE3\x80\x81" : "\xD8\x8C "; }        /* between the names of a list: 、 or the Arabic one */
 
     /* `s` in the other language, or false: it is not there */
     bool find(const std::string& s, std::string& out) const { return s.size() < 2000 && look(s, out, 0); }
@@ -83,6 +87,7 @@ private:
     std::unordered_map<std::string, std::string> exact_, lower_;
     std::vector<Form> forms_;
     std::unordered_set<std::string> told_;
+    bool chinese_ = false;                        /* the file's lines are zh: no space after a sentence, signs of full width */
 
     static std::string low(std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; }
     static std::string unescape(const std::string& s)
@@ -212,7 +217,7 @@ private:
         if (whole) { out = late; return !late.empty(); }
         const auto cut = [&](size_t at, bool all) {
             if (s[at] != ' ' || !strchr(".!?", s[at - 1]) || !look(s.substr(0, at), x, depth + 1, true, all) || !look(s.substr(at + 1), y, depth + 1)) return false;
-            out = x + " " + y;
+            out = x + (chinese_ ? "" : " ") + y;
             return true;
         };
         for (p = s.size(); p-- > 1; ) if (cut(p, true)) return true;      /* sentence by sentence: the longest known start first, */
@@ -221,8 +226,9 @@ private:
         p = s.find(": ");                         /* "name: value" */
         if (p != std::string::npos && look(s.substr(0, p), x, depth + 1, true)) {
             const std::string r = s.substr(p + 2);
-            if (!lettered(r)) { out = x + ": " + r; return true; }
-            if (look(r, y, depth + 1)) { out = x + ": " + y; return true; }
+            const char* const is = chinese_ ? "\xEF\xBC\x9A" : ": ";       /* ： */
+            if (!lettered(r)) { out = x + is + r; return true; }
+            if (look(r, y, depth + 1)) { out = x + is + y; return true; }
         }
         for (const char* sep : { ", ", " \xC2\xB7 " }) {         /* a list, or "Cross · Key": names (L1, DLSS) may stay, words may not */
             const size_t w = strlen(sep);
@@ -237,26 +243,39 @@ private:
                 else if (is_text(part)) ok = false;
                 else o += part;
                 if (e == std::string::npos) break;
-                o += *sep == ',' ? "\xD8\x8C " : sep;
+                o += *sep == ',' ? comma() : sep;
                 q = e + w;
             }
             if (ok && there) { out = o; return true; }
         }
         return false;
     }
-    static std::string fill(const std::string& to, const std::vector<std::string>& got)
+    /* Chinese: a space stands beside a number or a Latin name, not between two of its own letters; where a name goes in, that shows only now */
+    void add(std::string& o, const std::string& s) const
     {
-        std::string o;
+        size_t a = 0;
+        while (a < s.size() && s[a] == ' ') a++;
+        const size_t e = o.find_last_not_of(' ');
+        if (chinese_ && a < s.size() && e != std::string::npos && e >= 2 && a + (o.size() - 1 - e) == 1 &&
+            cn_has(o.data() + e - 2, o.data() + e + 1) && cn_has(s.data() + a, s.data() + (std::min)(s.size(), a + 3))) { o.resize(e + 1); o.append(s, a, std::string::npos); }
+        else o += s;
+    }
+    std::string fill(const std::string& to, const std::vector<std::string>& got) const
+    {
+        std::string o, piece;
         size_t next = 0;
         for (size_t i = 0; i < to.size(); ) {
             char k = 0;
             int num = 0;
             const size_t n = to[i] == '%' ? place(to, i, &k, &num) : 0;
-            if (!n) { o += to[i++]; continue; }
+            if (!n) { piece += to[i++]; continue; }
             const size_t w = num > 0 ? (size_t)num - 1 : next++;
-            if (w < got.size()) o += got[w];
+            add(o, piece);
+            piece.clear();
+            if (w < got.size()) add(o, got[w]);
             i += n;
         }
+        add(o, piece);
         return o;
     }
 };

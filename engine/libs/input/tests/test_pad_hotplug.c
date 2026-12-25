@@ -48,6 +48,7 @@ static int s_nfp;
 static int s_cached[8], s_ncached;   /* the last SDL_GetJoysticks list */
 static Uint32 s_events[64];
 static int s_nevents;
+static int s_fake_hidapi;            /* 1: the pads belong to SDL's own HIDAPI driver, so trigger effects may be sent */
 /* test_pad_thread.c (which includes this file): the fake drivers take their
  * time, as real ones do with a Bluetooth pad. 0 here. */
 static volatile int s_fake_open_ms, s_fake_update_once_ms, s_fake_rumble_ms;
@@ -84,6 +85,7 @@ SDL_GUID SDL_GetJoystickGUIDForID(SDL_JoystickID id)
     SDL_GUID g; memset(&g, 0, sizeof g);
     FakePad* p = fake_by_id((int)id);
     if (p) g.data[0] = (Uint8)p->guid;
+    if (s_fake_hidapi) g.data[14] = 'h';
     return g;
 }
 const char* SDL_GetJoystickNameForID(SDL_JoystickID id) { (void)id; return "Fake DualSense"; }
@@ -151,6 +153,12 @@ void SDL_GUIDToString(SDL_GUID g, char* out, int n) { (void)g; if (n > 0) snprin
 Uint16 SDL_GetGamepadVendor(SDL_Gamepad* gc) { (void)gc; return 0x054C; }
 Uint16 SDL_GetGamepadProduct(SDL_Gamepad* gc) { (void)gc; return 0x0CE6; }
 char* SDL_GetGamepadMapping(SDL_Gamepad* gc) { (void)gc; return NULL; }
+/* the triggers' motors (pad_triggers_sdl.h): these pads are not SDL's own driver's (their GUID), so nothing may be sent */
+Uint16 SDL_GetGamepadFirmwareVersion(SDL_Gamepad* gc) { (void)gc; return 0; }
+Uint64 SDL_GetGamepadSteamHandle(SDL_Gamepad* gc) { (void)gc; return 0; }
+#ifndef PAD_TEST_EFFECTS
+bool SDL_SendGamepadEffect(SDL_Gamepad* gc, const void* d, int n) { (void)gc; (void)d; (void)n; assert(!"no trigger effects here"); return false; }
+#endif
 void SDL_free(void* p) { free(p); }
 /* PS3_PAD_VIRTUAL (not set here) */
 SDL_JoystickID SDL_AttachVirtualJoystick(const SDL_VirtualJoystickDesc* d) { (void)d; return 0; }

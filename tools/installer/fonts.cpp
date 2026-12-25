@@ -1,6 +1,7 @@
 // fonts.cpp -- the fonts: plain resources of the exe on Windows (installer.rc), .incbin on Linux.
 #include "fonts.h"
 #include "imgui.h"
+#include "../../engine/libs/video/vk_overlay_lang.h"
 #include <cstdint>
 #include <cstring>
 
@@ -30,10 +31,13 @@ FONT(font_arabic_bold, "../../assets/fonts/NotoSansArabic/NotoSansArabic-Bold.tt
 FONT(data_settings, "../setup_exe/settings_table.json")
 FONT(data_menu_words, "../../assets/lang/ar/menu.txt")
 FONT(data_words, "../../assets/lang/ar/launcher.txt")
+FONT(data_menu_words_zh, "../../assets/lang/zh/menu.txt")
+FONT(data_words_zh, "../../assets/lang/zh/launcher.txt")
 static Blob Get(int id)
 {
-    const unsigned char* a[] = { font_body, font_bold, font_head, font_arabic, font_arabic_bold, data_settings, data_menu_words, data_words };
-    const unsigned char* z[] = { font_body_end, font_bold_end, font_head_end, font_arabic_end, font_arabic_bold_end, data_settings_end, data_menu_words_end, data_words_end };
+    const unsigned char* a[] = { font_body, font_bold, font_head, font_arabic, font_arabic_bold, data_settings, data_menu_words, data_words, data_menu_words_zh, data_words_zh };
+    const unsigned char* z[] = { font_body_end, font_bold_end, font_head_end, font_arabic_end, font_arabic_bold_end, data_settings_end, data_menu_words_end, data_words_end,
+                                 data_menu_words_zh_end, data_words_zh_end };
     Blob b = { a[id], (int)(z[id] - a[id]) };
     return b;
 }
@@ -73,6 +77,8 @@ bool Fonts_Load()
 {
     // the Arabic letters of each face, and their size beside its Latin ones (the small Arabic letters are smaller, Anton's large)
     static const struct { FontId file; float size; } arabic[FontCount] = { { FontArabic, 1.12f }, { FontArabicBold, 1.12f }, { FontArabicBold, 1.08f } };
+    static const float chinese[FontCount] = { 1.0f, 1.0f, 1.0f };   // the Chinese letters beside each face's Latin ones
+    VkOvCnFace cn[FontCount];
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     for (int i = 0; i < FontCount; i++)
     {
@@ -87,7 +93,9 @@ bool Fonts_Load()
         if (!a.data) return false;
         c.MergeMode = true;   // (sizes are ascent to descent: so each by its own ratio)
         if (!atlas->AddFontFromMemoryTTF((void*)a.data, a.size, 16.0f * arabic[i].size * Ratio(a) / g_ratio[i], &c)) return false;
+        cn[i] = { g_font[i], i != FontBody, 16.0f * chinese[i] / g_ratio[i] };
     }
+    vk_ov_lang_cn_faces(cn, FontCount);
     return true;
 }
 

@@ -292,8 +292,6 @@ en: Only while the game runs: press F2 there.
 ar: أثناء تشغيل اللعبة فقط: اضغط F2 فيها.
 en: In game (F2)
 ar: داخل اللعبة (F2)
-en: Menus, HUD and subtitles.
-ar: القوائم وواجهة اللعب والترجمة.
 
 # ---- the scripts ----
 en: Windows PowerShell could not be started (error
@@ -1124,3 +1122,43 @@ en: downloading %s from Sony failed: %s. Check the internet connection, then pre
 ar: تعذّر تنزيل %s من Sony: %s. تحقق من اتصال الإنترنت، ثم اضغط «أعد المحاولة» (ما نُزّل حتى الآن محفوظ)
 en: downloading %s from Sony failed: %s, twice. Try again later, or with another internet connection
 ar: تعذّر تنزيل %s من Sony مرتين: %s. حاول لاحقًا، أو باتصال آخر بالإنترنت
+
+# ---- saves (0.7.4) ----
+en: Quick save now
+ar: احفظ سريعًا الآن
+en: Saves where you are, without a question. The F5 key does the same while you play.
+ar: يحفظ لعبتك في مكانك دون سؤال. ومفتاح F5 يفعل الشيء نفسه أثناء اللعب.
+en: Load the quick save
+ar: حمّل الحفظ السريع
+en: Goes back to your last quick save. The F8 key does the same while you play.
+ar: يعيدك إلى آخر حفظ سريع. ومفتاح F8 يفعل الشيء نفسه أثناء اللعب.
+en: Quick save keys
+ar: مفاتيح الحفظ السريع
+en: F5 saves and F8 loads. The last three quick saves are kept.
+ar: مفتاح F5 للحفظ وF8 للتحميل. تبقى آخر ثلاث مرات من الحفظ السريع.
+en: Keep a save of every mission
+ar: احتفظ بحفظ لكل مهمة
+en: Each mission you reach is kept, so you can go back to any of them: Load Game > Missions.
+ar: تُحفظ كل مهمة تصل إليها، فيمكنك الرجوع إلى أيٍّ منها: تحميل اللعبة > المهام.
+en: Play time on the screen
+ar: وقت اللعب على الشاشة
+en: A clock at the top for speedruns. It stands still in menus and while loading.
+ar: ساعة في أعلى الشاشة لمن يسابق الزمن. تتوقف في القوائم وأثناء التحميل.
+en: Saves
+ar: ملفات الحفظ
+
+# ---- DualSense triggers (0.7.4) ----
+en: Trigger effects (DualSense)
+ar: تأثيرات الأزناد (DualSense)
+en: PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.
+ar: ليد PS5 وحدها، بسلك أو Bluetooth، لا عبر Steam Input. ينبض L2 حين يمتص كول الكهرباء، ويقاوم R2 إصبعك. ميزة جديدة: أخبرنا كيف تبدو لك.
+en: Light
+ar: خفيفة
+
+# ---- surround sound (0.7.4) ----
+en: Speakers
+ar: مكبرات الصوت
+en: Stereo
+ar: ستيريو
+en: The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.
+ar: صوت محيطي من اللعبة نفسها. تلقائي: كما في إعدادات الصوت على جهازك. اختر ستيريو إن كانت سماعتك تعرّف نفسها بأنها 7.1.

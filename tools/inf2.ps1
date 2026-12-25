@@ -674,17 +674,32 @@ function Set-Mod([bool]$On) {
 
 $savesDir = Join-Path $root "game\gamedata\dev_hdd0\home\00000001\savedata"; $backupDir = Join-Path $root "saves-backup"
 function Format-Time([DateTime]$T) { $T.ToString("yyyy-MM-ddTHH:mm:ss", $inv) }
+# What a save folder is, from its name: the game's own slots, the quick saves (90000 is the newest) and the mission history.
+function Get-SaveKind([string]$Folder) {
+    if ($Folder -match '_INF2_MISSION_(\d+)$') { return "mission", [long]$Matches[1] }
+    if ($Folder -notmatch '_INFAMOUS2_(\d+)$') { return "save", [long]0 }
+    $n = [long]$Matches[1]
+    $(if ($n -eq 0) { "autosave" } elseif ($n -ge 90000) { "quick" } else { "save" }), $n
+}
+function Read-SaveNotes([string]$Dir) {   # PC.INI: what the player and the port wrote about the save
+    $o = @{}; $f = Join-Path $Dir "PC.INI"
+    if (Test-Path -LiteralPath $f -PathType Leaf) { foreach ($l in [IO.File]::ReadAllLines($f, [Text.Encoding]::UTF8)) { $i = $l.IndexOf("="); if ($i -gt 0) { $o[$l.Substring(0, $i)] = $l.Substring($i + 1) } } }
+    $o
+}
 function Invoke-SavesList {
     . (Join-Path $PSScriptRoot "setup_common.ps1")
-    $slots = @(foreach ($d in @(Get-ChildItem -LiteralPath $savesDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+    $order = "autosave", "save", "quick", "mission"
+    $slots = @(foreach ($d in @(Get-ChildItem -LiteralPath $savesDir -Directory -ErrorAction SilentlyContinue | Sort-Object { $order.IndexOf((Get-SaveKind $_.Name)[0]) }, { (Get-SaveKind $_.Name)[1] }, Name)) {
         $s = try { Read-Sfo (Join-Path $d.FullName "PARAM.SFO") } catch { @{} }
         $f = @(Get-ChildItem -LiteralPath $d.FullName -File -Recurse)
-        [ordered]@{ folder = $d.Name; title = [string]$s["SUB_TITLE"]; detail = [string]$s["DETAIL"]; bytes = [long](0 + ($f | Measure-Object Length -Sum).Sum)
+        $pc = try { Read-SaveNotes $d.FullName } catch { @{} }; $t = 0.0
+        $played = $(if ([double]::TryParse([string]$pc["played"], [Globalization.NumberStyles]::Float, $inv, [ref]$t) -and $t -ge 0 -and $t -lt 1e9) { [long][math]::Floor($t) } else { $null })
+        [ordered]@{ folder = $d.Name; kind = (Get-SaveKind $d.Name)[0]; name = [string]$pc["name"]; note = [string]$pc["note"]; played = $played; title = [string]$s["SUB_TITLE"]; detail = [string]$s["DETAIL"]; bytes = [long](0 + ($f | Measure-Object Length -Sum).Sum)
                     modified = $(if ($f.Count) { Format-Time ($f | Sort-Object LastWriteTime | Select-Object -Last 1).LastWriteTime } else { $null }) }
     })
     $copies = @(Get-ChildItem -LiteralPath $backupDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object { $_.Name })
     Complete-Cli "$($slots.Count) save slot(s), $($copies.Count) copies in saves-backup" ([ordered]@{ folder = $savesDir; saves = $slots; backup_folder = $backupDir; backups = $copies }) (
-        @("$($slots.Count) save slot(s) in $savesDir") + @($slots | ForEach-Object { "  $($_.folder)  $($_.modified)  $($_.title -replace '\s+', ' ')" }) + @("$($copies.Count) copies in $backupDir") + @($copies | ForEach-Object { "  $_" }))
+        @("$($slots.Count) save slot(s) in $savesDir") + @($slots | ForEach-Object { "  $($_.folder)  $($_.modified)  $($_.title -replace '\s+', ' ')$(if ($_.name) { "  ($($_.name))" })" }) + @("$($copies.Count) copies in $backupDir") + @($copies | ForEach-Object { "  $_" }))
 }
 function Invoke-SavesBackup {
     . (Join-Path $PSScriptRoot "saves_backup.ps1")

@@ -66,7 +66,9 @@ enum {                                  /* city_instance.flags */
     CITY_INST_LIVE      = 1u << 0,      /* without it: a hole, skip */
     CITY_INST_HIDDEN    = 1u << 1,      /* the game hid the object: not drawn, still registered */
     CITY_INST_MIRRORED  = 1u << 2,      /* world has a negative determinant: front faces are turned around */
-    CITY_INST_PASS_SHIFT = 8,           /* bits 8-15: the passes it is drawn in, 1 << CITY_PASS_* */
+    CITY_INST_PASS_SHIFT = 8,           /* bits 8-14: the passes it is drawn in, 1 << CITY_PASS_* */
+    CITY_INST_BACKING   = 1u << 15,     /* a flat wall with a part of its object right in front of it (pc_backing.h): the main
+                                         * picture draws it a few depth steps farther away */
     CITY_INST_STENCIL_SHIFT = 16,       /* bits 16-23: the game's entry flag byte: the stencil reference (0x00 .. 0xE0) and
                                          * bit 2 of it (0x04): drawn into shadow maps with a polygon offset */
     CITY_INST_VARIANT_SHIFT = 24        /* bits 24-31: the object's variation (which cell of a texture sheet it shows) */

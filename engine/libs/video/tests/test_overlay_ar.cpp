@@ -1,4 +1,4 @@
-/* The menu in Arabic without a menu: joined letters, the order on a line, the mirror, the words' lookup.
+/* The menu in Arabic without a menu: joined letters, the order on a line, the mirror, the words' lookup (Chinese too: vk_overlay_cn.h).
  *   c++ -std=c++17 -Wall -Wextra engine/libs/video/tests/test_overlay_ar.cpp -o work/tmp/test_overlay_ar && work/tmp/test_overlay_ar
  *   test_overlay_ar <assets/lang/ar/menu.txt> [text]   that file: how many texts, and what [text] becomes.
  * Prints one line per failed check and "N checks, M failed"; exit code = failures. */
@@ -167,6 +167,21 @@ int main(int argc, char** argv)
         CHECK(v.load(why, strlen(why)) == 4);                             /* the words of the system end where their sentence does */
         CHECK(v.find("Held open (The file is used.). Close it. It was step 3 (building). Close it.", o));
         SAME(o, "مفتوح (The file is used.). أغلقه. الخطوة 3 (البناء). أغلقه.");
+    }
+    {                                                                      /* the same file in Chinese: no space between two of its letters */
+        const char* zh = "en: Settings saved.\nzh: 设置已保存。\nen: The game goes on.\nzh: 游戏继续。\nen: %s is on %s.\nzh: 按键 %s 对应 %s 键。\nen: Jump\nzh: 跳跃\nen: Circle\nzh: 圆圈\n"
+                         "en: Quality\nzh: 画质\nen: High\nzh: 高\nen: Sound\nzh: 声音\nen: About %d minutes%s, once.\nzh: 约 %d 分钟%s，只需一次。\nen: on this PC (%d cores)\nzh: （%d 核）\n";
+        MenuWords v;
+        CHECK(v.load(zh, strlen(zh)) == 10);
+        CHECK(v.find("Settings saved. The game goes on.", o)); SAME(o, "设置已保存。游戏继续。");
+        CHECK(v.find("Quality: High", o)); SAME(o, "画质：高");
+        CHECK(v.find("Quality, Sound, L1", o)); SAME(o, "画质、声音、L1");
+        CHECK(v.find("Circle is on Jump.", o)); SAME(o, "按键圆圈对应跳跃键。");
+        CHECK(v.find("F5 is on Jump.", o)); SAME(o, "按键 F5 对应跳跃键。");
+        CHECK(v.find("About 7 minutes on this PC (14 cores), once.", o)); SAME(o, "约 7 分钟（14 核），只需一次。");
+        CHECK(v.find("About 7 minutes on Sunday, once.", o)); SAME(o, "约 7 分钟 on Sunday，只需一次。");
+        CHECK(cn_break(0x4E00, 0x4E01) && !cn_break(0x4E00, 0xFF0C) && !cn_break(0xFF08, 0x4E00) && !cn_break('a', 'b') && !cn_break(0x4E00, '%') && cn_break(0x3002, 'A'));
+        CHECK(cn_has("a中", "a中" + 4) && !cn_has("abc", "abc" + 3) && !cn_has("…“”", "…“”" + 9) && !cn_has("العربية", "العربية" + 14));
     }
     CHECK(!w.find_or_tell("Not there 12 times", o) && !w.find_or_tell("Not there 13 times", o));
     CHECK(told.size() == 1 && told[0] == "Not there 12 times");

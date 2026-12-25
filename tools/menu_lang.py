@@ -6,12 +6,13 @@
       kind: label | choice | help | status | dialog | format. A "format" has places for numbers and names
       (%d, %.1f, %s ...): the translation has each of them once, in the same order (or numbered: %2$s).
       --launcher: the same for the installer / launcher (tools/installer), text only.
-  python tools/menu_lang.py launcher <translations.jsonl>... [--out assets/lang/ar/launcher.txt]
+  python tools/menu_lang.py launcher <translations.jsonl>... [--lang ar|zh] [--out assets/lang/<lang>/launcher.txt]
       the launcher's own file: its texts, and the lines the scripts write into its log. What menu.txt says already is left out.
-  python tools/menu_lang.py build <translations.jsonl>... [--out assets/lang/ar/menu.txt]
-      {"key", "ar"} lines -> the file the menu reads. Stops on a wrong translation (see check).
-  python tools/menu_lang.py check [menu.txt] [--missing]
-      both files against the source: unknown keys, lost %-places, words that are not used, how much is missing.
+  python tools/menu_lang.py build <translations.jsonl>... [--lang ar|zh] [--out assets/lang/<lang>/menu.txt]
+      {"key", "ar"} (or "zh") lines -> the file the menu reads. Stops on a wrong translation (see check).
+  python tools/menu_lang.py check [--lang ar|zh] [menu.txt] [--missing]
+      both files of every language (or of one) against the source: unknown keys, lost %-places, lines, words and letters that are
+      not used, how much is missing.
 
 The texts are found by where they stand in the code (a row's label, its help line, a button, a notice ...).
 Sentences the code puts together from pieces ("Turn " + name + " off") are in JOINED below, written as one
@@ -152,8 +153,9 @@ PAGES = {
     V + "vk_overlay_menu.inc": """page_display page_graphics page_audio page_controls page_hud page_lighting page_effects page_mods page_zip page_update
         page_cheats page_about page_trophies up_fps_note row_preset row_hdtex lang_opts add draw_chip draw_card draw_split draw_row remap_page notes_page draw_menu""",
     V + "vk_overlay_trophies.inc": "trophy_grade_name draw_trophy_popup", V + "vk_overlay_update.inc": "upd_watch update_confirm",
-    V + "vk_overlay_bench.inc": "bench_rows bench_table draw_bench bench_port bench_files bench_start", V + "vk_overlay_about.inc": "",
-    V + "vk_overlay_cheats.cpp": "", V + "vk_overlay_saves.cpp": "row_name draw_row draw_confirm draw_list draw_msg draw_osk",
+    V + "vk_overlay_bench.inc": "bench_rows bench_table draw_bench bench_port bench_files bench_start", V + "vk_overlay_about.inc": "", V + "vk_overlay_guns.inc": "fp_poll",
+    V + "vk_overlay_cheats.cpp": "", V + "vk_overlay_saves.cpp": "row_name draw_row draw_confirm draw_list draw_msg draw_osk", 
+    V + "vk_overlay_savelist.inc": "kind_word draw_row draw_details karma_word draw_confirm draw_more type_open draw_list fmt_played", V + "vk_overlay_quick.inc": "quick_say quick_poll quick_key", "engine/libs/game/inf2_savestate.c": "",
     V + "rsx_hdtex.c": "", "engine/libs/game/pc_bench.c": "pc_bench_refusal interrupted pc_bench_tick pc_bench_clock station_wrong pc_bench_tour_parse", "cheats/cheats.cpp": "sc_place spots_texts_locked thr_tier_text refresh l_texts pw_texts ionic_text",
     "engine/libs/input/pad_remap.h": "prm_capture_key prm_mouse_name prm_pad_name", V + "vk_upscale_live.inc": "",
 }
@@ -168,7 +170,7 @@ TABLES = {  # tables of texts: the kind, and the columns (None = all of a flat t
     "kKarmaSide": ("choice", None), "kJump": ("choice", None), "kSpeed": ("choice", None), "kGlide": ("choice", None), "kRankChoices": ("choice", None),
     "kRankName": ("choice", None), "kFlyChoices": ("choice", None), "kFastChoices": ("choice", None), "kArcColChoices": ("choice", None),
     "kArcOutChoices": ("choice", None), "kWork": ("label", (1,)), "kLimit": ("choice", None), "s_tour": ("label", (0, 1)), "k@bench_describe": ("label", None),
-    "kSeeds": ("choice", (0,)),
+    "kSeeds": ("choice", (0,)), "kBy": ("choice", None), "k_stat": ("label", (1,)), "kGood": ("choice", None), "kEvil": ("choice", None),
 }
 WHERE = {"page_display": "Display", "page_graphics": "Quality", "row_preset": "Quality", "row_hdtex": "Quality", "up_fps_note": "Quality/upmode",
          "page_audio": "Audio and language", "lang_opts": "Audio and language", "page_controls": "Controls", "page_hud": "Interface/Performance HUD",
@@ -178,7 +180,7 @@ WHERE = {"page_display": "Display", "page_graphics": "Quality", "row_preset": "Q
          "draw_card": "the card", "draw_split": "the compare line", "draw_menu": "the frame of the menu", "bench_rows": "Benchmark", "bench_table": "Benchmark",
          "draw_bench": "Benchmark, while it runs", "restart_confirm": "question: restart", "conflict_dialog": "question: combine mods",
          "quit_confirm": "question: quit", "update_confirm": "question: update", "draw_trophy_popup": "a trophy was unlocked"}
-FILES = {V + "vk_overlay_saves.cpp": "the save list", V + "vk_overlay_remap.inc": "Controls > Buttons and keys", "engine/libs/input/pad_remap.h": "Controls > Buttons and keys",
+FILES = {V + "vk_overlay_saves.cpp": "the save list", V + "vk_overlay_savelist.inc": "the save list", V + "vk_overlay_quick.inc": "Interface > Saves", "engine/libs/game/inf2_savestate.c": "the save list", V + "vk_overlay_remap.inc": "Controls > Buttons and keys", "engine/libs/input/pad_remap.h": "Controls > Buttons and keys",
          "cheats/cheats.cpp": "Cheats", V + "vk_overlay_cheats.cpp": "Cheats", "engine/libs/game/pc_bench.c": "Benchmark", V + "vk_overlay_bench.inc": "Benchmark",
          V + "rsx_hdtex.c": "Quality/hdtex", V + "vk_overlay_light.inc": "Lighting and effects", V + "vk_overlay_aa.inc": "Quality/aa",
          V + "vk_overlay_shadow.inc": "Lighting and effects/shadowres", V + "vk_overlay_trophies.inc": "Trophies"}
@@ -340,7 +342,7 @@ tid %lu|This copy %s|, new %s%s%s|, asked %s|%s, %.1f GB%s|%.0f GB|%s, %d cores,
 env|live|on restart|restart needed|AMD FSR 3.1|FSR 2.2|, in use now|(shared)|facing as saved, camera as saved|by|By|shared graphics,|since|· 1%% low %.0f
 %s, %d cores|%s settings on%s|· %.1f of %.1f GB in use|%.0f fps · %.1f ms|· max %.1f ms|Quality: %s%s|· Unlocked|· Locked|A restart is needed
 at 100% (native anti-aliasing)|at 100% (native anti-aliasing).|%d file(s), %d texture patch(es), %d xpps patch(es)%s|%s, %s, %.1f MB%s
-%s%s%d saved game%s|%s: %s (taken from %s%s%s)|%s: %s (taken from 0x%X)|%.1f GB graphics card: %s (F2 > Quality to change)|(the mod there stays until the new one is in)
+%s%s%d saved game%s|%d saved game%s|%s: %s (taken from %s%s%s)|%s: %s (taken from 0x%X)|%.1f GB graphics card: %s (F2 > Quality to change)|(the mod there stays until the new one is in)|%.0f KB|%.1f MB|%.1f GB
 Not recommended: %s%.1f GB of video memory (HD textures take about 4x more).|Saved %s: x %.0f y %.0f z %.0f%s%s|(without the camera: the free camera was not running -- aiming or paused?)
 -- the file could not be written, kept for this session|changes to %s (karma %.0f) when you close the menu|(some changes apply at the next start)
 (the internal resolution changes at the next start)|Integrated graphics: %s (F2 > Quality to change)|lighter settings, 720p picture|Last:|Now: %s (karma %.0f)%s%s.|Standard|Low-end PC|x %.0f  y %.0f  z %.0f, %s, %s.""".replace("\n", "|").split("|"))
@@ -577,7 +579,7 @@ NEVER = [r'\b[وفبلك]*(الله|لله|اللهم)\b', r'\b[وفبلك]*(ا�
 SIGNS = re.compile("[\u064B-\u065F\u0670]")
 PLACE = re.compile(r"%(?:(\d+)\$)?([-+#0]*\d*(?:\.\d+)?(?:hh|h|ll|l|z|j)?[diouxXeEfgGcs])")
 
-def faults(en, ar):
+def faults(en, ar, lang="ar"):
     """what is wrong with one translation"""
     out = []
     if not ar.strip():
@@ -597,6 +599,10 @@ def faults(en, ar):
             out.append("%%%s (place %d) is missing" % (w, i + 1))
         elif got[i][-1] != w[-1]:
             out.append("place %d is %%%s, not %%%s" % (i + 1, got[i], w))
+    if en.count("\n") != ar.count("\n"):
+        out.append("the lines are not the same number")
+    if lang == "zh":
+        return out + faults_zh(en, ar)
     bare = SIGNS.sub("", ar)
     for r in NEVER:
         m = re.search(r, bare)
@@ -608,8 +614,29 @@ def faults(en, ar):
         out.append("a direction mark: the menu orders the line")
     if re.search("[\u0660-\u0669]", ar):
         out.append("Arabic-Indic digits: the menu shows 0-9")
-    if en.count("\n") != ar.count("\n"):
-        out.append("the lines are not the same number")
+    return out
+
+# Chinese: only letters every font with simplified Chinese has (GB 2312: no traditional ones, no boxes), and its own signs beside them.
+HAN = "[\u4E00-\u9FFF]"
+KEEP = re.compile(r"\b(DLSS|DLAA|FSR|XeSS|MSAA|SMAA|FXAA|TAA|HDR|Vulkan|NVIDIA|AMD|Intel|GitHub|Discord|OBS|PowerShell|Windows|Linux|Steam|Reflex|PS3|RPCS3|"
+                  r"F\d+|L1|L2|L3|R1|R2|R3|Esc|Enter(?! text)|Tab|Shift|Ctrl|Alt|\.rap|\.iso|\.pkg|\.ird|\.dkey|settings\.ini|[\w-]+\.(?:log|zip|cmd|exe|dll|ps1|txt|toml))(?!\w)")
+def faults_zh(en, zh):
+    out = []
+    for c in sorted(set(zh)):
+        try:
+            c.encode("gb2312")
+        except UnicodeEncodeError:
+            if c not in en and c not in "\n\u00b7\u2014":
+                out.append("a letter that not every Chinese font has (traditional?): %s U+%04X" % (c, ord(c)))
+    if re.search(HAN + r"[,;:?!](?!\S*[/\\])|" + HAN + r"\.(?:\s|$)", zh):
+        out.append("a Latin sign after a Chinese letter: \uFF0C \u3002 \uFF1A \uFF1B \uFF1F \uFF01")
+    if re.search(HAN + r"\s+" + HAN, zh.replace("\n", "|")) and not re.search(r"\S {2,}\S", en):
+        out.append("a space between two Chinese letters")
+    if re.search("[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]", zh):
+        out.append("wide digits or Latin letters: write 0-9 and A-z")
+    lost = sorted(set(m.group(0) for m in KEEP.finditer(en)) - set(m.group(0) for m in KEEP.finditer(re.sub("([\u2E80-\uFFEF])", r" \1 ", zh))))
+    if lost:
+        out.append("names that have to stay as they are: " + ", ".join(lost))
     return out
 
 # The page is mirrored in Arabic: these English texts name a side of it, and the translation has to name the other one.
@@ -634,11 +661,11 @@ def read_menu(path):
             out[en] = unesc(l[4:]); en = None
     return out
 
-def told(rows, have):
+def told(rows, have, lang="ar"):
     bad = 0
     for k, v in have.items():
-        side = k in SIDES and not any(w in SIGNS.sub("", v) for w in SIDES[k])
-        for f in faults(k, v) + (["the page is mirrored: it is the left one here"] if side else []):
+        side = lang == "ar" and k in SIDES and not any(w in SIGNS.sub("", v) for w in SIDES[k])
+        for f in faults(k, v, lang) + (["the page is mirrored: it is the left one here"] if side else []):
             bad += 1
             print("WRONG %r: %s\n      %s" % (k[:90], f, v[:120]))
     keys = {r["key"] for r in rows}
@@ -676,33 +703,40 @@ def script_rows(have, mine):
                 lost.append("%r of %r" % (w.strip(), k[:70]))
     return rows, lost
 
-def launcher_rows(have):
+LANGS = {"ar": "Arabic", "zh": "simplified Chinese"}
+
+def lang_file(lang, name):
+    return os.path.join(ROOT, "assets", "lang", lang, name)
+
+def launcher_rows(have, lang="ar"):
     """what the launcher's file has to have: its own texts (not the settings' and others of menu.txt) and the scripts' lines"""
-    menu = read_menu(os.path.join(ROOT, "assets", "lang", "ar", "menu.txt"))
+    menu = read_menu(lang_file(lang, "menu.txt")) if os.path.isfile(lang_file(lang, "menu.txt")) else {}
     mine = {r["key"]: r for r in collect_launcher()}
+    if lang != "ar":                                        # the Arabic file is the list of the scripts' lines, for every language
+        have = dict({k: v for k, v in read_menu(lang_file("ar", "launcher.txt")).items() if k not in menu}, **have)
     more, lost = script_rows(have, mine)
     return [r for r in list(mine.values()) + more if r["key"] in have or r["key"] not in menu], lost, menu
 
-def build(files, out, launcher=False):
+def build(files, out, launcher=False, lang="ar"):
     have = {}
     for f in files:
         for n, l in enumerate(open(f, encoding="utf-8-sig"), 1):
             if l.strip():
                 try:
                     r = json.loads(l)
-                    if r.get("ar"):
-                        have[r["key"]] = r["ar"]
+                    if r.get(lang):
+                        have[r["key"]] = r[lang]
                 except (ValueError, KeyError) as e:
                     sys.exit("%s, line %d: %s" % (f, n, e))
     if launcher:
-        rows, lost, menu = launcher_rows(have)
+        rows, lost, menu = launcher_rows(have, lang)
         have = {k: v for k, v in have.items() if menu.get(k) != v}
         rows = [r for r in rows if r["key"] in have or r["key"] not in menu]
         for l in lost:
             print("not in the scripts: " + l)
     else:
         rows, _, _ = collect()
-    bad, miss = told(rows, have)
+    bad, miss = told(rows, have, lang)
     for k in miss if launcher else []:
         print("missing: %r" % k)
     if bad:
@@ -710,39 +744,53 @@ def build(files, out, launcher=False):
         return 1
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# The %s in Arabic. Made by tools/menu_lang.py %s; how it is read: engine/libs/video/vk_overlay_words.h\n"
-                "# Plain letters in reading order: the menu joins them, orders the line and mirrors the page itself.\n" % (("launcher (tools/installer)", "launcher") if launcher else ("F2 menu", "build")))
+        f.write("# The %s in %s. Made by tools/menu_lang.py %s; how it is read: engine/libs/video/vk_overlay_words.h\n"
+                % ("launcher (tools/installer)" if launcher else "F2 menu", LANGS[lang], ("launcher" if launcher else "build") + (" --lang " + lang if lang != "ar" else "")))
+        if lang == "ar":
+            f.write("# Plain letters in reading order: the menu joins them, orders the line and mirrors the page itself.\n")
         page = None
         for r in rows:
             if r["key"] in have:
                 p = "the launcher" if launcher and r["where"] != "the scripts" else re.split("[/;]", r["where"])[0]
                 if p != page:
                     f.write("\n# ---- %s ----\n" % p); page = p
-                f.write("en: %s\nar: %s\n" % (esc(r["key"]), esc(have[r["key"]])))
+                f.write("en: %s\n%s: %s\n" % (esc(r["key"]), lang, esc(have[r["key"]])))
     print("%s: %d texts" % (out, sum(r["key"] in have for r in rows)))
     return 0
 
 def main(a):
-    menu, own = (os.path.join(ROOT, "assets", "lang", "ar", n) for n in ("menu.txt", "launcher.txt"))
+    sys.stdout.reconfigure(errors="backslashreplace")       # (a console that has no Chinese or Arabic letters)
+    one = a[a.index("--lang") + 1] if "--lang" in a else None
+    if one:
+        i = a.index("--lang"); a = a[:i] + a[i + 2:]
+        if one not in LANGS:
+            sys.exit("--lang " + " | ".join(LANGS))
+    lang = one or "ar"
+    menu, own = lang_file(lang, "menu.txt"), lang_file(lang, "launcher.txt")
     if len(a) >= 2 and a[0] in ("build", "launcher"):
         out = a[a.index("--out") + 1] if "--out" in a else own if a[0] == "launcher" else menu
-        return build([x for x in a[1:] if x != "--out" and x != out], out, a[0] == "launcher")
+        return build([x for x in a[1:] if x != "--out" and x != out], out, a[0] == "launcher", lang)
     if a and a[0] == "check":
         rows, loose, lost = collect()
         for l in loose + lost:
             print("the source and JOINED do not fit: " + l)
-        bad, miss = told(rows, read_menu(a[1] if len(a) > 1 and not a[1].startswith("-") else menu))
-        for k in miss if "--missing" in a else []:
-            print("missing: %r" % k)
-        print("the launcher:")
-        have = read_menu(own)
-        rows, gone, _ = launcher_rows(have)
-        worse, miss = told(rows, have)
-        for l in gone:
-            print("not in the scripts any more: " + l)
-        for k in miss:
-            print("missing: %r" % k)
-        return 1 if bad or loose or lost or worse or gone or miss else 0
+        wrong = bool(loose or lost)
+        for lang in [one] if one else LANGS:
+            print("---- %s" % LANGS[lang])
+            bad, miss = told(rows, read_menu(a[1] if len(a) > 1 and not a[1].startswith("-") else lang_file(lang, "menu.txt")), lang)
+            for k in miss if "--missing" in a else []:
+                print("missing: %r" % k)
+            wrong |= bad > 0 or (lang != "ar" and len(miss) > 0)
+            print("the launcher:")
+            have = read_menu(lang_file(lang, "launcher.txt"))
+            need, gone, _ = launcher_rows(have, lang)
+            bad, miss = told(need, have, lang)
+            for l in gone:
+                print("not in the scripts any more: " + l)
+            for k in miss:
+                print("missing: %r" % k)
+            wrong |= bool(bad or gone or miss)
+        return 1 if wrong else 0
     if len(a) >= 2 and a[0] == "collect":
         rows, loose, lost = collect()
         for l in loose:

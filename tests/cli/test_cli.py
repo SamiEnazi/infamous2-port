@@ -514,6 +514,19 @@ def test_saves(p):
     k = p.kind
     r = p.run("saves", "list")["data"]
     check([s["folder"] for s in r["saves"]] == ["BCES01143AUTO"] and "Slot 1" in r["saves"][0]["title"], k + ": saves list", r)
+    more = ("BCES01143_INFAMOUS2_10", "BCES01143_INFAMOUS2_2", "BCES01143_INFAMOUS2_0", "BCES01143_INFAMOUS2_90000", "BCES01143_INF2_MISSION_3")
+    for d in more:
+        put(os.path.join(p.saves(), d, "STATE"), b"x")
+    put(os.path.join(p.saves(), more[0], "PC.INI"), "name=Any% \u00e9\nnote=a=b\nplayed=125.9\n".encode("utf-8"))
+    put(os.path.join(p.saves(), more[1], "PC.INI"), b"played=nan\nname\n")
+    r = p.run("saves", "list")["data"]["saves"]
+    got = {s["folder"]: s for s in r}
+    check([s["folder"] for s in r] == [more[2], "BCES01143AUTO", more[1], more[0], more[3], more[4]] and [s["kind"] for s in r] == ["autosave", "save", "save", "save", "quick", "mission"],
+          k + ": saves list: the order and the kinds", r)
+    check((got[more[0]]["name"], got[more[0]]["note"], got[more[0]]["played"]) == ("Any% \u00e9", "a=b", 125) and got[more[1]]["played"] is None and got[more[1]]["name"] == "",
+          k + ": saves list: name, note and time", r)
+    for d in more:
+        shutil.rmtree(os.path.join(p.saves(), d))
     a, live = os.path.join("BCES01143AUTO", "DATA.BIN"), os.path.join(p.saves(), "BCES01143AUTO", "DATA.BIN")
     r = p.run("saves", "backup", plain=False)["data"]
     check(r["changed"] and get(os.path.join(r["folder"], a)) == b"save one", k + ": saves backup", r)

@@ -1,0 +1,1137 @@
+# The launcher (tools/installer) in simplified Chinese. Made by tools/menu_lang.py launcher --lang zh; how it is read: engine/libs/video/vk_overlay_words.h
+
+# ---- the launcher ----
+en: Builds the game from your own copy. Your copy is not changed, and nothing is installed in Windows.
+zh: 用你自己的游戏构建 PC 版。你的游戏不会被改动，也不会在 Windows 中安装任何东西。
+en: Meanwhile, on your PC... New Marais, built from your own game, is ready.
+zh: 与此同时，在你的电脑上…… 用你自己的游戏构建的新马莱已准备就绪。
+en: Check your game and this PC
+zh: 检查你的游戏和这台电脑
+en: Unpack the port's tools
+zh: 解压移植版的工具
+en: Get Sony's update and system files
+zh: 获取索尼的更新和系统文件
+en: Unlock the game's files
+zh: 解锁游戏文件
+en: Build the game (the long part)
+zh: 构建游戏（最久的一步）
+en: Finish up
+zh: 收尾
+en: Ready: inFAMOUS 2
+zh: 已就绪：inFAMOUS 2
+en: This can't be opened.
+zh: 无法打开。
+en: No PS3 game here. Choose the folder that holds PS3_GAME.
+zh: 这里没有 PS3 游戏。请选择包含 PS3_GAME 的文件夹。
+en: A disc image. It is checked when you press Install.
+zh: 这是光盘镜像。按“安装”后会进行检查。
+en: A PSN package. It is checked when you press Install.
+zh: 这是 PSN 安装包。按“安装”后会进行检查。
+en: Choose the game's folder, its .iso or its .pkg file.
+zh: 请选择游戏的文件夹、.iso 或 .pkg 文件。
+en: Setup was stopped before it was done. Press Install: it goes on from there.
+zh: 安装在完成之前被停止。按“安装”：会从停下的地方继续。
+en: First choose your game, on the right.
+zh: 请先在右侧选择你的游戏。
+en: This one can't be used. Choose your inFAMOUS 2.
+zh: 无法使用这一个。请选择你的 inFAMOUS 2。
+en: The HD textures could not be added: tools\\add_hdtex.ps1 did not start.
+zh: 无法添加高清纹理：tools\\add_hdtex.ps1 没有启动。
+en: Your game is ready. Only its shaders are still being prepared. Stop that?\n\nThe game makes the rest at its first title screen.
+zh: 你的游戏已准备就绪，只剩着色器仍在准备。要停止吗？\n\n其余的会在游戏第一次显示标题画面时准备。
+en: It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.
+zh: 仍在进行。要停止吗？\n\n已完成的部分会保留；再次启动即可继续。
+en: Stop it
+zh: 停止
+en: Keep going
+zh: 继续进行
+en: Your game is ready. Press Play!
+zh: 你的游戏已准备就绪。按“开始游戏”！
+en: Stopped. Press Update to go on.
+zh: 已停止。按“更新”继续。
+en: Stopped. Press Install to go on.
+zh: 已停止。按“安装”继续。
+en: The game is already open.
+zh: 游戏已经打开了。
+en: Here we go! Starting the game...
+zh: 出发！正在启动游戏……
+en: The HD textures are in and turned on.
+zh: 高清纹理已添加并启用。
+en: The HD textures could not be added. Drop the zip on this window again.
+zh: 无法添加高清纹理。请把 zip 重新拖到这个窗口。
+en: The report could not be made. Please add the file work\\setup.log yourself.
+zh: 无法生成报告。请自行附上文件 work\\setup.log。
+en: Your browser opens with the report. Read it, press Ctrl+V to add the details, then press Submit there.
+zh: 浏览器会打开报告。请阅读，按 Ctrl+V 添加详细信息，然后在那里按 Submit。
+en: The game did not start. Press Play to try again. Its log is in work\\logs.
+zh: 游戏没有启动。按“开始游戏”再试一次。日志在 work\\logs 中。
+en: Up to date. Press Play!
+zh: 已是最新版本。按“开始游戏”！
+en: Done! Your game is ready. Press Play!
+zh: 完成！你的游戏已准备就绪。按“开始游戏”！
+en: The game was built, but its files are gone from work\\port\\build again. Most likely your antivirus removed them: a program built on your own PC is new to it. Look in its history for what it took and why. If you decide to allow it, press Try again.
+zh: 游戏已构建完成，但它的文件又从 work\\port\\build 中消失了。最可能的原因是杀毒软件把它们删除了：在你自己电脑上构建的程序对它来说是陌生的。请在它的历史记录中查看删除了什么、为什么。如果你决定允许，请按“再试一次”。
+en: PC PORT
+zh: PC 移植版
+en: Getting ready
+zh: 正在准备
+en: Preparing the game's shaders
+zh: 正在准备游戏的着色器
+en: Your game is ready. Its shaders are made now, so you don't wait for them in the game. Skip this, and the game makes them at its first title screen.
+zh: 你的游戏已准备就绪。现在正在准备着色器，这样游戏中就不用等待。跳过的话，游戏会在第一次显示标题画面时准备。
+en: Your saves, settings and mods stay.
+zh: 你的存档、设置和模组都会保留。
+en: You can use your PC meanwhile. Your own copy of the game is not changed.
+zh: 期间可以正常使用电脑。你自己的游戏不会被改动。
+en: The port can't write in this folder.
+zh: 移植版无法写入这个文件夹。
+en: This program needs the rest of the zip.
+zh: 这个程序需要 zip 中的其他文件。
+en: It stopped. The reason is on the right. What is done so far is kept.
+zh: 已停止。原因见右侧。已完成的部分会保留。
+en: Point at a setting to see what it does.
+zh: 把鼠标移到设置上，查看它的作用。
+en: Install again
+zh: 重新安装
+en: Your saves, settings, controls and mods stay. A copy of your saves is made first.
+zh: 你的存档、设置、按键和模组都会保留。会先备份存档。
+en: Builds the game again from the copy in this folder. Your saves and settings stay.
+zh: 用这个文件夹中的游戏副本重新构建。你的存档和设置都会保留。
+en: PLAY!
+zh: 开始游戏！
+en: UPDATE!
+zh: 更新！
+en: CLOSE
+zh: 关闭
+en: TRY\nAGAIN!
+zh: 再试\n一次！
+en: INSTALL!
+zh: 安装！
+en: Disc key or license
+zh: 光盘密钥或授权文件
+en: Disc image or PSN package
+zh: 光盘镜像或 PSN 安装包
+en: All files
+zh: 所有文件
+en: Looking at your game...
+zh: 正在查看你的游戏……
+en: YOUR GAME
+zh: 你的游戏
+en: Drop its folder, its .iso or its .pkg file on this window, or choose it:
+zh: 把游戏的文件夹、.iso 或 .pkg 文件拖到这个窗口，或者自行选择：
+en: CHOOSE THE FILE
+zh: 选择文件
+en: CHOOSE A FOLDER
+zh: 选择文件夹
+en: CHOOSE AN .ISO OR .PKG
+zh: 选择 .iso 或 .pkg
+en: HD textures: unpacking
+zh: 高清纹理：正在解压
+en: HD textures: they go in when the game is built
+zh: 高清纹理：构建游戏时会添加
+en: HD textures: drop the downloaded zip on this window
+zh: 高清纹理：把下载好的 zip 拖到这个窗口
+en: HD textures (opens their download page, about 900 MB)
+zh: 高清纹理（打开下载页面，约 900 MB）
+en: Built from your own game
+zh: 用你自己的游戏构建
+en: Time
+zh: 时间
+en: Space
+zh: 空间
+en: Downloads
+zh: 下载
+en: WHAT WILL HAPPEN
+zh: 将会做什么
+en: OPTIONS
+zh: 选项
+en: Show what I'm playing on Discord
+zh: 在 Discord 上显示我在玩什么
+en: Check GitHub for updates when I play
+zh: 游戏时到 GitHub 检查更新
+en: To remove it all later: delete this folder and the desktop shortcut.
+zh: 以后要全部移除：删除这个文件夹和桌面快捷方式即可。
+en: Updating
+zh: 正在更新
+en: Building your game
+zh: 正在构建你的游戏
+en: THE STEPS
+zh: 步骤
+en: Get the new version, keep a copy of your saves
+zh: 获取新版本，并备份你的存档
+en: WHAT THE SCRIPT SAYS
+zh: 脚本的输出
+en: Skip this step
+zh: 跳过这一步
+en: Stop
+zh: 停止
+en: The update stopped
+zh: 更新已停止
+en: The install stopped
+zh: 安装已停止
+en: This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied.
+zh: 这个光盘镜像已加密，在镜像里和旁边都没有找到密钥。请选择密钥文件：.dkey 或 .ird。它是在复制光盘时生成的。
+en: WHAT HAPPENED
+zh: 发生了什么
+en: ONE MOMENT...
+zh: 请稍候……
+en: REPORT THE PROBLEM
+zh: 报告问题
+en: OPEN THE LOG
+zh: 打开日志
+en: Choose another game
+zh: 选择其他游戏
+en: Back. The game you had still works.
+zh: 返回。你原来的游戏仍然可用。
+en: Get the newest version of this installer, then try again
+zh: 获取这个安装程序的最新版本，然后再试一次
+en: The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.
+zh: 报告会在移植版的 GitHub 页面中打开，内容已经填好，不含你的姓名和文件夹。在那里按 Submit 之前不会发送任何内容。
+en: Stuck? Ask on the port's GitHub page and add the file work\\setup.log.
+zh: 遇到困难？到移植版的 GitHub 页面提问，并附上文件 work\\setup.log。
+en: WHAT IT DOES
+zh: 会做什么
+en: Gets the newest version of the port from its GitHub page (about 150 MB), checks it, and builds the game again from the copy in this folder. This takes a few minutes. If it doesn't work out, the game you have now stays.
+zh: 从移植版的 GitHub 页面获取最新版本（约 150 MB），检查之后，用这个文件夹中的游戏副本重新构建。需要几分钟。如果不成功，你现在的游戏会保留。
+en: Move it to another folder
+zh: 请移到其他文件夹
+en: Windows doesn't let the port write in this folder:
+zh: Windows 不允许移植版写入这个文件夹：
+en: Close this window and move the whole folder to one of your own, for example C:\\Games\\inFAMOUS2. Don't use Program Files. Then start this program again from there.
+zh: 请关闭这个窗口，把整个文件夹移到你自己的文件夹中，例如 C:\\Games\\inFAMOUS2。不要使用 Program Files。然后从那里重新启动这个程序。
+en: WHAT TO DO
+zh: 该怎么做
+en: Unpack the whole zip first
+zh: 请先解压整个 zip
+en: The folder "tools" is not next to this program. Right-click the zip you downloaded, choose "Extract All", and start this program from the new folder.\n\nUse a folder of its own, for example C:\\Games\\inFAMOUS2.
+zh: 这个程序旁边没有“tools”文件夹。请右键单击下载的 zip，选择“全部解压缩”，然后从新文件夹启动这个程序。\n\n请使用单独的文件夹，例如 C:\\Games\\inFAMOUS2。
+en: Saved. The game uses it when it starts.
+zh: 已保存。游戏启动时生效。
+en: settings.ini can't be written. Is this folder read-only?
+zh: 无法写入 settings.ini。这个文件夹是只读的吗？
+en: Click: next value.  Right click: back.
+zh: 左键：下一个值。  右键：上一个值。
+en: SURE? PRESS AGAIN
+zh: 确定吗？再按一次
+en: RESET THIS PAGE
+zh: 重置这一页
+en: This page is back to its defaults.
+zh: 这一页已恢复默认设置。
+en: The HD textures are still being unpacked. Stop it?\n\nDrop the zip on this window again to go on.
+zh: 高清纹理仍在解压。要停止吗？\n\n把 zip 重新拖到这个窗口即可继续。
+en: The window can't be opened.
+zh: 无法打开窗口。
+en: The window can't be drawn.
+zh: 无法绘制窗口。
+en: A font is missing from this program.
+zh: 这个程序缺少一个字体。
+en: Unpack the whole zip first: right-click it and choose "Extract All". Then start "inFAMOUS 2" from the new folder.\n\n(SDL3.dll is not next to this program.)
+zh: 请先解压整个 zip：右键单击它，选择“全部解压缩”。然后从新文件夹启动“inFAMOUS 2”。\n\n（SDL3.dll 不在这个程序旁边。）
+en: This is %s, not inFAMOUS 2.
+zh: 这是 %s，不是 inFAMOUS 2。
+en: Step %d of %d  (%d%)
+zh: 第 %d 步，共 %d 步（%d%）
+en: %s  (%d%)
+zh: %s（%d%）
+en: It takes %s. You can use your PC meanwhile. If you close this, it goes on from there the next time.
+zh: 需要%s。期间可以正常使用电脑。如果关闭本程序，下次会从停下的地方继续。
+en: At the same time: copy your game in (%s)
+zh: 同时：把你的游戏复制进来（%s）
+en: Prepare the shaders for your graphics card (%s)
+zh: 为你的显卡准备着色器（%s）
+en: It was at step %d of %d:
+zh: 停在第 %d 步，共 %d 步：
+en: The digital (PSN) version is unlocked with your own license for it. Choose your .rap file, the one your PS3 or RPCS3 uses for this game.
+zh: 数字版（PSN）用你自己的授权文件解锁。请选择你的 .rap 文件，也就是你的 PS3 或 RPCS3 用于这个游戏的那一个。
+en: Nothing: it is all in this folder.
+zh: 没有：所需的都在这个文件夹里。
+en: on this PC (%d core)
+zh: （这台电脑：%d 核）
+en: on this PC (%d cores)
+zh: （这台电脑：%d 核）
+en: 2 to %d minutes%s: only what changed is made again.
+zh: 2 到 %d 分钟%s：只重新构建有变化的部分。
+en: About %d to %d minutes%s, once; a few more from a hard disk or with a slow internet connection.
+zh: 约 %d 到 %d 分钟%s，只需一次；使用机械硬盘或网速较慢时会再多几分钟。
+en: About %d GB while it works, and %d GB are free here.
+zh: 进行时约占用 %d GB，这里还有 %d GB 可用。
+en: About %d GB while it works.
+zh: 进行时约占用 %d GB。
+en: Free some space first, or move this folder to another drive.
+zh: 请先释放一些空间，或把这个文件夹移到其他磁盘。
+en: %d MB from Sony (the game's update, the PS3's system files)
+zh: 从索尼下载 %d MB（游戏更新和 PS3 系统文件）
+en: One small script from GitHub
+zh: 从 GitHub 下载一个小脚本
+en: %s, one small script from GitHub
+zh: %s，以及从 GitHub 下载一个小脚本
+en: The port's tools from GitHub (%d MB)
+zh: 从 GitHub 下载移植版的工具（%d MB）
+en: %s, the port's tools from GitHub (%d MB)
+zh: %s，以及从 GitHub 下载移植版的工具（%d MB）
+en: %s.
+zh: %s。
+en: On Linux use "Install inFAMOUS 2" (setup.sh).
+zh: 在 Linux 上请使用“Install inFAMOUS 2”（setup.sh）。
+en: this step stood still, so it was started again by itself
+zh: 这一步停住不动，已自动重新启动
+en: Windows PowerShell did not run the install script (tools\\run_steps.ps1). On a PC of a school or a company its rules may forbid scripts. Otherwise unpack the zip again into a new folder and press Try again there.
+zh: Windows PowerShell 没有运行安装脚本（tools\\run_steps.ps1）。学校或公司的电脑可能禁止运行脚本。如果不是这种情况，请把 zip 重新解压到新文件夹，并在那里按“再试一次”。
+en: The script was closed before it was done. Press Try again: it goes on from there.
+zh: 脚本在完成之前被关闭。按“再试一次”：会从停下的地方继续。
+en: On Linux start the game with "Play inFAMOUS 2".
+zh: 在 Linux 上请用“Play inFAMOUS 2”启动游戏。
+en: Windows PowerShell could not be started (error %d).
+zh: 无法启动 Windows PowerShell（错误 %d）。
+en: Now:
+zh: 现在：
+en: High sets:
+zh: “高”会设定：
+en: Only while the game runs: press F2 there.
+zh: 只能在游戏运行时使用：请在游戏中按 F2。
+en: In game (F2)
+zh: 游戏内（F2）
+
+# ---- the scripts ----
+en: Windows PowerShell could not be started (error
+zh: 无法启动 Windows PowerShell（错误
+en: The reason is on the right.
+zh: 原因见右侧。
+en: %d MB from Sony (the game's update, the PS3's system files).
+zh: 从索尼下载 %d MB（游戏更新和 PS3 系统文件）。
+en: Prepare the shaders for your graphics card
+zh: 为你的显卡准备着色器
+en: At the same time: copy your game in
+zh: 同时：把你的游戏复制进来
+en: It takes about %d to %d minutes on this PC (%s). You can use your PC meanwhile. If you close this, it goes on from there the next time.
+zh: 在这台电脑上约需 %d 到 %d 分钟（%s）。期间可以正常使用电脑。如果关闭本程序，下次会从停下的地方继续。
+en: It takes 2 to %d minutes on this PC (%s): only what changed is made again. You can use your PC meanwhile. If you close this, it goes on from there the next time.
+zh: 在这台电脑上需要 2 到 %d 分钟（%s）：只重新构建有变化的部分。期间可以正常使用电脑。如果关闭本程序，下次会从停下的地方继续。
+en: %d cores, a hard disk
+zh: %d 核，机械硬盘
+en: %d cores, an SSD
+zh: %d 核，固态硬盘
+en: %d core, a hard disk
+zh: %d 核，机械硬盘
+en: %d core, an SSD
+zh: %d 核，固态硬盘
+en: %d cores
+zh: %d 核
+en: %d core
+zh: %d 核
+en: checking
+zh: 检查
+en: the port's tools: the prebuilt engine, clang + lld and Python (about 110 MB, nothing is installed)
+zh: 移植版的工具：预构建的引擎、clang + lld 和 Python（约 110 MB，不会安装任何东西）
+en: the port's tools
+zh: 移植版的工具
+en: the game's update and the PS3 firmware files (from RPCS3 when it has them, else from Sony's servers)
+zh: 游戏更新和 PS3 固件文件（RPCS3 中有就取自那里，否则取自索尼的服务器）
+en: the game's update and the PS3 firmware files
+zh: 游戏更新和 PS3 固件文件
+en: decrypting the game's 1.04 EBOOT (tools\\ps3tool.py, else RPCS3, or your own decryptor: tools\\decrypt.ps1)
+zh: 解密游戏的 1.04 EBOOT（用 tools\\ps3tool.py，或 RPCS3，或你自己的解密程序：tools\\decrypt.ps1）
+en: decrypting the game's 1.04 EBOOT
+zh: 解密游戏的 1.04 EBOOT
+en: the build's Python
+zh: 构建用的 Python
+en: SDL3, Vulkan headers and glslang
+zh: SDL3、Vulkan 头文件和 glslang
+en: the shortcut's icon
+zh: 快捷方式的图标
+en: translating the game and compiling it (the long part)
+zh: 转译并编译游戏（最久的一步）
+en: translating the game and compiling it
+zh: 转译并编译游戏
+en: translating the game
+zh: 转译游戏
+en: compiling the game
+zh: 编译游戏
+en: compiling the game, optimised for this PC
+zh: 编译游戏，并针对这台电脑优化
+en: the rest of your game's files, and the desktop shortcut
+zh: 其余的游戏文件和桌面快捷方式
+en: cleaning up, then the game's shaders
+zh: 清理，然后准备游戏的着色器
+en: cleaning up
+zh: 清理
+en: looking for the newest version on GitHub
+zh: 在 GitHub 上查找最新版本
+en: unpacking the new version
+zh: 解压新版本
+en: keeping a copy of your saves and settings
+zh: 备份你的存档和设置
+en: putting the new version in place
+zh: 换上新版本
+en: == [%d/%d] %s   (%d min so far)
+zh: == [%d/%d] %s（已用 %d 分钟）
+en: == [%d/%d] %s
+zh: == [%d/%d] %s
+en: progress: %d% %s
+zh: 进度：%d% %s
+en: copy: %d% %s
+zh: 复制：%d% %s
+en: shaders: %d% %s
+zh: 着色器：%d% %s
+en: %s: %d of %d files, %s so far
+zh: %s：%d / %d 个文件，已用 %s
+en: %s: %d of %d files of translated code written, %s so far
+zh: %s：已写出 %d / %d 个转译代码文件，已用 %s
+en: %s: %d of %d functions, %s so far
+zh: %s：%d / %d 个函数，已用 %s
+en: %s: all %d functions translated, now joining them up, %s so far
+zh: %s：全部 %d 个函数已转译，正在合并，已用 %s
+en: %s: finding the functions in it, %s so far
+zh: %s：正在查找其中的函数，已用 %s
+en: %s, %s so far
+zh: %s，已用 %s
+en: Checking the game's files
+zh: 检查游戏文件
+en: Preparing the port's files
+zh: 准备移植版的文件
+en: Translating the PS3 system modules
+zh: 转译 PS3 系统模块
+en: Translating the game's code
+zh: 转译游戏代码
+en: Translating the game's helper programs
+zh: 转译游戏的辅助程序
+en: Translating the game's job programs
+zh: 转译游戏的作业程序
+en: Compiling the game for your PC
+zh: 为你的电脑编译游戏
+en: Compiling the engine
+zh: 编译引擎
+en: copying your game (%s of %s)
+zh: 正在复制你的游戏（%s / %s）
+en: extracting your disc image (%s of %s)
+zh: 正在提取你的光盘镜像（%s / %s）
+en: decrypting your disc image (%s of %s)
+zh: 正在解密你的光盘镜像（%s / %s）
+en: unpacking your PSN package (%s of %s)
+zh: 正在解压你的 PSN 安装包（%s / %s）
+en: your game's files
+zh: 你的游戏文件
+en: your game is in the port's folder
+zh: 你的游戏已在移植版的文件夹中
+en: downloading the port's tools (%s)
+zh: 正在下载移植版的工具（%s）
+en: the port's tools (%s)
+zh: 移植版的工具（%s）
+en: the port's tools are ready
+zh: 移植版的工具已就绪
+en: the new version (%s of %s MB)
+zh: 新版本（%s / %s MB）
+en: downloading the game's update %s from Sony (%s of %s)
+zh: 正在从索尼下载游戏更新 %s（%s / %s）
+en: downloading the PS3 system software 4.93 from Sony (%s of %s)
+zh: 正在从索尼下载 PS3 系统软件 4.93（%s / %s）
+en: downloading the PS3 system software from Sony (%s of %s)
+zh: 正在从索尼下载 PS3 系统软件（%s / %s）
+en: the game's update and the firmware files are ready
+zh: 游戏更新和固件文件已就绪
+en: preparing the game's shaders, about %d min left
+zh: 正在准备游戏的着色器，约剩 %d 分钟
+en: preparing the game's shaders, less than a minute left
+zh: 正在准备游戏的着色器，剩余不到一分钟
+en: the game's shaders are ready
+zh: 游戏的着色器已就绪
+en: %d of %d, about %d min left
+zh: %d / %d，约剩 %d 分钟
+en: %d of %d, less than a minute left
+zh: %d / %d，剩余不到一分钟
+en: %d of %d files
+zh: %d / %d 个文件
+en: step: %s (%s)
+zh: 步骤：%s（%s）
+en: a few seconds
+zh: 几秒钟
+en: about half a minute
+zh: 约半分钟
+en: about a minute
+zh: 约一分钟
+en: about %d minutes
+zh: 约 %d 分钟
+en: done in %ds
+zh: 用时 %d 秒
+en: unchanged since the last build: kept (%d output(s))
+zh: 与上次构建相比没有变化：保留（%d 个输出）
+en: copying your game into the port's folder (%s): from then on the port needs nothing outside its folder
+zh: 正在把你的游戏复制到移植版的文件夹（%s）：之后移植版不再需要这个文件夹以外的任何东西
+en: your game: %s are here already from the last time, the rest follows
+zh: 你的游戏：%s 上次已复制到这里，继续复制其余部分
+en: the game's HDD install (%s): the game makes it itself at its first start
+zh: 游戏的硬盘安装数据（%s）：由游戏在第一次启动时自行生成
+en: from Sony's servers: %s (RPCS3 is not used)
+zh: 来自索尼的服务器：%s（未使用 RPCS3）
+en: from Sony's servers: %s (RPCS3 does not have them)
+zh: 来自索尼的服务器：%s（RPCS3 中没有）
+en: from Sony's servers: the update and the system software (%s)
+zh: 来自索尼的服务器：游戏更新和系统软件（%s）
+en: from Sony's servers: the update (%s)
+zh: 来自索尼的服务器：游戏更新（%s）
+en: from Sony's servers: the system software (%s)
+zh: 来自索尼的服务器：系统软件（%s）
+en: the update %s: unpacked (%d s)
+zh: 更新 %s：已解压（%d 秒）
+en: the system software: unpacked (%d s)
+zh: 系统软件：已解压（%d 秒）
+en: the firmware modules: %s
+zh: 固件模块：%s
+en: Sony's files: %s in %d s
+zh: 索尼的文件：%s，用时 %d 秒
+en: the 1.04 update: %s
+zh: 1.04 更新：%s
+en: the 1.04 update: already in %s
+zh: 1.04 更新：已在 %s 中
+en: the PS3 firmware files: already in %s
+zh: PS3 固件文件：已在 %s 中
+en: the port's tools: %d file(s), %s MB, all here already: nothing to download
+zh: 移植版的工具：%d 个文件，%s MB，都已在这里：无需下载
+en: %s: %s MB, SHA-256 checked
+zh: %s：%s MB，SHA-256 校验通过
+en: after-update: nothing left over from an earlier version
+zh: 更新后检查：没有旧版本的残留
+en: ready: %s (the embeddable Python, from step 2)
+zh: 已就绪：%s（第 2 步中的嵌入式 Python）
+en: not needed: the engine comes prebuilt (%s)
+zh: 不需要：引擎是预构建的（%s）
+en: later: from your copy's ICON0.PNG, when your game's files are all here
+zh: 稍后：等你的游戏文件齐全后，取自其中的 ICON0.PNG
+en: prebuilt engine: %s
+zh: 预构建的引擎：%s
+en: compile log: %s
+zh: 编译日志：%s
+en: the game: %s and its game module are there
+zh: 游戏：%s 及其游戏模块都在
+en: DLC: none found (optional: install it in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)
+zh: DLC：没有找到（可选：在 RPCS3 中安装 DLC 后重新运行安装程序，或把它的解锁文件 *.edat 放进移植版的 dlc 文件夹）
+en: cleaning up: logs and leftovers; the port's tools and the build files stay for quick updates
+zh: 清理：日志和残留文件；移植版的工具和构建文件会保留，以便快速更新
+en: freed: %s; kept for quick updates: %s of tools and build files (tools\\setup_cleanup.ps1 deletes them); the game folder uses %s
+zh: 已释放：%s；为快速更新保留了 %s 的工具和构建文件（可用 tools\\setup_cleanup.ps1 删除）；游戏文件夹占用 %s
+en: preparing the game's shaders for this PC's graphics card, so you don't wait for them in the game (skip it, and the game makes the rest at its first title screen)
+zh: 正在为这台电脑的显卡准备游戏的着色器，这样游戏中就不用等待（跳过的话，其余的会在游戏第一次显示标题画面时准备）
+en: preparing the game's shaders
+zh: 准备游戏的着色器
+en: shaders: done
+zh: 着色器：完成
+en: newest version: %s, %s, %d MB
+zh: 最新版本：%s，%s，%d MB
+en: %s: size and SHA-256 checked
+zh: %s：大小和 SHA-256 校验通过
+en: %d files in %s
+zh: %d 个文件，位于 %s
+en: this folder has these files already (%s): checking them
+zh: 这个文件夹中已有这些文件（%s）：正在检查
+en: %d files new or changed, %d unchanged, %d old ones removed, %d left alone
+zh: %d 个文件新增或更改，%d 个未变，删除了 %d 个旧文件，%d 个未动
+en: your saves and settings: all there; a copy is in %s
+zh: 你的存档和设置：完好无缺；副本在 %s 中
+en: == looking for the newest version on GitHub
+zh: == 在 GitHub 上查找最新版本
+en: == unpacking the new version
+zh: == 解压新版本
+en: == keeping a copy of your saves and settings
+zh: == 备份你的存档和设置
+en: == putting the new version in place
+zh: == 换上新版本
+en: engine: ok
+zh: engine：正常
+en: base: ok
+zh: base：正常
+en: your game: %s (%s)
+zh: 你的游戏：%s（%s）
+en: your game: in game/disc (%s)
+zh: 你的游戏：在 game/disc 中（%s）
+en: your game: already in game/disc (%s)
+zh: 你的游戏：已在 game/disc 中（%s）
+en: time: %s
+zh: 用时：%s
+en: ok    Time: %s
+zh: 正常  用时：%s
+en: ok    %s: %s
+zh: 正常  %s：%s
+en: note  %s: %s
+zh: 注意  %s：%s
+en: MISS  %s: %s
+zh: 缺少  %s：%s
+en: about %d to %d minutes on this PC (%s)
+zh: 在这台电脑上约需 %d 到 %d 分钟（%s）
+en: 2 to %d minutes on this PC (%s): only what changed is made again
+zh: 在这台电脑上需要 2 到 %d 分钟（%s）：只重新构建有变化的部分
+en: 64-bit Windows
+zh: 64 位 Windows
+en: Microsoft Windows NT %s
+zh: Microsoft Windows NT %s
+en: Processor
+zh: 处理器
+en: AVX2: yes
+zh: AVX2：支持
+en: no AVX2: Setup builds the version for older processors (slower, but it plays)
+zh: 不支持 AVX2：安装程序会构建适合旧处理器的版本（较慢，但可以玩）
+en: Memory
+zh: 内存
+en: %d GB (16 GB or more recommended: the build is large)
+zh: %d GB（建议 16 GB 以上：构建占用内存较多）
+en: Free disk space on %s:
+zh: 可用磁盘空间，%s：
+en: %d GB (about %d GB needed: your game's files, about 9 GB, are copied into the port's folder; the build needs about 5 GB, and keeps about 3 GB for quick updates)
+zh: %d GB（约需 %d GB：你的游戏文件约 9 GB，会复制到移植版的文件夹；构建约需 5 GB，并保留约 3 GB 用于快速更新）
+en: %d GB (about %d GB needed: the build needs about 5 GB, and keeps about 3 GB for quick updates)
+zh: %d GB（约需 %d GB：构建约需 5 GB，并保留约 3 GB 用于快速更新）
+en: Port folder's drive
+zh: 移植版文件夹所在的磁盘
+en: a local drive
+zh: 本地磁盘
+en: Vulkan graphics driver
+zh: Vulkan 显卡驱动
+en: found
+zh: 已找到
+en: update your graphics driver (NVIDIA, AMD or Intel)
+zh: 请更新显卡驱动（NVIDIA、AMD 或 Intel）
+en: tools-cache\\slim (the engine, clang + lld, Python)
+zh: tools-cache\\slim（引擎、clang + lld、Python）
+en: in this folder already (setup-files): the prebuilt engine, clang + lld and Python (%d MB, nothing to download, nothing is installed)
+zh: 已在这个文件夹中（setup-files）：预构建的引擎、clang + lld 和 Python（%d MB，无需下载，不会安装任何东西）
+en: Game folder
+zh: 游戏文件夹
+en: %s (tested)
+zh: %s（已测试）
+en: Game files
+zh: 游戏文件
+en: the game's archives are there and readable
+zh: 游戏的数据包都在，并且可以读取
+en: not used (not needed: the game's update and the PS3 firmware files come from Sony's servers)
+zh: 未使用（不需要：游戏更新和 PS3 固件文件来自索尼的服务器）
+en: PS3 firmware files
+zh: PS3 固件文件
+en: Game update 1.04
+zh: 游戏更新 1.04
+en: in game\\dev_flash
+zh: 在 game\\dev_flash 中
+en: in game\\dev_hdd0\\game\\%s
+zh: 在 game\\dev_hdd0\\game\\%s 中
+en: downloaded from Sony's servers during the build: the system software 4.93 (197 MB), of which the 3 modules the build translates are kept
+zh: 构建时从索尼的服务器下载：系统软件 4.93（197 MB），只保留构建要转译的 3 个模块
+en: downloaded from Sony's servers during the build: the updates 1.01, 1.03 and 1.04 (236 MB)
+zh: 构建时从索尼的服务器下载：更新 1.01、1.03 和 1.04（236 MB）
+en: none (optional: install your DLC in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)
+zh: 没有（可选：在 RPCS3 中安装 DLC 后重新运行安装程序，或把它的解锁文件 *.edat 放进移植版的 dlc 文件夹）
+en: downloaded from GitHub during the build (tools\\ps3tool.py: unpacks and decrypts your game's files)
+zh: 构建时从 GitHub 下载（tools\\ps3tool.py：解压并解密你的游戏文件）
+en: tools\\ps3tool.py (unpacks and decrypts your game's files)
+zh: tools\\ps3tool.py（解压并解密你的游戏文件）
+en: ps3tool: tools/ps3tool.py from GitHub (%s)
+zh: ps3tool：来自 GitHub 的 tools/ps3tool.py（%s）
+en: %s: ready (%s)
+zh: %s：已就绪（%s）
+en: == done in %d min: play with the desktop shortcut or 'Play inFAMOUS 2.cmd'. Everything the game needs is in this folder (copy or move it anywhere).
+zh: == 完成，用时 %d 分钟：用桌面快捷方式或“Play inFAMOUS 2.cmd”开始游戏。游戏所需的一切都在这个文件夹里（可以复制或移动到任何地方）。
+en: Press Try again: what is done so far is kept, and it goes on from there.
+zh: 按“再试一次”：已完成的部分会保留，从停下的地方继续。
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+zh: 如果又停在这里，请重启电脑再试一次，或到移植版的 GitHub 页面提问，并附上日志 work\\setup.log。
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add work\\setup.log.
+zh: 如果又停在这里，请重启电脑再试一次，或到移植版的 GitHub 页面提问，并附上 work\\setup.log。
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add work\\setup.log and the newest file in work\\logs.
+zh: 如果又停在这里，请重启电脑再试一次，或到移植版的 GitHub 页面提问，并附上 work\\setup.log 和 work\\logs 中最新的文件。
+en: It stopped in step %d of %d (%s).
+zh: 停在第 %d 步，共 %d 步（%s）。
+en: It stopped while %s.
+zh: 停止时正在进行：%s。
+en: It stopped before it started.
+zh: 还没开始就停止了。
+en: The drive with the port's folder is full.
+zh: 移植版文件夹所在的磁盘已满。
+en: Free some space on it (about 16 GB are needed in all), or move the port's folder to another drive.
+zh: 请在上面释放一些空间（总共约需 16 GB），或把移植版的文件夹移到其他磁盘。
+en: Windows ran out of memory.
+zh: Windows 的内存不足。
+en: Close other programs (a browser, games).
+zh: 请关闭其他程序（浏览器、游戏）。
+en: A part of the port's tools is missing (tools-cache\\slim).
+zh: 移植版的工具缺少一部分（tools-cache\\slim）。
+en: If an antivirus program is on this PC, look in its history for what it took and why.
+zh: 如果这台电脑上有杀毒软件，请在它的历史记录中查看删除了什么、为什么。
+en: Another program holds a file of the port open.
+zh: 另一个程序正在占用移植版的文件。
+en: Another program holds a file of the port open (%s).
+zh: 另一个程序正在占用移植版的文件（%s）。
+en: Close the game and any program that looks into the port's folder.
+zh: 请关闭游戏以及所有正在查看移植版文件夹的程序。
+en: Windows did not let Setup write a file of the port.
+zh: Windows 不允许安装程序写入移植版的文件。
+en: Windows did not let Setup write in the port's folder (%s).
+zh: Windows 不允许安装程序写入移植版的文件夹（%s）。
+en: Is the folder one of your own (not Program Files), and is the game closed?.
+zh: 这是你自己的文件夹（不是 Program Files）吗？游戏关闭了吗？
+en: Windows reports a fault of the drive: a file could not be read or written.
+zh: Windows 报告磁盘故障：有文件无法读取或写入。
+en: The compiler crashed.
+zh: 编译器崩溃了。
+en: If it crashes again at another place, the PC may not be stable (an overclocked processor or memory).
+zh: 如果它又在别的地方崩溃，可能是电脑不稳定（处理器或内存超频）。
+en: A download did not work (%s).
+zh: 下载没有成功（%s）。
+en: Check your internet connection.
+zh: 请检查网络连接。
+en: Check the internet connection and try again.
+zh: 请检查网络连接，然后再试一次。
+en: Check the internet connection, then press Try again.
+zh: 请检查网络连接，然后按“再试一次”。
+en: An unexpected error: %s. It stopped in step %d of %d (%s). Press Try again: what is done so far is kept, and it goes on from there. If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+zh: 意外错误：%s。停在第 %d 步，共 %d 步（%s）。按“再试一次”：已完成的部分会保留，从停下的地方继续。如果又停在这里，请重启电脑再试一次，或到移植版的 GitHub 页面提问，并附上日志 work\\setup.log。
+en: An unexpected error: %s. It stopped while %s. Press Try again: what is done so far is kept, and it goes on from there. If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+zh: 意外错误：%s。停止时正在进行：%s。按“再试一次”：已完成的部分会保留，从停下的地方继续。如果又停在这里，请重启电脑再试一次，或到移植版的 GitHub 页面提问，并附上日志 work\\setup.log。
+en: Translating or compiling the game did not work.
+zh: 转译或编译游戏没有成功。
+en: Translating or compiling the game did not work (%s).
+zh: 转译或编译游戏没有成功（%s）。
+en: GitHub could not be reached (%s).
+zh: 无法连接 GitHub（%s）。
+en: Only %s GB free on this drive: the update needs about 3 GB.
+zh: 这个磁盘只剩 %s GB：更新约需 3 GB。
+en: The game is still open from this folder: close it, then press Try again.
+zh: 这个文件夹中的游戏还开着：请关闭它，然后按“再试一次”。
+en: The game is still open from this folder (Infamous2Recomp.exe): close it, then press Try again.
+zh: 这个文件夹中的游戏还开着（Infamous2Recomp.exe）：请关闭它，然后按“再试一次”。
+en: Not enough free space: your game's files need %s and the build about %s more, the drive has %s free.
+zh: 可用空间不足：你的游戏文件需要 %s，构建还需要约 %s，而磁盘只剩 %s。
+en: Free some space, or put the port's folder on another drive.
+zh: 请释放一些空间，或把移植版的文件夹放到其他磁盘。
+en: Getting the game's %s from Sony's servers failed: %s. Check your internet connection and run Setup again: it goes on where it stopped. (Only if Sony's servers can't be reached from your network at all: an RPCS3 on this PC that has the game's 1.04 update and firmware 4.93 installed works too, Setup copies them from it.).
+zh: 从索尼的服务器获取游戏的%s失败：%s。请检查网络连接，然后重新运行安装程序：会从停下的地方继续。（只有在你的网络完全无法连接索尼的服务器时：这台电脑上装有游戏 1.04 更新和固件 4.93 的 RPCS3 也可以，安装程序会从中复制。）
+en: Getting the game's %s from Sony's servers failed: %s. Check your internet connection and run Setup again: it goes on where it stopped. (Only if Sony's servers can't be reached from your network at all: an RPCS3 on this PC that has the game's 1.04 update and firmware 4.93 installed works too, Setup copies them from it.)
+zh: 从索尼的服务器获取游戏的%s失败：%s。请检查网络连接，然后重新运行安装程序：会从停下的地方继续。（只有在你的网络完全无法连接索尼的服务器时：这台电脑上装有游戏 1.04 更新和固件 4.93 的 RPCS3 也可以，安装程序会从中复制。）
+en: update and firmware
+zh: 更新和固件
+en: firmware
+zh: 固件
+en: the game's update %s
+zh: 游戏更新 %s
+en: the PS3 system software 4.93
+zh: PS3 系统软件 4.93
+en: the PS3 system software
+zh: PS3 系统软件
+en: The port's game engine was unpacked, but it is gone again (%s).
+zh: 移植版的游戏引擎已解压，但又消失了（%s）。
+en: The compiler was unpacked, but it is gone again (%s).
+zh: 编译器已解压，但又消失了（%s）。
+en: The port's Python was unpacked, but it is gone again (%s).
+zh: 移植版的 Python 已解压，但又消失了（%s）。
+en: An antivirus program on this PC?
+zh: 这台电脑上有杀毒软件吗？
+en: Look in its history for what it took and why.
+zh: 请在它的历史记录中查看删除了什么、为什么。
+en: If you decide to allow it, press Try again.
+zh: 如果你决定允许，请按“再试一次”。
+en: The game was built, but %s is gone from work\\port\\build: most likely your antivirus removed it. Add the port's folder (%s) as an exclusion in Windows Security (Virus & threat protection > Manage settings > Exclusions), restore it from Protection history if it is there, then run Setup again.
+zh: 游戏已构建完成，但 %s 从 work\\port\\build 中消失了：最可能是杀毒软件把它删除了。请在 Windows 安全中心把移植版的文件夹（%s）添加为排除项（病毒和威胁防护 > 管理设置 > 排除项），如果保护历史记录中有它，请将其还原，然后重新运行安装程序。
+en: The game was built, but %s are gone from work\\port\\build: most likely your antivirus removed it. Add the port's folder (%s) as an exclusion in Windows Security (Virus & threat protection > Manage settings > Exclusions), restore it from Protection history if it is there, then run Setup again.
+zh: 游戏已构建完成，但 %s 从 work\\port\\build 中消失了：最可能是杀毒软件把它们删除了。请在 Windows 安全中心把移植版的文件夹（%s）添加为排除项（病毒和威胁防护 > 管理设置 > 排除项），如果保护历史记录中有它们，请将其还原，然后重新运行安装程序。
+en: Setup's script ended before it could say why.
+zh: 安装脚本在说明原因之前就结束了。
+en: Setup's script ended before it could say why (its last line: %s).
+zh: 安装脚本在说明原因之前就结束了（最后一行：%s）。
+en: Press Try again: what is done so far is kept.
+zh: 按“再试一次”：已完成的部分会保留。
+en: If it stops again, ask on the port's GitHub page and add the log, work\\setup.log.
+zh: 如果又停止了，请到移植版的 GitHub 页面提问，并附上日志 work\\setup.log。
+en: The copy of your game in the port's folder is not whole: Setup was stopped before it was done, and the game you chose then is not where it was.
+zh: 移植版文件夹中的游戏副本不完整：安装在完成之前被停止，而你当时选择的游戏已不在原来的地方。
+en: Choose your game again (its folder, .iso or .pkg).
+zh: 请重新选择你的游戏（文件夹、.iso 或 .pkg）。
+en: What was copied already is kept.
+zh: 已复制的部分会保留。
+en: Close RPCS3 first (it decrypts one file per start).
+zh: 请先关闭 RPCS3（它每次启动只解密一个文件）。
+en: This disc image is encrypted (a raw copy of the disc), and the ps3tool in this folder is an older one that can't decrypt disc images.
+zh: 这个光盘镜像已加密（光盘的原始副本），而这个文件夹中的 ps3tool 是旧版，无法解密光盘镜像。
+en: Run Setup again to get the newest port, or choose your game's decrypted folder (the one that holds PS3_GAME) or a decrypted .iso instead.
+zh: 请重新运行安装程序以获取最新的移植版，或者改为选择已解密的游戏文件夹（包含 PS3_GAME 的那个）或已解密的 .iso。
+en: Fix the MISS items first: %s.
+zh: 请先解决标为“缺少”的项目：%s。
+en: Vulkan graphics driver: update your graphics driver (NVIDIA, AMD or Intel)
+zh: Vulkan 显卡驱动：请更新显卡驱动（NVIDIA、AMD 或 Intel）
+en: Port folder's drive: the port's folder is on a network drive. Put it in a folder on a drive in this PC, for example C:\\Games\\inFAMOUS2, and run Setup again
+zh: 移植版文件夹所在的磁盘：移植版的文件夹在网络驱动器上。请把它放到这台电脑的磁盘上，例如 C:\\Games\\inFAMOUS2，然后重新运行安装程序
+en: One small file is missing: tools\\ps3tool.py, which unpacks and decrypts your game's files.
+zh: 缺少一个小文件：tools\\ps3tool.py，它用来解压并解密你的游戏文件。
+en: The game's decrypted program was damaged or of another version.
+zh: 解密后的游戏程序已损坏，或属于其他版本。
+en: Ready: inFAMOUS 2, %s (%s)
+zh: 已就绪：inFAMOUS 2，%s（%s）
+en: Ready: inFAMOUS 2, %s
+zh: 已就绪：inFAMOUS 2，%s
+en: Europe
+zh: 欧洲版
+en: USA
+zh: 美版
+en: Turkey
+zh: 土耳其版
+en: Asia
+zh: 亚洲版
+en: HD textures: unpacking...
+zh: 高清纹理：正在解压……
+en: HD textures: unpacking (%d%)
+zh: 高清纹理：正在解压（%d%）
+en: If the game is running, close it and start it again.
+zh: 如果游戏正在运行，请关闭后重新启动。
+en: The HD textures are in.
+zh: 高清纹理已添加。
+en: Turn them on in the game: F2 > Quality > HD texture pack.
+zh: 请在游戏中启用：F2 > 画质 > 高清纹理包。
+en: No file was chosen.
+zh: 没有选择文件。
+en: Choose the HD texture pack's zip, the one from the link in the README (about 894 MB).
+zh: 请选择高清纹理包的 zip，也就是 README 中链接的那一个（约 894 MB）。
+en: Download it again from the link in the README, wait until the browser says it is finished, and choose the new file.
+zh: 请用 README 中的链接重新下载，等浏览器提示下载完成后，选择新的文件。
+en: The file is not there: %s.
+zh: 文件不存在：%s。
+en: %s is empty: the download did not finish.
+zh: %s 是空的：下载没有完成。
+en: %s is a web page, not the pack: Google Drive did not send the file.
+zh: %s 是一个网页，不是纹理包：Google Drive 没有发送文件。
+en: %s is not a zip file.
+zh: %s 不是 zip 文件。
+en: %s is not a zip file, or the download is broken.
+zh: %s 不是 zip 文件，或者下载已损坏。
+en: The zip is broken or only partly downloaded.
+zh: 这个 zip 已损坏或只下载了一部分。
+en: %s holds a file that would land outside the port's folder, so nothing was unpacked.
+zh: %s 中有一个文件会解压到移植版文件夹之外，所以没有解压任何内容。
+en: %s is not the HD texture pack: it has no hdtex folder with textures in it.
+zh: %s 不是高清纹理包：其中没有包含纹理的 hdtex 文件夹。
+en: Not enough free space on %s: the textures need %.1f GB and %.1f GB is free.
+zh: %s 的可用空间不足：纹理需要 %.1f GB，只剩 %.1f GB。
+en: Free some space, then add the pack again.
+zh: 请释放一些空间，然后重新添加纹理包。
+en: The textures are unpacked, but settings.ini could not be written.
+zh: 纹理已解压，但无法写入 settings.ini。
+en: Another program holds a file open.
+zh: 另一个程序正在占用文件。
+en: Close the game, wait until the download is finished, then add the pack again.
+zh: 请关闭游戏，等下载完成，然后重新添加纹理包。
+en: Windows did not let us write in the port's folder.
+zh: Windows 不允许写入移植版的文件夹。
+en: Close the game, check that the folder is one of your own (not Program Files), then add the pack again.
+zh: 请关闭游戏，确认这是你自己的文件夹（不是 Program Files），然后重新添加纹理包。
+en: The textures could not be unpacked: %s Add the pack again: it goes on where it stopped.
+zh: 无法解压纹理：%s 请重新添加纹理包：会从停下的地方继续。
+en: Few players have tried this edition so far.
+zh: 到目前为止，试过这个版本的玩家还很少。
+en: Please tell us on the port's GitHub page how it goes.
+zh: 请到移植版的 GitHub 页面告诉我们运行得怎么样。
+en: These editions work: %s.
+zh: 以下版本可以使用：%s。
+en: Whether this key fits your disc is checked first thing after you press Install.
+zh: 按“安装”后，首先会检查这个密钥是否与你的光盘匹配。
+en: %s is too short to be a disc key.
+zh: %s 太短，不是光盘密钥。
+en: Choose this disc's key file: .dkey or .ird.
+zh: 请选择这张光盘的密钥文件：.dkey 或 .ird。
+en: %s is not a license file (one has 16 bytes).
+zh: %s 不是授权文件（授权文件有 16 个字节）。
+en: Choose the .rap file your PS3 or RPCS3 uses for this game.
+zh: 请选择你的 PS3 或 RPCS3 用于这个游戏的 .rap 文件。
+en: The digital (PSN) version is unlocked with your own license for it.
+zh: 数字版（PSN）用你自己的授权文件解锁。
+en: Choose your %s.rap file, the one your PS3 or RPCS3 uses for this game.
+zh: 请选择你的 %s.rap 文件，也就是你的 PS3 或 RPCS3 用于这个游戏的那一个。
+en: This disc image is not complete: %s of it are missing.
+zh: 这个光盘镜像不完整：缺少 %s。
+en: This disc image is not complete: parts of it are still empty.
+zh: 这个光盘镜像不完整：有些部分还是空的。
+en: Wait until its download or copy is done, or copy it again.
+zh: 请等下载或复制完成，或者重新复制。
+en: This disc image is not a PS3 game disc.
+zh: 这个光盘镜像不是 PS3 游戏光盘。
+en: This disc image is missing some of the game's files (%s).
+zh: 这个光盘镜像缺少一些游戏文件（%s）。
+en: This disc image is damaged (%s can't be read).
+zh: 这个光盘镜像已损坏（无法读取 %s）。
+en: Copy the disc again.
+zh: 请重新复制光盘。
+en: This is not a PS3 package.
+zh: 这不是 PS3 安装包。
+en: This package (%s) is not one of the inFAMOUS 2 packages the port knows.
+zh: 这个安装包（%s）不是移植版认识的 inFAMOUS 2 安装包。
+en: Choose the package of the game itself.
+zh: 请选择游戏本体的安装包。
+en: This package is an update or DLC for the disc version, not the game.
+zh: 这个安装包是光盘版的更新或 DLC，不是游戏本体。
+en: Choose your game's folder or its .iso: the port gets the updates by itself.
+zh: 请选择游戏的文件夹或 .iso：移植版会自动获取更新。
+en: This package is not complete: %s of it are missing.
+zh: 这个安装包不完整：缺少 %s。
+en: Wait until its download is done, or download it again from your PlayStation account.
+zh: 请等下载完成，或者从你的 PlayStation 帐户重新下载。
+en: This package is only an update or DLC for the PSN version (%s), not the game.
+zh: 这个安装包只是 PSN 版（%s）的更新或 DLC，不是游戏本体。
+en: The port needs version 01.03 of the PSN game.
+zh: 移植版需要 PSN 版游戏的 01.03 版本。
+en: Which version is in the package shows only when it is unpacked.
+zh: 安装包里是哪个版本，解压之后才能知道。
+en: This file is not finished yet (%s).
+zh: 这个文件还没有完成（%s）。
+en: Wait until its download or copy is done, then choose the finished file.
+zh: 请等下载或复制完成，然后选择完成后的文件。
+en: This file is still being downloaded.
+zh: 这个文件仍在下载。
+en: Wait until that is done, then choose it again.
+zh: 请等它完成，然后重新选择。
+en: This file is empty (0 bytes).
+zh: 这个文件是空的（0 字节）。
+en: Download or copy it again.
+zh: 请重新下载或复制。
+en: This is a packed file (zip, rar or 7z).
+zh: 这是压缩文件（zip、rar 或 7z）。
+en: Unpack it first, then choose the folder or the .iso that comes out.
+zh: 请先解压，然后选择解压出来的文件夹或 .iso。
+en: This is a key file, not the game.
+zh: 这是密钥文件，不是游戏。
+en: Choose the game first: its folder, its .iso or its .pkg file.
+zh: 请先选择游戏：它的文件夹、.iso 或 .pkg 文件。
+en: This is only one file of the game.
+zh: 这只是游戏的其中一个文件。
+en: Choose the whole folder instead: %s
+zh: 请改为选择整个文件夹：%s
+en: This is not a PS3 game.
+zh: 这不是 PS3 游戏。
+en: This file can't be read as a disc image.
+zh: 无法把这个文件作为光盘镜像读取。
+en: Copy the disc again, as an .iso file.
+zh: 请重新复制光盘，保存为 .iso 文件。
+en: This folder is empty.
+zh: 这个文件夹是空的。
+en: Choose the folder that holds PS3_GAME, or the game's .iso or .pkg file.
+zh: 请选择包含 PS3_GAME 的文件夹，或游戏的 .iso 或 .pkg 文件。
+en: Choose the folder that holds PS3_GAME, or the game's .iso.
+zh: 请选择包含 PS3_GAME 的文件夹，或游戏的 .iso。
+en: The game is in this folder as a file.
+zh: 游戏以文件的形式放在这个文件夹里。
+en: Choose the file itself: %s
+zh: 请选择文件本身：%s
+en: This is only a part of the game.
+zh: 这只是游戏的一部分。
+en: The game is deeper inside this folder.
+zh: 游戏在这个文件夹更深的位置。
+en: Choose this instead: %s
+zh: 请改为选择：%s
+en: This is about the file %s in this folder.
+zh: 问题在于这个文件夹中的文件 %s。
+en: This copy is damaged or not complete (its PARAM.SFO can't be read).
+zh: 这份游戏已损坏或不完整（无法读取它的 PARAM.SFO）。
+en: This copy is not complete (PS3_GAME\\PARAM.SFO is missing).
+zh: 这份游戏不完整（缺少 PS3_GAME\\PARAM.SFO）。
+en: Copy the whole game again.
+zh: 请重新复制整个游戏。
+en: This PSN copy is not complete (USRDIR\\EBOOT.BIN is missing).
+zh: 这份 PSN 游戏不完整（缺少 USRDIR\\EBOOT.BIN）。
+en: Copy the whole %s folder again.
+zh: 请重新复制整个 %s 文件夹。
+en: Choose the %s folder itself.
+zh: 请选择 %s 文件夹本身。
+en: These are the files of the game's PS3_GAME folder.
+zh: 这些是游戏 PS3_GAME 文件夹里的文件。
+en: Name this folder PS3_GAME again, then choose it.
+zh: 请把这个文件夹重新命名为 PS3_GAME，然后选择它。
+en: This is only the game's update, as RPCS3 keeps it, not the game.
+zh: 这只是 RPCS3 保存的游戏更新，不是游戏本体。
+en: There is only an unfinished file in this folder (%s).
+zh: 这个文件夹里只有一个未完成的文件（%s）。
+en: Wait until its download or copy is done.
+zh: 请等下载或复制完成。
+en: There is only a packed file in this folder (%s).
+zh: 这个文件夹里只有一个压缩文件（%s）。
+en: The PSN version's folder is named NPUA80638 or NPEA00318.
+zh: PSN 版的文件夹名为 NPUA80638 或 NPEA00318。
+en: An .iso or a .pkg file works too.
+zh: 也可以使用 .iso 或 .pkg 文件。
+en: The game was found in %s.
+zh: 在 %s 中找到了游戏。
+en: This PSN copy is version %s, and the port needs 01.03.
+zh: 这份 PSN 游戏是 %s 版本，而移植版需要 01.03。
+en: Install the game's update in RPCS3 or on your PS3, then choose the %s folder again.
+zh: 请在 RPCS3 或你的 PS3 上安装游戏更新，然后重新选择 %s 文件夹。
+en: The game's files in this folder are still encrypted or damaged.
+zh: 这个文件夹中的游戏文件仍是加密的，或者已损坏。
+en: The port needs a decrypted copy, the same kind RPCS3 uses.
+zh: 移植版需要已解密的游戏，与 RPCS3 使用的相同。
+en: This copy is missing some of the game's files.
+zh: 这份游戏缺少一些文件。
+en: This copy is missing some of the game's files (%s).
+zh: 这份游戏缺少一些文件（%s）。
+en: No game is chosen yet.
+zh: 还没有选择游戏。
+en: Setup was stopped before it was done.
+zh: 安装在完成之前被停止。
+en: It goes on with the game you chose then: %s
+zh: 会用你当时选择的游戏继续：%s
+en: The copy of your game in the port's folder is not whole, because Setup was stopped.
+zh: 移植版文件夹中的游戏副本不完整，因为安装被停止了。
+en: Choose your game again: its folder, .iso or .pkg.
+zh: 请重新选择你的游戏：文件夹、.iso 或 .pkg。
+en: The path of %s is too long for Windows.
+zh: %s 的路径对 Windows 来说太长了。
+en: Move your game to a folder with a short path, for example C:\\Games, and choose it there.
+zh: 请把游戏移到路径较短的文件夹，例如 C:\\Games，然后在那里选择它。
+en: %s is not there any more.
+zh: %s 已经不在那里了。
+en: Is its drive still connected?
+zh: 它所在的磁盘还连接着吗？
+en: Your game is on a network drive: copying it into the port's folder can take longer.
+zh: 你的游戏在网络驱动器上：复制到移植版的文件夹可能需要更长时间。
+en: This game could not be checked now (%s).
+zh: 现在无法检查这个游戏（%s）。
+en: It is checked when you press Install.
+zh: 按“安装”后会进行检查。
+en: This edition of inFAMOUS 2 (%s) is not known to the port yet.
+zh: 移植版还不认识这个版本的 inFAMOUS 2（%s）。
+en: Please tell us about it on the port's GitHub page.
+zh: 请到移植版的 GitHub 页面告诉我们。
+en: This is the first inFAMOUS, not inFAMOUS 2.
+zh: 这是第一部 inFAMOUS，不是 inFAMOUS 2。
+en: This copy doesn't say which game it is.
+zh: 这份副本没有说明是哪个游戏。
+en: Copy your game again.
+zh: 请重新复制你的游戏。
+en: Windows doesn't let the port read %s.
+zh: Windows 不允许移植版读取 %s。
+en: Copy your game to a folder of your own, and choose it there.
+zh: 请把游戏复制到你自己的文件夹，然后在那里选择它。
+en: Another program has %s open.
+zh: 另一个程序正在使用 %s。
+en: Close it, or wait until its download or copy is done, then choose the file again.
+zh: 请关闭那个程序，或等下载或复制完成，然后重新选择文件。
+en: %s can't be read: %s.
+zh: 无法读取 %s：%s。
+en: Copy your game to another drive, and choose it there.
+zh: 请把游戏复制到其他磁盘，然后在那里选择它。
+en: There is a key file with another name next to it: %s.
+zh: 旁边有一个名称不同的密钥文件：%s。
+en: Choose it if it belongs to this disc.
+zh: 如果它属于这张光盘，请选择它。
+en: Your RPCS3 has it: choose %s.
+zh: 你的 RPCS3 里有：请选择 %s。
+en: There is a license with another name next to it: %s.
+zh: 旁边有一个名称不同的授权文件：%s。
+en: Choose it if it belongs to this game.
+zh: 如果它属于这个游戏，请选择它。
+en: This disc image can't be read.
+zh: 无法读取这个光盘镜像。
+en: Copy it to another drive, or copy the disc again.
+zh: 请把它复制到其他磁盘，或重新复制光盘。
+en: For DLC, put its *.edat files into the port's folder dlc, or install the package in RPCS3.
+zh: DLC 的用法：把它的 *.edat 文件放进移植版的 dlc 文件夹，或在 RPCS3 中安装它的安装包。
+en: There is an unfinished file in this folder (%s), but no game yet.
+zh: 这个文件夹里有一个未完成的文件（%s），但还没有游戏。
+en: There is a packed file in this folder (%s), but no game.
+zh: 这个文件夹里有一个压缩文件（%s），但没有游戏。
+en: If you have the disc's .iso and its key file (.dkey or .ird), choose the .iso: the port decrypts it for you.
+zh: 如果你有光盘的 .iso 和它的密钥文件（.dkey 或 .ird），请选择 .iso：移植版会替你解密。
+en: the new version
+zh: 新版本
+en: the list of versions
+zh: 版本列表
+en: no internet connection, trying again (%d)
+zh: 没有网络连接，正在重试（%d）
+en: %s has a problem (%d), trying again (%d)
+zh: %s 出现问题（%d），正在重试（%d）
+en: %s can't be continued, trying again (%d)
+zh: %s 无法继续下载，正在重试（%d）
+en: the drive is full: there is no room for %s.
+zh: 磁盘已满：没有空间存放 %s。
+en: Free some space on it, then press Try again: what is done so far is kept.
+zh: 请在上面释放一些空间，然后按“再试一次”：已完成的部分会保留。
+en: Windows could not make a safe connection for %s.
+zh: Windows 无法为 %s 建立安全连接。
+en: Are the PC's date and time right?
+zh: 电脑的日期和时间正确吗？
+en: If they are, try another internet connection, then press Try again.
+zh: 如果正确，请换一个网络连接，然后按“再试一次”。
+en: GitHub has answered too many questions from this internet connection.
+zh: GitHub 收到的来自这个网络的请求太多了。
+en: Try again in %d minutes.
+zh: 请在 %d 分钟后再试。
+en: %s is not on %s any more (%d).
+zh: %s 已不在 %s 上（%d）。
+en: Get the newest version of the port from %s.
+zh: 请从 %s 获取移植版的最新版本。
+en: %s does not give out %s (%d).
+zh: %s 不提供 %s（%d）。
+en: If this is a school's or company's internet connection, try another one, then press Try again.
+zh: 如果这是学校或公司的网络，请换一个网络，然后按“再试一次”。
+en: %s could not be written (%s).
+zh: 无法写入 %s（%s）。
+en: Is the port's folder one of your own (not Program Files), and is there room on the drive?
+zh: 移植版的文件夹是你自己的（不是 Program Files）吗？磁盘上还有空间吗？
+en: Then press Try again.
+zh: 然后按“再试一次”。
+en: %s has a problem (%d), so %s could not be downloaded.
+zh: %s 出现问题（%d），无法下载 %s。
+en: %s has a problem (%d).
+zh: %s 出现问题（%d）。
+en: Wait a while, then press Try again: what is done so far is kept.
+zh: 请稍等片刻，然后按“再试一次”：已完成的部分会保留。
+en: Wait a while, then press Try again.
+zh: 请稍等片刻，然后按“再试一次”。
+en: no internet connection for %d minutes while downloading %s, after %d MB of it.
+zh: 断网 %d 分钟，当时正在下载 %s，已下载 %d MB。
+en: no internet connection for %d minutes while downloading %s.
+zh: 断网 %d 分钟，当时正在下载 %s。
+en: Check the connection, then press Try again: what is done so far is kept.
+zh: 请检查网络，然后按“再试一次”：已完成的部分会保留。
+en: %s arrived damaged twice, so it is not used.
+zh: %s 两次下载后都已损坏，所以没有使用。
+en: Something on the way changes it.
+zh: 传输途中有什么东西改动了它。
+en: Try again later, or with another internet connection.
+zh: 请稍后再试，或换一个网络连接。
+en: %s could not be reached: there is no internet connection.
+zh: 无法连接 %s：没有网络连接。
+en: Check it, then press Try again.
+zh: 请检查网络，然后按“再试一次”。
+en: Setup stood still for %d minutes at "%s", so it was started again by itself.
+zh: 安装程序在“%2$s”停住了 %1$d 分钟，已自动重新启动。
+en: Setup stood still for %d minutes at its start, so it was started again by itself.
+zh: 安装程序在开始时停住了 %d 分钟，已自动重新启动。
+en: What is done so far is kept.
+zh: 已完成的部分会保留。
+en: Setup stood still %d times, the last time at "%s".
+zh: 安装程序停住了 %d 次，最后一次在“%s”。
+en: Setup stood still %d times, the last time at its start.
+zh: 安装程序停住了 %d 次，最后一次在开始时。
+en: Setup stood still at "%s", and Windows could not end it.
+zh: 安装程序在“%s”停住了，Windows 无法结束它。
+en: Restart the PC, then start this again: what is done so far is kept.
+zh: 请重启电脑，然后重新启动本程序：已完成的部分会保留。
+en: The drive is full: there is no room for %s.
+zh: 磁盘已满：没有空间存放 %s。
+en: No internet connection for %d minutes while downloading %s, after %d MB of it.
+zh: 断网 %d 分钟，当时正在下载 %s，已下载 %d MB。
+en: No internet connection for %d minutes while downloading %s.
+zh: 断网 %d 分钟，当时正在下载 %s。
+en: If it stops again, ask on the port's GitHub page and add the log, work\\setup.log
+zh: 如果又停止了，请到移植版的 GitHub 页面提问，并附上日志 work\\setup.log
+en: downloading %s from Sony failed: %s. Check the internet connection, then press Try again (what was downloaded so far is kept)
+zh: 从索尼下载 %s 失败：%s。请检查网络连接，然后按“再试一次”（已下载的部分会保留）
+en: downloading %s from Sony failed: %s, twice. Try again later, or with another internet connection
+zh: 从索尼下载 %s 失败了两次：%s。请稍后再试，或换一个网络连接
+
+# ---- DualSense triggers (0.7.4) ----
+en: Trigger effects (DualSense)
+zh: 扳机效果（DualSense）
+en: PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.
+zh: 仅限 PS5 手柄，用数据线或蓝牙连接，不经过 Steam Input。科尔吸电时 L2 会脉动，R2 会有阻力。新功能：欢迎告诉我们手感如何。
+en: Light
+zh: 轻
+
+# ---- surround sound (0.7.4) ----
+en: Speakers
+zh: 扬声器
+en: Stereo
+zh: 立体声
+en: The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.
+zh: 游戏自带的环绕声。自动：按电脑的声音设置。如果你的耳机自称 7.1，请选立体声。

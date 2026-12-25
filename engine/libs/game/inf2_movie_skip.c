@@ -88,6 +88,8 @@ static int ms_enabled(void)
 
 void inf2_movie_skip_set_refresh(void (*fn)(void)) { s_refresh = fn; }
 int inf2_movie_open_now(void) { return s_nopen > 0 && ms_enabled(); }
+/* a cutscene movie is open, skippable or not: the wide picture's bars (GitHub #213, rsx_draw_engine.c) */
+int inf2_movie_playing(void) { return s_nopen > 0; }
 
 static uint32_t le32(const unsigned char* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 
@@ -97,7 +99,7 @@ static uint32_t ms_rd(uint32_t a) { uint32_t v; memcpy(&v, vm_base + a, 4); retu
 /* ppu_fs.cpp: a guest file was opened (fd) / closed */
 void inf2_movie_note_open(int fd, const char* gpath, const char* hpath)
 {
-    if (!ms_enabled() || !gpath || !strstr(gpath, "movies/cutscene/")) return;
+    if (!gpath || !strstr(gpath, "movies/cutscene/")) return;
     const size_t n = strlen(gpath);
     if (n < 4 || strcmp(gpath + n - 4, ".bik") != 0) return;
     unsigned char hd[44] = { 0 };

@@ -9,11 +9,13 @@
  * neutral pad --, free cursor and RSX-thread drawing), and the menu's pages are
  * not shown meanwhile.
  *
- *   one row per save: ICON0.PNG, SUB_TITLE, DETAIL lines, date and time;
+ *   the list and, beside it, what the selected save holds (vk_overlay_savelist.inc);
  *   "New Save Data" on a save list (the title's newData);
  *   Cross / Enter / a click on the selected row   choose (an existing save on a
  *                                                 save list asks "Overwrite?")
- *   Triangle / Delete                            delete (asks first; the list stays)
+ *   Triangle / M                                 more: name, note, favourite, lock, copy, delete
+ *   Delete                                       delete (asks first; the list stays)
+ *   Square / S, L1 R1 / Q E                      the order; the page (saves, missions)
  *   Circle / Esc / Backspace                     back: CELL_SAVEDATA_RET_CANCEL
  *   D-pad / left stick / arrow keys / mouse      move
  * Every question starts on "No". Input is ignored for the first 0.3 s, so a
@@ -47,6 +49,8 @@
 #include "imgui_internal.h"   /* ImGui::RegisterUserTexture: a texture the Vulkan renderer uploads (1.92) */
 
 #include "../../include/ps3emu/ps3_savedlg.h"
+#include "../../include/ps3emu/pc_saves.h"
+#include "pc_jpeg.h"
 #include "../../include/ps3emu/ps3_msgdlg.h"
 #include "../../include/ps3emu/ps3_oskdlg.h"
 #include "rsx_image_io.h"
@@ -57,6 +61,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <thread>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -68,6 +74,8 @@
 #include <string.h>
 #include <time.h>
 
+static void pics_stop(void);          /* vk_overlay_savelist.inc */
+static void more_drop(void);
 extern "C" int vk_overlay_can_show(void);   /* vk_overlay.cpp */
 extern "C" void vk_overlay_notice_for(const char* text, double secs);
 
@@ -77,11 +85,11 @@ enum { MD_BTN_YES = 1, MD_BTN_NO = 2, MD_BTN_OK = 1, MD_BTN_ESCAPE = 3 };
 /* CELL_PAD_CTRL_* (libs/input/cellPad.h), as vk_overlay.cpp passes them */
 enum {
     SD_START = 1 << 3, SD_UP = 1 << 4, SD_RIGHT = 1 << 5, SD_DOWN = 1 << 6, SD_LEFT = 1 << 7,
-    SD_L1 = 1 << 10, SD_TRIANGLE = 1 << 12, SD_CIRCLE = 1 << 13, SD_CROSS = 1 << 14, SD_SQUARE = 1 << 15,
+    SD_L1 = 1 << 10, SD_R1 = 1 << 11, SD_TRIANGLE = 1 << 12, SD_CIRCLE = 1 << 13, SD_CROSS = 1 << 14, SD_SQUARE = 1 << 15,
 };
 /* what the player did this frame (A_LEFT / A_RIGHT / A_BS / A_START / A_SHIFT: the keyboard's grid) */
 enum { A_UP = 1, A_DOWN = 2, A_SIDE = 4, A_OK = 8, A_BACK = 16, A_DEL = 32, A_YES = 64, A_NO = 128,
-       A_LEFT = 256, A_RIGHT = 512, A_BS = 1024, A_START = 2048, A_SHIFT = 4096 };
+       A_LEFT = 256, A_RIGHT = 512, A_BS = 1024, A_START = 2048, A_SHIFT = 4096, A_TAB = 8192, A_ERASE = 16384 };
 
 static const double kGrace = 0.30;   /* s after opening before a press counts */
 
@@ -147,7 +155,7 @@ static ImTextureData* icon_tex(int i)
 }
 
 /* ---- the dialog's state ------------------------------------------------------ */
-struct SdRow { std::string dir, title, sub, detail; long long mtime; bool is_new; int icon; };
+struct SdRow { std::string dir, title, sub, detail; long long mtime; unsigned long long bytes; bool is_new; int icon; ps3_save_side side; int pct; };
 
 enum { PH_IDLE, PH_WANT_OPEN, PH_SHOWING, PH_WANT_CLOSE };
 static std::mutex              s_m;          /* everything below except the render-thread block */
@@ -158,6 +166,9 @@ static bool   s_answered;       /* ... and the player has acted */
 static bool   s_shutdown;
 static bool   s_drawn;          /* drawn since the last show() */
 static int    s_action, s_index;
+static std::string s_text;      /* the answer's words (a name, a note) */
+static int (*s_more)(const char*, unsigned char**, unsigned*, pc_save_info*);   /* a save's picture and what it holds */
+static bool   s_keep;           /* the new list is the old one after a change: the player's place in it stays */
 static std::vector<SdRow> s_rows;
 static bool   s_is_save;
 static int    s_cur;
@@ -225,7 +236,8 @@ static void answer(int action, int index)   /* s_m held */
     s_answered = true;
     s_answer_t = sd_now();
     s_confirm = 0;
-    const char* what = action == PS3_SAVEDLG_PICK ? "picked" : action == PS3_SAVEDLG_DELETE ? "delete" : "backed out";
+    static const char* const kWhat[] = { "picked", "backed out", "delete", "name", "note", "favourite", "lock", "copy" };
+    const char* what = kWhat[action >= 0 && action < (int)(sizeof kWhat / sizeof *kWhat) ? action : 1];
     if (index >= 0 && index < (int)s_rows.size())
         fprintf(stderr, "[savedlg] %s %d '%s' (%s%s)\n", what, index, s_rows[index].dir.c_str(),
                 row_name(s_rows[index]), s_rows[index].is_new ? ", new" : "");
@@ -235,11 +247,24 @@ static void answer(int action, int index)   /* s_m held */
 }
 
 static std::string cstr(const char* s, size_t cap) { return std::string(s, strnlen(s, cap)); }
+/* The first "<n>%" or "%<n>" of the save's lines (the game's own words, in any language), -1 = none */
+static int percent_of(const std::string& d)
+{
+    const size_t p = d.find('%');
+    if (p == std::string::npos) return -1;
+    size_t a = p;
+    while (a && d[a - 1] == ' ') a--;
+    size_t b = a;
+    while (a && d[a - 1] >= '0' && d[a - 1] <= '9') a--;
+    if (a == b) { a = p + 1; for (b = a; b < d.size() && d[b] >= '0' && d[b] <= '9'; b++) {} }
+    const int n = a < b && b - a < 4 ? atoi(d.substr(a, b - a).c_str()) : -1;
+    return n > 100 ? -1 : n;
+}
 
 /* ---- the provider (any guest thread) ----------------------------------------- */
-static int sd_show(const ps3_savedlg_request* rq, int* action, int* index)
+static int sd_show(const ps3_savedlg_request* rq, ps3_savedlg_answer* out)
 {
-    if (!rq || !action || !index || rq->n < 0 || (rq->n && !rq->entries)) return 0;
+    if (!rq || !out || rq->n < 0 || (rq->n && !rq->entries)) return 0;
     std::lock_guard<std::mutex> one(s_show_lock);
     {
         std::lock_guard<std::mutex> g(s_m);
@@ -255,13 +280,19 @@ static int sd_show(const ps3_savedlg_request* rq, int* action, int* index)
         r.sub = cstr(e.subtitle, sizeof e.subtitle);
         r.detail = cstr(e.detail, sizeof e.detail);
         r.mtime = e.mtime;
+        r.bytes = e.bytes;
         r.is_new = e.is_new != 0;
-        r.icon = icon_get(e.icon, e.icon_size);   /* decoded here, off the render thread */
+        r.side = e.side;
+        r.pct = percent_of(r.detail);
+        const bool again = i && e.icon && e.icon == rq->entries[i - 1].icon;   /* saves share their picture */
+        r.icon = again ? rows.back().icon : icon_get(e.icon, e.icon_size);     /* decoded here, off the render thread */
         rows.push_back(r);
     }
     std::unique_lock<std::mutex> lk(s_m);
     s_rows.swap(rows);
     s_is_save = rq->is_save != 0;
+    s_more = rq->more;
+    s_keep = s_phase.load() == PH_SHOWING || s_phase.load() == PH_WANT_CLOSE;
     const int n = (int)s_rows.size();
     s_cur = rq->focus < 0 ? 0 : rq->focus >= n ? (n ? n - 1 : 0) : rq->focus;
     s_msg = rq->message ? rq->message : "";
@@ -283,10 +314,11 @@ static int sd_show(const ps3_savedlg_request* rq, int* action, int* index)
         }
     }
     if (!s_answered) { s_action = PS3_SAVEDLG_CANCEL; s_index = -1; }   /* the window went away */
-    *action = s_action;
-    *index = s_index;
+    out->action = s_action;
+    out->index = s_index;
+    snprintf(out->text, sizeof out->text, "%s", s_text.c_str());
     s_waiting = false;
-    if (s_action != PS3_SAVEDLG_DELETE || s_shutdown) phase_down();   /* after a DELETE it stays up */
+    if (s_action == PS3_SAVEDLG_PICK || s_action == PS3_SAVEDLG_CANCEL || s_shutdown) { more_drop(); phase_down(); }   /* after a change it stays up */
     return 1;
 }
 
@@ -432,7 +464,7 @@ extern "C" void vk_overlay_saves_pad(uint32_t b, int lx, int ly)
     uint32_t dirs = b & (SD_UP | SD_DOWN | SD_LEFT | SD_RIGHT);
     if (ly < 64) dirs |= SD_UP; else if (ly > 192) dirs |= SD_DOWN;
     if (lx < 64) dirs |= SD_LEFT; else if (lx > 192) dirs |= SD_RIGHT;
-    const uint32_t cur = (b & (SD_CROSS | SD_CIRCLE | SD_TRIANGLE | SD_SQUARE | SD_START | SD_L1)) | dirs;
+    const uint32_t cur = (b & (SD_CROSS | SD_CIRCLE | SD_TRIANGLE | SD_SQUARE | SD_START | SD_L1 | SD_R1)) | dirs;
     const uint32_t pressed = cur & ~s_pad_prev;
     s_pad_prev = cur;
     const double now = sd_now();
@@ -452,6 +484,7 @@ extern "C" void vk_overlay_saves_pad(uint32_t b, int lx, int ly)
     if (pressed & SD_SQUARE) s_act |= A_BS;
     if (pressed & SD_START) s_act |= A_START;
     if (pressed & SD_L1) s_act |= A_SHIFT;
+    if (pressed & SD_R1) s_act |= A_TAB;
     /* Left / Right also come as A_SIDE (the lists' Yes/No flip), but only on the
      * first press: a held side repeats as A_LEFT / A_RIGHT alone (the keyboard's grid). */
     const int dir = (dirs & SD_UP) ? A_UP : (dirs & SD_DOWN) ? A_DOWN : (dirs & SD_LEFT) ? A_LEFT
@@ -529,6 +562,7 @@ extern "C" void vk_overlay_saves_shutdown(void)
         fprintf(stderr, "[msgdlg] %u: the window went away, answered %s\n", fire_id, s_md_buttons == PS3_MSGDLG_OK ? "OK" : "YES");
         fire(fire_id, s_md_buttons == PS3_MSGDLG_OK ? MD_BTN_OK : MD_BTN_YES);
     }
+    pics_stop();
     std::lock_guard<std::mutex> g(s_icon_lock);
     for (int i = 0; i < s_n_icon; i++) delete s_icon[i].tex;
     s_n_icon = 0;
@@ -553,6 +587,7 @@ static void glyph(ImDrawList* dl, ImVec2 c, float r, int which)
     case 1: dl->AddCircle(c, r * 0.75f, IM_COL32(255, 102, 102, 255), 0, t); break;   /* Circle */
     case 2: dl->AddTriangle(ImVec2(c.x, c.y - r * 0.8f), ImVec2(c.x + r * 0.8f, c.y + r * 0.6f),   /* Triangle */
                             ImVec2(c.x - r * 0.8f, c.y + r * 0.6f), IM_COL32(64, 226, 160, 255), t); break;
+    case 3: { const float a = r * 0.68f; dl->AddRect(ImVec2(c.x - a, c.y - a), ImVec2(c.x + a, c.y + a), IM_COL32(236, 130, 200, 255), 0.0f, 0, t); break; }   /* Square */
     default: break;
     }
 }
@@ -592,206 +627,15 @@ static void fmt_time(long long t, char* out, size_t n)
     strftime(out, n, "%Y-%m-%d  %H:%M", &lt);
 }
 
-static void draw_row(int i, const SdRow& r, float k, bool live, double now, unsigned* act)
+static void fmt_size(unsigned long long bytes, char* out, size_t n)
 {
-    const float pad = 8.0f * k, icon_w = 160.0f * k, icon_h = 88.0f * k, row_h = icon_h + 2.0f * pad;
-    ImFont* f = ImGui::GetFont();
-    const float fs = ImGui::GetFontSize();
-    ImGui::PushID(i);
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const float w = ImGui::GetContentRegionAvail().x;
-    ImGui::InvisibleButton("row", ImVec2(w > 1.0f ? w : 1.0f, row_h));
-    const bool hov = ImGui::IsItemHovered();
-    if (live && !s_confirm && ImGui::IsItemClicked(0) && now - s_open_t >= kGrace) {
-        if (s_cur == i) *act |= A_OK;   /* a click on the selected row chooses it */
-        else s_cur = i;
-    }
-    if (i == s_cur && s_scroll) { ImGui::SetScrollHereY(0.5f); s_scroll = false; }
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p1(p0.x + w, p0.y + row_h);
-    if (i == s_cur) {
-        const VkOvTheme& th = vk_ov_theme();   /* the selected row: lit, with a soft glow round its edge */
-        dl->AddRect(ImVec2(p0.x - 2.0f * k, p0.y - 2.0f * k), ImVec2(p1.x + 2.0f * k, p1.y + 2.0f * k),
-                    vk_ov_u32(th.accent, 0.28f), 8.0f * k, 0, 3.0f * k);
-        dl->AddRectFilled(p0, p1, vk_ov_u32(th.sel_bg), 6.0f * k);
-        dl->AddRect(p0, p1, vk_ov_u32(th.accent_hi), 6.0f * k, 0, 2.0f * k);
-    } else if (hov) {
-        dl->AddRectFilled(p0, p1, IM_COL32(255, 255, 255, 14), 6.0f * k);
-    }
-    /* the thumbnail (ICON0.PNG is 320x176 on the console) */
-    const ImVec2 i0(p0.x + pad, p0.y + pad), i1(p0.x + pad + icon_w, p0.y + pad + icon_h);
-    if (ImTextureData* t = icon_tex(r.icon)) {
-        dl->AddImage(t->GetTexRef(), i0, i1);
-    } else {
-        dl->AddRectFilled(i0, i1, IM_COL32(18, 24, 32, 255), 4.0f * k);
-        dl->AddRect(i0, i1, vk_ov_u32(vk_ov_theme().accent, 0.35f), 4.0f * k, 0, 1.0f * k);
-        if (r.is_new) {   /* a plus */
-            const ImVec2 c((i0.x + i1.x) * 0.5f, (i0.y + i1.y) * 0.5f);
-            const float a = icon_h * 0.22f;
-            dl->AddLine(ImVec2(c.x - a, c.y), ImVec2(c.x + a, c.y), col_accent(), 3.0f * k);
-            dl->AddLine(ImVec2(c.x, c.y - a), ImVec2(c.x, c.y + a), col_accent(), 3.0f * k);
-        }
-    }
-    /* the text */
-    const float tx = i1.x + 14.0f * k;
-    float ty = p0.y + pad - 1.0f * k;
-    dl->PushClipRect(ImVec2(tx, p0.y), ImVec2(p1.x - pad, p1.y), true);
-    const float big = fs * 1.25f, small = fs * 0.85f;
-    char when[40];
-    fmt_time(r.is_new ? 0 : r.mtime, when, sizeof when);
-    float date_w = 0.0f;
-    if (when[0]) {
-        date_w = f->CalcTextSizeA(small, FLT_MAX, 0.0f, when).x;
-        dl->AddText(f, small, ImVec2(p1.x - pad - date_w, ty + (big - small) * 0.5f), col_dim(), when);
-    }
-    dl->PushClipRect(ImVec2(tx, p0.y), ImVec2(p1.x - pad - date_w - 12.0f * k, p1.y), true);
-    { VkOvNames own(!r.is_new); dl->AddText(f, big, ImVec2(tx, ty), col_text(), row_name(r)); }   /* [lang] a save's own words stay */
-    dl->PopClipRect();
-    ty += big + 3.0f * k;
-    const char* d = r.is_new ? (r.title.empty() ? "Make a new save." : r.title.c_str()) : r.detail.c_str();
-    VkOvNames own(!r.is_new || !r.title.empty());
-    for (int line = 0; line < 4 && *d && ty + small <= p1.y - 2.0f * k; line++) {
-        const char* e = strchr(d, '\n');
-        if (!e) e = d + strlen(d);
-        if (e > d) dl->AddText(f, small, ImVec2(tx, ty), col_dim(), d, e);
-        ty += small * 1.12f;
-        d = *e ? e + 1 : e;
-    }
-    dl->PopClipRect();
-    ImGui::PopID();
+    const double kb = (double)bytes / 1024.0;
+    if (kb < 1000.0) snprintf(out, n, "%.0f KB", kb < 1.0 ? 1.0 : kb);
+    else if (kb < 1000.0 * 1024.0) snprintf(out, n, "%.1f MB", kb / 1024.0);
+    else snprintf(out, n, "%.1f GB", kb / (1024.0 * 1024.0));
 }
 
-/* The yes/no question over the list. */
-static void draw_confirm(float k, unsigned* act)
-{
-    const ImGuiIO& io = ImGui::GetIO();
-    const SdRow* r = s_cur >= 0 && s_cur < (int)s_rows.size() ? &s_rows[s_cur] : NULL;
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(480.0f * k, 0.0f), ImGuiCond_Always);
-    ImGui::SetNextWindowFocus();
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, vk_ov_theme().panel_hi);
-    ImGui::PushStyleColor(ImGuiCol_Border, vk_ov_theme().accent);
-    if (ImGui::Begin("##savedlg_confirm", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav |
-                                                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
-        ImGui::PushFont(vk_ov_theme_bold(), ImGui::GetStyle().FontSizeBase * 1.2f);
-        ImGui::TextUnformatted(s_confirm == 1 ? "Overwrite this save?" : "Delete this save?");
-        ImGui::PopFont();
-        if (r) {
-            char when[40];
-            fmt_time(r->mtime, when, sizeof when);
-            ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
-            { VkOvNames own(true); ImGui::TextUnformatted(row_name(*r)); }
-            if (when[0]) ImGui::TextUnformatted(when);
-            ImGui::PopStyleColor();
-        }
-        ImGui::Spacing();
-        ImGui::TextUnformatted(s_confirm == 1 ? "The game saved in it will be replaced." : "It cannot be brought back.");
-        ImGui::Spacing();
-        const ImVec2 bs(140.0f * k, 0.0f);
-        for (int b = 0; b < 2; b++) {   /* Yes, No: the highlighted one is where the pad is */
-            const bool hl = (b == 0) == s_yes;
-            if (b) ImGui::SameLine();
-            if (vk_ov_choice(b == 0 ? "Yes" : "No", hl, bs)) *act |= b == 0 ? A_YES : A_NO;
-        }
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
-        ImGui::TextUnformatted("Left / Right: choose    Cross / Enter: confirm    Circle / Esc: back");
-        ImGui::PopStyleColor();
-    }
-    ImGui::End();
-    ImGui::PopStyleColor(2);
-}
-
-/* The save list (s_m held). `blocked`: a message dialog is over it and has the input. */
-static void draw_list(float k, unsigned act, double now, bool blocked)
-{
-    if (s_seen_gen != s_gen) { s_seen_gen = s_gen; s_confirm = 0; s_scroll = true; }
-    s_drawn = true;
-    const ImGuiIO& io = ImGui::GetIO();
-    const bool live = s_waiting && !s_answered && s_phase.load() == PH_SHOWING && !blocked;
-    const int n = (int)s_rows.size();
-    if (s_cur >= n) s_cur = n ? n - 1 : 0;
-
-    /* the game dimmed behind it */
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 150));
-    const ImVec2 want(860.0f * k, 600.0f * k);
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(want.x < io.DisplaySize.x - 20 ? want.x : io.DisplaySize.x - 20,
-                                    want.y < io.DisplaySize.y - 20 ? want.y : io.DisplaySize.y - 20), ImGuiCond_Always);
-    if (!s_confirm) ImGui::SetNextWindowFocus();
-    const char* title = s_is_save ? "Save Game###ps3savedlg" : "Load Game###ps3savedlg";
-    if (vk_ov_begin(title, NULL, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav)) {
-        /* the game's name and how many saves */
-        std::string game;
-        int saves = 0;
-        for (const SdRow& r : s_rows) { if (!r.is_new) saves++; if (game.empty() && !r.title.empty() && !r.is_new) game = r.title; }
-        ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
-        ImGui::Text("%s%s%d saved game%s", game.c_str(), game.empty() ? "" : "    ", saves, saves == 1 ? "" : "s");
-        ImGui::PopStyleColor();
-        const float footer = ImGui::GetFontSize() * 1.6f + ImGui::GetStyle().ItemSpacing.y * 2.0f +
-                             (s_msg.empty() ? 0.0f : ImGui::GetTextLineHeightWithSpacing()) + 6.0f * k;
-        ImGui::BeginChild("##savedlg_list", ImVec2(0, -footer), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoNav);
-        if (n == 0) {
-            const char* t = "There is no saved data.";
-            const ImVec2 ts = ImGui::CalcTextSize(t);
-            const ImVec2 av = ImGui::GetContentRegionAvail();
-            ImGui::SetCursorPos(ImVec2((av.x - ts.x) * 0.5f, (av.y - ts.y) * 0.45f));
-            ImGui::TextUnformatted(t);
-        }
-        for (int i = 0; i < n; i++) draw_row(i, s_rows[i], k, live, now, &act);
-        ImGui::EndChild();
-        if (!s_msg.empty()) ImGui::TextColored(vk_ov_theme().warn, "%s", s_msg.c_str());
-        /* the footer: what each button does (each is clickable too) */
-        const bool can_pick = live && !s_confirm && n > 0;
-        const bool can_del = live && !s_confirm && n > 0 && !s_rows[s_cur].is_new;
-        const char* ok = !n ? "Select" : !s_is_save ? "Load" : s_rows[s_cur].is_new ? "Save" : "Overwrite";
-        if (!live && s_answered && s_action == PS3_SAVEDLG_DELETE) {
-            ImGui::TextUnformatted("Deleting...");
-        } else {
-            if (hint_button("##ok", 0, ok, "Enter", can_pick, k) && now - s_open_t >= kGrace) act |= A_OK;
-            ImGui::SameLine(0.0f, 18.0f * k);
-            if (hint_button("##del", 2, "Delete", "Del", can_del, k) && now - s_open_t >= kGrace) act |= A_DEL;
-            ImGui::SameLine(0.0f, 18.0f * k);
-            if (hint_button("##back", 1, "Back", "Esc", live && !s_confirm, k) && now - s_open_t >= kGrace) act |= A_BACK;
-        }
-    }
-    ImGui::End();
-    if (s_confirm) draw_confirm(k, &act);
-
-    /* act on it */
-    if (!live) return;
-    if (now - s_open_t < kGrace) act &= ~(unsigned)(A_OK | A_BACK | A_DEL | A_YES | A_NO);   /* still held from before */
-    if (s_confirm) {
-        if (act & A_YES) { s_yes = true; act |= A_OK; }
-        if (act & A_NO) { s_yes = false; act |= A_OK; }
-        if (act & (A_UP | A_DOWN | A_SIDE)) s_yes = !s_yes;
-        if (act & A_BACK) {
-            fprintf(stderr, "[savedlg] %s? no (back)\n", s_confirm == 1 ? "overwrite" : "delete");
-            s_confirm = 0;
-        } else if (act & A_OK) {
-            fprintf(stderr, "[savedlg] %s? %s\n", s_confirm == 1 ? "overwrite" : "delete", s_yes ? "yes" : "no");
-            if (s_yes) answer(s_confirm == 1 ? PS3_SAVEDLG_PICK : PS3_SAVEDLG_DELETE, s_cur);
-            else s_confirm = 0;
-        }
-        return;
-    }
-    if ((act & A_UP) && s_cur > 0) { s_cur--; s_scroll = true; }
-    if ((act & A_DOWN) && s_cur < n - 1) { s_cur++; s_scroll = true; }
-    if (act & A_BACK) {
-        answer(PS3_SAVEDLG_CANCEL, -1);
-    } else if ((act & A_OK) && n > 0) {
-        if (s_is_save && !s_rows[s_cur].is_new) {
-            s_confirm = 1; s_yes = false;
-            fprintf(stderr, "[savedlg] overwrite? asked for %d '%s'\n", s_cur, s_rows[s_cur].dir.c_str());
-        } else {
-            answer(PS3_SAVEDLG_PICK, s_cur);
-        }
-    } else if ((act & A_DEL) && n > 0 && !s_rows[s_cur].is_new) {
-        s_confirm = 2; s_yes = false;
-        fprintf(stderr, "[savedlg] delete? asked for %d '%s'\n", s_cur, s_rows[s_cur].dir.c_str());
-    }
-}
+#include "vk_overlay_savelist.inc"    /* [saves] the save screen itself */
 
 /* The message dialog (s_m held): the title's sentence and Yes/No or OK. The
  * button chosen is handed back in *fire_* so the caller reports it after
@@ -1051,7 +895,11 @@ extern "C" void vk_overlay_saves_draw(float k)
                 ImGui::IsKeyPressed(ImGuiKey_Tab, false)) act |= A_SIDE;
             if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
                 ImGui::IsKeyPressed(ImGuiKey_Space, false)) act |= A_OK;
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) act |= A_DEL;
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) act |= A_ERASE;
+            if (ImGui::IsKeyPressed(ImGuiKey_M, false)) act |= A_DEL;
+            if (ImGui::IsKeyPressed(ImGuiKey_S, false)) act |= A_BS;
+            if (ImGui::IsKeyPressed(ImGuiKey_Q, false)) act |= A_SHIFT;
+            if (ImGui::IsKeyPressed(ImGuiKey_E, false)) act |= A_TAB;
             if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) act |= A_BACK;
             s_keys_held = ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter) ||
                           ImGui::IsKeyDown(ImGuiKey_Space) || ImGui::IsKeyDown(ImGuiKey_Delete) ||
@@ -1059,10 +907,12 @@ extern "C" void vk_overlay_saves_draw(float k)
         }
         /* the save list under everything, then the keyboard, then a question on top
          * (the one on top has the input) */
+        ImGui::PushFont(vk_ov_theme_plain(), 0.0f);
         if (s_phase.load() != PH_IDLE) draw_list(k, (md || os) ? 0u : act, now, md || os);
         else ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImGui::GetIO().DisplaySize, IM_COL32(0, 0, 0, 110));
         if (os) draw_osk(k, md ? 0u : act, now, !md, &os_fire, &os_fire_id, &os_fire_ok, &os_fire_text);
         if (md) draw_msg(k, act, now, &fire, &fire_id, &fire_btn);
+        ImGui::PopFont();
     }
     if (os_fire) os_fire(os_fire_id, os_fire_ok, os_fire_text.c_str());   /* cellOskDialog: FINISHED on its next poll */
     if (fire) fire(fire_id, fire_btn);   /* cellMsgDialog queues the title's callback */

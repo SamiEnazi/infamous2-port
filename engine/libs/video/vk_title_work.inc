@@ -115,6 +115,7 @@ static u32 vk_tw_held(const vk_sc_key* stale, const vk_pw_rec* r)
 {
     if (!vk_tw_turn_on()) return 0;
     if (r->flags & VK_PW_F_DM) return (u32)vk_tw_twins_on();        /* made from its plain pipeline after the harvest */
+    if (r->fbf_in && !s_ropt.fbf_in) return 1;                      /* (#187) this session's programs read copies: vk_tw_merge turns it */
     const u32 i = (u32)(r - s_pw.rec);
     if (i >= s_tw.ad0 && i < s_tw.ad1) return 1;
     if (!stale) return 0;
@@ -361,8 +362,9 @@ static u32 vk_tw_merge(void)
         vk_pw_rec t = r;
         t.vs = s_hv.job[vj - 1u].kv; t.fs = s_hv.job[fj - 1u].kf;
         if (r.flags & VK_PW_F_SKIN) t.flags = (r.flags & ~form) | now;
+        t.fbf_in = s_hv.job[fj - 1u].fbf && s_ropt.fbf_in;  /* (#187) goes with today's text, as vk_eng_pipeline_create says it (MSAA: copies) */
         const u32 job = vj == fj ? vj : 0u;
-        const int same = vk_tw_same(t.vs, r.vs) && vk_tw_same(t.fs, r.fs) && t.flags == r.flags;
+        const int same = vk_tw_same(t.vs, r.vs) && vk_tw_same(t.fs, r.fs) && t.flags == r.flags && t.fbf_in == r.fbf_in;
         const u32 dyn = e->dyn, rec = e->rec, rec2 = e->rec2;
         u32 to = ~0u;
         if (same) {

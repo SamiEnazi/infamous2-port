@@ -123,6 +123,7 @@
     {"id": "Controls"},
     {"id": "Audio and language"},
     {"id": "Interface"},
+    {"id": "Saves"},
     {"id": "Performance HUD"},
     {"id": "Mods"}
   ],
@@ -710,6 +711,18 @@
       "when": {"PS3_RUMBLE": "1"}
     },
     {
+      "id": "trigger",
+      "label": "Trigger effects (DualSense)",
+      "group": "Controls",
+      "help": "PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.",
+      "choices": [
+        {"label": "Off", "set": {"PS3_TRIGGER_EFFECTS": "0"}},
+        {"label": "Light", "set": {"PS3_TRIGGER_EFFECTS": "1"}},
+        {"label": "Full", "set": {"PS3_TRIGGER_EFFECTS": "2"}}
+      ],
+      "defaults": {"PS3_TRIGGER_EFFECTS": "0"}
+    },
+    {
       "id": "mouse",
       "label": "Mouse camera",
       "group": "Controls",
@@ -809,6 +822,19 @@
       "help": "Adjust the in-game score.",
       "slider": {"key": "PS3_MUSIC_VOLUME", "min": 0, "max": 100, "step": 1, "format": "%d"},
       "defaults": {"PS3_MUSIC_VOLUME": "100"}
+    },
+    {
+      "id": "speakers",
+      "label": "Speakers",
+      "group": "Audio and language",
+      "help": "The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.",
+      "choices": [
+        {"label": "Auto", "set": {"PS3_AUDIO_CHANNELS": "auto"}},
+        {"label": "Stereo", "set": {"PS3_AUDIO_CHANNELS": "2"}},
+        {"label": "5.1", "set": {"PS3_AUDIO_CHANNELS": "6"}},
+        {"label": "7.1", "set": {"PS3_AUDIO_CHANNELS": "8"}}
+      ],
+      "defaults": {"PS3_AUDIO_CHANNELS": "auto"}
     },
     {
       "id": "lang",
@@ -911,7 +937,8 @@
       "choices": [
         {"label": "Automatic", "set": {"PS3_MENU_LANG": "auto"}},
         {"label": "English", "set": {"PS3_MENU_LANG": "en"}},
-        {"label": "Arabic", "set": {"PS3_MENU_LANG": "ar"}}
+        {"label": "Arabic", "set": {"PS3_MENU_LANG": "ar"}},
+        {"label": "Chinese (simplified)", "set": {"PS3_MENU_LANG": "zh"}}
       ],
       "defaults": {"PS3_MENU_LANG": "auto"}
     },
@@ -941,6 +968,30 @@
       "help": "Your Discord friends see the game, your karma and the time played.",
       "choices": [{"label": "On", "set": {"PS3_DISCORD": "1"}}, {"label": "Off", "set": {"PS3_DISCORD": "0"}}],
       "defaults": {"PS3_DISCORD": "1"}
+    },
+    {
+      "id": "qsave",
+      "label": "Quick save keys",
+      "group": "Saves",
+      "help": "F5 saves and F8 loads. The last three quick saves are kept.",
+      "choices": [{"label": "On", "set": {"PS3_QUICK_SAVE": "1"}}, {"label": "Off", "set": {"PS3_QUICK_SAVE": "0"}}],
+      "defaults": {"PS3_QUICK_SAVE": "1"}
+    },
+    {
+      "id": "mishist",
+      "label": "Keep a save of every mission",
+      "group": "Saves",
+      "help": "Each mission you reach is kept, so you can go back to any of them: Load Game > Missions.",
+      "choices": [{"label": "On", "set": {"PS3_SAVE_HISTORY": "1"}}, {"label": "Off", "set": {"PS3_SAVE_HISTORY": "0"}}],
+      "defaults": {"PS3_SAVE_HISTORY": "1"}
+    },
+    {
+      "id": "ptimer",
+      "label": "Play time on the screen",
+      "group": "Saves",
+      "help": "A clock at the top for speedruns. It stands still in menus and while loading.",
+      "choices": [{"label": "On", "set": {"PS3_PLAY_TIMER": "1"}}, {"label": "Off", "set": {"PS3_PLAY_TIMER": "0"}}],
+      "defaults": {"PS3_PLAY_TIMER": "0"}
     },
     {
       "id": "hud",

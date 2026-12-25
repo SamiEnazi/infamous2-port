@@ -44,6 +44,9 @@ int  vk_ov_theme_red(void) { return s_red; }
 void vk_ov_theme_select(int red) { s_red = red ? 1 : 0; }
 void vk_ov_theme_set_bold(ImFont* f) { s_bold = f; }
 ImFont* vk_ov_theme_bold(void) { return s_bold; }
+static ImFont* s_plain;
+void vk_ov_theme_set_plain(ImFont* f) { s_plain = f; }
+ImFont* vk_ov_theme_plain(void) { return s_plain; }
 
 int vk_ov_theme_parse(const char* v)
 {

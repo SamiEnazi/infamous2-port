@@ -5573,6 +5573,7 @@ const char* ImFontCalcWordWrapPositionEx(ImFont* font, float size, const char* t
     IM_ASSERT(text_end != NULL);
 
     int prev_type = ImWcharClass_Other;
+    unsigned int prev_c = 0; // [port]
     const bool keep_blanks = (flags & ImDrawTextFlags_WrapKeepBlanks) != 0;
 
     // Find next wrapping point
@@ -5628,7 +5629,7 @@ const char* ImFontCalcWordWrapPositionEx(ImFont* font, float size, const char* t
         else
         {
             // End span: '.X' unless X is a digit
-            if (prev_type == ImWcharClass_Punct && curr_type != ImWcharClass_Punct && !(c >= '0' && c <= '9')) // FIXME: Digit checks might be removed if allow custom separators (#8503)
+            if (prev_type == ImWcharClass_Punct && curr_type != ImWcharClass_Punct && !(c >= '0' && c <= '9') && (GImTextHook.Break == NULL || prev_c < 0x80 || GImTextHook.Break(prev_c, c))) // FIXME: Digit checks might be removed if allow custom separators (#8503) // [port] Break
             {
                 span_end = s;
                 line_width += span_width + blank_width;
@@ -5636,6 +5637,12 @@ const char* ImFontCalcWordWrapPositionEx(ImFont* font, float size, const char* t
             }
             // End span: 'A ' or '. '
             else if (prev_type == ImWcharClass_Blank && keep_blanks)
+            {
+                span_end = s;
+                line_width += span_width + blank_width;
+                span_width = blank_width = 0.0f;
+            }
+            else if (GImTextHook.Break != NULL && prev_c != 0 && GImTextHook.Break(prev_c, c)) // [port] between two Chinese characters
             {
                 span_end = s;
                 line_width += span_width + blank_width;
@@ -5655,6 +5662,7 @@ const char* ImFontCalcWordWrapPositionEx(ImFont* font, float size, const char* t
         }
 
         prev_type = curr_type;
+        prev_c = c;
         s = next_s;
     }
 

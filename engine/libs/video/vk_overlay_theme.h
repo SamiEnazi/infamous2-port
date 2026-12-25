@@ -33,6 +33,8 @@ int     vk_ov_theme_parse(const char* v);      /* "infamous" / "red" / "1" -> 1,
 void    vk_ov_theme_style(ImGuiStyle& st);     /* colours + sizes (unscaled: 720 lines) over StyleColorsDark */
 void    vk_ov_theme_set_bold(ImFont* f);
 ImFont* vk_ov_theme_bold(void);                /* NULL = the regular font */
+void    vk_ov_theme_set_plain(ImFont* f);
+ImFont* vk_ov_theme_plain(void);               /* the regular font with its own digits, for running text; NULL = the regular font */
 
 /* A bold heading in the accent colour with a rule that fades out to the right. */
 void vk_ov_heading(const char* text);

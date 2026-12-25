@@ -297,8 +297,8 @@ static void txt(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col, const 
 /* [lang] Arabic letters in it, as it is shown */
 static bool txt_ar(const char* t) { if (!vk_ov_rtl()) return false; t = vk_ov_tr(t); return ar_has(t, t + strlen(t)); }
 /* "Barlow Condensed": the bold face drawn narrower (its vertices squeezed). Arabic keeps its width: its letters are joined
- * by thin strokes that a squeeze breaks */
-static float squeeze(const char* t) { return txt_ar(t) ? 1.0f : 0.84f; }
+ * by thin strokes that a squeeze breaks; and Chinese, whose letters are squares */
+static float squeeze(const char* t) { return txt_ar(t) || vk_ov_chinese(t) ? 1.0f : 0.84f; }
 static float tw_cond(float px, const char* t) { return tw(f_bold(), px, t) * squeeze(t); }
 static void txt_cond(ImDrawList* dl, float px, ImVec2 p, ImU32 col, const char* t, float sx = 0.0f)
 {
@@ -319,6 +319,19 @@ static float txt_spaced(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col
         for (size_t i = c.size(); i-- > 0; ) {
             std::string g;
             ar_put(g, c[i]);
+            if (dl) dl->AddText(f, S(px), ImVec2(x, p.y), col, g.c_str());
+            x += tw(f, px, g.c_str()) + S(sp);
+        }
+        return x - p.x;
+    }
+    if (vk_ov_lang() == VK_OV_ZH) {   /* [lang] letter by letter; a Latin word that stays is spaced as in English */
+        t = vk_ov_tr(t);
+        VkOvNames cut;                /* pieces of a text are not texts */
+        ArText c;
+        ar_decode(t, t + strlen(t), c);
+        for (uint32_t u : c) {
+            std::string g;
+            ar_put(g, u);
             if (dl) dl->AddText(f, S(px), ImVec2(x, p.y), col, g.c_str());
             x += tw(f, px, g.c_str()) + S(sp);
         }
@@ -480,6 +493,17 @@ static void page_display(Rows& R)
                             sfmt("%d%%", s_ui.hudscale),
                             [](float v) { s_ui.hudscale = (int)v; char b[16]; snprintf(b, sizeof b, "%d", s_ui.hudscale); apply_setting(V_HUD_SCALE, b); });
       r.d("The game's meters, minimap and prompts. 100% is the game's own size.").c(0).live(V_HUD_SCALE).off(!have); }
+    /* [saves] vk_overlay_quick.inc; the menu closes first: the game runs again */
+    { const bool on = quick_on();
+      mrow_action(R, "qsnow", "Quick save now", "Save", [] { set_open(0); quick_go(1); }).d("Saves where you are, without a question. The F5 key does the same while you play.").off(!on);
+      mrow_action(R, "qlnow", "Load the quick save", "Load", [] { set_open(0); quick_go(0); }).d("Goes back to your last quick save. The F8 key does the same while you play.").off(!on);
+      mrow_toggle(R, "qsave", "Quick save keys", on, [](bool v) { apply_setting(V_QUICK_SAVE, v ? "1" : "0"); })
+          .d("F5 saves and F8 loads. The last three quick saves are kept.").c(0).live(V_QUICK_SAVE); }
+    { char b[8]; const char* e = ps3_setting_read(kVar[V_SAVE_HISTORY], b, sizeof b);
+      mrow_toggle(R, "mishist", "Keep a save of every mission", !(e && *e == '0'), [](bool v) { apply_setting(V_SAVE_HISTORY, v ? "1" : "0"); })
+          .d("Each mission you reach is kept, so you can go back to any of them: Load Game > Missions.").c(0).live(V_SAVE_HISTORY); }
+    mrow_toggle(R, "ptimer", "Play time on the screen", timer_wanted(), [](bool v) { s_timer = v; apply_setting(V_PLAY_TIMER, v ? "1" : "0"); update_active(); })
+        .d("A clock at the top for speedruns. It stands still in menus and while loading.").c(0).live(V_PLAY_TIMER);
 }
 
 /* (lowend) the Graphics presets' card: this PC */
@@ -865,6 +889,13 @@ static void page_audio(Rows& R)
                     [](float v) { inf2_music_set_volume((int)v); set_value(V_MUSIC_VOLUME, "%d", (int)v); })
             .d("Adjust the in-game score.").c(0).var(V_MUSIC_VOLUME);
     }
+    {   /* [surround] libs/audio/audio_surround.h: the game asks once, at its start */
+        static const char* const code[4] = { "auto", "2", "6", "8" };
+        static int s_spk = -1;
+        if (s_spk < 0) { const char* e = getenv(kVar[V_SPEAKERS]); s_spk = 0; for (int i = 1; i < 4; i++) if (e && !strcmp(e, code[i])) s_spk = i; }
+        mrow_choice(R, "speakers", "Speakers", vs({ "Auto", "Stereo", "5.1", "7.1" }), s_spk, [](int i) { s_spk = i; apply_setting(V_SPEAKERS, code[i]); })
+            .d("The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.").c(0).start(V_SPEAKERS);
+    }
     {   /* PS3_LANG: Automatic (the Windows display language) or one of this disc's */
         char cur[48];
         lang_choice(V_LANG, cur, sizeof cur);
@@ -907,14 +938,15 @@ static void page_audio(Rows& R)
     }
     if (!s_lang.ntext && !s_census) R.back().st("No language files found on this disc.", true);
     {   /* [lang] this menu's own words (vk_overlay_lang.h) */
-        static const char* const kCode[] = { "auto", "en", "ar" };
+        static const char* const kCode[] = { "auto", "en", "ar", "zh" };
         char cur[48];
         lang_choice(V_MENU_LANG, cur, sizeof cur);
-        const int sel = vk_ov_lang_parse(cur) == VK_OV_AR ? 2 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
-        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
-        if (!s_census && !s_rows_only) r.opts[2] = vk_ov_arabic_name();
+        const int now = vk_ov_lang_parse(cur), sel = now == VK_OV_AR ? 2 : now == VK_OV_ZH ? 3 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
+        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic", "Chinese (simplified)" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
+        if (!s_census && !s_rows_only) { r.opts[2] = vk_ov_arabic_name(); r.opts[3] = vk_ov_chinese_name(true); }
         r.d("The language of this menu and its messages.").c(0).live(V_MENU_LANG);
-        r.st("Automatic: Arabic when the game's text is Arabic, else English.");
+        if (sel == 3 && !s_census && vk_ov_chinese_missing()) r.st("This PC has no font with Chinese letters, so the menu stays English.", true);
+        else r.st("Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.");
     }
 }
 
@@ -945,6 +977,10 @@ static void page_controls(Rows& R)
     mrow_slider(R, "rumbleS", "Vibration strength", (float)s_ui.rumble_strength, 10.0f, 200.0f, 10.0f, sfmt("%d%%", s_ui.rumble_strength),
                 [](float v) { s_ui.rumble_strength = (int)v; cellPad_host_set_rumble_strength(s_ui.rumble_strength); set_value(V_RUMBLE_STRENGTH, "%d", s_ui.rumble_strength); })
         .d("100% is the game's.").c(0).var(V_RUMBLE_STRENGTH).off(!s_ui.rumble);
+    { static int s_trig = -1;                                          /* [triggers] libs/game/inf2_triggers.c */
+      if (s_trig < 0) { const char* e = getenv(kVar[V_TRIGGERS]); s_trig = e && (*e == '1' || *e == '2') ? *e - '0' : 0; }
+      mrow_choice(R, "trigger", "Trigger effects (DualSense)", vs({ "Off", "Light", "Full" }), s_trig, [](int i) { s_trig = i; apply_setting(V_TRIGGERS, sfmt("%d", i).c_str()); })
+          .d("PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.").c(0).live(V_TRIGGERS); }
     /* [mouse] the mouse camera (cellPad's setters; PS3_MOUSE_* in the file's other lines) */
     { int on = 0, ix = 0, iy = 0;
       float sens = 1.0f;
@@ -2253,8 +2289,8 @@ static void draw_menu(double now)
         int k = 0;
         for (const MRow& r : R) {
             if (r.kind == RK_HEAD || r.label.empty() || r.compact) continue;
-            if (k == 8) { names += vk_ov_rtl() ? "\xD8\x8C ..." : ", ..."; break; }
-            names += vk_ov_rtl() ? (k ? "\xD8\x8C " : "") + std::string(vk_ov_tr(r.label.c_str())) : (k ? ", " : "") + r.label;   /* [lang] name by name: some are Arabic already (trophies) */
+            if (k == 8) { names += std::string(vk_ov_comma()) + "..."; break; }
+            names += (k ? vk_ov_comma() : "") + std::string(vk_ov_tr(r.label.c_str()));   /* [lang] name by name: some are Arabic already (trophies) */
             k++;
         }
         cd.desc = names;

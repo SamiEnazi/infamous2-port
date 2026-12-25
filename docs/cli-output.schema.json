@@ -212,8 +212,8 @@
       "type": "object",
       "properties": {
         "folder": { "type": "string" },
-        "saves": { "type": "array", "items": { "type": "object", "required": ["folder", "title", "detail", "bytes", "modified"], "additionalProperties": false,
-          "properties": { "folder": { "type": "string" }, "title": { "type": "string" }, "detail": { "type": "string" }, "bytes": { "type": "integer" }, "modified": { "$ref": "#/definitions/string_or_null" } } } },
+        "saves": { "type": "array", "items": { "type": "object", "required": ["folder", "kind", "name", "note", "played", "title", "detail", "bytes", "modified"], "additionalProperties": false,
+          "properties": { "folder": { "type": "string" }, "kind": { "enum": ["autosave", "save", "quick", "mission"] }, "name": { "type": "string" }, "note": { "type": "string" }, "played": { "type": ["integer", "null"] }, "title": { "type": "string" }, "detail": { "type": "string" }, "bytes": { "type": "integer" }, "modified": { "$ref": "#/definitions/string_or_null" } } } },
         "backup_folder": { "type": "string" },
         "backups": { "type": "array", "items": { "type": "string" } }
       },

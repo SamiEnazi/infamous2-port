@@ -216,6 +216,8 @@ rules are `libs/input/pad_remap.h`:
 | `PS3_MOUSE`, `PS3_MOUSE_SENS`, `PS3_MOUSE_INVERT_X/Y`, `PS3_MOUSE_DEADZONE`, `PS3_MOUSE_CAPTURE` | | the `[mouse]` settings |
 | `PS3_ESC` | game | `quit` = Esc quits (old behaviour) |
 | `PS3_RUMBLE`, `PS3_RUMBLE_STRENGTH` | on, 100 | vibration (0 off, up to 200 %) |
+| `PS3_TRIGGER_EFFECTS` | 0 | a DualSense's trigger motors (GitHub #36): `0` off, `1` light, `2` full; changes while the game runs. Only a DualSense or DualSense Edge that SDL talks to itself, by cable or Bluetooth: through Steam Input, and for every other pad, nothing is sent. The feel and the bytes: `libs/input/pad_triggers.h` |
+| `PS3_TRIGGER_EFFECTS_LOG` | 0 | `1` = every trigger report and why; with no DualSense here, what one would be sent. `2` = also while another window has the focus |
 | `PS3_OVERLAY_PAD` | 1 | `0` = L3+R3 does not open the in-game menu |
 | `SDL_*` hints | set in code | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1`, `SDL_JOYSTICK_ENHANCED_REPORTS=1` (PS4 / PS5 rumble and sensors), `SDL_JOYSTICK_THREAD=1` (Windows); an environment variable of the same name still wins |
 

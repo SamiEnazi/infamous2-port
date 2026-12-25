@@ -17,6 +17,9 @@
 // the Arabic texts, plain text files (tools\menu_lang.py makes them); lang.cpp reads them
 106 RCDATA "..\\..\\assets\\lang\\ar\\menu.txt"
 107 RCDATA "..\\..\\assets\\lang\\ar\\launcher.txt"
+// the Chinese ones (their letters are Windows's own font, read when the window is in Chinese)
+108 RCDATA "..\\..\\assets\\lang\\zh\\menu.txt"
+109 RCDATA "..\\..\\assets\\lang\\zh\\launcher.txt"
 
 1 VERSIONINFO
 FILEVERSION PORT_VERSION_NUMBERS

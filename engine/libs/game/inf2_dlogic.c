@@ -1595,7 +1595,10 @@ void inf2_dlogic_install(void)
     { void pc_pose_host_install(void); pc_pose_host_install(); }   /* (pc/pose) PS3_PC_POSE_HOST: the characters' poses without a job (pose/pose_system.c); after pc_blend: it finishes them before pc_skin_walk looks */
     inf2_critprobe_install();   /* (critprobe) after the others: its hooks win the shared slots */
     { void pc_light_kicks_install(void); pc_light_kicks_install(); }   /* (pc/gpu) PS3_PC_LIGHT_JOBS (pc_light_kicks.c); after the job runner's own hook on 0x350864, which it calls */
-    { int pc_shadow_install(void); void inf2_shadowcache_install(void); if (!pc_shadow_install()) inf2_shadowcache_install(); }   /* (pc/gpu) PS3_PC_SHADOW (pc_shadow.c), else: */   /* (native/shadow) the far sun-shadow cascade kept in VRAM (inf2_shadowcache.c); after critprobe: it checks the 0xCDE2C slot is free */
+    { int pc_shadow_install(void); void inf2_shadowcache_install(void); if (!pc_shadow_install()) inf2_shadowcache_install(); }
+    { void inf2_triggers_install(void); inf2_triggers_install(); }   /* [triggers] PS3_TRIGGER_EFFECTS: a DualSense's trigger motors (inf2_triggers.c) */
+    { void inf2_quicksave_install(void); inf2_quicksave_install(); }   /* [saves] PS3_QUICK_SAVE (inf2_quicksave.c) */
+      /* (pc/gpu) PS3_PC_SHADOW (pc_shadow.c), else: */   /* (native/shadow) the far sun-shadow cascade kept in VRAM (inf2_shadowcache.c); after critprobe: it checks the 0xCDE2C slot is free */
     { void pc_city_game_install(void); pc_city_game_install(); }   /* (pc/city) PS3_PC_CITY: what goes into the scene's static lists is the renderer's (pc_city_game.c); after pcb_install: its 0x138288 hook chains to that one */
     { void pc_walk_install(void); pc_walk_install(); }   /* (pc/walk) PS3_PC_WALK: the scene walk without the city (pc_walk.c); after the shadow cache: its 0x2ED354 hook chains to that one */
     fprintf(stderr, "[dlogic] track D: TICK %s%s, ORDER %s (PS3_D_ORDER_CACHE), POLL %s, HELP %s, QSORT %s, MEMCPY %s%s%s (PS3_D=0: all off)\n",

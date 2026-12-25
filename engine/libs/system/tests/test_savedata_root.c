@@ -12,7 +12,18 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
+void spu_lockline_lock_mask(uint64_t m) { (void)m; }
+void spu_lockline_unlock_mask(uint64_t m) { (void)m; }
+void spu_coh_notify_write_from_ppu(uint32_t a) { (void)a; }
+uint64_t spu_lockline_mask_range(uint32_t a, uint32_t n) { (void)a; (void)n; return 0; }
+void pc_guns_own_slot(const char* r, const char* d, int n) { (void)r; (void)d; (void)n; }
+int pc_bench_save_blocked(void) { return 0; }
+double pc_playtime(void) { return 0.0; }
+int pc_save_parse(const void* b, unsigned n, pc_save_info* o) { (void)b; (void)n; memset(o, 0, sizeof *o); return 0; }
+int pc_saveshot_get(unsigned char** j, unsigned* n) { (void)j; (void)n; return 0; }
+void pc_saveshot_forget(void) {  }
 
+void ps3_hle_register_ctx(uint32_t n, const char* s, void (*f)(ppu_context*)) { (void)n; (void)s; (void)f; }
 ps3_guest_caller_fn g_ps3_guest_caller;
 
 int main(void)

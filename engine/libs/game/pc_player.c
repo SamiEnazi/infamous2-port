@@ -21,6 +21,7 @@
  *   round n [s] [pitch]         n views round him, s seconds each, a picture of each (PS3_PC_PLAYER_SHOTS=<path and start of the names>)
  *   roll name [pictures]        the film starts (PS3_PC_FILM=1, PS3_PC_FILM_DIR=<path and start of the names>)      cut     and ends
  *   shot name                   a picture                                  say text             into the log, with the time
+ *   set PS3_NAME value          a setting that can change while the game runs
  *   find class s                where the things of that class are, once a second, into the log
  *   movers s [fast] [far]       what moves faster than <fast> cm/s (300) within <far> (15000) of him, twice a second, into the log
  *   grid x0 y0 x1 y1 step from  the ground's height below z = from, in decimetres, a row of the map a line (.. nothing)
@@ -31,6 +32,7 @@
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ps3_title_view.h"
 #include "pc_player.h"
+#include "../../include/ps3emu/ps3_settings.h"
 
 extern uint8_t* vm_base;
 extern unsigned char g_ppu_st_pmap[1u << 20];
@@ -328,6 +330,11 @@ static int player(uint32_t c)
             done = k >= n;
         } else if (!strcmp(w, "roll")) done = roll(q->word, (int)v[0]) || t > 3;
         else if (!strcmp(w, "cut")) { if (vk_film_cut) vk_film_cut(); }
+        else if (!strcmp(w, "set")) {                        /* a setting that can change while the game runs */
+            char k[40]; snprintf(k, sizeof k, "%s", q->word); char* v = strchr(k, ' ');
+            if (v) { *v++ = 0; ps3_setting_apply(k, v); }
+            done = 1;
+        }
         else if (!strcmp(w, "shot")) done = shot(q->word) || t > 2;
         else if (strcmp(w, "say")) fprintf(stderr, "[player] not known: %s\n", w);
         if (fresh) fprintf(stderr, "[player] ms %llu: %s %s (at %.0f %.0f %.0f, state %d)\n", ps3_ms_now(), w, q->word, (double)at[0], (double)at[1], (double)at[2], state);

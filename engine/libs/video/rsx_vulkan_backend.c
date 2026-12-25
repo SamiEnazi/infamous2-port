@@ -339,6 +339,7 @@ static void vk_aio_sleep(u32 ms)
     pthread_cond_timedwait(&s_aio.cv, &s_aio.lock, &ts);
 }
 #endif
+static void vk_ss_writer(void);
 static int vk_aio_pending(void)
 {
     for (int i = 0; i < VK_AIO_SINKS; i++) if (s_aio.q[i].n) return 1;
@@ -375,6 +376,7 @@ static void* vk_aio_main(void* unused)
         for (int i = 0; i < VK_AIO_SINKS; i++)
             if (mine[i].n || (flush && i == VK_AIO_PL)) { vk_aio_put(i, mine[i].buf, mine[i].n, flush); mine[i].n = 0; }
         if (s_aio.poll) s_aio.poll();
+        vk_ss_writer();                             /* the saves' pictures (vk_saveshot.inc) */
         if (quit) break;
     }
     for (int i = 0; i < VK_AIO_SINKS; i++) free(mine[i].buf);
@@ -6508,6 +6510,9 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     else if (r == VK_SUBOPTIMAL_KHR) vk_swapchain_suboptimal();
     else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
 }
+static void vk_ss_present(const vk_image* di, u32 w, u32 h);   /* the saves' pictures (vk_saveshot.inc) */
+static void vk_ss_fence_done(VkFence fence);
+static void vk_ss_tick(void);
 static void vk_present_exec(const tq_present_rec* r)
 {
     vk_present_finish(r->h.cb, r->fence, r->acq, r->img, r->view, r->w, r->ht, (int)r->hold,
@@ -6526,6 +6531,7 @@ static void vk_present_async(void)
     s_batch.recording = 0;
     vk_image* const di = vk_disp_img();     /* [res] the scaled display image when on */
     vk_barrier_image(di->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+    vk_ss_present(di, vk_disp_w(), vk_disp_h());
     vk_frame_limit();                       /* the cap's beat, before the frame goes to the worker */
     ilp_present_queued();                   /* (input064) PS3_INPUT_PROBE */
     const int hold = vk_pa_hold_take();     /* (freeze) a pass of this frame had no pipeline yet */
@@ -6732,6 +6738,7 @@ static void vk_present_window_body(void)
     vk_gprof_stamp(GP_PGAP, di_w, di_h);
     vk_gprof_note_present();
     vk_barrier_image(di->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+    vk_ss_present(di, di_w, di_h);
     /* [postfx] AA + CAS (vk_postfx.c) on the frame; the window gets its output */
     VkOffset3D fit0, fit1;                       /* [wide] the frame by its own shape in the window */
     const int fit = vk_wide_fit(di_w, di_h, s_vk.sc_extent.width, s_vk.sc_extent.height, &fit0, &fit1);
@@ -6804,6 +6811,7 @@ static void vk_present_window_body(void)
         if (ft0) ps3_ft_span(PS3_FT_GPU_WAIT, 0, 1u, s_batch.draws, ft0, ps3_ft_now());
         if (was_batch) vk_batch_completed();
         vk_shot_fence_done(s_vk.fence);        /* (rsx5) */
+        vk_ss_fence_done(s_vk.fence);
     }
 
     VkPresentInfoKHR pi = {
@@ -6851,6 +6859,7 @@ static void vk_cb_present(void* ud, u32 buffer_id)
     (void)ud; (void)buffer_id;
     ilp_present_drawn();   /* (input064) PS3_INPUT_PROBE */
     if (!s_vk.device) return;
+    vk_ss_tick();
 
     /* Batched and nobody asked for the pixels (PS3RECOMP_VK_DUMP, or
      * PS3RECOMP_VK_READBACK=1 for the centre-pixel debug value): skip the
@@ -7214,7 +7223,14 @@ static int vk_lfx_apply_clarity(const char* v)  { ps3_lightfx_set(PS3_LFX_CLARIT
  *   attachment of its own pixel (set 1, vk_fbfin_set), and a by-region barrier
  *   before each such draw makes the draws before it visible -- the semantics of
  *   the copy taken before each draw, without the full-target copies and the
- *   pass break each one cost. copy = vk_res_fbf_rewrite's copies (as before). */
+ *   pass break each one cost. copy = vk_res_fbf_rewrite's copies (as before).
+ *   (#187) With MSAA (PS3RECOMP_MSAA) the default is copy: a draw with input
+ *   attachments has one sample a pixel, so the depth it leaves goes back into
+ *   the multisampled depth as one value for the whole pixel
+ *   (vk_ms_unresolve_depth), and the game's later layers of the same skin and
+ *   clothes (LEQUAL, the very same triangles) then fail on every triangle
+ *   that is not turned to the camera: darker people with single light
+ *   triangles. Reading copies, those draws are multisampled like the rest. */
 #define VK_FBFIN_SETS 256u
 static struct {
     int  init, zdirect, fbf_in;
@@ -7237,7 +7253,8 @@ static void vk_ropt_init(void)
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) s_ropt.zdirect = 0;
     }
     const char* f = getenv("PS3RECOMP_VK_FBF");
-    s_ropt.fbf_in = !(f && !strcmp(f, "copy")) && s_g.on && s_g.set_layout;
+    const int fbf_copy = f && *f ? !strcmp(f, "copy") : s_ms.n > 1u;   /* (#187) unset: copies with MSAA */
+    s_ropt.fbf_in = !fbf_copy && s_g.on && s_g.set_layout;
     if (s_ropt.fbf_in) {
         /* glslang adds the texture register shift (RSX_SPIRV_TEXTURE_BINDING) to
          * a subpass input's explicit [[vk::binding]] (iomapper: a subpass input is
@@ -7799,6 +7816,7 @@ static u32 vk_eng_color_target_create_guest(void* user, rsx_be_format fmt, u32 w
     return hd;
 }
 #include "vk_upscale.inc"                           /* [up] PS3RECOMP_UPSCALE_MODE */
+#include "vk_saveshot.inc"                          /* PS3_SAVE_PICTURES: the picture of a save */
 
 static u32 vk_eng_depth_target_create(void* user, u32 gw, u32 gh)
 {
@@ -10068,6 +10086,8 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
     /* [aa] vk_idx bit 2: the MSAA pass's variant (its render pass, s_ms.n samples) */
     const int msv = (vk_idx & 4u) != 0;
     if (msv && s_ms.n < 2u) return VK_ERROR_INITIALIZATION_FAILED;   /* a recipe of another MSAA setting */
+    /* (#187) a recipe of a session with input attachments: no layout or render pass here has them (MSAA passes never do) */
+    if (in->fbf_in && (msv || !s_ropt.fbf_in)) return VK_ERROR_INITIALIZATION_FAILED;
     if (!bg) rp = msv ? (vk_eng_render_pass(in->rt_count) ? vk_ms_render_pass(in->rt_count) : VK_NULL_HANDLE)
                       : vk_eng_render_pass(in->rt_count);
     else if (in->rt_count >= 1 && in->rt_count <= RSX_BE_MAX_COLOR_TARGETS)
@@ -13792,6 +13812,7 @@ static void vk_fif_advance(void)
         vk_batch_completed();                  /* its arenas, sets, dead objects */
         vk_slow_note("batch_done", tb);
         vk_shot_fence_done(s_vk.fence);        /* (rsx5) a screenshot's copy is in its buffer */
+        vk_ss_fence_done(s_vk.fence);          /* a save's picture is in its buffer */
     }
     if (__builtin_expect(s_skc_on > 0, 0)) skc_frame_done(in);   /* (skin-store) the check: this slot's frame is complete */
     s_ms_n[in] = 0;                            /* (midsub) the slot's frame is complete: its chunk buffers too */
@@ -15905,7 +15926,7 @@ int rsx_vulkan_backend_init(u32 width, u32 height, const char* title)
        * happens when the engine's init finds no window size) */
       if (((vk_postfx_upscale_mode() || vk_live_wanted()) && !s_wide.on) || vk_live_wanted() || vk_ip_wanted() ||
           vk_postfx_aa() == VK_POSTFX_AA_SMAAT) {   /* [live] any time: the mode may change */
-          up = *base; up.set_composite = vk_eng_set_composite; base = &up;
+          up = *base; up.set_composite = vk_ss_hook(vk_eng_set_composite); base = &up;
       }
       /* [up] PS3RECOMP_UP_JITTER=1: the frame's sub-pixel jitter (vk_upscale.inc) */
       if (vk_up_jitter_env()) { jit = *base; jit.get_jitter = vk_eng_get_jitter; base = &jit; }
@@ -15961,6 +15982,7 @@ void rsx_vulkan_backend_shutdown(void)
     if (s_vk.device) {
         if (pvkDeviceWaitIdle) pvkDeviceWaitIdle(s_vk.device);
         vk_postfx_shutdown();            /* [postfx] */
+        vk_ss_shutdown();                /* the saves' pictures */
         if (s_city_on) { s_city_on = 0; city_set_settled(NULL); cv_stop(); pc_city_cull_vk_shutdown(); }   /* (city) */
         vk_dlss_shutdown();              /* [up] */
         vk_ffxup_shutdown();             /* [up] */

@@ -32,7 +32,8 @@
 extern "C" {
 #endif
 
-/* city_instance.flags bit 18 (bit 2 of the entry's flag byte): the shadow pass draws it with the pass's polygon offset */
+/* city_instance.flags bit 18 (bit 2 of the entry's flag byte): the shadow pass draws it with the pass's polygon offset. In a
+ * draw group of the main picture the same bit says CITY_INST_BACKING: PC_BACKING_STEPS depth steps farther away */
 #define CITY_INST_OFFSET     (1u << 18)
 #define CITY_INST_STATE_MASK 0x00E40000u    /* what splits a bucket into draw groups: stencil reference, polygon offset */
 

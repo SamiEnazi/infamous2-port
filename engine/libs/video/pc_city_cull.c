@@ -11,6 +11,7 @@
 #include <vulkan/vulkan.h>
 #endif
 #include "pc_city_cull.h"
+#include "pc_backing.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -69,8 +70,10 @@ static uint32_t slot_key(const struct pc_city_view* r, uint32_t pass, uint32_t i
     const struct city_mesh* m = &r->meshes[i->mesh];
     if (m->material >= r->material_count) return PC_CITY_NONE;
     const uint32_t b = r->bucket_of[pass][m->material];
-    /* (the polygon offset is the shadow maps' only: job 204 sets it in pass types 2 and 3, 0xB010, never in the picture's type 0) */
-    return b < r->bucket_count[pass] ? b * 16u + state_index(pass == CITY_PASS_SHADOW ? i->flags : i->flags & ~CITY_INST_OFFSET) : PC_CITY_NONE;
+    /* (the polygon offset is the shadow maps' only: job 204 sets it in pass types 2 and 3, 0xB010, never in the picture's type 0;
+     * the picture has the walls behind other parts there instead) */
+    const uint32_t f = pass == CITY_PASS_SHADOW ? i->flags : (i->flags & ~CITY_INST_OFFSET) | (i->flags & CITY_INST_BACKING ? CITY_INST_OFFSET : 0u);
+    return b < r->bucket_count[pass] ? b * 16u + state_index(f) : PC_CITY_NONE;
 }
 
 int city_cull_table_build(struct city_cull_table* t, const struct pc_city_view* r, uint32_t pass)
@@ -1151,7 +1154,7 @@ void pc_city_cull_vk_draw(const struct pc_city_cull_rec* r, const struct city_cu
     if (v->pass == CITY_PASS_MAIN && round != 2u && (qdiic || C.last.n) && zfirst_on()) {
         int bound = -1;
         for (uint32_t g = 0; g < t->ngroup; g++) {
-            /* (an object pushed back by the polygon offset would fail its own unmoved depth) */
+            /* (a wall pushed back would fail its own unmoved depth) */
             if ((t->group[g].state & (CITY_GROUP_ALPHATEST | CITY_INST_OFFSET)) || (C.last.n && !C.last.n[t->ngroup + g])) continue;
             const int two = (t->group[g].state & CITY_GROUP_TWOSIDED) != 0;
             if (two != bound) { if (!C.zops->bind(r->cmd, (uint32_t)two, C.last.buf, C.last.vis, C.last.vis_bytes)) break; bound = two; C.n_binds++; }
@@ -1172,7 +1175,10 @@ void pc_city_cull_vk_draw(const struct pc_city_cull_rec* r, const struct city_cu
         const uint32_t s = v->flags & CITY_VIEW_STENCIL ? (G->state >> CITY_INST_STENCIL_SHIFT) & 0xE0u : r->stencil & 0xFFu;
         if (s != sref) { qvkCmdSetStencilReference(r->cmd, VK_STENCIL_FACE_FRONT_AND_BACK, s); sref = s; }
         const int o = (G->state & CITY_INST_OFFSET) != 0;
-        if (o != off) { qvkCmdSetDepthBias(r->cmd, (o ? r->obj_const : r->bias_const) + (v->pass == CITY_PASS_MAIN ? pc_city_push() : 0.0f), 0.0f, o ? r->obj_slope : r->bias_slope); off = o; }
+        if (o != off && v->pass == CITY_PASS_MAIN)      /* (a wall seen from both sides may be the one in front: it stays) */
+            qvkCmdSetDepthBias(r->cmd, r->bias_const + pc_city_push() + (o && !(G->state & CITY_GROUP_TWOSIDED) ? PC_BACKING_STEPS : 0.0f), 0.0f, r->bias_slope);
+        else if (o != off) qvkCmdSetDepthBias(r->cmd, o ? r->obj_const : r->bias_const, 0.0f, o ? r->obj_slope : r->bias_slope);
+        off = o;
         group_draw(r, g, 0);
     }
     if (left) failed("a bucket's pipeline is not there");

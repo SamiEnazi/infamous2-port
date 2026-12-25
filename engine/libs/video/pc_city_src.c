@@ -16,6 +16,7 @@
  * all its textures are the material's own, and its distance conditions are one range round one centre. Whatever does not
  * stays with the old path, object by object and pass by pass, and is counted by reason. */
 #include "pc_city_core.h"
+#include "pc_backing.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1083,6 +1084,16 @@ static int inverse_point(const float w[3][4], const float p[3], float o[3])     
     o[2] = (float)((C * x + (b * g - a * h) * y + (a * e - b * d) * z) / det);
     return fin(o[0]) && fin(o[1]) && fin(o[2]);
 }
+static const uint8_t* back_get(void* user, uint32_t ea, uint32_t size) { (void)user; return G(ea, size); }
+static int is_backing(const struct src* s, uint32_t i, const uint8_t* rec, int mirrored)
+{
+    static int s_on = -1;
+    if (s_on < 0) { const char* e = getenv("PS3_PC_BACKING"); s_on = !(e && *e == '0'); }
+    if (!s_on || R16(rec + 4) > PC_BACKING_TRIS) return 0;
+    const uint32_t b = pc_backing_of(back_get, NULL, s->ea, s->etab + 16u * i);
+    const int front = !(b & PC_BACKING_TURN) == !!mirrored;     /* its triangles show their front to the plus side */
+    return b && front == ((b & PC_BACKING_PLUS) != 0);
+}
 static void ent_make(struct src* s, uint32_t i, struct ent* e)      /* into e: s->e[i], or a new one that will take its place */
 {
     static struct { float r[CITY_PASS_COUNT][64][4]; } R;       /* (the worker's) */
@@ -1182,7 +1193,7 @@ static void ent_make(struct src* s, uint32_t i, struct ent* e)      /* into e: s
         memcpy(o->world, w, sizeof w);
         o->mesh = W.m[e->mesh[p]].id; o->fade_near = sp->near_; o->fade_far = sp->far_;
         o->flags = CITY_INST_LIVE | (det < 0.0f ? CITY_INST_MIRRORED : 0u) | (uint32_t)E[1] << CITY_INST_VARIANT_SHIFT |
-                   ((one ? 3u : 1u << p) << CITY_INST_PASS_SHIFT) |
+                   ((one ? 3u : 1u << p) << CITY_INST_PASS_SHIFT) | (p == CITY_PASS_MAIN && is_backing(s, i, rec, det < 0.0f) ? CITY_INST_BACKING : 0u) |
                    ((uint32_t)E[0] & ((c[0] ? c[0]->stmask : 0u) | (c[1] ? c[1]->xmask : 0u))) << CITY_INST_STENCIL_SHIFT;
         e->state = E_WAIT;
     }

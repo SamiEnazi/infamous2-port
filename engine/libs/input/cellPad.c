@@ -32,6 +32,7 @@
 #include "../game/pc_guns_game.h"           /* Cole's guns: their trigger */
 #include "../game/inf2_guns_page.h"         /* ...and the next one on the D-pad */
 #include "../game/pc_fp.h"                  /* first person: a tap of R3, or the control the player gave it */
+#include "pad_triggers.h"                   /* [triggers] the DualSense's trigger motors */
 extern volatile int g_pad_overlay_open;
 
 /* ---------------------------------------------------------------------------
@@ -930,6 +931,8 @@ static int pad_sdl_port_of(SDL_JoystickID id)
     return -1;
 }
 
+#include "pad_triggers_sdl.h"     /* [triggers] PS3_TRIGGER_EFFECTS: a DualSense's trigger motors (GitHub #36) */
+
 /* Close port p's controller (gone, or shutting down). */
 static void pad_sdl_close(int p, int gone)
 {
@@ -937,6 +940,7 @@ static void pad_sdl_close(int p, int gone)
     if (!gc) return;
     if (gone) fprintf(stderr, "[cellPad] SDL controller on port %d disconnected (instance %d)\n", p, (int)s_sdl_ids[p]);
     else      SDL_RumbleGamepad(gc, 0, 0, 0);
+    pad_trg_closing(p, gone);
     SDL_CloseGamepad(gc);
     s_sdl_controllers[p] = NULL;
     s_sdl_ids[p] = PAD_SDL_NO_ID;
@@ -1020,6 +1024,7 @@ static void pad_sdl_scan(void)
         if (s_ctl.tilt == 1 && SDL_GamepadHasSensor(gc, SDL_SENSOR_ACCEL))
             SDL_SetGamepadSensorEnabled(gc, SDL_SENSOR_ACCEL, true);
         pad_sdl_describe(gc, port, back, (int)id, guid);
+        pad_trg_opened(port, gc, guid);
     }
     SDL_free(ids);
 }
@@ -1099,6 +1104,7 @@ static void pad_sdl_service(void)
             SDL_GetGamepadSensorData(gc, SDL_SENSOR_ACCEL, w->accel, 3))
             w->has_accel = 1;
     }
+    pad_trg_service();            /* [triggers] a DualSense's trigger motors: after the rumble */
     pad_sdl_list_unlock();
     if (ilp_on()) {   /* (input064) the probe: a button, a trigger or a half-axis changed in this pass */
         static uint32_t s_sig;
@@ -1267,6 +1273,7 @@ static void pad_poll_sdl(void)
         const PadInputMap* map = pad_map();
         uint32_t bind[PIM_N_CONTROLS];
         pim_pad_resolve(map, pim_family_of_sdl_type(rw->type - 1), bind);
+        s_trg_bind[i] = pad_trg_binds(bind);      /* [triggers] what the player has on the two triggers */
         const int* ax = rw->ax;
         const int lt = ax[SDL_GAMEPAD_AXIS_LEFT_TRIGGER], rt = ax[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER];
         uint32_t in = rw->buttons;
@@ -2282,6 +2289,15 @@ static int pad_win_focused(void)
     GetWindowThreadProcessId(fg, &pid);
     return pid == GetCurrentProcessId();
 }
+static int pad_trg_focused(void)      /* [triggers] asked on the controller thread: what the watcher found, which the pad reads have started */
+{
+    const int f = __atomic_load_n(&s_win_focus, __ATOMIC_ACQUIRE);
+    if (f >= 0) return f;
+    DWORD pid = 0;
+    HWND fg = GetForegroundWindow();
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    return fg && pid == GetCurrentProcessId();
+}
 
 /* Keys by POSITION: scan code (set 1) -> the macOS key code of the US key at
  * that spot, resolved to the current layout's virtual key at the poll (so W
@@ -2786,6 +2802,9 @@ volatile int g_pad_overlay_present;   /* set by an in-game menu that opens on g_
 static volatile int s_cap_engaged, s_cap_focused;
 enum { PAD_WIN_CLICK = 1, PAD_WIN_ESCAPE = 2 };
 void cellPad_host_window_focus(int focused) { s_cap_focused = focused != 0; }
+#if PAD_BACKEND_SDL && !defined(_WIN32)
+static int pad_trg_focused(void) { return s_cap_focused; }      /* [triggers] */
+#endif
 int cellPad_host_window_event(int ev)
 {
     if (ev == PAD_WIN_CLICK) {

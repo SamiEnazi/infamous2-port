@@ -54,6 +54,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../include/ps3emu/pc_saves.h"
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -159,6 +160,7 @@ static void hook_slice(ppu_context* c, ppu_hook_body b)
     static int checked;
     s_main_frames++;
     pc_bench_clock();   /* the benchmark: every frame is 1/60 s of game time */
+    pc_playtime_frame();   /* [saves] */
     if (!checked) {   /* the EBOOT's 0.1 must be there, or this is not the lift the addresses are for */
         checked = 1;
         if (R32(0x009A14A8u) != s_f_orig) {

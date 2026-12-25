@@ -20,6 +20,16 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
+void spu_lockline_lock_mask(uint64_t m) { (void)m; }
+void spu_lockline_unlock_mask(uint64_t m) { (void)m; }
+void spu_coh_notify_write_from_ppu(uint32_t a) { (void)a; }
+uint64_t spu_lockline_mask_range(uint32_t a, uint32_t n) { (void)a; (void)n; return 0; }
+void pc_guns_own_slot(const char* r, const char* d, int n) { (void)r; (void)d; (void)n; }
+int pc_bench_save_blocked(void) { return 0; }
+double pc_playtime(void) { return 0.0; }
+int pc_save_parse(const void* b, unsigned n, pc_save_info* o) { (void)b; (void)n; memset(o, 0, sizeof *o); return 0; }
+int pc_saveshot_get(unsigned char** j, unsigned* n) { (void)j; (void)n; return 0; }
+void pc_saveshot_forget(void) {  }
 /* Referenced by cellSaveData_register_ctx_handlers, which this test never
  * calls (-dead_strip drops it on macOS; GNU ld keeps it). */
 void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*))
@@ -136,8 +146,13 @@ int main(void)
     rm(root, "BCUS98125_INFAMOUS2_0", "ICON0.PNG");
     rm(root, "BCUS98125_INFAMOUS2_0", "PARAM.SFO");
     rm(root, "BCUS98125_INFAMOUS2_0", "PARAM.PFD");
+    rm(root, "BCUS98125_INFAMOUS2_0", "PC.INI");
     rm(root, "BCUS98125_INFAMOUS2_0", NULL);
     rm(root, "BCUS98125_INFAMOUS2_1", NULL);
+    {   /* the mission history's copy of the autosave (savedata_pc.h) */
+        static const char* const f[] = { "STATE", "ICON0.PNG", "PARAM.SFO", "PARAM.PFD", "PC.INI", NULL };
+        for (int i = 0; i < 6; i++) rm(root, "BCUS98125_INF2_MISSION_1", f[i]);
+    }
     assert(rmdir(root) == 0);
     free(vm_base);
     puts("An autosave whose icon is missing (ICON0 with no buffer and size 0) writes its STATE and PARAM.SFO; "

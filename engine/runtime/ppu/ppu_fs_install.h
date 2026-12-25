@@ -129,7 +129,8 @@ static bool no_copy(const char* ne_host, std::string& mark)
     else if (d1 != d2 && !(sw && *sw == '0')) why = "the disc folder is on another drive (PS3_INSTALL_COPY=0: never)";
     else {
         mark = dir + "/" + kMark;
-        if (!write_mark(mark)) why = "its folder can't be written";
+        /* one that is there already and can't be written is as good (a copy taken out of a read-only folder) */
+        if (!write_mark(mark) && !is_file(mark.c_str(), 32)) why = "its folder can't be written";
     }
     if (why) { fprintf(stderr, "[install] the game copies its files itself, as on the console (%s)\n", why); return false; }
     drop_remains(dir);

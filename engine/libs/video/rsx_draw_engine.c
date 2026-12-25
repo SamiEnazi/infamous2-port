@@ -10157,8 +10157,12 @@ static inline int eng_hs_block(void) { return s_hs_live && s_hud_after && s_hud_
 #define ENW_FRAMES 8u
 #define ENW_MS 100ull
 #define ENW_MIN_DRAWS 6u
+/* (GitHub #213) A pre-rendered movie is one or two draws a frame, so ENW_MIN_DRAWS never let a movie after gameplay
+ * into the overlay state: it was stretched over the whole wide picture. A frame without a composite, after another one
+ * without, while a cutscene movie's file is open (libs/game/inf2_movie_skip.c) is that movie: bars at once. */
 static int s_ov_mode = 1;
 static u32 s_ov_cnt;
+int inf2_movie_playing(void);
 static unsigned long long s_ov_t0;
 /* (deck) PS3RECOMP_ENG_FASTDRAW_HUD (default 1; 0 = as before): the short tail (rsx_draw_fast.inc) in a wide
  * picture with PS3_ASPECT_HUD_AFTER as well, for the 3D draws before the frame's composite. fd_takes refused
@@ -11884,6 +11888,16 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                      * sit half off the screen: pinned, the 16:9 border cut them with a hard vertical line) */
                     else if (wcb[0] < -1.001f || wcb[1] > 1.001f) filled = 3;
                 }
+                /* (GitHub #213) ... or a screen pass without any matrix: one triangle or quad given in clip space, from
+                 * edge to edge (the title's and the scenes' fade to black: vp 4f663e8173cd673f, -1..3). Pinned, it
+                 * darkened the 16:9 middle only and the picture stayed bright beside it */
+                else if (hvm && dc.n_verts <= 4u) {
+                    int vpb = 0, have = 0; float bx[6];
+                    eng_wide_vp_kind(hvm, &vpb);
+                    if (!vpb && !dc.vbuf_hit && dc.verts) have = eng_pos_box(dc.verts, &layout, uploaded_hud_n(dc.n_verts, n_draw, indexed), bx);
+                    else if (!vpb && dc.vce && ((const eng_vc_entry*)dc.vce)->wbox_ok == 1) { memcpy(bx, ((const eng_vc_entry*)dc.vce)->wbox, sizeof bx); have = 1; }
+                    if (have && bx[0] <= -0.98f && bx[1] >= 0.98f && bx[2] <= -0.98f && bx[3] >= 0.98f) filled = 6;
+                }
                 if (filled) { hud = 0; s_wide_filled++; }
             }
             /* (GitHub #174) PS3RECOMP_HUD_SCALE: a HUD piece of the running game, scaled about its anchor */
@@ -12560,6 +12574,7 @@ static void eng_present(u32 buffer_id)
         { extern unsigned long long ps3_ms_now(void);
           const int raw = !s_hud_after && (!s_hud_seen || s_hud_slice - s_hud_seen > 1u);
           if (s_hud_after) { s_ov_mode = 0; s_ov_cnt = 0; }
+          else if (raw && inf2_movie_playing()) s_ov_mode = 1;   /* (#213) */
           else if (g.guest_draws >= ENW_MIN_DRAWS) {
               if (!raw) s_ov_cnt = 0;
               else {

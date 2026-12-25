@@ -7,7 +7,7 @@
 // nothing, writes only settings.ini (and the empty file work\skip-shaders for "Skip"), and changes nothing in Windows.
 //
 // Mouse, keyboard (Tab, arrows, Enter, Esc) and gamepad (d-pad or left stick, A, B, shoulders for the tabs).
-// In English, or in Arabic from right to left (lang.h): every place below is the English window's, x is counted from the side
+// In English, in Chinese, or in Arabic from right to left (lang.h): every place below is the English window's, x is counted from the side
 // a line is read from.
 //   --folder <port>   another folder than the program's own      --game <folder|.iso|.pkg>   picks the game
 //   --update          updates at once (F2 > Update in the game: tools\update_check.ps1)
@@ -421,7 +421,7 @@ static int clickDir = 1;                // a setting: -1 goes back (right click,
 static bool showFocus;                  // the ring: only after a key or a pad button
 static ImVec2 pointer(-1, -1);          // the mouse in the window as it is seen, in design pixels
 
-enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdHd, IdLang, IdReport, IdNewest, IdTab = 100, IdRow = 200 };
+enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdHd, IdLang, IdReport, IdNewest, IdLang2, IdTab = 100, IdRow = 200 };
 
 // registers a control; true when it was pressed since the last frame
 static bool Add(int id, Rect r, bool burst = false, bool row = false)
@@ -530,11 +530,17 @@ static void SetLanguage(const char* value)
 
 static std::string Language() { return sessionLang.empty() ? settings.Get("PS3_MENU_LANG") : sessionLang; }
 
-// the other language, by its own name in its own letters
+// the other languages, each by its own name in its own letters. (Chinese: once Windows's font for it is read; without one there is none.)
 static void LanguageLink(float* x)
 {
     VkOvNames own(true);
-    if (LinkBefore(IdLang, x, 22, Rtl() ? "English" : vk_ov_arabic_name())) SetLanguage(Rtl() ? "en" : "ar");
+    const int now = vk_ov_lang();
+    float below = *x;                                           // the other one stands under the first: the line above has the page's own links
+    if (now != VK_OV_AR && LinkBefore(IdLang, x, 22, vk_ov_arabic_name())) SetLanguage("ar");
+    if (now == VK_OV_AR && LinkBefore(IdLang, x, 22, "English")) SetLanguage("en");
+    const char* zh = vk_ov_chinese_name(false);
+    if (now == VK_OV_ZH) { if (LinkBefore(IdLang2, &below, 45, "English")) SetLanguage("en"); }
+    else if (zh[0] != 'C' && LinkBefore(IdLang2, &below, 45, zh)) SetLanguage("zh");
 }
 
 // ---------------------------------------------------------------- the left side
@@ -555,8 +561,8 @@ static void LeftSide()
         if (steps.shaders >= 0) s = "Preparing the game's shaders";
         else s += "  (" + std::to_string((int)(steps.part * 100)) + "%)";
         s = Tr(s);
-        if (steps.shaders >= 0) s += steps.shaderWhat.empty() ? "" : ": " + Tr(steps.shaderWhat);
-        else if (!steps.what.empty()) s += ": " + Shorten(steps.what, FontBody, 15, 420, false);
+        if (steps.shaders >= 0) s += steps.shaderWhat.empty() ? "" : Colon() + Tr(steps.shaderWhat);
+        else if (!steps.what.empty()) s += Colon() + Shorten(steps.what, FontBody, 15, 420, false);
         float h = CaptionHeight(s, w, true);
         Caption({ 30, bottom - h, w, h }, 0, White, Ink, s, steps.part, phase);
         std::string t = steps.shaders >= 0 ? "Your game is ready. Its shaders are made now, so you don't wait for them in the game. Skip this, and the game makes them at its first title screen." :
@@ -756,8 +762,8 @@ static void FailedPage()
     TextAny(FontBody, 15, PageX + 18, 144, Ink, why, PageW - 36, true);
     float y = 119 + h + 46 + 26;
     // (which step it was: the script's own words say it only for what it did not expect)
-    if (!key && !rap && steps.step) y += 12 + Text(FontBody, 13.5f, PageX, y - 12, Muted, Tr("It was at step " + std::to_string(steps.step) + " of " + std::to_string(steps.count) + ":") + " " +
-                                                   Shorten(steps.name, FontBody, 13.5f, PageW - 130, false) + ".", PageW);
+    if (!key && !rap && steps.step) y += 12 + Text(FontBody, 13.5f, PageX, y - 12, Muted, Tr("It was at step " + std::to_string(steps.step) + " of " + std::to_string(steps.count) + ":") + Gap() +
+                                                   Shorten(steps.name, FontBody, 13.5f, PageW - 130, false) + (Gap().empty() ? "\xE3\x80\x82" : "."), PageW);
     if ((key || rap) && Button(IdKey, { PageX, y, 190, 38 }, "CHOOSE THE FILE")) ChooseFile(true);
     float bx = PageX + (key || rap ? 204.0f : 0.0f);
     if (!key && !rap)
@@ -868,6 +874,7 @@ static void HomePage()
         Text(FontBody, 14, PageX, y + 4, dim ? IM_COL32(150, 140, 120, 255) : Ink, Upper(r->label));
         std::string v = settings.Value(*r);
         if (r->key == "menulang" && v == "Arabic") v = vk_ov_arabic_name();   // (its own name, in its own letters)
+        if (r->key == "menulang" && v == "Chinese (simplified)") v = vk_ov_chinese_name(true);
         v = Upper(Shorten(v, FontHead, 14.5f, 220, false));
         float vw = TextSize(FontHead, 14.5f, v).x + 18;
         Rect pill = { PageX + PageW - vw, y + 2, vw, 21 };
@@ -1231,7 +1238,8 @@ static int Main(int argc, char** argv)
 
     settings.Load(root);
     Lang_Load();
-    Lang_Set(Language(), settings.Get("PS3_TEXT_LANG"));
+    Lang_Words(Language(), settings.Get("PS3_TEXT_LANG"));
+    vk_ov_lang_ahead(vk_ov_lang());   // (Chinese: Windows's font is read beside the rest of the start)
 
     SDL_SetAppMetadata(Title, "1.0", "io.github.samienazi.infamous2port");
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
@@ -1258,6 +1266,8 @@ static int Main(int argc, char** argv)
     ImGui::GetIO().LogFilename = nullptr;
     RenderSdl_Init();
     if (!Fonts_Load()) return Trouble("A font is missing from this program.");
+    Lang_Set(Language(), settings.Get("PS3_TEXT_LANG"));
+    vk_ov_lang_wait(3000);            // (the first picture is in Chinese already)
 
     discord = settings.On("PS3_DISCORD", true);
     updates = settings.On("PS3_UPDATE_CHECK", true);
@@ -1278,6 +1288,7 @@ static int Main(int argc, char** argv)
     if (!shot.empty())
     {
         Draw(0.016f);   // (the first frame bakes the glyphs)
+        vk_ov_lang_wait(3000);   // (a language's own name in its own letters: the font is read by now)
         Draw(0.016f);
         PictureInput(todo);
         SDL_Surface* s = SDL_RenderReadPixels(renderer, nullptr);
@@ -1333,7 +1344,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     {
         settings.Load(folder.u8string());   // (nothing of SDL is in these)
         Lang_Load();
-        Lang_Set(settings.Get("PS3_MENU_LANG"), settings.Get("PS3_TEXT_LANG"));
+        Lang_Words(settings.Get("PS3_MENU_LANG"), settings.Get("PS3_TEXT_LANG"));
         const std::string s = Boxed("Unpack the whole zip first: right-click it and choose \"Extract All\". Then start \"inFAMOUS 2\" from the new folder.\n\n"
                                     "(SDL3.dll is not next to this program.)");
         MessageBoxW(nullptr, fs::u8path(s).wstring().c_str(), L"inFAMOUS 2 PC port", MB_OK | MB_ICONINFORMATION | (Rtl() ? MB_RIGHT | MB_RTLREADING : 0));

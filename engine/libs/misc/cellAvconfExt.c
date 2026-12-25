@@ -134,27 +134,33 @@ s32 cellAudioOutGetConfiguration(u32 audioOut,
  * the whole title. The device is always present and enabled here: there is no
  * "no audio device" case a recompiled port can be in.
  *
- * CellAudioOutState { u8 state; u8 encoder; u8 reserved[2]; u32 downMixer;
- *                     CellAudioOutSoundMode soundMode; } -- written big-endian
- * a byte at a time, which needs no struct definition to get right. */
+ * CellAudioOutState { u8 state; u8 encoder; u8 reserved[6]; u32 downMixer;
+ *                     CellAudioOutSoundMode soundMode { u8 type, channel, fs, reserved; u32 layout; } }
+ * -- 20 bytes, written big-endian a byte at a time, which needs no struct definition to get right.
+ *
+ * (GitHub #206) inFAMOUS 2 opens an 8-channel port and mixes 5.1 when soundMode.channel (byte 13, read at 0x5C5B58) is
+ * more than 2. This used to put the 2 at byte 9 and leave 13 at 0, so the game could never be anything but stereo.
+ * cellAudio_game_channels says what the PC's output has (audio_surround.h, PS3_AUDIO_CHANNELS); while it is still
+ * looking the state is "preparing", and the game sleeps 5 ms and asks again (0x5C5B00), as on the console. */
+extern int cellAudio_game_channels(void);
 s32 cellAudioOutGetState(u32 audioOut, u32 deviceIndex, void* state)
 {
     (void)deviceIndex;
     uint32_t ea = (uint32_t)(uintptr_t)state;
-    printf("[cellAvconfExt] AudioOutGetState(audioOut=%u)\n", audioOut);
     if (!ea)
         return CELL_EINVAL;
 
-    vm_write8(ea + 0, 0);                                   /* ENABLED        */
+    const int ch = audioOut == 0 ? cellAudio_game_channels() : 2;   /* 0 = the primary output; 2 or 6, 0 = not known yet */
+    if (ch) printf("[cellAvconfExt] AudioOutGetState(audioOut=%u) -> %d channels\n", audioOut, ch);
+    vm_write8(ea + 0, ch ? 0 : 2);                          /* ENABLED / PREPARING */
     vm_write8(ea + 1, CELL_AUDIO_OUT_CODING_TYPE_LPCM);
-    vm_write8(ea + 2, 0);
-    vm_write8(ea + 3, 0);
-    vm_write32(ea + 4, 0);                                  /* no down-mixer  */
-    vm_write8(ea + 8, CELL_AUDIO_OUT_CODING_TYPE_LPCM);     /* soundMode      */
-    vm_write8(ea + 9, CELL_AUDIO_OUT_CHNUM_2);
-    vm_write8(ea + 10, CELL_AUDIO_OUT_FS_48KHZ);
-    vm_write8(ea + 11, 0);
-    vm_write32(ea + 12, 0);
+    for (uint32_t i = 2; i < 8; i++) vm_write8(ea + i, 0);
+    vm_write32(ea + 8, 0);                                  /* no down-mixer  */
+    vm_write8(ea + 12, CELL_AUDIO_OUT_CODING_TYPE_LPCM);    /* soundMode      */
+    vm_write8(ea + 13, (uint8_t)(ch ? ch : 2));
+    vm_write8(ea + 14, CELL_AUDIO_OUT_FS_48KHZ);
+    vm_write8(ea + 15, 0);
+    vm_write32(ea + 16, ch == 6 ? 0x00010000u : 1u);        /* the speaker layout: 5.1 (L R C LFE rear pair) / 2 channels */
     return CELL_OK;
 }
 

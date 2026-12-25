@@ -47,9 +47,9 @@ To remove the port: delete its folder and the desktop shortcut.
 | `settings.cpp` | the settings: `tools/setup_exe/settings_table.json` (made from the F2 menu) on `settings.ini` |
 | `comic.cpp` | the look: the burst, captions, panels, the backdrop (or the picture from the player's own copy) |
 | `fonts.cpp` | the open fonts of `assets/fonts`, carried inside |
-| `lang.cpp` | the window in Arabic (below) |
+| `lang.cpp` | the window in Arabic and in Chinese (below) |
 | `render_sdl.cpp` | Dear ImGui's draw lists on SDL3's 2D renderer |
-| `installer.rc`, `installer.manifest` | icon, fonts, Arabic texts, version information, runs as the player |
+| `installer.rc`, `installer.manifest` | icon, fonts, Arabic and Chinese texts, version information, runs as the player |
 | `version.h` | the version, the same as Setup.exe's |
 
 Build: `build.cmd` on Windows (Visual Studio 2022, SDL3 in `deps`; the result is in `work/installer`). It also compiles
@@ -58,11 +58,12 @@ save pictures of its pages (`--page`, `--scale`, `--shot`, and `--do` for clicks
 `tests/installer/test_window.ps1` uses it). Options: `--folder <port>`, `--game <folder|.iso|.pkg>`,
 `--update`.
 
-## In Arabic
+## In Arabic and in Chinese
 
-The link at the top of the window and the setting *Menu language* switch at once. It is the F2 menu's setting, `PS3_MENU_LANG` in
-`settings.ini`: `en`, `ar`, or `auto`, which is Arabic when the game's text is (`PS3_TEXT_LANG`), else English. The code is the F2 menu's
-too: `engine/libs/video/vk_overlay_lang.h`.
+The links at the top of the window and the setting *Menu language* switch at once. It is the F2 menu's setting, `PS3_MENU_LANG` in
+`settings.ini`: `en`, `ar`, `zh`, or `auto`, which is Arabic when the game's text is (`PS3_TEXT_LANG`), simplified Chinese when the game's
+text or Windows is, else English. It never changes the game's own language. The code is the F2 menu's too:
+`engine/libs/video/vk_overlay_lang.h`.
 
 - The source keeps its English texts and the places of the English window. A text is looked up when it is drawn, in
   `assets/lang/ar/launcher.txt` and `menu.txt` (both inside the program), and the finished picture is mirrored. Letters, the burst, ticks and
@@ -71,9 +72,12 @@ too: `engine/libs/video/vk_overlay_lang.h`.
   themselves shortened or listed, `Tr()` gives the translation of a piece.
 - The lines of the scripts (`work/setup.log`) are found the same way; one that is not known stays English, from left to right.
 - After a change of a text, here or in a script: `python tools/menu_lang.py check` says what is missing, and what is no longer there.
-  `python tools/menu_lang.py launcher <translations.jsonl>...` writes the file. The test build tells the texts without a translation that it
+  `python tools/menu_lang.py launcher <translations.jsonl>... [--lang zh]` writes the file. The test build tells the texts without a translation that it
   drew (`PS3_MENU_LANG_GAPS=<file>`).
 - Arabic letters are Noto Sans Arabic; in the headings and the burst their strokes are drawn thicker, to stand beside Anton.
+- Chinese (`assets/lang/zh`) is not mirrored. Its letters are the PC's own: Microsoft YaHei on Windows, Noto Sans CJK or WenQuanYi on
+  Linux. No font for it is in the program. The font is read while the window is already there; on a PC without one the link is
+  missing and the window stays English. `PS3_HOST_LANG=zh-CN` (as if Windows were Chinese) and `PS3_MENU_CN_FONT=<file>` or `none` are for tests.
 
 ## A signed release
 

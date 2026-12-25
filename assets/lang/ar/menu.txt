@@ -38,6 +38,10 @@ ar: التحديثات والمعلومات
 # ---- notices and status ----
 en: Performance HUD off (F1 shows it)
 ar: لوحة الأداء مخفية (F1 يظهرها)
+en: New: first person. Press T.
+ar: جديد: منظور الشخص الأول. اضغط T.
+en: New: first person. Click the right stick.
+ar: جديد: منظور الشخص الأول. اضغط العصا اليمنى.
 en: Esc is Pause now (it was Enter). F2 opens this port's menu.
 ar: صار الإيقاف المؤقت على Esc (وكان على Enter). ويفتح F2 قائمة نسخة PC.
 en: %s was set when the game started (the launcher or the shell).
@@ -604,8 +608,10 @@ en: Menu language
 ar: لغة القائمة
 en: The language of this menu and its messages.
 ar: لغة هذه القائمة ورسائلها.
-en: Automatic: Arabic when the game's text is Arabic, else English.
-ar: تلقائي: العربية عندما تكون نصوص اللعبة بالعربية، وإلا فالإنجليزية.
+en: This PC has no font with Chinese letters, so the menu stays English.
+ar: لا يوجد في هذا الجهاز خط يحتوي على الحروف الصينية، لذلك تبقى القائمة بالإنجليزية.
+en: Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.
+ar: تلقائي: العربية عندما تكون نصوص اللعبة بالعربية، والصينية إذا كان الجهاز بالصينية، وإلا فالإنجليزية.
 
 # ---- Controls ----
 en: Input
@@ -1348,8 +1354,6 @@ en: Enter
 ar: Enter
 en: Delete
 ar: حذف
-en: Del
-ar: Del
 en: OK
 ar: موافق
 en: Left / Right: choose    Cross / Enter: confirm
@@ -2356,6 +2360,8 @@ en: %s    %d saved game
 ar: %s    عدد ملفات الحفظ: %d
 en: %s    %d saved games
 ar: %s    عدد ملفات الحفظ: %d
+en: Total size: %s
+ar: الحجم الكلي: %s
 
 # ---- a heading in a page ----
 en: Advanced
@@ -2410,3 +2416,189 @@ en: A Weapons tab in the Powers menu. Nothing changes until you pick a gun there
 ar: تبويب «الأسلحة» في قائمة القوى. لا يتغير شيء حتى تختار سلاحًا منه.
 en: Its file is missing: update the port.
 ar: ملفه مفقود: حدّث النسخة.
+
+# ---- saves (0.7.4) ----
+en: Quick save now
+ar: احفظ سريعًا الآن
+en: Saves where you are, without a question. The F5 key does the same while you play.
+ar: يحفظ لعبتك في مكانك دون سؤال. ومفتاح F5 يفعل الشيء نفسه أثناء اللعب.
+en: Load the quick save
+ar: حمّل الحفظ السريع
+en: Goes back to your last quick save. The F8 key does the same while you play.
+ar: يعيدك إلى آخر حفظ سريع. ومفتاح F8 يفعل الشيء نفسه أثناء اللعب.
+en: Quick save keys
+ar: مفاتيح الحفظ السريع
+en: F5 saves and F8 loads. The last three quick saves are kept.
+ar: مفتاح F5 للحفظ وF8 للتحميل. تبقى آخر ثلاث مرات من الحفظ السريع.
+en: Keep a save of every mission
+ar: احتفظ بحفظ لكل مهمة
+en: Each mission you reach is kept, so you can go back to any of them: Load Game > Missions.
+ar: تُحفظ كل مهمة تصل إليها، فيمكنك الرجوع إلى أيٍّ منها: تحميل اللعبة > المهام.
+en: Play time on the screen
+ar: وقت اللعب على الشاشة
+en: A clock at the top for speedruns. It stands still in menus and while loading.
+ar: ساعة في أعلى الشاشة لمن يسابق الزمن. تتوقف في القوائم وأثناء التحميل.
+en: Newest first
+ar: الأحدث أولًا
+en: Oldest first
+ar: الأقدم أولًا
+en: Most progress first
+ar: الأكثر إنجازًا أولًا
+en: Longest played first
+ar: الأطول لعبًا أولًا
+en: By name
+ar: حسب الاسم
+en: at least %d min
+ar: %d دقيقة على الأقل
+en: %d min
+ar: %d دقيقة
+en: at least %d h %02d min
+ar: %d ساعة و%02d دقيقة على الأقل
+en: %d h %02d min
+ar: %d ساعة و%02d دقيقة
+en: Autosave
+ar: حفظ تلقائي
+en: Quick save
+ar: حفظ سريع
+en: %d of %d (%d left)
+ar: %d من %d (بقي %d)
+en: %d of %d
+ar: %d من %d
+en: Time played
+ar: وقت اللعب
+en: Completed
+ar: نسبة الإكمال
+en: Difficulty
+ar: مستوى الصعوبة
+en: Easy
+ar: سهل
+en: Hard
+ar: صعب
+en: %d to spend, %d in all
+ar: %d للإنفاق، و%d إجمالًا
+en: XP
+ar: XP
+en: Story missions
+ar: مهام القصة
+en: Side missions
+ar: المهام الجانبية
+en: Blast shards
+ar: شظايا الانفجار
+en: Dead drops
+ar: الرسائل المخبّأة
+en: %.1f km
+ar: %.1f كم
+en: Change the name
+ar: غيّر الاسم
+en: Give it a name
+ar: أعطه اسمًا
+en: Change the note
+ar: غيّر الملاحظة
+en: Write a note
+ar: اكتب ملاحظة
+en: No longer a favourite
+ar: أزله من المفضّلة
+en: Favourite
+ar: أضفه إلى المفضّلة
+en: Unlock
+ar: افتح القفل
+en: Lock
+ar: اقفله
+en: Make a copy
+ar: أنشئ نسخة
+en: Keep as a save of my own
+ar: احتفظ به ضمن ملفات حفظي
+en: A locked save can't be overwritten or deleted.
+ar: الحفظ المقفل لا يُستبدل ولا يُحذف.
+en: Favourites stand at the top of the list.
+ar: المفضّلة تظهر في أعلى القائمة.
+en: Cross / Enter: choose    Circle / Esc: back
+ar: إكس / Enter: اختيار    الدائرة / Esc: رجوع
+en: The name of this save
+ar: اسم هذا الحفظ
+en: A note on this save
+ar: ملاحظة على هذا الحفظ
+en: The copy is in your saves.
+ar: النسخة الآن بين ملفات حفظك.
+en: Saves (%d)
+ar: ملفات الحفظ (%d)
+en: Missions (%d)
+ar: المهام (%d)
+en: Every mission you reach from now on is kept here.
+ar: كل مهمة تصل إليها من الآن تُحفظ هنا.
+en: A new save. You can make as many as you like.
+ar: حفظ جديد. أنشئ منها ما تشاء.
+en: One moment...
+ar: لحظة...
+en: More
+ar: المزيد
+en: L1 / R1: Missions
+ar: L1 / R1: المهام
+en: L1 / R1: Saves
+ar: L1 / R1: ملفات الحفظ
+en: Q / E
+ar: Q / E
+en: This save is locked. Unlock it first.
+ar: هذا الحفظ مقفل. افتح قفله أولًا.
+en: Loading the quick save...
+ar: جارٍ تحميل الحفظ السريع...
+en: The game is still saving or loading.
+ar: ما زالت اللعبة تحفظ أو تحمّل.
+en: There is no quick save yet. F5 makes one.
+ar: لا يوجد حفظ سريع بعد. مفتاح F5 ينشئ واحدًا.
+en: The game can't save right now.
+ar: لا يمكن للعبة أن تحفظ الآن.
+en: The game can't load right now.
+ar: لا يمكن للعبة أن تحمّل الآن.
+en: Quick save made. F8 goes back to it.
+ar: تمّ الحفظ السريع. مفتاح F8 يعيدك إليه.
+en: The game did not make the quick save.
+ar: لم تُجرِ اللعبة الحفظ السريع.
+en: Saves
+ar: ملفات الحفظ
+
+# ---- saves (0.7.4) ----
+en: Enemies defeated
+ar: الأعداء المهزومون
+en: Enemies defeated with thrown cars
+ar: أعداء هُزموا بسيارات مقذوفة
+en: Enemies defeated in blackouts
+ar: أعداء هُزموا في مناطق بلا كهرباء
+en: Civilians defeated
+ar: مدنيون سقطوا
+en: Crimes stopped
+ar: جرائم أُوقفت
+en: Melee finishers
+ar: ضربات قاضية
+en: Objects thrown
+ar: أشياء مقذوفة
+en: Ionic powers used
+ar: مرات استخدام القوى الأيونية
+en: Launch poles ridden
+ar: مرات ركوب أعمدة الإطلاق
+en: User missions played
+ar: مهام اللاعبين التي لُعبت
+
+# ---- saves (0.7.4) ----
+en: Left / Right: more details
+ar: اليسار / اليمين: تفاصيل أكثر
+
+# ---- saves (0.7.4) ----
+en: Press F8 again to go back more than %d minutes.
+ar: اضغط F8 مرة أخرى للرجوع أكثر من %d دقيقة.
+
+# ---- DualSense triggers (0.7.4) ----
+en: Trigger effects (DualSense)
+ar: تأثيرات الأزناد (DualSense)
+en: PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.
+ar: ليد PS5 وحدها، بسلك أو Bluetooth، لا عبر Steam Input. ينبض L2 حين يمتص كول الكهرباء، ويقاوم R2 إصبعك. ميزة جديدة: أخبرنا كيف تبدو لك.
+en: Light
+ar: خفيفة
+
+# ---- surround sound (0.7.4) ----
+en: Speakers
+ar: مكبرات الصوت
+en: Stereo
+ar: ستيريو
+en: The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.
+ar: صوت محيطي من اللعبة نفسها. تلقائي: كما في إعدادات الصوت على جهازك. اختر ستيريو إن كانت سماعتك تعرّف نفسها بأنها 7.1.

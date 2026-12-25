@@ -90,7 +90,7 @@ static void trophy_badge(ImDrawList* dl, ImVec2 c, float r, char g, bool lit, fl
 /* letter-spaced caps, UTF-8 aware ("TROFÉU DESBLOQUEADO") */
 static float txt_spaced_u8(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col, const char* t, float sp)
 {
-    if (vk_ov_rtl()) return txt_spaced(dl, f, px, p, col, t, sp);   /* [lang] */
+    if (vk_ov_lang() != VK_OV_EN) return txt_spaced(dl, f, px, p, col, t, sp);   /* [lang] */
     float x = p.x;
     for (const char* c = t; *c; ) {
         const unsigned char u = (unsigned char)*c;

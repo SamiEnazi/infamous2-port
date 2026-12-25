@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "fonts.h"
 #include "lang.h"
+#include "../../engine/libs/video/vk_overlay_lang.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -468,7 +469,7 @@ std::string Settings::Value(const SettingRow& r) const
 std::string Settings::Help(const SettingRow& r) const
 {
     if (r.kind == SettingRow::InGame) return r.hint + " Only while the game runs: press F2 there.";
-    if (r.key == "menulang") return Tr(r.hint) + " " + Tr("Automatic: Arabic when the game's text is Arabic, else English.");
+    if (r.key == "menulang") return Tr(r.hint) + Gap() + Tr("Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.");
     if (r.kind != SettingRow::Choice || r.ini.size() != 1 || r.ini[0] != presetIni || levels.empty()) return r.hint;
     int l = Level();
     std::string lv = levels[l >= 0 ? (size_t)l : std::min<size_t>(2, levels.size() - 1)], s;
@@ -477,9 +478,9 @@ std::string Settings::Help(const SettingRow& r) const
         const SettingRow* q = Row(p.first);
         auto w = p.second.find(lv);
         if (!q || w == p.second.end()) continue;
-        for (const auto& m : w->second) if (m.first == "label") s += (s.empty() ? "" : Rtl() ? "\xD8\x8C " : ", ") + Tr(q->label) + " " + Tr(m.second);
+        for (const auto& m : w->second) if (m.first == "label") s += (s.empty() ? "" : vk_ov_comma()) + Tr(q->label) + " " + Tr(m.second);
     }
-    return Tr(r.hint) + " " + Tr(l >= 0 ? "Now:" : "High sets:") + " " + s + ".";
+    return Tr(r.hint) + Gap() + Tr(l >= 0 ? "Now:" : "High sets:") + Gap() + s + (Gap().empty() ? "\xE3\x80\x82" : ".");
 }
 
 bool Settings::Dim(const SettingRow& r) const

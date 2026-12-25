@@ -1144,9 +1144,34 @@ def file_time(t):
     return datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def save_kind(folder):
+    """What a save folder is, from its name: the game's own slots, the quick saves (90000 is the newest) and the mission history."""
+    m = re.search(r"_INF2_MISSION_([0-9]+)$", folder)
+    if m:
+        return "mission", int(m.group(1))
+    m = re.search(r"_INFAMOUS2_([0-9]+)$", folder)
+    n = int(m.group(1)) if m else 0
+    return "save" if not m else "autosave" if n == 0 else "quick" if n >= 90000 else "save", n
+
+
+def save_notes(p):
+    """PC.INI: what the player and the port wrote about the save."""
+    try:
+        with open(os.path.join(p, "PC.INI"), encoding="utf-8", errors="replace") as f:
+            o = dict(l.rstrip("\r\n").split("=", 1) for l in f if l.find("=") > 0)
+    except OSError:
+        o = {}
+    try:
+        t = float(o.get("played", "x"))
+    except ValueError:
+        t = -1.0
+    return {"name": o.get("name", ""), "note": o.get("note", ""), "played": int(t) if 0 <= t < 1e9 else None}
+
+
 def cmd_saves_list():
     slots = []
-    for d in sorted(os.listdir(SAVES)) if os.path.isdir(SAVES) else []:
+    order = ("autosave", "save", "quick", "mission")
+    for d in sorted(os.listdir(SAVES), key=lambda x: (order.index(save_kind(x)[0]), save_kind(x)[1], x)) if os.path.isdir(SAVES) else []:
         p = os.path.join(SAVES, d)
         if not os.path.isdir(p):
             continue
@@ -1155,12 +1180,13 @@ def cmd_saves_list():
         except (OSError, ValueError, struct.error):
             s = {}
         st = [os.stat(os.path.join(r, f)) for r, _, fs in os.walk(p) for f in fs]
-        slots.append({"folder": d, "title": str(s.get("SUB_TITLE", "")), "detail": str(s.get("DETAIL", "")), "bytes": sum(x.st_size for x in st),
+        pc = save_notes(p)
+        slots.append({"folder": d, "kind": save_kind(d)[0], "name": pc["name"], "note": pc["note"], "played": pc["played"], "title": str(s.get("SUB_TITLE", "")), "detail": str(s.get("DETAIL", "")), "bytes": sum(x.st_size for x in st),
                       "modified": file_time(max(x.st_mtime for x in st)) if st else None})
     copies = sorted((d for d in os.listdir(BACKUPS) if os.path.isdir(os.path.join(BACKUPS, d))), reverse=True) if os.path.isdir(BACKUPS) else []
     done("%d save slot(s), %d copies in saves-backup" % (len(slots), len(copies)),
          {"folder": SAVES, "saves": slots, "backup_folder": BACKUPS, "backups": copies},
-         ["%d save slot(s) in %s" % (len(slots), SAVES)] + ["  %s  %s  %s" % (s["folder"], s["modified"], " ".join(s["title"].split())) for s in slots] +
+         ["%d save slot(s) in %s" % (len(slots), SAVES)] + ["  %s  %s  %s%s" % (s["folder"], s["modified"], " ".join(s["title"].split()), "  (%s)" % s["name"] if s["name"] else "") for s in slots] +
          ["%d copies in %s" % (len(copies), BACKUPS)] + ["  " + c for c in copies])
 
 

@@ -132,6 +132,7 @@
       "icons",
       "rumble",
       "rumbleS",
+      "trigger",
       "mouse",
       "sens",
       "invy",
@@ -160,6 +161,7 @@
      "rows": [
       "vol",
       "musicvol",
+      "speakers",
       "lang",
       "voice",
       "text",
@@ -179,6 +181,16 @@
       "theme",
       "hudscale",
       "discord"
+     ]
+    },
+    {
+     "heading": "Saves",
+     "rows": [
+      "qsnow",
+      "qlnow",
+      "qsave",
+      "mishist",
+      "ptimer"
      ]
     },
     {
@@ -1630,6 +1642,39 @@
    "default": "100"
   },
   {
+   "key": "trigger",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Trigger effects (DualSense)",
+   "kind": "choice",
+   "hint": "PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.",
+   "ini": "PS3_TRIGGER_EFFECTS",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Off",
+     "writes": {
+      "PS3_TRIGGER_EFFECTS": "0"
+     }
+    },
+    {
+     "label": "Light",
+     "writes": {
+      "PS3_TRIGGER_EFFECTS": "1"
+     }
+    },
+    {
+     "label": "Full",
+     "writes": {
+      "PS3_TRIGGER_EFFECTS": "2"
+     }
+    }
+   ],
+   "default": "0"
+  },
+  {
    "key": "mouse",
    "page": "Controls",
    "section": null,
@@ -1835,6 +1880,45 @@
    "default": "100"
   },
   {
+   "key": "speakers",
+   "page": "Audio and language",
+   "section": null,
+   "advanced": false,
+   "label": "Speakers",
+   "kind": "choice",
+   "hint": "The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.",
+   "ini": "PS3_AUDIO_CHANNELS",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Auto",
+     "writes": {
+      "PS3_AUDIO_CHANNELS": "auto"
+     }
+    },
+    {
+     "label": "Stereo",
+     "writes": {
+      "PS3_AUDIO_CHANNELS": "2"
+     }
+    },
+    {
+     "label": "5.1",
+     "writes": {
+      "PS3_AUDIO_CHANNELS": "6"
+     }
+    },
+    {
+     "label": "7.1",
+     "writes": {
+      "PS3_AUDIO_CHANNELS": "8"
+     }
+    }
+   ],
+   "default": "auto"
+  },
+  {
    "key": "lang",
    "page": "Audio and language",
    "section": null,
@@ -1905,6 +1989,12 @@
      "writes": {
       "PS3_MENU_LANG": "ar"
      }
+    },
+    {
+     "label": "Chinese (simplified)",
+     "writes": {
+      "PS3_MENU_LANG": "zh"
+     }
     }
    ],
    "default": "auto"
@@ -1972,6 +2062,89 @@
     "PS3_DISCORD": "0"
    },
    "default": "1"
+  },
+  {
+   "key": "qsnow",
+   "page": "Interface",
+   "section": "Saves",
+   "advanced": false,
+   "label": "Quick save now",
+   "kind": "action",
+   "hint": "Saves where you are, without a question. The F5 key does the same while you play.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "qlnow",
+   "page": "Interface",
+   "section": "Saves",
+   "advanced": false,
+   "label": "Load the quick save",
+   "kind": "action",
+   "hint": "Goes back to your last quick save. The F8 key does the same while you play.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
+   "default": null
+  },
+  {
+   "key": "qsave",
+   "page": "Interface",
+   "section": "Saves",
+   "advanced": false,
+   "label": "Quick save keys",
+   "kind": "toggle",
+   "hint": "F5 saves and F8 loads. The last three quick saves are kept.",
+   "ini": "PS3_QUICK_SAVE",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_QUICK_SAVE": "1"
+   },
+   "off": {
+    "PS3_QUICK_SAVE": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "mishist",
+   "page": "Interface",
+   "section": "Saves",
+   "advanced": false,
+   "label": "Keep a save of every mission",
+   "kind": "toggle",
+   "hint": "Each mission you reach is kept, so you can go back to any of them: Load Game > Missions.",
+   "ini": "PS3_SAVE_HISTORY",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_SAVE_HISTORY": "1"
+   },
+   "off": {
+    "PS3_SAVE_HISTORY": "0"
+   },
+   "default": "1"
+  },
+  {
+   "key": "ptimer",
+   "page": "Interface",
+   "section": "Saves",
+   "advanced": false,
+   "label": "Play time on the screen",
+   "kind": "toggle",
+   "hint": "A clock at the top for speedruns. It stands still in menus and while loading.",
+   "ini": "PS3_PLAY_TIMER",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_PLAY_TIMER": "1"
+   },
+   "off": {
+    "PS3_PLAY_TIMER": "0"
+   },
+   "default": "0"
   },
   {
    "key": "hud",

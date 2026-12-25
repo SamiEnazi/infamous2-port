@@ -1,0 +1,2599 @@
+# The F2 menu in simplified Chinese. Made by tools/menu_lang.py build --lang zh; how it is read: engine/libs/video/vk_overlay_words.h
+
+# ---- notices and status ----
+en: Settings saved
+zh: 设置已保存
+en: Settings kept for this session (PS3_OVERLAY_INI is empty)
+zh: 设置只在本次运行中有效（PS3_OVERLAY_INI 为空）
+en: Could not save the settings
+zh: 无法保存设置
+en: Fullscreen: applies when the game restarts
+zh: 全屏：重启游戏后生效
+
+# ---- the list of groups ----
+en: Display
+zh: 显示
+en: Quality
+zh: 画质
+en: World
+zh: 世界
+en: Lighting and effects
+zh: 光影与特效
+en: Controls
+zh: 操作
+en: Audio and language
+zh: 声音与语言
+en: Interface
+zh: 界面
+en: Mods
+zh: 模组
+en: Cheats
+zh: 作弊
+en: Trophies
+zh: 奖杯
+en: Updates and About
+zh: 更新与关于
+
+# ---- notices and status ----
+en: Performance HUD off (F1 shows it)
+zh: 性能 HUD 已关闭（按 F1 显示）
+en: Esc is Pause now (it was Enter). F2 opens this port's menu.
+zh: 现在 Esc 是暂停键（以前是 Enter）。按 F2 打开本移植版的菜单。
+en: %s was set when the game started (the launcher or the shell).
+zh: %s 在游戏启动时已被设定（由启动器或命令行）。
+en: The change applies now, but that variable wins again next time.
+zh: 改动现在生效，但下次启动时仍以该变量为准。
+en: The choice is saved, but that variable wins over it at the next start.
+zh: 选择已保存，但下次启动时仍以该变量为准。
+en: %s is read when the game starts: a change applies the next time.
+zh: %s 只在游戏启动时读取：改动下次启动生效。
+en: %s changes while the game runs.
+zh: %s 可在游戏运行时更改。
+en: English
+zh: 英语
+en: UK English
+zh: 英式英语
+en: French
+zh: 法语
+en: German
+zh: 德语
+en: Italian
+zh: 意大利语
+en: Spanish (Spain)
+zh: 西班牙语（西班牙）
+en: Latin-American Spanish
+zh: 西班牙语（拉丁美洲）
+en: Portuguese (Portugal)
+zh: 葡萄牙语（葡萄牙）
+en: Brazilian Portuguese
+zh: 葡萄牙语（巴西）
+en: Dutch
+zh: 荷兰语
+en: Polish
+zh: 波兰语
+en: Russian
+zh: 俄语
+en: Turkish
+zh: 土耳其语
+en: Finnish
+zh: 芬兰语
+en: Swedish
+zh: 瑞典语
+en: Danish
+zh: 丹麦语
+en: Norwegian
+zh: 挪威语
+en: Japanese
+zh: 日语
+en: Korean
+zh: 韩语
+en: Chinese (traditional)
+zh: 繁体中文
+en: Chinese (simplified)
+zh: 简体中文
+en: Arabic
+zh: 阿拉伯语
+en: Spanish
+zh: 西班牙语
+en: Portuguese
+zh: 葡萄牙语
+en: The Arabic texts are missing or damaged, so the game keeps its own language. Install the port again to get them.
+zh: 阿拉伯语文本缺失或损坏，游戏将保持原来的语言。重新安装移植版即可恢复。
+en: The Arabic texts could not be made from this copy of the game, so it keeps its own language. The log says why.
+zh: 无法用这份游戏生成阿拉伯语文本，游戏将保持原来的语言。原因见日志。
+en: Restarting the game: it comes back at the title screen
+zh: 正在重启游戏：将回到标题画面
+
+# ---- question: restart ----
+en: Restart the game?
+zh: 要重启游戏吗？
+en: The game closes and starts again with the mods as you set them.
+zh: 游戏会关闭，然后按你设定的模组重新启动。
+en: It comes back at the title screen: choose Continue there to go on from your last save.
+zh: 游戏会回到标题画面：在那里选择“继续”，从上次存档接着玩。
+en: Progress since that save is lost.
+zh: 上次存档之后的进度会丢失。
+en: Restart
+zh: 重启
+en: Cancel
+zh: 取消
+
+# ---- question: combine mods ----
+en: Restart to use the combined mods?
+zh: 要重启以使用合并后的模组吗？
+en: Combine these mods?
+zh: 要合并这些模组吗？
+en: The game has to restart to load the combined files. It comes back at the title screen:
+zh: 需要重启游戏才能载入合并后的文件。游戏会回到标题画面：
+en: choose Continue there to go on from your last save. Progress since that save is lost.
+zh: 在那里选择“继续”，从上次存档接着玩。上次存档之后的进度会丢失。
+en: Restart now
+zh: 立即重启
+en: Later
+zh: 稍后
+en: The combined files are used after a restart (F2 > Mods > Restart to apply).
+zh: 合并后的文件在重启后使用（F2 > 模组 > 重启以生效）。
+en: %s changes the same game files as %s.
+zh: %s 与 %s 修改了相同的游戏文件。
+en: Combine keeps the changes of both. Turning one of them off later takes its changes back out
+zh: 合并会保留两者的改动。以后关闭其中一个，它的改动也会一并去掉
+en: (the files are built again from the game's own at every start; see merge_log.txt in the mods folder).
+zh: （每次启动时都会用游戏原文件重新生成；见模组文件夹里的 merge_log.txt）。
+en: %s: combined; where both change the same bytes, %s's are used
+zh: %s：已合并；两者修改相同字节时，使用 %s 的
+en: %s: can't be combined: %s's copy is used, ALL of %s's changes to it are left out
+zh: %s：无法合并：使用 %s 的版本，%s 对它的改动全部舍弃
+en: %d more part(s): combined on their own (they change different places)
+zh: 另有 %d 处：已自动合并（它们修改的位置不同）
+en: Combine
+zh: 合并
+en: Decide later
+zh: 稍后决定
+en: Nothing to merge.
+zh: 没有需要合并的内容。
+
+# ---- question: quit ----
+en: Quit the game?
+zh: 要退出游戏吗？
+en: Progress since the last autosave will be lost.
+zh: 上次自动存档之后的进度会丢失。
+en: Quit
+zh: 退出
+en: Quitting the game...
+zh: 正在退出游戏……
+
+# ---- notices and status ----
+en: F2: settings    F1: performance HUD
+zh: F2：设置    F1：性能 HUD
+
+# ---- Quality ----
+en: Off
+zh: 关
+en: FXAA (fast)
+zh: FXAA（快速）
+en: SMAA (sharper)
+zh: SMAA（更清晰）
+en: Temporal SMAA (like MSAA)
+zh: 时域 SMAA（接近 MSAA）
+en: SMAA + MSAA 2x
+zh: SMAA + MSAA 2x
+en: SMAA + MSAA 4x
+zh: SMAA + MSAA 4x
+en: Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA costs much more GPU time and needs a restart.
+zh: 时域 SMAA：细线和边缘接近 MSAA 4x 的效果，开销很小，运动时画面略软。MSAA 占用的显卡时间多得多，并且需要重启游戏。
+en: Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA is too heavy for most integrated graphics like yours: 4x can cut the frame rate by more than half. It needs a restart.
+zh: 时域 SMAA：细线和边缘接近 MSAA 4x 的效果，开销很小，运动时画面略软。MSAA 对你这类核显来说大多太重：4x 可能让帧率减半还多，并且需要重启游戏。
+en: Keeps ropes, wires and fences whole at a distance (restart).
+zh: 让远处的绳索、电线和栅栏保持完整（需重启）。
+en: Thin lines at a distance
+zh: 远处的细线
+
+# ---- Lighting and effects ----
+en: PS3 (1024)
+zh: PS3（1024）
+en: High (2048)
+zh: 高（2048）
+en: Ultra (4096)
+zh: 极高（4096）
+en: Sharper sun shadows from a larger shadow map. Small GPU cost.
+zh: 用更大的阴影贴图让阳光阴影更清晰。显卡开销很小。
+en: All lighting and effects options are the PS3's -- nothing to compare
+zh: 光影与特效的所有选项都已是 PS3 效果，没有可对比的内容
+en: PS3 look: lighting and effects (F3 = your settings)
+zh: PS3 画面：光影与特效（F3 = 你的设置）
+en: Your settings (F3 = PS3 look)
+zh: 你的设置（F3 = PS3 画面）
+
+# ---- notices and status ----
+en: Low
+zh: 低
+en: Medium
+zh: 中
+en: High
+zh: 高
+en: Ultra
+zh: 极高
+en: lighter settings
+zh: 较轻的设置
+
+# ---- Controls > Buttons and keys ----
+en: This cell takes a controller button (Esc cancels).
+zh: 这一格用于手柄按键（Esc 取消）。
+en: This cell takes a controller button (Esc or Cancel to stop).
+zh: 这一格用于手柄按键（按 Esc 或选“取消”停止）。
+en: The game cannot read this mouse button.
+zh: 游戏无法识别这个鼠标按键。
+en: %s. Saved to %s
+zh: %s。已保存到 %s
+en: %s. For this session only: PS3_INPUT_MAP is empty, nothing is saved.
+zh: %s。只在本次运行中有效：PS3_INPUT_MAP 为空，不会保存。
+en: %s, but %s could not be written: it applies until the game closes.
+zh: %s，但无法写入 %s：只在游戏关闭前有效。
+en: Controls changed, but input.toml could not be written
+zh: 按键已更改，但无法写入 input.toml
+en: Bindings reset to the defaults
+zh: 按键已恢复默认
+en: Change a binding
+zh: 更改按键
+en: Press a button on the controller.
+zh: 请按下手柄上的一个按键。
+en: Press a key or a mouse button (or turn the wheel).
+zh: 请按下一个键盘按键或鼠标按键（也可以滚动滚轮）。
+en: Esc cancels.
+zh: 按 Esc 取消。
+en: Esc cancels (Circle on a controller too).
+zh: 按 Esc 取消（手柄按圈键也可以）。
+en: No controller is connected.
+zh: 没有连接手柄。
+en: Closes by itself in %d s.
+zh: %d 秒后自动关闭。
+en: Clear
+zh: 清除
+en: The PS / Xbox / Home button belongs to the system.
+zh: PS / Xbox / Home 键由系统占用。
+en: %s: %s cleared
+zh: %s：已清除 %s
+en: %s: no mouse input
+zh: %s：没有鼠标输入
+en: Nothing pressed: the binding is unchanged
+zh: 没有按下任何键：按键未更改
+en: %s is already on %s
+zh: %s 已经是 %s 的按键
+en: Already in use
+zh: 已被占用
+en: %s is already used by %s.
+zh: %s 已被 %s 使用。
+en: Swap: %s gets %s instead.
+zh: 交换：%s 改用 %s。
+en: Swap: %s goes to %s, and %s is left without it.
+zh: 交换：%s 归 %s，而 %s 将没有这个按键。
+en: (The other controls just lose it.)
+zh: （其他操作只是失去这个按键。）
+en: Swap
+zh: 交换
+en: Reset the controls?
+zh: 要重置按键吗？
+en: Every key, mouse button and controller button back to the defaults?
+zh: 要把所有键盘、鼠标和手柄按键恢复为默认吗？
+en: input.toml keeps its comments and its other settings (mouse, sticks).
+zh: input.toml 会保留其中的注释和其他设置（鼠标、摇杆）。
+en: Reset
+zh: 重置
+
+# ---- notices and status ----
+en: Unlimited
+zh: 无限制
+
+# ---- Display ----
+en: Frame rate cap
+zh: 帧率上限
+en: %d (custom)
+zh: %d（自定义）
+en: 60 is the target. Higher caps suit 120 Hz+ screens.
+zh: 目标是 60。更高的上限适合 120 Hz 以上的屏幕。
+en: This display: %d Hz.
+zh: 这台显示器：%d Hz。
+en: V-Sync
+zh: 垂直同步
+en: On
+zh: 开
+en: Fast (Mailbox)
+zh: 快速（Mailbox）
+en: Off (Immediate)
+zh: 关（Immediate）
+en: Fast: low input lag, no tearing. Off may tear.
+zh: 快速：输入延迟低，不撕裂。关：画面可能撕裂。
+en: Fullscreen
+zh: 全屏
+en: Borderless. Also Alt+Enter or F11.
+zh: 无边框窗口。也可以按 Alt+Enter 或 F11。
+en: Capture-friendly window
+zh: 便于捕获的窗口
+en: Lets Lossless Scaling and OBS grab the game.
+zh: 让 Lossless Scaling 和 OBS 能够捕获游戏画面。
+en: Aspect ratio
+zh: 画面比例
+en: Auto
+zh: 自动
+en: Auto follows your screen. 4:3 narrows the view; ultrawide shows more of the city.
+zh: 自动跟随你的屏幕。4:3 视野较窄；超宽屏能看到更多城市。
+en: Now %s: window %d x %d, game image %u x %u.
+zh: 现在为 %s：窗口 %d x %d，游戏画面 %u x %u。
+en: Field of view
+zh: 视野
+en: 100% is the game's own camera.
+zh: 100% 是游戏原本的镜头。
+en: The free camera now sees %.0f° across, %.0f° up and down.
+zh: 自由镜头现在的视野：水平 %.0f°，垂直 %.0f°。
+en: Not in this build (its lift has no camera hooks).
+zh: 此版本不支持（转译代码中没有镜头接口）。
+en: First person
+zh: 第一人称
+en: Play through Cole's own eyes. R3 or the T key changes it while you play.
+zh: 用科尔自己的眼睛来玩。游戏中按 R3 或 T 键切换。
+en: First person view
+zh: 第一人称视野
+en: How much you see from side to side.
+zh: 左右能看到多宽。
+en: View movement
+zh: 镜头晃动
+en: Steps, landings and hits. 0% is a still view.
+zh: 脚步、落地和受击时的晃动。0% 为完全静止。
+en: Sense of speed
+zh: 速度感
+en: The wider view, the wind and the soft edges when Cole flies, falls or rides. 0% is off.
+zh: 科尔飞行、下落或滑行时的宽视野、风声和边缘虚化。0% 为关闭。
+en: Menu theme
+zh: 菜单主题
+en: Hero
+zh: 英雄
+en: Infamous
+zh: 恶人
+en: Blue or red menu colours.
+zh: 蓝色或红色的菜单配色。
+en: HUD scale
+zh: HUD 大小
+en: The game's meters, minimap and prompts. 100% is the game's own size.
+zh: 游戏的状态条、小地图和按键提示。100% 为游戏原本的大小。
+en: Quick save now
+zh: 立即快速存档
+en: Save
+zh: 存档
+en: Saves where you are, without a question. The F5 key does the same while you play.
+zh: 直接保存你当前的位置，不再询问。游戏中按 F5 效果相同。
+en: Load the quick save
+zh: 读取快速存档
+en: Load
+zh: 读取
+en: Goes back to your last quick save. The F8 key does the same while you play.
+zh: 回到上一个快速存档。游戏中按 F8 效果相同。
+en: Quick save keys
+zh: 快速存档按键
+en: F5 saves and F8 loads. The last three quick saves are kept.
+zh: F5 存档，F8 读档。保留最近三个快速存档。
+en: Keep a save of every mission
+zh: 保留每个任务的存档
+en: Each mission you reach is kept, so you can go back to any of them: Load Game > Missions.
+zh: 你到达的每个任务都会保留，随时可以回去：读取游戏 > 任务。
+en: Play time on the screen
+zh: 在屏幕上显示游戏时间
+en: A clock at the top for speedruns. It stands still in menus and while loading.
+zh: 顶部的计时器，适合速通。在菜单中和载入时会停住。
+
+# ---- Quality ----
+en: Your PC is CPU-limited now (busiest thread %.0f%): a smaller render size will not add fps here.
+zh: 现在受限的是 CPU（最忙的线程 %.0f%）：缩小渲染尺寸不会提高帧率。
+en: Fps can rise only if the graphics card is the limit.
+zh: 只有受限的是显卡时，帧率才会提高。
+en: It saves graphics card work only: no fps gain when the CPU is the limit.
+zh: 它只减轻显卡负担：受限的是 CPU 时帧率不会提高。
+en: Custom
+zh: 自定义
+en: Low: 720p, FXAA, 4x filtering, 70% detail, 50% crowd, reduced far shadows, the PS3's shadows, AO and effects. For 4-core PCs and GTX 1050-class cards.
+zh: 低：720p、FXAA、4x 过滤、70% 细节、50% 人群、简化的远处阴影，以及 PS3 的阴影、环境光遮蔽和特效。适合 4 核电脑和 GTX 1050 级别的显卡。
+en: Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Full AO, High effects.
+zh: 中：1080p、SMAA、8x 过滤、100% 细节、75% 人群、高阴影、完整环境光遮蔽、高特效。
+en: High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).
+zh: 高：1080p、SMAA、16x 过滤、100% 细节和人群、高阴影、完整高质量环境光遮蔽、完整特效（移植版的默认设置）。
+en: Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.
+zh: 极高：1440p、SMAA + MSAA 2x、16x 过滤、150% 细节、极高阴影、完整高质量环境光遮蔽、完整特效。适合高性能电脑。
+en: Custom: your own mix. Pick a level to set them all.
+zh: 自定义：你自己的组合。选择一个档位即可全部重设。
+en: Auto: the level for this PC, from its graphics memory, graphics type, processor cores and screen. A setting you change stays yours.
+zh: 自动：根据显存、显卡类型、处理器核心数和屏幕为这台电脑选定的档位。你改过的设置会保持不变。
+en: Quality preset
+zh: 画质预设
+en: Sets resolution, anti-aliasing, texture filtering, detail, crowd, shadows, AO and effects together. Change one of them: Custom.
+zh: 一次设定分辨率、抗锯齿、纹理过滤、细节、人群、阴影、环境光遮蔽和特效。改动其中一项即变为自定义。
+en: Showing the PS3 look: press F3 for yours.
+zh: 正在显示 PS3 画面：按 F3 切回你的画面。
+en: Internal resolution
+zh: 渲染分辨率
+en: 720p
+zh: 720p
+en: 1080p
+zh: 1080p
+en: 1440p
+zh: 1440p
+en: 4K
+zh: 4K
+en: The game's resolution: what it is drawn at. Lower = faster, higher = sharper.
+zh: 游戏画面渲染时的分辨率。越低越快，越高越清晰。
+en: Instant (a short reload). Now %u x %u.
+zh: 立即生效（短暂重新载入）。现在为 %u x %u。
+en: Now %u x %u. A restart is needed to see a change.
+zh: 现在为 %u x %u。改动需要重启游戏才能看到。
+en: Dynamic resolution
+zh: 动态分辨率
+en: Lowers the game's resolution while the graphics card cannot keep the frame rate, and raises it again after. The HUD and menus stay sharp. Not with MSAA or a wide picture.
+zh: 显卡跟不上帧率时降低游戏分辨率，之后再恢复。HUD 和菜单始终清晰。不能与 MSAA 或宽屏画面同时使用。
+en: Off: not with MSAA anti-aliasing.
+zh: 已关闭：不能与 MSAA 抗锯齿同时使用。
+en: Lowest resolution
+zh: 最低分辨率
+en: How far dynamic resolution may go down, as a share of the internal resolution.
+zh: 动态分辨率最多可以降到渲染分辨率的多少。
+en: Upscaler quality
+zh: 超分辨率档位
+en: DLAA / native (100%)
+zh: DLAA / 原生（100%）
+en: Ultra Quality
+zh: 超高画质
+en: Balanced
+zh: 平衡
+en: Performance
+zh: 性能
+en: Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.
+zh: 用小于窗口的尺寸渲染游戏，再放大显示。HUD 保持清晰。只减轻显卡负担。超高画质 = 窗口的 77%，画质 67%，平衡 59%，性能 50%。DLAA / 原生（100%）按窗口尺寸渲染，下面的超分辨率技术只用来平滑锯齿（DLSS 即为 DLAA）；这样反而会多占用一些显卡时间。关 = 使用渲染分辨率。
+en: Instant (a short reload).
+zh: 立即生效（短暂重新载入）。
+en: On: the game and the HUD at %u x %u, anti-aliased by the Upscaler below.
+zh: 已开启：游戏和 HUD 均为 %u x %u，由下面的超分辨率技术抗锯齿。
+en: On: the game at %u x %u, the HUD at the window's size.
+zh: 已开启：游戏为 %u x %u，HUD 为窗口尺寸。
+en: Off now.
+zh: 现在已关闭。
+en: A restart is needed to see a change.
+zh: 需要重启游戏才能看到改动。
+en: Upscaler
+zh: 超分辨率技术
+en: FSR 1
+zh: FSR 1
+en: FSR
+zh: FSR
+en: DLSS
+zh: DLSS
+en: Now: FSR 1.
+zh: 现在：FSR 1。
+en: Turn on Upscaler quality to use it.
+zh: 开启超分辨率档位后才会使用。
+en: Auto picked DLAA (DLSS at 100%, NVIDIA RTX).
+zh: 自动选择了 DLAA（100% 的 DLSS，NVIDIA RTX）。
+en: Auto picked DLSS (NVIDIA RTX).
+zh: 自动选择了 DLSS（NVIDIA RTX）。
+en: Now: DLAA (DLSS at 100%, NVIDIA), experimental.
+zh: 现在：DLAA（100% 的 DLSS，NVIDIA），实验性。
+en: Now: DLSS (NVIDIA), experimental.
+zh: 现在：DLSS（NVIDIA），实验性。
+en: How the smaller picture is enlarged. Auto (default): DLSS on NVIDIA RTX cards, else FSR. FSR 1: steady, any GPU. FSR and DLSS (DLSS on NVIDIA RTX): sharper when the view is still, but the game has no motion data for people and effects, so those can look rougher or trail a little while they move. None of them adds fps when the CPU is the limit. At DLAA / native (100%), FSR and DLSS (then DLAA) only smooth jagged edges; FSR 1 does nothing there.
+zh: 如何放大较小的画面。自动（默认）：NVIDIA RTX 显卡使用 DLSS，其他使用 FSR。FSR 1：稳定，适用于所有显卡。FSR 和 DLSS（DLSS 需要 NVIDIA RTX）：画面静止时更清晰，但游戏没有人物和特效的运动数据，它们移动时可能显得粗糙或略有拖影。受限的是 CPU 时，哪一种都不会提高帧率。选择 DLAA / 原生（100%）时，FSR 和 DLSS（此时为 DLAA）只平滑锯齿；FSR 1 不起作用。
+en: Anti-aliasing
+zh: 抗锯齿
+en: Not in use now (upscaling, MSAA or this PC): plain SMAA instead.
+zh: 现在未使用（因为超分辨率、MSAA 或这台电脑）：改用普通 SMAA。
+en: Thin lines
+zh: 细线
+en: Sharpening
+zh: 锐化
+en: Crisper textures after scaling.
+zh: 缩放后让纹理更清晰。
+en: Texture filtering
+zh: 纹理过滤
+en: 2x
+zh: 2x
+en: 4x
+zh: 4x
+en: 8x
+zh: 8x
+en: 16x
+zh: 16x
+en: Keeps floors and streets sharp into the distance.
+zh: 让远处的地面和街道保持清晰。
+en: Upscaling
+zh: 放大方式
+en: CAS
+zh: CAS
+en: Bilinear
+zh: 双线性
+en: Used when the window is bigger than the game image.
+zh: 窗口大于游戏画面时使用。
+en: In use now: the window is bigger than the game image.
+zh: 正在使用：窗口大于游戏画面。
+en: Not in use now: the window is not bigger than the game image.
+zh: 现在未使用：窗口不大于游戏画面。
+en: Mesh trimming
+zh: 网格剔除
+en: Render res
+zh: 渲染分辨率
+en: PS3 720p
+zh: PS3 720p
+en: Skips triangles too small to see.
+zh: 跳过小到看不见的三角形。
+en: Not in this build (no tools/spu_patches.txt in its lift).
+zh: 此版本不支持（转译代码中没有 tools/spu_patches.txt）。
+en: Leaves holes above 720p.
+zh: 高于 720p 时会出现破洞。
+en: Far shadow detail
+zh: 远处阴影细节
+en: Full
+zh: 完整
+en: Reduced
+zh: 简化
+en: Reduced: small far objects cast no distant shadow (graphics thread ~12% lighter).
+zh: 简化：远处的小物体不投射阴影（图形线程负担约减轻 12%）。
+en: Multithreaded rendering
+zh: 多线程渲染
+en: Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.
+zh: 用第二个 CPU 核心处理图形。6 核以上的 CPU 会更快，在 Steam Deck 上可能更慢。
+en: Now: %s (default for this PC: %s).
+zh: 现在：%s（这台电脑的默认值：%s）。
+en: Detail distance
+zh: 细节距离
+en: How far detailed models reach. 100% = Normal; 70% ~ Low; 150% ~ High; 250% ~ Ultra. Drag for your compromise.
+zh: 精细模型显示到多远。100% = 普通；70% 约为低；150% 约为高；250% 约为极高。拖动选择适合你的折中值。
+en: Higher = sharper far objects, more cost. Lower = fewer draws, more FPS.
+zh: 越高：远处物体越清晰，开销越大。越低：绘制越少，帧率越高。
+en: The far skyline does not change.
+zh: 最远处的天际线不受影响。
+en: Crowd density
+zh: 人群密度
+en: How many people walk the streets. Fewer = lighter on the CPU (more FPS on 4-6 core CPUs).
+zh: 街上有多少行人。越少 CPU 负担越轻（4 到 6 核 CPU 帧率更高）。
+en: Missions and story characters stay as they are. People already out walk off over time.
+zh: 任务和剧情人物不受影响。已在街上的人会逐渐走开。
+en: Not in this build (its lift has no population hook).
+zh: 此版本不支持（转译代码中没有人群接口）。
+en: Depth of field
+zh: 景深
+en: Cutscenes
+zh: 过场动画
+en: The game's background blur.
+zh: 游戏的背景虚化。
+en: No game camera yet: off everywhere until you play.
+zh: 还没有游戏镜头：开始游戏之前全部关闭。
+en: Edge blur
+zh: 边缘模糊
+en: The game's soft screen edges.
+zh: 游戏画面边缘的柔化效果。
+en: HD texture pack
+zh: 高清纹理包
+en: Sharper, more detailed textures from the HD pack (a separate download into the hdtex folder).
+zh: 来自高清纹理包的更清晰、更细致的纹理（需单独下载，放入 hdtex 文件夹）。
+en: This PC: %s Pack: %u textures, up to %u px a side here.
+zh: 这台电脑：%s 纹理包：%u 张纹理，在这里单边最大 %u 像素。
+en: This PC: %s No pack in %s (run Setup.exe: its "add its zip" puts the pack there).
+zh: 这台电脑：%s %s 中没有纹理包（运行 Setup.exe：其中的“添加 zip”会把纹理包放进去）。
+en: Smaller video cards load each texture at a lower size from the same pack.
+zh: 显存较小的显卡会从同一个纹理包中以较低尺寸载入每张纹理。
+en: Benchmark
+zh: 基准测试
+en: Open
+zh: 打开
+en: A fixed tour of the city, the same on every PC: how fast this PC is, how much work a frame is, and what limits it.
+zh: 固定路线的城市漫游，每台电脑都一样：测出这台电脑有多快、每帧有多少工作量，以及瓶颈在哪里。
+
+# ---- Audio and language ----
+en: As game
+zh: 跟随游戏
+en: %s (not on disc)
+zh: %s（光盘中没有）
+en: Master volume
+zh: 主音量
+en: All game sound.
+zh: 游戏的全部声音。
+en: Music volume
+zh: 音乐音量
+en: Adjust the in-game score.
+zh: 调节游戏配乐的音量。
+en: Auto (%s)
+zh: 自动（%s）
+en: Automatic
+zh: 自动
+en: Game language
+zh: 游戏语言
+en: Menus, subtitles and dub follow it.
+zh: 菜单、字幕和配音都随之改变。
+en: No %s dub on this disc: the voices stay %s.
+zh: 光盘中没有%s配音：语音仍为%s。
+en: Now: told %s, voice %s, text %s.
+zh: 现在：设定为%s，语音%s，文本%s。
+en: Voice
+zh: 语音
+en: Dialogue and movie voices. Only dubs on your disc.
+zh: 对话和影片的语音。只列出光盘中有的配音。
+en: This disc has one dub: %s.
+zh: 这张光盘只有一种配音：%s。
+en: Text
+zh: 文本
+en: Menus, HUD and subtitles. A change applies when the game starts again.
+zh: 菜单、HUD 和字幕。改动在重启游戏后生效。
+en: Arabic (not in use)
+zh: 阿拉伯语（未使用）
+en: No language files found on this disc.
+zh: 在光盘中没有找到语言文件。
+en: Menu language
+zh: 菜单语言
+en: The language of this menu and its messages.
+zh: 本菜单及其提示信息的语言。
+en: This PC has no font with Chinese letters, so the menu stays English.
+zh: 这台电脑没有包含中文的字体，因此菜单仍为英语。
+en: Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.
+zh: 自动：游戏文本为阿拉伯语时用阿拉伯语，电脑为中文时用中文，其他情况用英语。
+
+# ---- Controls ----
+en: Input
+zh: 输入设备
+en: Both
+zh: 两者皆可
+en: Controller
+zh: 手柄
+en: Keyboard
+zh: 键盘
+en: Play with a controller, keyboard and mouse, or both.
+zh: 用手柄、用键盘和鼠标，或两者同时使用。
+en: Controller input is off for this run (PS3_PAD_SDL=0).
+zh: 本次运行中手柄输入已关闭（PS3_PAD_SDL=0）。
+en: No controller connected (one switched on is picked up).
+zh: 没有连接手柄（打开手柄后会自动识别）。
+en: Button icons
+zh: 按键图标
+en: PlayStation
+zh: PlayStation
+en: Xbox
+zh: Xbox
+en: Which button pictures the game shows.
+zh: 游戏中显示哪一种按键图标。
+en: Showing now: %s.
+zh: 现在显示：%s。
+en: keyboard and mouse
+zh: 键盘和鼠标
+en: Vibration
+zh: 震动
+en: Controller rumble.
+zh: 手柄震动。
+en: Vibration strength
+zh: 震动强度
+en: 100% is the game's.
+zh: 100% 为游戏原本的强度。
+en: Mouse camera
+zh: 鼠标镜头
+en: Like a stick
+zh: 模拟摇杆
+en: Direct
+zh: 直接控制
+en: Direct turns the camera by how far the mouse moves.
+zh: 直接控制：鼠标移动多远，镜头就转动多少。
+en: The mouse camera is off (PS3_MOUSE=0 or input.toml).
+zh: 鼠标镜头已关闭（PS3_MOUSE=0 或 input.toml）。
+en: Direct needs this build's camera hook: like a stick until then.
+zh: 直接控制需要此版本的镜头接口：在此之前按模拟摇杆处理。
+en: Mouse sensitivity
+zh: 鼠标灵敏度
+en: Camera speed.
+zh: 镜头速度。
+en: Invert mouse up / down
+zh: 鼠标上下反转
+en: Moving the mouse up looks down.
+zh: 鼠标向上移动时，视角向下。
+en: Aiming sensitivity
+zh: 瞄准灵敏度
+en: Camera speed while aiming (Direct).
+zh: 瞄准时的镜头速度（直接控制）。
+en: Map speed (controller)
+zh: 地图速度（手柄）
+en: How fast the World Map pans with a controller's stick. 100% is the game's.
+zh: 用手柄摇杆移动世界地图的速度。100% 为游戏原本的速度。
+en: This build of the game has no map speed.
+zh: 此版本的游戏没有地图速度设置。
+en: Map speed (WASD)
+zh: 地图速度（WASD）
+en: How fast the World Map pans with the movement keys. Hold Shift for double speed.
+zh: 用移动键移动世界地图的速度。按住 Shift 速度加倍。
+en: Alternate Mouse & Keyboard Map Panning
+zh: 另一种键鼠地图操作
+en: On the World Map: the mouse and WASD pan, the scroll wheel zooms.
+zh: 在世界地图上：鼠标和 WASD 移动地图，滚轮缩放。
+en: Map speed (mouse)
+zh: 地图速度（鼠标）
+en: How fast the World Map pans with the mouse (alternate panning).
+zh: 用鼠标移动世界地图的速度（另一种地图操作）。
+en: Buttons and keys
+zh: 按键设置
+en: Remap
+zh: 更改按键
+en: Change any button or key.
+zh: 更改任意按键。
+en: Saved to %s.
+zh: 保存在 %s。
+en: For this session only (PS3_INPUT_MAP is empty).
+zh: 只在本次运行中有效（PS3_INPUT_MAP 为空）。
+
+# ---- Interface ----
+en: Measuring...
+zh: 正在测量……
+en: Now: CPU %.0f%, RSX %.0f%, busiest other thread %.0f%.
+zh: 现在：CPU %.0f%，RSX %.0f%，其他最忙的线程 %.0f%。
+en: Now: CPU %.1f cores.
+zh: 现在：CPU 占用 %.1f 个核心。
+en: Performance HUD (F1)
+zh: 性能 HUD（F1）
+en: FPS and frame times while you play.
+zh: 游戏时显示帧率和帧时间。
+en: GPU: %s (Vulkan).
+zh: 显卡：%s（Vulkan）。
+en: Corner
+zh: 位置
+en: Top left
+zh: 左上
+en: Top right
+zh: 右上
+en: Bottom left
+zh: 左下
+en: Bottom right
+zh: 右下
+en: Where the HUD sits.
+zh: HUD 显示在哪个角落。
+en: Background opacity
+zh: 背景不透明度
+en: How solid the HUD panel is.
+zh: HUD 面板有多不透明。
+en: Frame time graph
+zh: 帧时间曲线
+en: A line that shows hitches.
+zh: 能看出卡顿的曲线。
+en: CPU use
+zh: CPU 占用
+en: Per-thread load.
+zh: 每个线程的负载。
+en: Debug tool (F4)
+zh: 调试工具（F4）
+en: Close
+zh: 关闭
+en: Shows what the game is doing: what limits the frame rate, freezes and their causes, every part of the PC version with its switch.
+zh: 显示游戏正在做什么：什么限制了帧率、卡顿及其原因，以及 PC 版的每个部分和它的开关。
+en: F4 opens it over the game, F4 again gives it the mouse, once more closes it. Ctrl+F4 saves a report.
+zh: F4 在游戏画面上打开它，再按一次 F4 可以用鼠标操作，再按一次关闭。Ctrl+F4 保存报告。
+
+# ---- Lighting and effects ----
+en: Needs the GPU lighting path (the launcher's -SpuLighting turns it off).
+zh: 需要 GPU 光照（启动器的 -SpuLighting 会将其关闭）。
+en: Shadow softness
+zh: 阴影柔和度
+en: PS3
+zh: PS3
+en: Soft
+zh: 柔和
+en: Softer
+zh: 更柔和
+en: Softest
+zh: 最柔和
+en: Softer shadow edges.
+zh: 让阴影边缘更柔和。
+en: Shadow quality
+zh: 阴影质量
+en: Ambient occlusion
+zh: 环境光遮蔽
+en: Full, high
+zh: 完整，高
+en: Soft darkening in corners and under objects.
+zh: 让角落和物体下方柔和地变暗。
+en: AO strength
+zh: 环境光遮蔽强度
+en: Smooth light gradients
+zh: 平滑的光线渐变
+en: Removes banding in skies and light.
+zh: 消除天空和光线中的色带。
+en: Shadows
+zh: 阴影
+en: Lift or lower the darks.
+zh: 提亮或压暗暗部。
+en: Midtones
+zh: 中间调
+en: Lift or lower the middle.
+zh: 提亮或压暗中间亮度。
+en: Highlights
+zh: 高光
+en: Lift or lower the brights.
+zh: 提亮或压暗亮部。
+en: Clarity
+zh: 清晰度
+en: Local contrast, more depth.
+zh: 局部对比度，画面更有层次。
+en: PS3 look (F3)
+zh: PS3 画面（F3）
+en: Yours
+zh: 你的
+en: Show
+zh: 显示
+en: Flips lighting and effects to the PS3 look. Hold F3 to peek.
+zh: 把光影与特效切换为 PS3 画面。按住 F3 可临时查看。
+en: Reset to the PS3 look
+zh: 重置为 PS3 画面
+en: Lighting: every option back to the PS3 look
+zh: 光影：所有选项已恢复为 PS3 画面
+en: Every lighting option back to the game's own.
+zh: 把所有光影选项恢复为游戏原本的设置。
+en: Effects resolution
+zh: 特效分辨率
+en: Fire, smoke and particles.
+zh: 火焰、烟雾和粒子。
+en: Glow and blur
+zh: 泛光与模糊
+en: PS3 smooth
+zh: PS3（平滑）
+en: Bloom around lights and powers.
+zh: 灯光和能力周围的光晕。
+en: Depth of field resolution
+zh: 景深分辨率
+en: The background blur's own pictures. Render res: smooth, not blocky.
+zh: 背景虚化所用的画面。渲染分辨率：平滑，没有马赛克。
+
+# ---- Mods ----
+en: Use mods
+zh: 使用模组
+en: Turn all game mods on or off.
+zh: 开启或关闭所有游戏模组。
+en: No mods folder: start with "Play inFAMOUS 2" (or set PS3_GAME_MODS_DIR).
+zh: 没有模组文件夹：请用“Play inFAMOUS 2”启动（或设置 PS3_GAME_MODS_DIR）。
+en: The mods differ from this session: they apply after a restart.
+zh: 模组与本次运行时不同：重启后生效。
+en: Restart to apply
+zh: 重启以生效
+en: Starts the game again with the mods as set (back at the title screen).
+zh: 按现在的模组设定重新启动游戏（回到标题画面）。
+en: Cole's guns
+zh: 科尔的枪
+en: A Weapons tab in the Powers menu. Nothing changes until you pick a gun there.
+zh: 在能力菜单中加入“武器”页。在那里选择枪之前，游戏没有任何变化。
+en: Mods folder
+zh: 模组文件夹
+en: Drop mods here, one folder each.
+zh: 把模组放在这里，每个模组一个文件夹。
+en: No mods folder.
+zh: 没有模组文件夹。
+en: Look for new mods
+zh: 查找新模组
+en: Scan
+zh: 扫描
+en: Reads the mods folder again.
+zh: 重新读取模组文件夹。
+en: Install from a zip
+zh: 从 zip 安装
+en: Mod zips in Downloads and the mods folder. Only mod files are taken out.
+zh: “下载”文件夹和模组文件夹中的模组 zip。只会取出模组文件。
+en: Your mods (%d)
+zh: 你的模组（%d）
+en: No mods yet: install one from a zip
+zh: 还没有模组：从 zip 安装一个
+en: Folder: %s
+zh: 文件夹：%s
+en: Script mod: %d script(s), on and off at once
+zh: 脚本模组：%d 个脚本，开关立即生效
+en: Live mod: %d texture patch(es), %d xpps patch(es), on and off at once
+zh: 实时模组：%d 个纹理补丁，%d 个 xpps 补丁，开关立即生效
+en: Combine with the mods it conflicts with
+zh: 与冲突的模组合并
+en: It and %s change the same bytes in %d place(s) of the game files: combine them to use both.
+zh: 它与 %s 在游戏文件的 %d 处修改了相同的字节：合并后可同时使用。
+en: Combined
+zh: 已合并
+en: Change
+zh: 更改
+en: Used together with %s. Change whose bytes are used where both change the same place.
+zh: 与 %s 一起使用。可以更改两者修改同一处时使用谁的字节。
+en: Use this one instead
+zh: 改用这一个
+en: Use
+zh: 使用
+en: An option of %s.
+zh: %s 的一个选项。
+en: Options
+zh: 选项
+en: One at a time: they all change the same texture.
+zh: 只能选一个：它们都修改同一张纹理。
+en: Pick one.
+zh: 选择一个。
+en: Texture packs
+zh: 纹理包
+en: Texture mod pack
+zh: 纹理模组包
+en: Texture mods: replacement textures from the packs folder. Not the HD texture pack (the row above).
+zh: 纹理模组：packs 文件夹中的替换纹理。不是高清纹理包（上面那一行）。
+en: %u file(s) in use, %u upload(s) replaced.
+zh: 正在使用 %u 个文件，已替换 %u 次上传。
+en: No texture mod in use.
+zh: 没有使用纹理模组。
+en: Reload pack files
+zh: 重新载入纹理包文件
+en: Reload
+zh: 重新载入
+en: Picks up files you changed or added.
+zh: 读取你更改或新增的文件。
+en: Packs folder: %s
+zh: 纹理包文件夹：%s
+en: No packs folder: make work\\texpacks or set PS3_MODS_DIR.
+zh: 没有纹理包文件夹：请创建 work\\texpacks 或设置 PS3_MODS_DIR。
+en: Dump textures
+zh: 导出纹理
+en: Saves the game's textures to make a pack. Slows the game; off at the next start.
+zh: 保存游戏的纹理，用来制作纹理包。会让游戏变慢；下次启动时自动关闭。
+en: Writing to the packs folder's _dump.
+zh: 正在写入纹理包文件夹的 _dump。
+
+# ---- Mods > Install from a zip ----
+en: Replace
+zh: 替换
+en: Install
+zh: 安装
+en: Cannot be installed.
+zh: 无法安装。
+en: No mod zip files in Downloads or the mods folder
+zh: “下载”文件夹和模组文件夹中没有模组 zip
+en: %d other zip file(s) there are not mods
+zh: 那里另有 %d 个 zip 不是模组
+en: Choose another file
+zh: 选择其他文件
+en: Browse
+zh: 浏览
+en: Opens the Windows file window (Alt+Tab if it stays behind).
+zh: 打开 Windows 的文件选择窗口（如果被挡在后面，按 Alt+Tab）。
+en: Look again
+zh: 重新查找
+en: Refresh
+zh: 刷新
+en: Lists the zip files again.
+zh: 重新列出 zip 文件。
+
+# ---- Updates and About ----
+en: Updates
+zh: 更新
+en: Check now
+zh: 立即检查
+en: RecompLauncher installs each new release by itself.
+zh: RecompLauncher 会自动安装每个新版本。
+en: A git clone: "git pull", then Setup.exe builds it.
+zh: 这是 git 克隆：先运行“git pull”，再用 Setup.exe 构建。
+en: Start the game with "Play inFAMOUS 2" from a Setup folder to get updates here.
+zh: 从安装文件夹用“Play inFAMOUS 2”启动游戏，才能在这里更新。
+en: Asking...
+zh: 正在询问……
+en: Asking GitHub...
+zh: 正在询问 GitHub……
+en: %s out
+zh: %s 已发布
+en: New
+zh: 新
+en: Newest
+zh: 已是最新
+en: Downloads only what changed.
+zh: 只下载有变化的部分。
+en: Update when I quit
+zh: 退出时更新
+en: The update starts when you quit the game
+zh: 退出游戏后开始更新
+en: No update: the game quits as usual
+zh: 不更新：游戏照常退出
+en: Setup updates the game after you quit. Saves, settings and mods stay.
+zh: 退出游戏后由安装程序更新。存档、设置和模组都会保留。
+en: Quit and update now
+zh: 立即退出并更新
+en: Update
+zh: 更新
+en: Quits now; Setup updates in its own window (a few minutes).
+zh: 现在退出；安装程序会在自己的窗口中更新（几分钟）。
+en: Run Setup.exe and choose "Update to the latest version"
+zh: 运行 Setup.exe，选择“Update to the latest version”
+en: What's new in %s
+zh: %s 的新内容
+en: Read
+zh: 阅读
+en: The release notes.
+zh: 版本说明。
+en: Check automatically
+zh: 自动检查
+en: Looks for a new version at start (at most every 6 hours).
+zh: 启动时查找新版本（最多每 6 小时一次）。
+
+# ---- Cheats ----
+en: Remember cheats
+zh: 记住作弊
+en: Keep cheats on after a restart.
+zh: 重启后作弊保持开启。
+en: One-time actions (Add ...) are never repeated.
+zh: 一次性操作（“增加……”）不会重复执行。
+en: All cheats are off at every start.
+zh: 每次启动时所有作弊都是关闭的。
+en: The game writes it into your save the next time it saves.
+zh: 游戏会在下次存档时把它写入你的存档。
+en: None yet
+zh: 还没有
+en: Unavailable: %s.
+zh: 不可用：%s。
+en: Not applied: the game refused it just now.
+zh: 未生效：刚才被游戏拒绝。
+
+# ---- Updates and About ----
+en: inFAMOUS 2 PC port
+zh: inFAMOUS 2 PC 移植版
+en: by Sami Enazi
+zh: 作者：Sami Enazi
+en: Uses NVIDIA DLSS
+zh: 使用 NVIDIA DLSS
+en: DLSS and DLAA on NVIDIA RTX cards
+zh: NVIDIA RTX 显卡上的 DLSS 和 DLAA
+en: Uses AMD FidelityFX FSR
+zh: 使用 AMD FidelityFX FSR
+en: FSR 3.1 / 4 upscaling on any graphics card
+zh: 适用于所有显卡的 FSR 3.1 / 4 超分辨率
+en: Project page
+zh: 项目主页
+en: Opens in your browser.
+zh: 在浏览器中打开。
+en: Support the developer
+zh: 支持开发者
+en: Show on Discord
+zh: 在 Discord 上显示
+en: Your Discord friends see the game, your karma and the time played.
+zh: 你的 Discord 好友能看到游戏、你的善恶值和游戏时间。
+en: Not in this build (it has no Discord application).
+zh: 此版本不支持（没有 Discord 应用）。
+en: Now: your Discord profile shows the game.
+zh: 现在：你的 Discord 个人资料正在显示本游戏。
+en: Now: Discord is not running. The port looks for it every 15 seconds.
+zh: 现在：Discord 没有运行。移植版每 15 秒查找一次。
+en: Off.
+zh: 关。
+en: Discord refused this build's application ID.
+zh: Discord 拒绝了此版本的应用 ID。
+en: Starting...
+zh: 正在启动……
+en: Supporters
+zh: 赞助者
+en: No list yet
+zh: 还没有名单
+en: Supporters: thank you
+zh: 赞助者：感谢你们
+en: Thank you.
+zh: 谢谢。
+en: Contributors
+zh: 贡献者
+en: Code in the port.
+zh: 移植版中的代码。
+
+# ---- Trophies ----
+en: No trophies yet
+zh: 还没有奖杯
+en: The trophy list shows once the game has started.
+zh: 游戏启动后会显示奖杯列表。
+en: It is read from the game's own files (TROPHY.TRP).
+zh: 列表来自游戏自己的文件（TROPHY.TRP）。
+en: Progress
+zh: 进度
+en: %d of %d  ·  %d%
+zh: %d / %d  ·  %d%
+en: You have %d of the game's %d trophies.
+zh: 你已获得 %d 个奖杯，全部共 %d 个。
+en: The percentage counts trophy points, as the PS3 did: Bronze 15, Silver 30, Gold 90, Platinum 180.
+zh: 百分比按奖杯点数计算，与 PS3 相同：铜 15，银 30，金 90，白金 180。
+en: Unlocked of each grade.
+zh: 各等级已获得的数量。
+en: The Platinum comes with every other trophy.
+zh: 获得其他所有奖杯后即可获得白金奖杯。
+en: All
+zh: 全部
+en: Unlocked
+zh: 已获得
+en: Locked
+zh: 未获得
+en: Which trophies the list shows.
+zh: 列表显示哪些奖杯。
+en: Show secret trophies
+zh: 显示隐藏奖杯
+en: Secret trophies can spoil the story.
+zh: 隐藏奖杯可能会剧透。
+en: %d still locked: off keeps them hidden until you earn them.
+zh: 还有 %d 个未获得：关闭时，获得之前一直隐藏。
+en: Secret trophy
+zh: 隐藏奖杯
+en: Earn it to see what it is.
+zh: 获得后才能看到内容。
+en: Secret
+zh: 隐藏
+en: Unlocked  %d
+zh: 已获得  %d
+en: Your trophies show here as you earn them.
+zh: 你获得的奖杯会显示在这里。
+en: Locked  %d
+zh: 未获得  %d
+en: Every trophy is yours
+zh: 所有奖杯都已到手
+en: Well done.
+zh: 干得漂亮。
+
+# ---- the card: when a change applies ----
+en: Instant · env
+zh: 立即生效 · 变量
+en: Instant
+zh: 立即生效
+en: Restart needed · env
+zh: 需要重启 · 变量
+en: Restart needed
+zh: 需要重启
+en: After restart · env
+zh: 重启后生效 · 变量
+en: After restart
+zh: 重启后生效
+
+# ---- the card ----
+en: GPU cost
+zh: 显卡开销
+en: Drag to compare with the PS3 look (L2 / R2)
+zh: 拖动以对比 PS3 画面（L2 / R2）
+en: Hold F3 to compare with the PS3 look
+zh: 按住 F3 对比 PS3 画面
+
+# ---- the compare line ----
+en: YOURS
+zh: 你的设置
+
+# ---- notices and status ----
+en: SAVE
+zh: 存档
+
+# ---- Controls > Buttons and keys ----
+en: Key
+zh: 键盘
+en: Other key
+zh: 备用键
+en: Mouse
+zh: 鼠标
+en: Other pad
+zh: 其他手柄
+en: Reset to defaults
+zh: 恢复默认
+en: Every key, mouse button and controller button back to the defaults.
+zh: 把所有键盘、鼠标和手柄按键恢复为默认。
+en: Esc is Pause (START) and Enter is free. Esc cancels a key change, so only this Reset brings it back. F1-F4, F7, F9, F11 and the Windows key stay the window's. Alt binds; Alt+Enter, Alt+Tab and Alt+F4 still work.
+zh: Esc 是暂停（START），Enter 空闲。改键时 Esc 用于取消，所以只有这里的重置能把它恢复。F1-F4、F7、F9、F11 和 Windows 键归窗口使用。Alt 可以绑定；Alt+Enter、Alt+Tab 和 Alt+F4 仍然有效。
+en: %s. Cross or click, then press the new input. Square or right-click clears.
+zh: %s。按叉键或单击，然后按下新的按键。按方块键或右键单击可清除。
+
+# ---- the frame of the menu ----
+en: Right or Cross: its settings. Circle: back to the game.
+zh: 按右或叉键打开它的设置，按圈键返回游戏。
+en: %s was set at launch: it wins at the next start.
+zh: %s 在启动时已被设定：下次启动仍以它为准。
+en: Back
+zh: 返回
+en: Back to %s (Circle or Esc).
+zh: 返回%s（圈键或 Esc）。
+en: Resume
+zh: 继续游戏
+en: Quit game
+zh: 退出游戏
+en: Back to the game (Circle or Esc). Changes are saved.
+zh: 返回游戏（圈键或 Esc）。改动已保存。
+en: Ends the game. Progress since your last save is lost.
+zh: 结束游戏。上次存档之后的进度会丢失。
+en: Settings are saved as you change them.
+zh: 设置改动后立即保存。
+en: Not saved: PS3_OVERLAY_INI is empty.
+zh: 不会保存：PS3_OVERLAY_INI 为空。
+en: SETTINGS
+zh: 设置
+en: What's new
+zh: 新内容
+en: ‹  Back
+zh: ‹  返回
+en: The release notes of the new version.
+zh: 新版本的版本说明。
+en: Groups
+zh: 分组
+en: Circle
+zh: 圈键
+en: PS3 look
+zh: PS3 画面
+en: Esc
+zh: Esc
+
+# ---- Trophies ----
+en: Platinum
+zh: 白金
+en: Gold
+zh: 金
+en: Silver
+zh: 银
+en: Bronze
+zh: 铜
+
+# ---- a trophy was unlocked ----
+en: TROPHY UNLOCKED
+zh: 获得奖杯
+
+# ---- notices and status ----
+en: Update available: %s  -  F2 > Updates and About
+zh: 有可用更新：%s  -  F2 > 更新与关于
+en: a new version
+zh: 新版本
+
+# ---- question: update ----
+en: Quit and update?
+zh: 要退出并更新吗？
+en: The game closes and Setup updates it, in its own window.
+zh: 游戏会关闭，由安装程序在自己的窗口中更新。
+en: Progress since your last save is lost. Your saves, settings and mods are kept.
+zh: 上次存档之后的进度会丢失。你的存档、设置和模组都会保留。
+en: Quit and update
+zh: 退出并更新
+en: Quitting the game for the update...
+zh: 正在退出游戏以进行更新……
+
+# ---- Benchmark ----
+en: 3D size
+zh: 3D 尺寸
+en: the default
+zh: 默认
+en: Upscaler mode
+zh: 超分辨率模式
+en: Frame limit
+zh: 帧率限制
+en: none
+zh: 无
+en: Screen sync
+zh: 屏幕同步
+en: Smooth edges
+zh: 边缘平滑
+en: People on the street
+zh: 街上的行人
+en: Texture filter
+zh: 纹理过滤
+en: HD textures
+zh: 高清纹理
+en: The result could not be saved to work\\benchmarks.
+zh: 无法把结果保存到 work\\benchmarks。
+en: The tour file cannot be used: %s.
+zh: 无法使用路线文件：%s。
+en: The tour file cannot be read.
+zh: 无法读取路线文件。
+en: The menu was opened, so the benchmark stopped.
+zh: 菜单被打开，基准测试已停止。
+en: You stopped the benchmark.
+zh: 你停止了基准测试。
+en: Run the benchmark
+zh: 运行基准测试
+en: Start
+zh: 开始
+en: About two minutes through five places: a street, the view from the cathedral, a fight, a flight, cars. Every PC draws the same frames, so a slow PC takes longer.
+zh: 约两分钟，经过五个地点：街道、大教堂的视角、战斗、飞行、车辆。每台电脑绘制的帧都相同，所以慢的电脑用时更长。
+en: Cole comes back to where he stood. Nothing is saved meanwhile, and nobody can hurt him.
+zh: 科尔会回到原来站的地方。期间不会存档，也没有人能伤到他。
+en: All of it
+zh: 全部
+en: One of the five places, or all of them together.
+zh: 五个地点之一，或全部一起。
+en: Copy as text
+zh: 复制为文本
+en: Copy
+zh: 复制
+en: The newest result is copied.
+zh: 已复制最新的结果。
+en: It could not be copied.
+zh: 无法复制。
+en: The newest result, ready to paste. The files are in the port's folder: work\\benchmarks.
+zh: 最新的结果，可以直接粘贴。文件在移植版的文件夹中：work\\benchmarks。
+en: In it: the port, your graphics card, processor and settings. No name and no folder.
+zh: 包含：移植版版本、你的显卡、处理器和设置。不含姓名和文件夹。
+en: Reading the results...
+zh: 正在读取结果……
+en: No result yet.
+zh: 还没有结果。
+en: HOW FAST
+zh: 速度
+en: Average fps
+zh: 平均帧率
+en: 1% low
+zh: 1% 低帧
+en: Longest freeze
+zh: 最长卡顿
+en: %.0f ms
+zh: %.0f 毫秒
+en: Limited by
+zh: 瓶颈
+en: City still loading
+zh: 城市仍在载入
+en: WORK A FRAME
+zh: 每帧工作量
+en: The game's clock could not be held: the frames are not the same as on other PCs.
+zh: 无法固定游戏时钟：这些帧与其他电脑上的不同。
+en: CHANGED SINCE THE RUN BEFORE
+zh: 与上次运行相比的变化
+en: Nothing by more than 3%.
+zh: 没有超过 3% 的变化。
+
+# ---- Benchmark, while it runs ----
+en: BENCHMARK %d OF %d
+zh: 基准测试 %d / %d
+en: Circle or Esc stops
+zh: 按圈键或 Esc 停止
+en: getting ready
+zh: 正在准备
+
+# ---- notices and status ----
+en: Opened in your browser
+zh: 已在浏览器中打开
+en: New: first person. Click the right stick.
+zh: 新功能：第一人称。按下右摇杆。
+en: New: first person. Press T.
+zh: 新功能：第一人称。按 T 键。
+
+# ---- Cheats ----
+en: Cheats on: %s
+zh: 已开启的作弊：%s
+
+# ---- the save list ----
+en: New Save Data
+zh: 新建存档
+en: OK
+zh: 确定
+en: Yes
+zh: 是
+en: No
+zh: 否
+en: Left / Right: choose    Cross / Enter: confirm    Circle / Esc: back
+zh: 左 / 右：选择    叉键 / Enter：确认    圈键 / Esc：返回
+en: Left / Right: choose    Cross / Enter: confirm
+zh: 左 / 右：选择    叉键 / Enter：确认
+en: Cross / Enter: OK    Circle / Esc: back
+zh: 叉键 / Enter：确定    圈键 / Esc：返回
+en: Cross / Enter: OK
+zh: 叉键 / Enter：确定
+en: Enter text
+zh: 输入文字
+en: SHIFT
+zh: SHIFT
+en: Shift
+zh: Shift
+en: Space
+zh: 空格
+en: Delete
+zh: 删除
+en: Done
+zh: 完成
+en: Keyboard: type, then Enter. Esc: cancel.
+zh: 键盘：输入后按 Enter。Esc：取消。
+en: Pad: Cross types a key, Square deletes, Triangle = space, L1 = shift, Start = done, Circle = cancel.
+zh: 手柄：叉键输入，方块键删除，三角键空格，L1 大写，Start 完成，圈键取消。
+en: Newest first
+zh: 最新优先
+en: Oldest first
+zh: 最早优先
+en: Most progress first
+zh: 进度最多优先
+en: Longest played first
+zh: 游戏时间最长优先
+en: By name
+zh: 按名称
+en: at least %d min
+zh: 至少 %d 分钟
+en: %d min
+zh: %d 分钟
+en: at least %d h %02d min
+zh: 至少 %d 小时 %02d 分钟
+en: %d h %02d min
+zh: %d 小时 %02d 分钟
+en: Guardian
+zh: 守护者
+en: Champion
+zh: 捍卫者
+en: Thug
+zh: 暴徒
+en: Outlaw
+zh: 亡命徒
+en: Neutral
+zh: 中立
+en: Autosave
+zh: 自动存档
+en: Quick save
+zh: 快速存档
+en: Make a new save.
+zh: 新建一个存档。
+en: %d of %d (%d left)
+zh: %d / %d（剩余 %d）
+en: %d of %d
+zh: %d / %d
+en: A new save. You can make as many as you like.
+zh: 新的存档。数量没有限制。
+en: Time played
+zh: 游戏时间
+en: Completed
+zh: 完成度
+en: Karma
+zh: 善恶值
+en: Difficulty
+zh: 难度
+en: Easy
+zh: 简单
+en: Hard
+zh: 困难
+en: %d to spend, %d in all
+zh: 可用 %d，共获得 %d
+en: XP
+zh: 经验值
+en: Story missions
+zh: 主线任务
+en: Side missions
+zh: 支线任务
+en: Blast shards
+zh: 爆破碎片
+en: Dead drops
+zh: 秘密情报
+en: Powers
+zh: 能力
+en: %.1f km
+zh: %.1f 公里
+en: Overwrite this save?
+zh: 要覆盖这个存档吗？
+en: Delete this save?
+zh: 要删除这个存档吗？
+en: The game saved in it will be replaced.
+zh: 其中保存的游戏会被替换。
+en: It cannot be brought back.
+zh: 删除后无法恢复。
+en: Change the name
+zh: 更改名称
+en: Give it a name
+zh: 命名
+en: Change the note
+zh: 更改备注
+en: Write a note
+zh: 写备注
+en: No longer a favourite
+zh: 取消收藏
+en: Favourite
+zh: 收藏
+en: Unlock
+zh: 解锁
+en: Lock
+zh: 锁定
+en: Make a copy
+zh: 复制一份
+en: Keep as a save of my own
+zh: 保留为我的存档
+en: A locked save can't be overwritten or deleted.
+zh: 锁定的存档无法被覆盖或删除。
+en: Favourites stand at the top of the list.
+zh: 收藏的存档排在列表最上方。
+en: Cross / Enter: choose    Circle / Esc: back
+zh: 叉键 / Enter：选择    圈键 / Esc：返回
+en: The name of this save
+zh: 这个存档的名称
+en: A note on this save
+zh: 这个存档的备注
+en: The copy is in your saves.
+zh: 副本已放入你的存档。
+en: Save Game
+zh: 保存游戏
+en: Load Game
+zh: 读取游戏
+en: Saves (%d)
+zh: 存档（%d）
+en: Missions (%d)
+zh: 任务（%d）
+en: Total size: %s
+zh: 总大小：%s
+en: Every mission you reach from now on is kept here.
+zh: 从现在起，你到达的每个任务都会保留在这里。
+en: There is no saved data.
+zh: 没有存档。
+en: Select
+zh: 选择
+en: Overwrite
+zh: 覆盖
+en: Deleting...
+zh: 正在删除……
+en: One moment...
+zh: 请稍候……
+en: Enter
+zh: Enter
+en: More
+zh: 更多
+en: L1 / R1: Missions
+zh: L1 / R1：任务
+en: L1 / R1: Saves
+zh: L1 / R1：存档
+en: Q / E
+zh: Q / E
+en: Left / Right: more details
+zh: 左 / 右：更多详情
+en: This save is locked. Unlock it first.
+zh: 这个存档已锁定。请先解锁。
+
+# ---- Interface > Saves ----
+en: Loading the quick save...
+zh: 正在读取快速存档……
+en: The game is still saving or loading.
+zh: 游戏仍在存档或读档。
+en: There is no quick save yet. F5 makes one.
+zh: 还没有快速存档。按 F5 创建一个。
+en: The game can't save right now.
+zh: 游戏现在无法存档。
+en: The game can't load right now.
+zh: 游戏现在无法读档。
+en: Press F8 again to go back more than %d minutes.
+zh: 再按一次 F8，将回到 %d 多分钟前。
+en: Quick save made. F8 goes back to it.
+zh: 快速存档完成。按 F8 回到这里。
+en: The game did not make the quick save.
+zh: 游戏没有完成快速存档。
+
+# ---- the save list ----
+en: Enemies defeated
+zh: 击败的敌人
+en: Enemies defeated with thrown cars
+zh: 用投掷的汽车击败的敌人
+en: Enemies defeated in blackouts
+zh: 在停电区击败的敌人
+en: Civilians defeated
+zh: 击倒的平民
+en: Crimes stopped
+zh: 制止的犯罪
+en: Melee finishers
+zh: 近战终结技
+en: Objects thrown
+zh: 投掷的物体
+en: Ionic powers used
+zh: 使用的离子能力
+en: Launch poles ridden
+zh: 乘坐的弹射杆
+en: User missions played
+zh: 玩过的玩家自制任务
+
+# ---- Quality ----
+en: Yes, with limits: %.1f GB of video memory; big areas fall back to normal textures.
+zh: 可以，但有限制：显存 %.1f GB；大区域会改用普通纹理。
+en: Yes: %.1f GB of video memory.
+zh: 可以：显存 %.1f GB。
+en: Only %.1f GB free on the disk (up to ~3 GB needed).
+zh: 磁盘只剩 %.1f GB（最多需要约 3 GB）。
+en: %u CPU cores: making them takes longer.
+zh: %u 个 CPU 核心：制作时间会更长。
+
+# ---- Benchmark ----
+en: Street
+zh: 街道
+en: people and traffic near the cathedral
+zh: 大教堂附近的行人和车流
+en: Rooftop view
+zh: 屋顶视角
+en: the whole city from the cathedral's top
+zh: 从大教堂顶部俯瞰全城
+en: Fight
+zh: 战斗
+en: lightning, blasts and smoke
+zh: 闪电、爆炸和烟雾
+en: Flight
+zh: 飞行
+en: fast over the city, which loads on the way
+zh: 高速飞越城市，途中不断载入
+en: Cars and loose things
+zh: 汽车和散落物体
+en: blasts into the traffic
+zh: 对车流的冲击波
+en: Objects updated
+zh: 更新的物体
+en: Updates left out
+zh: 省去的更新
+en: Entities
+zh: 实体
+en: People in the city
+zh: 城中的人
+en: Characters drawn
+zh: 绘制的角色
+en: Poses made
+zh: 计算的姿势
+en: Poses kept
+zh: 沿用的姿势
+en: Behaviour updates
+zh: 行为更新
+en: Loose bodies moving
+zh: 运动中的散落物体
+en: Bodies looked at
+zh: 检查的物体
+en: Contacts solved
+zh: 求解的接触
+en: Draws asked for
+zh: 请求的绘制
+en: Draw calls
+zh: 绘制调用
+en: Triangles
+zh: 三角形
+en: Render passes
+zh: 渲染通道
+en: Shader switches
+zh: 着色器切换
+en: Texture switches
+zh: 纹理切换
+en: Mesh switches
+zh: 网格切换
+en: Lights
+zh: 光源
+en: Lights drawn
+zh: 绘制的光源
+en: Shadow maps redrawn
+zh: 重绘的阴影贴图
+en: City pieces looked at
+zh: 检查的城市区块
+en: City pieces drawn
+zh: 绘制的城市区块
+en: Bytes sent to the card
+zh: 发送到显卡的字节
+en: Textures sent
+zh: 发送的纹理
+en: Bytes read from disk
+zh: 从磁盘读取的字节
+en: Shaders built
+zh: 生成的着色器
+en: Pipelines built
+zh: 生成的管线
+en: Jobs as PC code
+zh: 以 PC 代码运行的作业
+en: Jobs as PS3 code
+zh: 以 PS3 代码运行的作业
+en: Shadow draws
+zh: 阴影绘制
+en: processor
+zh: 处理器
+en: graphics card
+zh: 显卡
+en: screen
+zh: 屏幕
+en: not known
+zh: 未知
+en: a station has no name
+zh: 有一个地点没有名称
+en: settle must be 0.5 to 30 seconds
+zh: settle 必须是 0.5 到 30 秒
+en: length must be 2 to 60 seconds
+zh: length 必须是 2 到 60 秒
+en: ahead must be 0 to 5 seconds
+zh: ahead 必须是 0 到 5 秒
+en: pad must be 0, 1 or 2
+zh: pad 必须是 0、1 或 2
+en: facing must be an angle in radians
+zh: facing 必须是以弧度表示的角度
+en: a station needs camera points
+zh: 地点需要镜头点
+en: Cole's place is outside the city
+zh: 科尔的位置在城市之外
+en: a camera point is outside the city
+zh: 有一个镜头点在城市之外
+en: camera points must be in order of time
+zh: 镜头点必须按时间顺序排列
+en: a camera point looks at itself
+zh: 有一个镜头点看向自己
+en: two camera points of a flight are the same
+zh: 飞行路线中有两个相同的镜头点
+en: the benchmark is running
+zh: 基准测试正在运行
+en: more than 24 stations
+zh: 超过 24 个地点
+en: more than five stations
+zh: 超过五个地点
+en: a line is not "name = value"
+zh: 有一行不是“name = value”的形式
+en: cole needs four numbers
+zh: cole 需要四个数字
+en: too many camera points in a station
+zh: 一个地点的镜头点太多
+en: cam needs seven numbers
+zh: cam 需要七个数字
+en: a name is not known
+zh: 有无法识别的名称
+en: it has no station
+zh: 其中没有地点
+en: it needs five stations
+zh: 需要五个地点
+en: This copy of the game cannot drive the camera, so there is no benchmark here.
+zh: 这份游戏无法控制镜头，所以这里不能运行基准测试。
+en: Not during a mission. Finish or leave the mission first.
+zh: 任务中无法运行。请先完成或离开任务。
+en: Not during a cutscene. Wait until you can move Cole.
+zh: 过场动画中无法运行。请等到可以控制科尔时再试。
+en: Not now: Cole is down.
+zh: 现在不行：科尔已倒下。
+en: Cole is holding on to something. Stand on the ground first.
+zh: 科尔正抓着东西。请先站到地面上。
+en: The game is saving. Try again in a moment.
+zh: 游戏正在存档。请稍后再试。
+en: A mission began, so the benchmark stopped.
+zh: 任务开始了，基准测试已停止。
+en: Cole went down, so the benchmark stopped.
+zh: 科尔倒下了，基准测试已停止。
+en: A cutscene began, so the benchmark stopped.
+zh: 过场动画开始了，基准测试已停止。
+en: Cole held on to something and could not be moved, so the benchmark stopped.
+zh: 科尔抓着东西，无法移动，基准测试已停止。
+en: The game is not in play. Load your game or close its menu first.
+zh: 还没有进入游戏。请先读取存档或关闭游戏菜单。
+en: The game left play, so the benchmark stopped.
+zh: 游戏离开了游玩状态，基准测试已停止。
+en: 1% low fps
+zh: 1% 低帧
+en: Longest freeze, ms
+zh: 最长卡顿（毫秒）
+
+# ---- Cheats ----
+en: Karma rank: not changed (another game was loaded since the pick)
+zh: 善恶等级：未更改（选择后读取了其他存档）
+en: Karma rank: already %s (karma %.0f)
+zh: 善恶等级：已经是%s（善恶值 %.0f）
+en: Karma rank: %s (%.0f) -> %s (%.0f)
+zh: 善恶等级：%s（%.0f） -> %s（%.0f）
+en: The game's own
+zh: 游戏原本的
+en: White
+zh: 白色
+en: Red
+zh: 红色
+en: Orange
+zh: 橙色
+en: Yellow
+zh: 黄色
+en: Green
+zh: 绿色
+en: Cyan
+zh: 青色
+en: Blue
+zh: 蓝色
+en: Purple
+zh: 紫色
+en: Pink
+zh: 粉色
+en: None (invisible)
+zh: 无（不可见）
+en: Crimson
+zh: 深红
+en: Lime
+zh: 黄绿
+en: Teal
+zh: 蓝绿
+en: Sky blue
+zh: 天蓝
+en: Indigo
+zh: 靛蓝
+en: Magenta
+zh: 洋红
+en: Custom (hue below)
+zh: 自定义（色相见下方）
+en: Black
+zh: 黑色
+en: Same as lightning colour
+zh: 与闪电颜色相同
+en: Cathedral spire
+zh: 大教堂尖顶
+en: Cathedral roof
+zh: 大教堂屋顶
+en: Go to %s: not now (Cole is in a scripted moment).
+zh: 前往%s：现在不行（科尔正在剧情演出中）。
+en: Go to %s: Cole is holding on to something; let go first.
+zh: 前往%s：科尔正抓着东西，请先松手。
+en: Go to %s: not now (Cole is down).
+zh: 前往%s：现在不行（科尔已倒下）。
+en: Went to %s.
+zh: 已前往%s。
+en: Go to %s: not done (the game was paused or loading); press it again in play.
+zh: 前往%s：未执行（游戏已暂停或正在载入）；请在游戏中再按一次。
+en: Go to saved spot: Cole is not in play.
+zh: 前往已保存的位置：还没有进入游戏。
+en: Go to saved spot: no saved spots (Save this spot adds one).
+zh: 前往已保存的位置：还没有保存位置（用“保存这个位置”添加）。
+en: Save this spot: Cole is not in play.
+zh: 保存这个位置：还没有进入游戏。
+en: Save this spot: Cole is holding on to something; let go first.
+zh: 保存这个位置：科尔正抓着东西，请先松手。
+en: Save this spot: Cole's position does not read right now; try again.
+zh: 保存这个位置：现在无法读取科尔的位置，请再试一次。
+en: Spot %d
+zh: 位置 %d
+en: Spot %d (%02d-%02d %02d:%02d)
+zh: 位置 %d（%02d-%02d %02d:%02d）
+en: Save this spot: the list is full (%d); delete some lines in %s.
+zh: 保存这个位置：列表已满（%d）；请在 %s 中删除几行。
+en: Spot
+zh: 位置
+en: Saved spots
+zh: 已保存的位置
+en: Go to saved spot (F7)
+zh: 前往已保存的位置（F7）
+en: Save this spot
+zh: 保存这个位置
+en: Adds where Cole stands now (and the camera) as a new spot.
+zh: 把科尔现在站的地方（和镜头）添加为新位置。
+en: this session only (PS3_CHEATS_SPOTS is empty)
+zh: 只在本次运行中有效（PS3_CHEATS_SPOTS 为空）
+en: The spot Go to saved spot (F7) uses. Kept in %s.
+zh: “前往已保存的位置”（F7）使用的位置。保存在 %s。
+en: No saved spots yet: Save this spot adds one.
+zh: 还没有保存位置：用“保存这个位置”添加。
+en: Kept in %s.
+zh: 保存在 %s。
+en: Puts Cole at the picked spot (F7 too, menu open or closed).%s%s
+zh: 把科尔送到所选位置（也可以按 F7，菜单开着或关着都行）。%s%s
+en: Cole is in a scripted moment
+zh: 科尔正在剧情演出中
+en: Cole is holding on to something
+zh: 科尔正抓着东西
+en: Cole is down
+zh: 科尔已倒下
+en: Hero (blue) only
+zh: 只能向英雄（蓝色）
+en: Infamous (red) only
+zh: 只能向恶人（红色）
+en: Normal
+zh: 普通
+en: 2x higher
+zh: 2 倍高度
+en: 3x higher
+zh: 3 倍高度
+en: 5x higher
+zh: 5 倍高度
+en: 10x higher
+zh: 10 倍高度
+en: Frozen
+zh: 静止
+en: Quarter speed
+zh: 四分之一速度
+en: Half speed
+zh: 一半速度
+en: Double speed
+zh: 两倍速度
+en: Longer
+zh: 更久
+en: 2x as long
+zh: 2 倍时间
+en: 3x as long
+zh: 3 倍时间
+en: Invincibility
+zh: 无敌
+en: Cole's health never drops. Switch it off if you get stuck in deep water.
+zh: 科尔的生命值不会下降。如果被困在深水中，请将其关闭。
+en: Cole
+zh: 科尔
+en: Infinite energy
+zh: 无限电能
+en: Electricity refills every frame.
+zh: 电能每帧补满。
+en: Infinite ionic charges
+zh: 无限离子充能
+en: Super jump
+zh: 超级跳跃
+en: How high Cole jumps.
+zh: 科尔能跳多高。
+en: Longer glide
+zh: 更久的滑翔
+en: Cole sinks more slowly while gliding (hold R1 in the air).
+zh: 科尔滑翔时下降得更慢（在空中按住 R1）。
+en: One-hit kills
+zh: 一击必杀
+en: Anyone Cole hurts dies from that hit.
+zh: 科尔伤到的人都会一击毙命。
+en: Enemies
+zh: 敌人
+en: Enemy speed
+zh: 敌人速度
+en: How fast enemies and other people move.
+zh: 敌人和其他人的移动速度。
+en: Enemies hold fire
+zh: 敌人停火
+en: Most enemies never attack (turrets and some mission ones still do).
+zh: 大多数敌人不会攻击（炮塔和部分任务敌人仍会攻击）。
+en: Add XP
+zh: 增加经验值
+en: Experience to spend on powers (pause menu, Powers).
+zh: 用来购买能力的经验值（暂停菜单 > 能力）。
+en: %d XP
+zh: %d 经验值
+en: Max battery
+zh: 电池最大
+en: Cole's battery at its full size (not saved by the game).
+zh: 科尔的电池达到最大容量（游戏不会保存）。
+en: Karma lock
+zh: 善恶值锁定
+en: Karma moves only towards the chosen side.
+zh: 善恶值只向所选的一方变化。
+en: Karma multiplier
+zh: 善恶值倍率
+en: Karma gains count this many times.
+zh: 获得的善恶值按这个倍数计算。
+en: %dx
+zh: %dx
+en: XP for karma
+zh: 善恶值换经验值
+en: Each karma point gained also gives this much XP.
+zh: 每获得一点善恶值，同时获得这么多经验值。
+en: %d XP per point
+zh: 每点 %d 经验值
+en: hero karma
+zh: 英雄善恶值
+en: Adds this much hero karma.
+zh: 增加这么多英雄善恶值。
+en: Add hero karma (blue)
+zh: 增加英雄善恶值（蓝色）
+en: infamous karma
+zh: 恶人善恶值
+en: Adds this much infamous karma.
+zh: 增加这么多恶人善恶值。
+en: Add infamous karma (red)
+zh: 增加恶人善恶值（红色）
+en: All karmic boosts
+zh: 所有善恶加成
+en: Hero (karma 2500 to 3200)
+zh: 英雄（善恶值 2500 到 3200）
+en: Champion (1000 to 2500)
+zh: 捍卫者（1000 到 2500）
+en: Guardian (1 to 1000)
+zh: 守护者（1 到 1000）
+en: Neutral (-1 to 1)
+zh: 中立（-1 到 1）
+en: Thug (-1 to -1000)
+zh: 暴徒（-1 到 -1000）
+en: Outlaw (-1000 to -2500)
+zh: 亡命徒（-1000 到 -2500）
+en: Infamous (-2500 to -3200)
+zh: 恶人（-2500 到 -3200）
+en: Karma rank
+zh: 善恶等级
+en: On (climb 600, dive 1200: L_'s)
+zh: 开（爬升 600，俯冲 1200：L_ 的数值）
+en: Faster (climb 1200, dive 2400)
+zh: 更快（爬升 1200，俯冲 2400）
+en: Off (the game's own)
+zh: 关（游戏原本的）
+en: Static Thrusters flight
+zh: 静电推进器飞行
+en: Lightning and Static Thrusters (patches by L_)
+zh: 闪电与静电推进器（L_ 的补丁）
+en: Lightning colour
+zh: 闪电颜色
+en: Lightning colours
+zh: 闪电颜色
+en: Lightning outline
+zh: 闪电轮廓
+en: Karma ring: only my rank
+zh: 善恶环：只显示我的等级
+en: The karma ring at the HUD's left shows only your current rank, in a lighter colour; the other segments go dark.
+zh: HUD 左侧的善恶环只以较亮的颜色显示你当前的等级，其他部分变暗。
+en: Custom lightning hue
+zh: 自定义闪电色相
+en: The arc's colour when Lightning colour is Custom: 0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta.
+zh: 闪电颜色为“自定义”时电弧的颜色：0 红，60 黄，120 绿，180 青，240 蓝，300 洋红。
+en: Custom outline hue
+zh: 自定义轮廓色相
+en: The outline's colour when Lightning outline is Custom.
+zh: 闪电轮廓为“自定义”时轮廓的颜色。
+en: Static Thrusters speed
+zh: 静电推进器速度
+en: Unlock all powers
+zh: 解锁所有能力
+en: Karma powers of both sides
+zh: 善恶双方的能力
+en: Seen on the last glide: this save has no Static Thrusters upgrade.
+zh: 上次滑翔时检测到：这个存档没有静电推进器升级。
+en: Seen on the last glide: this save has the first Static Thrusters upgrade (power 0x4A).
+zh: 上次滑翔时检测到：这个存档有第一级静电推进器升级（能力 0x4A）。
+en: Seen on the last glide: this save has the first two Static Thrusters upgrades (powers 0x4A, 0x4B).
+zh: 上次滑翔时检测到：这个存档有前两级静电推进器升级（能力 0x4A、0x4B）。
+en: Seen on the last glide: this save has every Static Thrusters upgrade (powers 0x4A-0x4C).
+zh: 上次滑翔时检测到：这个存档有全部静电推进器升级（能力 0x4A-0x4C）。
+en: Upgrades not seen yet: switch this on and glide once, then this line says what the save has.
+zh: 还没有检测到升级：打开这一项并滑翔一次，这里就会显示存档中有哪些升级。
+en: The colour of Cole's electricity: the arc (its bright white part) and the outline (the glow around it, the electricity on his arms), on the bolts, his hands and arms, good or evil karma.
+zh: 科尔的电的颜色：电弧（明亮发白的部分）和轮廓（周围的光晕和手臂上的电），用于闪电、双手和双臂，善恶双方都有效。
+en: The arms follow once an arc has been drawn (aim or fire once).
+zh: 出现过一次电弧后，手臂才会跟着变色（瞄准或发射一次）。
+en: Gliding: hold Cross to climb, Circle to dive (needs Improved Static Thrusters; L_'s patch).
+zh: 滑翔时：按住叉键爬升，按住圈键俯冲（需要强化静电推进器；L_ 的补丁）。
+en: Glide speed instead of the game's 1350 (needs a thrusters upgrade; L_'s patch).
+zh: 滑翔速度，取代游戏的 1350（需要推进器升级；L_ 的补丁）。
+en: Sets karma to the middle of the rank when you close the menu.
+zh: 关闭菜单时，把善恶值设为该等级的中间值。
+en: Now: %d of the game's %d power numbers owned.
+zh: 现在：拥有 %d 个能力编号，游戏共有 %d 个。
+en: Every power is Cole's at once, hero and evil. Permanent once the game saves: they stay after the story moves on and after a reload, also with this switched off. The Pincer Bolt comes from its own mission (Evolution: get the 6 Takedowns, then buy it in the Powers menu), so that mission can go on; after it, it is kept like the rest.
+zh: 科尔立即获得所有能力，英雄和恶人的都有。游戏存档后就会永久保留：剧情继续、重新读档，甚至关闭这一项之后仍然存在。钳形闪电来自它自己的任务（进化：完成 6 次击倒，然后在能力菜单中购买），这样该任务才能继续；完成之后，它会和其他能力一样保留。
+en: Hero and evil karma powers work together. Nothing is saved.
+zh: 英雄和恶人的善恶能力可以同时使用。不会保存任何内容。
+en: This build lacks its two hook slots (a new lift is needed).
+zh: 此版本缺少它的两个接口（需要重新转译）。
+en: Now: %d of %d.
+zh: 现在：%d / %d。
+en: Always 3 ionic charges (the Ionic powers need Unlock all powers).
+zh: 始终有 3 个离子充能（离子能力需要“解锁所有能力”）。
+en: needs the cheats lift
+zh: 需要带作弊功能的转译代码
+en: XP not located
+zh: 没有找到经验值
+en: All six karmic boosts at once, the hero and the infamous ones, whatever Cole's karma rank. Nothing is saved. (An RPCS3 patch by bungholio.)
+zh: 六种善恶加成同时生效，英雄和恶人的都有，不受科尔的善恶等级限制。不会保存任何内容。（bungholio 制作的 RPCS3 补丁。）
+en: only while playing
+zh: 只在游戏进行时可用
+en: needs a new cheats lift (two hook slots)
+zh: 需要新的带作弊功能的转译代码（两个接口）
+en: In the menus
+zh: 正在菜单中
+en: Neutral karma
+zh: 善恶值中立
+en: %s karma: %s
+zh: 善恶值（%s）：%s
+en: Good
+zh: 善良
+en: Evil
+zh: 邪恶
+en: XP, karma and powers changed here are real: the game writes them into your save the next time it saves. Copy your saves first (or play in a New Save Data slot) if you want to keep a clean game.
+zh: 在这里更改的经验值、善恶值和能力都是真实的：游戏下次存档时会写入你的存档。如果想保留干净的进度，请先备份存档（或用“新建存档”来玩）。
+
+# ---- Controls > Buttons and keys ----
+en: Cross
+zh: 叉键
+en: Jump
+zh: 跳跃
+en: Dive roll, drop
+zh: 闪避翻滚，落下
+en: Square
+zh: 方块键
+en: Melee
+zh: 近战
+en: Triangle
+zh: 三角键
+en: Finisher
+zh: 终结技
+en: Aim
+zh: 瞄准
+en: Bolt, use
+zh: 闪电，使用
+en: Drain, radar pulse
+zh: 吸电，雷达脉冲
+en: Kinetic pulse
+zh: 动能脉冲
+en: Ping
+zh: 探测
+en: Switch shoulder
+zh: 切换肩位
+en: START
+zh: START
+en: Pause
+zh: 暂停
+en: SELECT
+zh: SELECT
+en: Map
+zh: 地图
+en: D-pad up
+zh: 方向键上
+en: Precision
+zh: 精准射击
+en: D-pad down
+zh: 方向键下
+en: Ionic Vortex
+zh: 离子漩涡
+en: D-pad left
+zh: 方向键左
+en: Buy powers
+zh: 购买能力
+en: D-pad right
+zh: 方向键右
+en: Switch powers
+zh: 切换能力
+en: Left stick up
+zh: 左摇杆上
+en: Move forward
+zh: 向前移动
+en: Left stick down
+zh: 左摇杆下
+en: Move back
+zh: 向后移动
+en: Left stick left
+zh: 左摇杆左
+en: Move left
+zh: 向左移动
+en: Left stick right
+zh: 左摇杆右
+en: Move right
+zh: 向右移动
+en: Right stick up
+zh: 右摇杆上
+en: Look up
+zh: 向上看
+en: Right stick down
+zh: 右摇杆下
+en: Look down
+zh: 向下看
+en: Right stick left
+zh: 右摇杆左
+en: Look left
+zh: 向左看
+en: Right stick right
+zh: 右摇杆右
+en: Look right
+zh: 向右看
+en: On and off. Controller: tap R3, or set a button
+zh: 开关。手柄：轻按 R3，或设定一个按键
+en: Left of Z
+zh: Z 左边的键
+en: Tab
+zh: Tab
+en: Backspace
+zh: 退格
+en: Left Shift
+zh: 左 Shift
+en: Caps Lock
+zh: Caps Lock
+en: Left Alt
+zh: 左 Alt
+en: Left Ctrl
+zh: 左 Ctrl
+en: Right Shift
+zh: 右 Shift
+en: Right Alt
+zh: 右 Alt
+en: Right Ctrl
+zh: 右 Ctrl
+en: Num .
+zh: 小键盘 .
+en: Num *
+zh: 小键盘 *
+en: Num +
+zh: 小键盘 +
+en: Num Lock
+zh: Num Lock
+en: Num /
+zh: 小键盘 /
+en: Num -
+zh: 小键盘 -
+en: Num =
+zh: 小键盘 =
+en: Num 0
+zh: 小键盘 0
+en: Num 1
+zh: 小键盘 1
+en: Num 2
+zh: 小键盘 2
+en: Num 3
+zh: 小键盘 3
+en: Num 4
+zh: 小键盘 4
+en: Num 5
+zh: 小键盘 5
+en: Num 6
+zh: 小键盘 6
+en: Num 7
+zh: 小键盘 7
+en: Num 8
+zh: 小键盘 8
+en: Num 9
+zh: 小键盘 9
+en: Scroll Lock
+zh: Scroll Lock
+en: Menu key
+zh: 菜单键
+en: Insert
+zh: Insert
+en: Home
+zh: Home
+en: Page Up
+zh: Page Up
+en: End
+zh: End
+en: Page Down
+zh: Page Down
+en: Left arrow
+zh: 左方向键
+en: Right arrow
+zh: 右方向键
+en: Down arrow
+zh: 下方向键
+en: Up arrow
+zh: 上方向键
+en: Key 0x%02X
+zh: 按键 0x%02X
+en: Left mouse
+zh: 鼠标左键
+en: Right mouse
+zh: 鼠标右键
+en: Middle mouse
+zh: 鼠标中键
+en: Wheel up
+zh: 滚轮向上
+en: Wheel down
+zh: 滚轮向下
+en: Mouse %d
+zh: 鼠标 %d
+en: Mouse ?
+zh: 鼠标 ?
+en: Share
+zh: Share
+en: PS
+zh: PS
+en: Mic
+zh: 麦克风
+en: Paddle 1
+zh: 背键 1
+en: Paddle 2
+zh: 背键 2
+en: Paddle 3
+zh: 背键 3
+en: Paddle 4
+zh: 背键 4
+en: Touchpad
+zh: 触摸板
+en: F1 shows and hides the performance HUD.
+zh: F1 用于显示和隐藏性能 HUD。
+en: F2 opens and closes this menu.
+zh: F2 用于打开和关闭本菜单。
+en: F3 is the lighting comparison switch.
+zh: F3 是光影对比开关。
+en: F4 opens the debug tool.
+zh: F4 用于打开调试工具。
+en: F7 is the Cheats page's quick key (go to the saved spot).
+zh: F7 是作弊页的快捷键（前往已保存的位置）。
+en: F9 marks a moment in the play log.
+zh: F9 用于在游戏日志中标记时刻。
+en: F11 switches fullscreen.
+zh: F11 用于切换全屏。
+en: Windows takes Print Screen for screenshots.
+zh: Print Screen 由 Windows 用来截图。
+en: The Windows key belongs to Windows.
+zh: Windows 键归 Windows 使用。
+en: Alt+<key> belongs to the window (Alt+Enter fullscreen, Alt+F4 quits).
+zh: Alt+<键> 归窗口使用（Alt+Enter 全屏，Alt+F4 退出）。
+en: The game cannot read this key.
+zh: 游戏无法识别这个按键。
+
+# ---- notices and status ----
+en: Not enough video memory for that resolution: a lower one is used.
+zh: 显存不足以使用该分辨率：已改用较低的分辨率。
+
+# ---- Quality ----
+en: This PC: %s.
+zh: 这台电脑：%s。
+en: %s, %.1f GB (shared)
+zh: %s，%.1f GB（共享）
+en: %s, %.1f GB (shared) · %.1f of %.1f GB in use
+zh: %s，%.1f GB（共享） · 已用 %.1f / %.1f GB
+en: %s, %.1f GB · %.1f of %.1f GB in use
+zh: %s，%.1f GB · 已用 %.1f / %.1f GB
+en: %s (custom)
+zh: %s（自定义）
+en: Instant.
+zh: 立即生效。
+en: Now: %s at 100% (native anti-aliasing).
+zh: 现在：%s，100%（原生抗锯齿）。
+en: Now: FSR 1, which has nothing to do at 100% (the same picture as Off): pick %s or DLSS to smooth edges.
+zh: 现在：FSR 1，在 100% 时不起作用（画面与“关”相同）：要平滑边缘，请选择 %s 或 DLSS。
+en: Auto picked %s at 100% (native anti-aliasing) (no DLSS on this graphics card).
+zh: 自动选择了 %s，100%（原生抗锯齿）（这块显卡不支持 DLSS）。
+en: Auto picked %s (no DLSS on this graphics card).
+zh: 自动选择了 %s（这块显卡不支持 DLSS）。
+en: DLSS is not in this build.
+zh: 此版本不包含 DLSS。
+en: DLSS needs an NVIDIA RTX graphics card and a recent driver.
+zh: DLSS 需要 NVIDIA RTX 显卡和较新的驱动程序。
+en: Quality: %s (some changes apply at the next start)
+zh: 画质：%s（部分改动下次启动生效）
+en: Low-end PC settings on
+zh: 已启用低配电脑设置
+en: Low-end PC settings on (the internal resolution changes at the next start)
+zh: 已启用低配电脑设置（渲染分辨率下次启动时改变）
+en: Standard settings on
+zh: 已启用标准设置
+en: Standard settings on (the internal resolution changes at the next start)
+zh: 已启用标准设置（渲染分辨率下次启动时改变）
+en: Integrated graphics: lighter settings, 720p picture (F2 > Quality to change)
+zh: 核显：使用较轻的设置，720p 画面（可在 F2 > 画质中更改）
+en: Integrated graphics: lighter settings (F2 > Quality to change)
+zh: 核显：使用较轻的设置（可在 F2 > 画质中更改）
+en: %.1f GB graphics card: lighter settings, 720p picture (F2 > Quality to change)
+zh: %.1f GB 显卡：使用较轻的设置，720p 画面（可在 F2 > 画质中更改）
+en: %.1f GB graphics card: lighter settings (F2 > Quality to change)
+zh: %.1f GB 显卡：使用较轻的设置（可在 F2 > 画质中更改）
+en: Not recommended: shared graphics, %.1f GB of video memory (HD textures take about 4x more).
+zh: 不推荐：共享显存的核显，显存 %.1f GB（高清纹理约需要 4 倍显存）。
+
+# ---- Controls ----
+en: Controllers: %s
+zh: 手柄：%s
+en: %s (taken from %s)
+zh: %s（取自 %s）
+en: %s: %s (taken from %s, which gets %s)
+zh: %s：%s（取自 %s，它改用 %s）
+en: %s and %s
+zh: %s和%s
+
+# ---- Interface ----
+en: Now: Measuring...
+zh: 现在：正在测量……
+en: Now: %.0f fps · %.1f ms · max %.1f ms
+zh: 现在：%.0f fps · %.1f 毫秒 · 最长 %.1f 毫秒
+en: Now: %.0f fps · %.1f ms · 1% low %.0f · max %.1f ms
+zh: 现在：%.0f fps · %.1f 毫秒 · 1% 低帧 %.0f · 最长 %.1f 毫秒
+
+# ---- Audio and language ----
+en: As game (%s)
+zh: 跟随游戏（%s）
+
+# ---- Mods ----
+en: v%s by %s
+zh: v%s，作者 %s
+en: By %s
+zh: 作者：%s
+en: %d file(s), %d texture patch(es), %d xpps patch(es)
+zh: %d 个文件，%d 个纹理补丁，%d 个 xpps 补丁
+en: %d file(s), %d texture patch(es), %d xpps patch(es), in use now
+zh: %d 个文件，%d 个纹理补丁，%d 个 xpps 补丁，正在使用
+en: Not used: %s
+zh: 未使用：%s
+en: Not used: mods are off
+zh: 未使用：模组已关闭
+en: Not used: live mods work only on Windows for now
+zh: 未使用：实时模组目前只支持 Windows
+en: Not used: its mod.json does not name the game ("game": "inf2")
+zh: 未使用：它的 mod.json 没有写明游戏（"game": "inf2"）
+en: Made for %s, not inFAMOUS 2
+zh: 为 %s 制作，不是 inFAMOUS 2
+en: Off: putting the game's own back
+zh: 关：正在恢复游戏原本的内容
+en: Off. A live mod: it changes the game at once, no restart
+zh: 关。实时模组：立即改变游戏，无需重启
+en: Off. A script mod: on and off at once, no restart
+zh: 关。脚本模组：开关立即生效，无需重启
+en: Off from the next start (in use now: changes %s)
+zh: 下次启动起关闭（现在仍在使用：修改了 %s）
+en: On: getting ready (a few seconds after the game starts)
+zh: 开：正在准备（游戏启动后几秒钟）
+en: On: waiting for the game to load what it changes
+zh: 开：正在等待游戏载入它要修改的内容
+en: On (karma level: %s): waiting for the game to load what it changes
+zh: 开（善恶等级：%s）：正在等待游戏载入它要修改的内容
+en: On (karma level not known yet): waiting for the game to load what it changes
+zh: 开（善恶等级未知）：正在等待游戏载入它要修改的内容
+en: On now: %d place(s) in memory changed
+zh: 已生效：修改了内存中的 %d 处
+en: On now (karma level: %s): %d place(s) in memory changed
+zh: 已生效（善恶等级：%s）：修改了内存中的 %d 处
+en: On now: %d script
+zh: 已生效：%d 个脚本
+en: On now: %d scripts
+zh: 已生效：%d 个脚本
+en: In use: changes %s
+zh: 正在使用：修改了 %s
+en: In use: changes %s. The changes apply from the next start
+zh: 正在使用：修改了 %s。改动下次启动生效
+en: In use now; not used from the next start: mods are off
+zh: 正在使用；下次启动起不再使用：模组已关闭
+en: In use now; left out from the next start: %s
+zh: 正在使用；下次启动起不再使用：%s
+en: Used from the next start: changes %s
+zh: 下次启动起使用：修改 %s
+en: Left out from the next start: %s
+zh: 下次启动起不使用：%s
+
+# ---- Mods > Install from a zip ----
+en: %s, %s, %.1f MB
+zh: %s，%s，%.1f MB
+en: %s, %s, %.1f MB (the mod there stays until the new one is in)
+zh: %s，%s，%.1f MB（新模组装好之前，原有的模组会保留）
+en: Something went wrong (%s)
+zh: 出现错误（%s）
+en: %s was not installed: %s
+zh: 没有安装 %s：%s
+en: mods/%s is there already: use Replace to put this one in its place
+zh: mods/%s 已经存在：用“替换”以这一个取代它
+en: Installed %s (mods/%s, %d file(s)).
+zh: 已安装 %s（mods/%s，%d 个文件）。
+en: Replaced %s (mods/%s, %d file(s)).
+zh: 已替换 %s（mods/%s，%d 个文件）。
+en: Left out %d file(s) that are not mod files: %s.
+zh: 忽略了 %d 个不是模组的文件：%s。
+en: The mods folder does not list it (see the session log).
+zh: 模组文件夹没有列出它（见本次运行的日志）。
+en: The file window is not available here.
+zh: 这里无法打开文件选择窗口。
+
+# ---- question: combine mods ----
+en: %s is combined with %s (they change different places in the same files).
+zh: %s 已与 %s 合并（它们修改相同文件中的不同位置）。
+en: Where both change the same bytes, use %s's
+zh: 两者修改相同字节时，使用 %s 的
+en: Turn %s off
+zh: 关闭 %s
+en: Combined: %s and %s are used together.
+zh: 已合并：%s 和 %s 同时使用。
+en: Restart the game to use it.
+zh: 重启游戏后使用。
+en: In use now.
+zh: 正在使用。
+en: %s is left out until it is combined (F2 > Mods > Combine).
+zh: %s 在合并之前不会使用（F2 > 模组 > 合并）。
+
+# ---- Updates and About ----
+en: This copy %s.
+zh: 当前版本 %s。
+en: This copy %s, asked %s.
+zh: 当前版本 %s，查询于 %s。
+en: This copy %s, new %s.
+zh: 当前版本 %s，新版本 %s。
+en: This copy %s, new %s, asked %s.
+zh: 当前版本 %s，新版本 %s，查询于 %s。
+en: This copy %s, new %s since %s.
+zh: 当前版本 %s，新版本 %s（%s 发布）。
+en: This copy %s, new %s since %s, asked %s.
+zh: 当前版本 %s，新版本 %s（%s 发布），查询于 %s。
+en: No release on GitHub yet.
+zh: GitHub 上还没有发布版本。
+en: GitHub has not been asked yet.
+zh: 还没有询问过 GitHub。
+en: Could not compare this copy with %s yet.
+zh: 还无法将当前版本与 %s 比较。
+en: The release %s is not among GitHub's tags yet.
+zh: GitHub 的标签中还没有版本 %s。
+en: GitHub could not be reached (%s)
+zh: 无法连接 GitHub（%s）
+en: GitHub is limiting questions from this network right now
+zh: GitHub 目前限制了来自这个网络的请求
+en: GitHub answered %s
+zh: GitHub 的回应：%s
+en: Automatic checks are off (Check now asks GitHub).
+zh: 自动检查已关闭（“立即检查”会询问 GitHub）。
+
+# ---- Trophies ----
+en: %s  ·  Unlocked
+zh: %s  ·  已获得
+en: %s  ·  Unlocked %s
+zh: %s  ·  获得于 %s
+en: %s  ·  Locked
+zh: %s  ·  未获得
+
+# ---- Cheats ----
+en: Last: %s
+zh: 上次：%s
+en: Now: %s (karma %.0f).
+zh: 现在：%s（善恶值 %.0f）。
+en: Now: %s (karma %.0f); changes to %s (karma %.0f) when you close the menu.
+zh: 现在：%s（善恶值 %.0f）；关闭菜单时变为%s（善恶值 %.0f）。
+en: x %.0f  y %.0f  z %.0f, facing as saved, camera as saved.
+zh: x %.0f  y %.0f  z %.0f，朝向为保存时的，镜头为保存时的。
+en: x %.0f  y %.0f  z %.0f, facing as Cole is, camera as it is.
+zh: x %.0f  y %.0f  z %.0f，朝向为科尔当前的，镜头不变。
+en: x %.0f  y %.0f  z %.0f, facing as saved, camera as it is.
+zh: x %.0f  y %.0f  z %.0f，朝向为保存时的，镜头不变。
+en: x %.0f  y %.0f  z %.0f, facing as Cole is, camera as saved.
+zh: x %.0f  y %.0f  z %.0f，朝向为科尔当前的，镜头为保存时的。
+en: Saved %s: x %.0f y %.0f z %.0f
+zh: 已保存%s：x %.0f y %.0f z %.0f
+en: Saved %s: x %.0f y %.0f z %.0f (without the camera: the free camera was not running -- aiming or paused?)
+zh: 已保存%s：x %.0f y %.0f z %.0f（不含镜头：自由镜头没有运行，是否正在瞄准或已暂停？）
+en: Saved %s: x %.0f y %.0f z %.0f -- the file could not be written, kept for this session
+zh: 已保存%s：x %.0f y %.0f z %.0f，无法写入文件，只在本次运行中保留
+
+# ---- Benchmark ----
+en: %s: %s -> (not set)
+zh: %s：%s -> （未设置）
+en: Limited by: %s -> %s
+zh: 瓶颈：%s -> %s
+en: The tour itself changed: do not compare the two.
+zh: 路线本身已改变：请不要比较这两次结果。
+en: One of the two could not hold the game's clock: the frames differ.
+zh: 其中一次没能固定游戏时钟：帧并不相同。
+
+# ---- a notice at the start ----
+en: Preparing shaders
+zh: 正在准备着色器
+en: First start: preparing shaders
+zh: 首次启动：正在准备着色器
+en: New graphics driver: preparing shaders
+zh: 新的显卡驱动：正在准备着色器
+en: New settings: preparing shaders
+zh: 新的设置：正在准备着色器
+en: New version: preparing shaders
+zh: 新版本：正在准备着色器
+en: %s, %u of %u
+zh: %s，%u / %u
+en: Preparing shaders: %u of %u
+zh: 正在准备着色器：%u / %u
+en: Preparing shaders: translating %u of %u
+zh: 正在准备着色器：正在转换 %u / %u
+en: Preparing shaders: done
+zh: 着色器准备完成
+en: Preparing shaders: done (%u in %.0f s)
+zh: 着色器准备完成（%u 个，用时 %.0f 秒）
+en: Your AMD driver is older than 26.6.1, which has a known shader bug on Radeon RX 7000/9000 cards.
+zh: 你的 AMD 驱动程序早于 26.6.1，该版本在 Radeon RX 7000/9000 显卡上有已知的着色器错误。
+en: Update your driver if you see black spots on faces.
+zh: 如果在人物脸上看到黑点，请更新驱动程序。
+
+# ---- the save list ----
+en: %d saved game
+zh: %d 个存档
+en: %d saved games
+zh: %d 个存档
+en: %s    %d saved game
+zh: %s    %d 个存档
+en: %s    %d saved games
+zh: %s    %d 个存档
+
+# ---- a heading in a page ----
+en: Advanced
+zh: 高级
+en: Saves
+zh: 存档
+en: Performance HUD
+zh: 性能 HUD
+en: About
+zh: 关于
+
+# ---- Weapons ----
+en: AMP
+zh: 增幅器
+en: Cole's own bolts and his Amp. Nothing about the game is changed.
+zh: 科尔自己的闪电和他的增幅器。游戏没有任何改变。
+en: Bolt Action
+zh: Bolt Action
+en: A sniper rifle. One heavy shot, a long way.
+zh: 狙击步枪。一发重击，射程很远。
+en: Coming soon.
+zh: 即将推出。
+en: ColeRay
+zh: ColeRay
+en: Fires a slow ball that pulls everything in and then explodes.
+zh: 发射缓慢的能量球，把周围的一切吸进来，然后爆炸。
+en: M16Hz
+zh: M16Hz
+en: A rifle that keeps firing as long as the trigger is held.
+zh: 按住扳机就会持续射击的步枪。
+en: Pinball
+zh: Pinball
+en: Bounces off walls and turns to the nearest enemy each time. Shoots round corners.
+zh: 碰到墙壁会反弹，每次都转向最近的敌人。可以绕过拐角射击。
+en: Built from scrap.
+zh: 用废料拼成。
+en: Short Fuse
+zh: Short Fuse
+en: Six fuses and a copper coil. Tap for fast shots or hold to keep firing. Uses little energy.
+zh: 六根保险丝加一个铜线圈。轻按快速点射，按住持续射击。耗电很少。
+en: Lying somewhere near the start.
+zh: 放在起点附近的某个地方。
+en: Tripwire
+zh: Tripwire
+en: Sticks where it lands. Two of them make a fence that shocks whoever crosses it.
+zh: 落在哪里就粘在哪里。两个可以组成一道电网，电击穿过它的人。
+en: Zap
+zh: Zap
+en: Flies straight and hits at once.
+zh: 笔直飞出，瞬间命中。
+en: Its file is missing: update the port.
+zh: 它的文件缺失：请更新移植版。
+
+# ---- DualSense triggers (0.7.4) ----
+en: Trigger effects (DualSense)
+zh: 扳机效果（DualSense）
+en: PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.
+zh: 仅限 PS5 手柄，用数据线或蓝牙连接，不经过 Steam Input。科尔吸电时 L2 会脉动，R2 会有阻力。新功能：欢迎告诉我们手感如何。
+en: Light
+zh: 轻
+
+# ---- surround sound (0.7.4) ----
+en: Speakers
+zh: 扬声器
+en: Stereo
+zh: 立体声
+en: The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.
+zh: 游戏自带的环绕声。自动：按电脑的声音设置。如果你的耳机自称 7.1，请选立体声。

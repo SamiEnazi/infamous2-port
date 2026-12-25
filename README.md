@@ -23,6 +23,39 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
+## New in v0.7.4: saves the way you always wanted them
+
+**Save as often as you like, see everything about a save at a glance, and jump back to any mission.**
+
+![The new Load Game screen: pictures, names, a favourite, a locked save, and what is still left to find](docs/feat-saves.jpg)
+
+### 💾 A save screen made for PC
+- **No limit.** The PS3 stopped at nine saves. Now you make as many as you want, and the screen shows how much room each one
+  and all of them take.
+- **A picture of the moment** on every new save, instead of the same logo nine times. Older saves keep working.
+- **Everything about it, beside it:** play time, karma, difficulty, XP, side missions, powers, and how many blast shards
+  and dead drops **are still left to find**.
+- **Yours to sort out:** give a save its own name and a note, make it a favourite, copy it, or **lock** it, so nobody
+  overwrites it by mistake. Sort by newest, oldest, progress, play time or name.
+- **Safe:** a full disk, a crash or a power cut in the middle of saving no longer costs you the save you had.
+
+### 🏁 For speedrunners, and everyone who wants another try
+- **Every mission is kept.** The first save of each mission you reach goes onto a page of its own. Want that boss fight again,
+  or the other karma choice? Load the mission.
+- **F5 saves, F8 loads**, in about a second and without a menu, and you stand on the exact spot again (in a mission: at the last
+  checkpoint). The last three quick saves are kept.
+- **Play time on the screen:** a clock down to the tenth of a second that stands still while the game loads or is paused
+  (**F2 → Interface**).
+
+### 🎮 Feel it, read it, see it right
+- **Surround sound:** the game's own 5.1 mix, in play and in the story films. If your PC is set up for 5.1 or 7.1 speakers, it is
+  on by itself; stereo sounds as before (**F2 → Audio and language → Speakers**).
+- **DualSense triggers:** L2 pulses while Cole drains, faster as he fills up, and R2 pushes back when he grabs a car. Turn it on
+  in **F2 → Controls** (PS5 controller, by cable or Bluetooth), and tell us how it feels.
+- **简体中文:** the launcher, the F2 menu and the save screen in Simplified Chinese. On a Chinese PC they start in it by themselves.
+- **MSAA:** faces are lit the way they should be, without the little bright triangles.
+- **Calm in the distance:** the doors of far freight cars no longer flicker.
+
 ## New in v0.7.3: see New Marais through Cole's eyes
 
 **First person, a gun of his own, the whole game in Arabic,** and an install that looks after itself.
@@ -56,7 +89,7 @@ the game plays as it always did.
 An update now brings the newest **inFAMOUS 2.exe** as well, even to a folder that began with the old Setup.exe.
 
 ### 🔧 Fixed
-- The walls of far freight containers no longer flicker.
+- The walls of freight containers flicker less in the distance (gone in v0.7.4).
 - MSAA on integrated graphics: the menu says that it is slow there.
 
 Already playing? Press **F2 → Updates and About → Update**. Your saves and settings come along.
@@ -566,7 +599,8 @@ Story videos and cutscenes run at 30 fps in both, as on the PS3.
 - **Cheats (F2 → Cheats):** invincibility, infinite energy, super jump, karma rank, all karmic boosts, unlock all
   powers, one-hit kills, longer glide, black lightning, saved spots (F7) and more.
 - **Mods:** [see below](#mods).
-- **Save manager:** every save with its picture, mission, completion and date; New Save Data, overwrite, delete.
+- **Save manager:** as many saves as you like, each with a picture of the moment, play time, karma and what is still left
+  to find; own names, notes, favourites, locks and copies; every mission kept to go back to; quick save (F5) and quick load (F8).
 - **Trophies:** the game's 52 trophies unlock as on a PS3, with a popup and an F2 → Trophies page, and Playnite and
   RecompLauncher can read them.
 - **Music volume (Vulkan):** F2 → Audio and language → *Music volume* adjusts the in-game score live. The setting is saved in `settings.ini`. Music mixed into a prerecorded video follows the video's audio.
@@ -581,8 +615,6 @@ Story videos and cutscenes run at 30 fps in both, as on the PS3.
 ![Sun shadows: PS3 (1024), High (2048, the default), Ultra (4096)](docs/shadows.jpg)
 
 ![Fire and smoke: as the PS3 drew them (top), at full resolution (middle), plus an HD texture pack (bottom)](docs/feat-effects.jpg)
-
-![The Load Game screen](docs/feat-saves.jpg)
 
 <details>
 <summary>Trophies in Playnite and RecompLauncher</summary>
@@ -714,7 +746,9 @@ cap, HD textures, lightning colour, Discord, update check) and a big PLAY button
 | **F2** (or hold L3+R3) | the port's settings menu |
 | **Esc** | pause: the game's own menu (START) |
 | **F3** | your picture vs the original PS3 look |
+| **F5** | quick save |
 | **F7** | go to your saved spot |
+| **F8** | quick load |
 | **F9** | mark a moment in the session log (a stutter, a glitch) |
 | **Alt+Enter** | fullscreen |
 
@@ -746,6 +780,12 @@ texture mod in five steps, seen in the running game. Then [scripts](docs/SCRIPTI
 **Do I need RPCS3?**
 No. Since v0.6.0 Setup gets the game's update and the PS3 system software from Sony's servers itself. If RPCS3 is on
 your PC and already has them, Setup copies them from there instead, and that is all it is used for.
+
+**I have the disc. How do I get the game onto my PC?**
+You need a Blu-ray drive that can read PS3 discs, and only some PC drives can:
+[RPCS3's guide](https://rpcs3.net/quickstart#dumping_drives) lists them and shows how to copy a disc. You get a folder
+with `PS3_GAME` in it. Drop that folder on the installer's window: you don't need an `.iso`, and nothing has to be
+converted. The port can't give you the game, and please don't ask for it in the issues.
 
 **I have the PSN (digital) version.**
 Pick its folder (`NPUA80638` / `NPEA00318`) or its `.pkg`. It is unlocked with your own license, the `.rap` file:

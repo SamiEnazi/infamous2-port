@@ -53,6 +53,7 @@ int      pc_gfx_drawn_of(const uint32_t rows[4][4], const float org[3], void* o)
 void     pc_gfx_drawn_at(const void* v) { (void)v; }
 int      pc_gfx_drawn_is(void* c) { (void)c; return 0; }
 void     pc_gfx_drawn_none(void) { }
+int      inf2_movie_playing(void) { return 0; }
 float  (*g_pc_fx_hand_hook)(float hand[3]);
 const void* pc_city_ahead_next(void) { return 0; }
 void     pc_city_ahead_done(void) { }

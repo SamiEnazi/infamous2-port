@@ -16,3 +16,4 @@ not the game's.
 Setup.exe carries Comic Neue, Anton and Barlow Condensed inside itself (`tools/setup_exe/build.cmd` embeds them).
 The game looks for `assets/fonts/NotoSans` (and `NotoSansArabic` when the menu is in Arabic) beside its program or up to four folders above it (`PS3_FONTS_DIR`
 overrides); without it, it uses the PC's own fonts as before.
+Chinese letters come from the PC's own fonts (`engine/libs/video/vk_overlay_cn.h` lists them): none is here.

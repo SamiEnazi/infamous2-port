@@ -263,7 +263,7 @@ if(PS3RECOMP_RSX_VULKAN)
         "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_overlay_cheats.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_overlay_saves.cpp"   # the system's save-data list (ps3_savedlg.h)
         "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_overlay_theme.cpp"   # the menus' look: Hero (blue) / Infamous (red)
-        "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_overlay_lang.cpp"    # the menu in Arabic, from right to left
+        "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_overlay_lang.cpp"    # the menu in Arabic, from right to left, and in Chinese
         "${PS3_IMGUI_DIR}/imgui.cpp"
         "${PS3_IMGUI_DIR}/imgui_draw.cpp"
         "${PS3_IMGUI_DIR}/imgui_tables.cpp"

@@ -242,7 +242,7 @@ From the next start. The mod's files stay. `data`: as `enable`.
 
 ### `inf2 saves list`
 
-`data`: `folder`, `saves` (each with `folder`, `title`, `detail`, `bytes`, `modified`), `backup_folder`, `backups` (the copies' folder names, newest first).
+`data`: `folder`, `saves` (each with `folder`, `kind`: `autosave`, `save`, `quick` or `mission`, the player's own `name` and `note`, `played` in seconds or null when unknown, `title`, `detail`, `bytes`, `modified`), `backup_folder`, `backups` (the copies' folder names, newest first).
 
 ### `inf2 saves backup`
 

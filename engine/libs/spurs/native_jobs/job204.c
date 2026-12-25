@@ -52,6 +52,7 @@
 #endif
 #include "../wws_njob.h"
 #include "../../../include/ps3emu/ps3_pcr.h"
+#include "../../video/pc_backing.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -963,6 +964,46 @@ static void f_kind11(J* j, const v4 I[4], int neg01)
     }
     emit_rows(j, SLOT(11), w, 3);
 }
+/* A flat wall with a part of the same object right in front of it, far away: a few depth steps farther than it is, where it
+ * is on the screen (../../video/pc_backing.h; GitHub issue 210). The whole matrix grows as seen from the camera, at its
+ * origin. What a wall is gets worked out once and kept: by its entry's address, good while its records say the same. */
+typedef struct { uint32_t ea, sig, val, chk; } BackSlot;
+static BackSlot s_back[16384];
+static const uint8_t* back_get(void* user, uint32_t ea, uint32_t size)
+{
+    J* const j = (J*)user;
+    return size - 1u < 0x10000u && ea >= 0x10000u && ea + size > ea && pg_ok(ea) && pg_ok(ea + size - 1u) ? j->vb + ea : NULL;
+}
+static __attribute__((noinline)) int f_backing(J* j, const v4 M[4], v4 B[4], uint32_t e_ea, uint32_t h_ea, const uint8_t* E, const uint8_t* rec)
+{
+    static int s_on = -1;
+    if (__builtin_expect(s_on < 0, 0)) { const char* e = getenv("PS3_PC_BACKING"); s_on = !(e && *e == '0'); }
+    const float d2 = vDOT3(M[3], M[3]);
+    if (!s_on || !(d2 >= PC_BACKING_FROM * PC_BACKING_FROM && d2 < 1e12f)) return 0;
+    const float sc = RF(rec + 0x34), x = (RF(rec + 0x1C) - RF(rec + 0x10)) * sc, y = (RF(rec + 0x20) - RF(rec + 0x14)) * sc, z = (RF(rec + 0x24) - RF(rec + 0x18)) * sc;
+    if (!(x < 1.02f || y < 1.02f || z < 1.02f)) return 0;       /* flat along no axis */
+    uint32_t w[8]; memcpy(w, E + 4, 12); memcpy(w + 3, rec + 0x10, 20);
+    uint32_t sig = h_ea * 0x9E3779B1u;
+    for (int k = 0; k < 8; k++) sig = (sig ^ w[k]) * 0x01000193u ^ sig >> 15;
+    BackSlot* const c = &s_back[(e_ea >> 4) * 0x9E3779B1u >> 18];
+    const uint32_t cea = __atomic_load_n(&c->ea, __ATOMIC_RELAXED), csig = __atomic_load_n(&c->sig, __ATOMIC_RELAXED), cv = __atomic_load_n(&c->val, __ATOMIC_RELAXED);
+    uint32_t val = cv;
+    if (cea != e_ea || csig != sig || __atomic_load_n(&c->chk, __ATOMIC_RELAXED) != (cea ^ csig ^ cv ^ 0x5A5A5A5Au)) {
+        val = pc_backing_of(back_get, j, h_ea, e_ea);
+        __atomic_store_n(&c->ea, e_ea, __ATOMIC_RELAXED); __atomic_store_n(&c->sig, sig, __ATOMIC_RELAXED);
+        __atomic_store_n(&c->val, val, __ATOMIC_RELAXED); __atomic_store_n(&c->chk, e_ea ^ sig ^ val ^ 0x5A5A5A5Au, __ATOMIC_RELAXED);
+    }
+    if (!val) return 0;
+    /* the camera's side of it: where the camera is along the axis, against the wall, in the object's own numbers */
+    const uint32_t a = val >> 2 & 3u;
+    const float at = 0.5f * (RF(rec + 0x10 + 4 * a) + RF(rec + 0x1C + 4 * a));
+    const int plus = -vDOT3(M[3], M[a]) > at * vDOT3(M[a], M[a]);
+    if (!(val & (plus ? PC_BACKING_PLUS : PC_BACKING_MINUS))) return 0;
+    const v4 f = vK(1.0f + PC_BACKING_PER_UNIT * fSQRT(d2));
+    for (int r = 0; r < 4; r++) B[r] = vM(M[r], f);
+    B[3] = vXYZ1(B[3]);
+    return 1;
+}
 /* 0xBDD8 / 0xFC80: the matrices of types 0 and 1 */
 static void f_matrices(J* j, const v4 M[4])
 {
@@ -1741,7 +1782,12 @@ static void run_main(J* j)
             switch (type) {
             case 0:
                 if (SLOT(43) >= 0 && !f_fade43(j, M)) break;
-                if (j->need_mat) f_matrices(j, M);
+                if (j->need_mat) {
+                    v4 B[4];
+                    const int back = j->vb && R16(rec + 4) <= PC_BACKING_TRIS && IN1[0x178] &&
+                                     f_backing(j, M, B, R32(items + 8 * k), R32(items + 8 * k + 4), E, rec);
+                    f_matrices(j, back ? B : M);
+                }
                 if (IN1[9]) f_overlap(j, M, rec);
                 f_side(j, E, H, M, rec);
                 f_tint(j, H, M, rec);

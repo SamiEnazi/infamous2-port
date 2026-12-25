@@ -53,7 +53,7 @@ static void note_moved(void)
         int in = rnd() < 0.002f;                         /* (some that did not) */
         for (uint32_t p = 0; p < 2; p++) {
             uint32_t k = ~0u;
-            if (city_life_has(&life[i][p], gen) && I[i].mesh < NM && M[I[i].mesh].material < NMAT) k = bo[p][M[I[i].mesh].material] * 64u + (I[i].flags >> 18 & 63u) * 65536u + (M[I[i].mesh].flags & (CITY_MESH_ALPHATEST | CITY_MESH_TWOSIDED)) * 7u;
+            if (city_life_has(&life[i][p], gen) && I[i].mesh < NM && M[I[i].mesh].material < NMAT) k = bo[p][M[I[i].mesh].material] * 64u + (I[i].flags >> 18 & 63u) * 65536u + (I[i].flags >> 15 & 1u) * 4194304u + (M[I[i].mesh].flags & (CITY_MESH_ALPHATEST | CITY_MESH_TWOSIDED)) * 7u;
             in |= k != was_key[i][p]; was_key[i][p] = k;
         }
         if (in) moved[R.nmoved++] = i;
@@ -114,6 +114,7 @@ static void make_city(uint32_t ni, float size)
         i->flags = CITY_INST_LIVE | 1u << CITY_INST_PASS_SHIFT | (k % 3 ? 2u << CITY_INST_PASS_SHIFT : 0u);
         if (k % 5 == 1) i->flags |= 0x20u << CITY_INST_STENCIL_SHIFT;
         if (k % 13 == 1) i->flags |= CITY_INST_OFFSET;
+        if (k % 17 == 2) i->flags |= CITY_INST_BACKING;
         if (k % 97 == 5) i->flags |= CITY_INST_HIDDEN;
         if (k % 101 == 7) i->flags &= ~CITY_INST_LIVE;
         i->fade_near = 0.0f; i->fade_far = 3.4e38f;
@@ -180,7 +181,8 @@ static void host_tests(void)
                 const struct city_cull_slot* S = &t[p].slot[at + k];
                 CHECK(S->group == g && !in[S->instance], "slot %u", at + k); in[S->instance] = 1;
                 CHECK(bo[p][M[I[S->instance].mesh].material] == G->bucket, "slot %u bucket", at + k);
-                CHECK((I[S->instance].flags & CITY_INST_STATE_MASK & ~(p == CITY_PASS_MAIN ? CITY_INST_OFFSET : 0u)) == (G->state & CITY_INST_STATE_MASK), "slot %u state", at + k);
+                const uint32_t f = I[S->instance].flags;
+                CHECK((p == CITY_PASS_MAIN ? (f & CITY_INST_STATE_MASK & ~CITY_INST_OFFSET) | (f & CITY_INST_BACKING ? CITY_INST_OFFSET : 0u) : f & CITY_INST_STATE_MASK) == (G->state & CITY_INST_STATE_MASK), "slot %u state", at + k);
                 CHECK(!k || t[p].slot[at + k - 1].instance < S->instance, "registration order");
             }
             at += G->cap;
@@ -316,7 +318,7 @@ static void moved_tests(void)
         for (uint32_t k = 0; k < n; k++) {
             const uint32_t i = (uint32_t)(rnd() * (float)R.instance_count) % R.instance_count, w = (uint32_t)(rnd() * 5.0f);
             if (w < 3) I[i].flags ^= CITY_INST_LIVE;
-            else if (w == 3) I[i].flags ^= (rnd() < 0.5f ? CITY_INST_OFFSET : 0x20u << CITY_INST_STENCIL_SHIFT);
+            else if (w == 3) { const float q = rnd(); I[i].flags ^= q < 0.4f ? CITY_INST_OFFSET : q < 0.6f ? CITY_INST_BACKING : 0x20u << CITY_INST_STENCIL_SHIFT; }
             else I[i].mesh = (uint32_t)(rnd() * (float)NM) % NM;
         }
         if (round % 7u == 3u) { const uint32_t p = round & 1u, m = (uint32_t)(rnd() * (float)NMAT) % NMAT, nb = p ? 2u : NB; bo[p][m] = rnd() < 0.3f ? PC_CITY_NONE : (uint32_t)(rnd() * (float)nb) % nb; }
