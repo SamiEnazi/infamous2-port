@@ -16,7 +16,7 @@ int  pc_city_src_start(void) { return 0; }
 
 static const char kSceneFS[] =
 "#version 450\n"
-"layout(std140, set = 0, binding = 0) uniform U { vec4 eye, x, y, z, tn, foe, cole, muz; vec4 lp[8]; vec4 lc[8]; } u;\n"
+"layout(std140, set = 0, binding = 0) uniform U { vec4 eye, x, y, z, tn, foe, cole, muz; vec4 lp[8]; vec4 lc[8]; vec4 f2, f3; } u;\n"
 "layout(location = 0) out vec4 o;\n"
 "float cap(vec3 p, vec3 a, vec3 b, float r) { vec3 q = p - a, d = b - a; return length(q - d * clamp(dot(q, d) / dot(d, d), 0.0, 1.0)) - r; }\n"
 "float box(vec3 p, vec3 c, vec3 h) { vec3 q = abs(p - c) - h; return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0); }\n"
@@ -29,7 +29,7 @@ static const char kSceneFS[] =
 "    e = cap(p, vec3(720, -205, 0), vec3(720, -205, 420), 11.0); if (e < d) { d = e; id = 4; }\n"
 "    e = man(p, u.cole.xyz); vec3 sh = u.cole.xyz + vec3(0, -18, 140), ha = u.muz.xyz - vec3(20, 0, 5); e = min(e, cap(p, sh, 0.5 * (sh + ha) + vec3(0, -4, -8), 6.0)); e = min(e, cap(p, 0.5 * (sh + ha) + vec3(0, -4, -8), ha, 5.0));\n"
 "    if (e < d) { d = e; id = 5; } e = box(p, u.muz.xyz - vec3(9, 0, 1.5), vec3(9, 1.4, 2.2)); if (e < d) { d = e; id = 6; }\n"
-"    e = man(p, u.foe.xyz); if (e < d) { d = e; id = 7; } return d; }\n"
+"    e = man(p, u.foe.xyz); if (u.f2.w > 0.5) e = min(e, min(man(p, u.f2.xyz), man(p, u.f3.xyz))); if (e < d) { d = e; id = 7; } return d; }\n"
 "float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }\n"
 "void main() {\n"
 "    vec2 nd = gl_FragCoord.xy * u.tn.z * vec2(u.tn.y / u.tn.x, 1.0); nd = vec2(gl_FragCoord.x / u.foe.w, gl_FragCoord.y / u.cole.w) * 2.0 - 1.0;\n"
@@ -48,7 +48,7 @@ static const char kSceneFS[] =
 "    for (int i = 0; i < 8; i++) { vec3 a = u.lp[i].xyz - p; float d = length(a), out_ = u.lp[i].w; if (out_ > 0.0 && d < out_) { float f = clamp((out_ - d) / (out_ * 0.96), 0.0, 1.0); l += 1.6 * u.lc[i].rgb * f * f * max(dot(n, a / max(d, 0.01)), 0.0); } }\n"
 "    o = vec4(min(al * l, vec3(1.0)), 0.0); float z = dot(p - u.eye.xyz, u.x.xyz); gl_FragDepth = clamp(1.00001 - 10.0001 / z, 0.0, 1.0);\n"
 "}\n";
-typedef struct { float eye[4], x[4], y[4], z[4], tn[4], foe[4], cole[4], muz[4], lp[8][4], lc[8][4]; } scene_u;
+typedef struct { float eye[4], x[4], y[4], z[4], tn[4], foe[4], cole[4], muz[4], lp[8][4], lc[8][4], f2[4], f3[4]; } scene_u;
 static struct { VkRenderPass rp; VkPipeline pipe; VkFramebuffer fb; VkShaderModule fs; VkDescriptorPool pool; VkDescriptorSet set[4]; vk_buffer u[4]; u32 at, col, dep; } S;
 
 static int scene_init(u32 w, u32 h)
@@ -123,7 +123,7 @@ int main(int argc, char** argv)
     /* the camera: behind his shoulder, a little to the side, as the game's when he aims */
     pc_gfx_view cam = { { 5000, 3000, 1175 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0.72f, 0.72f * (float)H / (float)W }, (float)H };
     { const float yaw = 0.35f, c = cosf(yaw), sn = sinf(yaw); cam.ahead[0] = c; cam.ahead[1] = sn; cam.right[0] = sn; cam.right[1] = -c; }
-    pc_gfx_view level = cam;
+    pc_gfx_view level = cam; const float wide[2] = { cam.tan[0], cam.tan[1] };
     { const float pt = -0.02f; for (int k = 0; k < 3; k++) { cam.ahead[k] = level.ahead[k] * cosf(pt) + level.up[k] * sinf(pt); cam.up[k] = level.up[k] * cosf(pt) - level.ahead[k] * sinf(pt); } }
     const int nstep = (int)strlen(steps);
     double now = 100.0, ms = 0; int frames = 0, bad = 0, lost = 0; u32 most = 0, most_i = 0, most_l = 0; double slow = 0;
@@ -131,7 +131,9 @@ int main(int argc, char** argv)
         int k = 0;
         for (double in = 0; in < 3.0 - 0.5 * dt; in += dt, now += dt, frames++) {
             const int b = frames & 1;
+            cam.tan[0] = wide[0]; cam.tan[1] = wide[1];
             pc_guns_fx_test_play(&cam, now, steps, &t);
+            if (t.st.scoped) { cam.tan[0] /= t.st.zoom; cam.tan[1] /= t.st.zoom; }       /* the game's camera is nearer then */
             s.v = v[b]; s.ix = ix[b];
             LARGE_INTEGER a0, a1, fq; QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&a0);
             pc_guns_fx_test_keep(keep, &t);
@@ -153,6 +155,7 @@ int main(int argc, char** argv)
 #define DIR(d, p) do { (d)[0] = (p)[0] * X[0] + (p)[1] * X[1]; (d)[1] = (p)[0] * Y[0] + (p)[1] * Y[1]; (d)[2] = (p)[2]; } while (0)
             LOC(u.eye, cam.eye); u.eye[3] = (float)night; DIR(u.x, cam.ahead); DIR(u.y, cam.right); DIR(u.z, cam.up);
             u.tn[0] = cam.tan[0]; u.tn[1] = cam.tan[1]; u.tn[3] = t.back; LOC(u.foe, t.foe); u.foe[3] = (float)W; LOC(u.cole, t.cole); u.cole[3] = (float)H; LOC(u.muz, t.muzzle);
+            if (t.more) { LOC(u.f2, t.foes[0]); LOC(u.f3, t.foes[1]); u.f2[3] = 1; }
             for (int i = 0; i < s.n_light && i < 8; i++) { LOC(u.lp[i], s.light[i].at); u.lp[i][3] = s.light[i].out; memcpy(u.lc[i], s.light[i].col, 12); }
             scene_draw(&u, W, H);
             memcpy(mk[b], s.mark, sizeof s.mark);

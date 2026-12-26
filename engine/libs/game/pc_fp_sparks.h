@@ -20,7 +20,7 @@ typedef struct pc_fp_sparks {
     int events; pc_fp_event ev[PC_FP_EVENTS];
     pc_fp_hand_at hand[2];
     float amp, prong[2][3][3];                           /* what runs between the Amp's two prongs: 0 .. 1; each of them: its foot, its middle, its tip */
-    int gun; float muzzle[3], way[3], drum[3], turned;   /* the gun in his hand: its muzzle and where that looks, the middle of its drum, degrees the drum has turned */
+    int gun /* which: PC_GUN_* */; float muzzle[3], way[3], drum[3], turned;   /* the gun in his hand: its muzzle and where that looks, the middle of its drum, degrees the drum has turned */
     float over[3];                                       /* what is up for the gun */
     float fork;                                          /* what jumps between the two prongs of its muzzle: 0 .. 1 */
     float feed;                                          /* what runs from his right first finger into the drum: 0 .. 1 */

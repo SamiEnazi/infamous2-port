@@ -1,7 +1,28 @@
-# ColeRay. No numbers yet: the built-in ones.
+# ColeRay. A slow ball that goes to the point under the reticle, drags everybody near it to itself and bursts.
+# Saved while the game runs = used within a second. A line that is missing or wrong keeps the built-in number.
+rate = 1.1          # shots a second at most
+tap_rate = 1.1
+autofire = 0
+damage = 420        # health points in the middle of the burst, half of it at its rim, before the game's own scaling (x 0.75)
+energy = 16         # taken from Cole's meter for each shot
+spread = 0          # degrees off the reticle, standing
+spread_move = 0.5   # ... at full run, in the air, on a rail
+range = 8000        # cm
+push = 9000         # the blow of the burst, cm/s
+head = 1
+kick = 0.8          # 0..1: how hard it kicks in his hand
+kick_body = 2.5     # degrees his shoulders and head go with a kick of 1 (0: only the arm)
+ball = 1600         # cm/s: how fast it flies
+ball_life = 2.5     # seconds it flies at most
+ball_hold = 0.9     # seconds it stands at its end before it bursts (Tripwire: 4 times as long)
+pull_reach = 900    # cm: whom it drags
+pull = 750          # cm/s: how fast
+pull_damage = 40    # health points a second for everybody it drags
+burst_reach = 650   # cm: how far the burst reaches
+
 # The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
 #: name   = ColeRay
 #: line   = Fires a slow ball that pulls everything in and then explodes.
 #: order  = 3
-#: ready  = 0
-#: locked = Coming soon.
+#: ready  = 1
+#: locked = Built from scrap.

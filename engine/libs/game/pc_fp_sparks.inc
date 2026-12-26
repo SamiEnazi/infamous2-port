@@ -270,9 +270,18 @@ static float happens(pen* g, const pc_fp_event* e)       /* returns the light of
     crumbs(g, e->seed, at, way, k[kind].crumbs, k[kind].fast, k[kind].open, t, p);
     return p * expf(-t * 15.0f) * (kind == PC_FP_CLAP ? 3.2f : kind == PC_FP_OPEN ? 1.6f : 0.9f);
 }
-/* the gun's muzzle is a fork: small arcs climb from its foot to its tips and tear there, as between the Amp's prongs */
-static void fork_at(const pc_fp_sparks* s, float side, float y, float o[3])      /* 0 its foot .. 1 its tip */
+/* the gun's muzzle is a fork: small arcs climb from its foot to its tips and tear there, as between the Amp's prongs. The M16Hz' lies flat; the ColeRay has a ball in a dish: they
+ * creep out over the mirror to its rim; the Bolt Action a needle in a ring. a: the angle they stand at there, radians */
+static void fork_at(const pc_fp_sparks* s, float side, float y, float a, float o[3])      /* 0 its foot .. 1 its tip */
 {
+    if (s->gun > 1) {
+        float l[3], back_, off_; cross3(l, s->over, s->way);
+        if (s->gun == 2) { back_ = 7.2f - 6.8f * y; off_ = 1.30f * side; a = 0; }
+        else if (s->gun == 3) { const float r = 1.6f + 4.9f * y; if (side > 0) { back_ = 0.95f; off_ = 0.9f; } else { back_ = 33.65f - (24.4f + 7.0f * powf(r / 6.75f, 2.25f) + 0.7f); off_ = r; } }
+        else if (side > 0) { back_ = 6.0f - 5.6f * y; off_ = 0.15f; } else { back_ = 6.4f; off_ = 1.8f; }
+        const float c = cosf(a), n = sinf(a); for (int k = 0; k < 3; k++) o[k] = s->muzzle[k] - s->way[k] * back_ + (l[k] * c + s->over[k] * n) * off_;
+        return;
+    }
     const float back = y < 0.5f ? 5.8f - 5.4f * y : 3.1f - 5.8f * (y - 0.5f), off = y < 0.5f ? 1.75f - 0.2f * y : 1.65f - 1.6f * (y - 0.5f);
     for (int k = 0; k < 3; k++) o[k] = s->muzzle[k] - s->way[k] * back + s->over[k] * off * side;
 }
@@ -287,7 +296,7 @@ static float fork_sparks(pen* g, const pc_fp_sparks* s, uint32_t seed)
         const float u = (float)(x - fl); const uint32_t q = mix(own + (uint32_t)(int64_t)fl * 7919u);
         if (h01(q, 1) > 0.18f + 0.95f * p || u > 0.95f) continue;
         const float k = pcg_clamp(u / 0.78f, 0, 1), from = 0.4f * h01(q, 2), y = from + (1.0f - from) * k * k * (3.0f - 2.0f * k), over = smooth(0.72f, 0.95f, u);
-        float a[3], b[3], bow[3]; fork_at(s, 1.0f, y, a); fork_at(s, -1.0f, pcg_clamp(y + 0.06f * h11(q, 3), 0, 1), b);
+        float a[3], b[3], bow[3]; const float turn_ = 6.2831853f * h01(q, 9); fork_at(s, 1.0f, y, turn_, a); fork_at(s, -1.0f, pcg_clamp(y + 0.06f * h11(q, 3), 0, 1), turn_, b);
         uint32_t hit; const float fresh = beat(g->now + (double)h01(q, 5), 16.0f, 0.42f, &hit); const uint32_t w = mix(q + hit * 131u);
         const float lift = 0.25f + 0.7f * h01(w, 1) + 2.6f * over; for (int c = 0; c < 3; c++) bow[c] = s->way[c] * lift + 0.22f * h11(w, 6u + (uint32_t)c);
         const float i = (0.55f + 0.85f * p) * (0.7f + 0.6f * h01(q, 4)) * fresh * smooth(0.0f, 0.05f, u) * (u > 0.88f ? 1.6f : 1.0f);

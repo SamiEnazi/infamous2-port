@@ -93,7 +93,7 @@ function Unpack([string]$Dir, [string]$Rev, [string]$Dst, [string]$What) {
 
 $script:sha = (GitOut $Repo @("rev-parse", "$Commit^{commit}")).Trim()
 # the numbers of Cole's guns: the game reads them from assets\guns above the program (engine\libs\game\pc_guns.c)
-$guns = @("amp", "short_fuse", "m16hz", "coleray", "boltaction", "zap", "pinball", "tripwire" | ForEach-Object { "assets/guns/$_.txt" }) + "assets/guns/short_fuse.gunpack"
+$guns = @("amp", "short_fuse", "m16hz", "coleray", "boltaction", "zap", "pinball", "tripwire" | ForEach-Object { "assets/guns/$_.txt" }) + ("short_fuse", "m16hz", "coleray", "boltaction" | ForEach-Object { "assets/guns/$_.gunpack" })
 foreach ($f in "recomplauncher.json", "tools/recomplauncher.ps1", "tools/launcher.ps1", "tools/update_port.ps1", "tools/run_steps.ps1", "tools/check_game.ps1", "tools/add_hdtex.ps1", "tools/report.ps1", "tools/rl_zip/RecompLauncher.cmd", "tools/saves_backup.ps1",
                "tools/inf2.ps1", "tools/inf2_cli.json", "AGENTS.md", "docs/CLI.md", "docs/cli-output.schema.json", "supporters.json", "tools/setup_common.ps1", "tools/setup_checks.ps1", "tools/setup_build.ps1", "tools/setup_copy.ps1", "tools/setup_errors.ps1", "tools/setup_shaders.ps1", "tools/play.ps1",
                "engine/CMakeLists.txt", "engine/LICENSE", "base/LICENSE", "base/infamous2-lle/CMakeLists.txt" + $guns) {

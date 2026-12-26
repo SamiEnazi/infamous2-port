@@ -28,6 +28,6 @@ To update the port and pack again: `./tools/appimage/update.sh` (`--rebuild` com
 
 ## Limits
 
-- Tested on two PCs: port v0.7.2 (US disc version, CachyOS, AMD integrated graphics), and v0.7.3 on Ubuntu, where `PS3_INSTALL_COPY=0` read the game without the 2.4 GB copy. `update.sh` has not been tried with a real update yet.
+- Tested on two PCs: port v0.7.2 (US disc version, CachyOS, AMD integrated graphics), and v0.7.3 on Ubuntu, where `PS3_INSTALL_COPY=0` read the game without the 2.4 GB copy. With v0.7.4, `update.sh` made a real update from v0.7.2 without errors, and the updated AppImage was played for 16 minutes with an existing save.
 - A build with AVX2 needs a CPU with AVX2. Other systems need glibc 2.35 or newer and a Vulkan driver.
 - The in-game updater can't change an AppImage: use `update.sh`.

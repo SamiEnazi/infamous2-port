@@ -1,6 +1,6 @@
 /* stand-ins for the tests that link the draw thread without pc_fp.c and pc_gun_model.c: nobody holds a gun, and the picture is not from his eyes */
 #include <stdint.h>
-const void* pc_gun_model_grip(void) { return 0; }
+const void* pc_gun_model_grip(int gun) { (void)gun; return 0; }
 void     pc_gun_model_draws(const float* cur, const float* prev, float w, const float move[3], uint32_t bones, int where) { (void)cur; (void)prev; (void)w; (void)move; (void)bones; (void)where; }
 int      pc_gun_model_belted(const void* m) { (void)m; return 0; }
 int      pc_gun_model_drawn(void* o) { (void)o; return 0; }

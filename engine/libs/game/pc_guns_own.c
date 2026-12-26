@@ -160,7 +160,7 @@ static void words_look(const char* dir, int first)
         else { w.ready = 0; if (k == PC_OWN_GUNS && i == PC_GUN_AMP) { snprintf(w.name, sizeof w.name, "AMP"); w.order = 0; w.ready = 1; } }
         if (!w.name[0]) snprintf(w.name, sizeof w.name, "%s", key_of(k, i));
 #ifndef PC_GUNS_OWN_TEST
-        if (k == PC_OWN_GUNS && i == PC_GUN_SHORT_FUSE && w.ready && !pc_gun_model_grip()) { w.ready = 0; snprintf(w.locked, sizeof w.locked, "Its file is missing: update the port."); }    /* (a gun nobody sees is no gun) */
+        if (k == PC_OWN_GUNS && i != PC_GUN_AMP && w.ready && !pc_gun_model_grip(i)) { w.ready = 0; snprintf(w.locked, sizeof w.locked, "Its file is missing: update the port."); }    /* (a gun nobody sees is no gun) */
 #endif
         if (ps3_lang_arabic()) { in_arabic(w.name, sizeof w.name); in_arabic(w.line, sizeof w.line); in_arabic(w.locked, sizeof w.locked); }
         lock(); g.w[k][i] = w; unlock();

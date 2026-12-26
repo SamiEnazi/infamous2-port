@@ -9,7 +9,7 @@ static int s_pass, s_fail;
 
 /* the guns are not there either (../pc_gun_model.c) */
 volatile uint32_t g_pc_gun_bones;
-void pc_gun_model_shot(float* palette, uint32_t bones) { (void)palette; (void)bones; }
+void pc_gun_model_shot(uint32_t ea, float* palette, uint32_t bones) { (void)ea; (void)palette; (void)bones; }
 int pc_gun_model_mine(uint32_t ea) { (void)ea; return 0; }
 /* first person is off here (../pc_fp.c) */
 volatile int g_pc_fp_body;

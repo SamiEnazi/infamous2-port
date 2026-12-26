@@ -5,6 +5,7 @@
 #ifndef PC_FP_HANDS_H
 #define PC_FP_HANDS_H
 #include "pc_fp_arm.h"
+#include "pc_gun_parts.h"
 
 /* against the eye: x ahead, y left, z up, cm. The hand's own frame: x to the knuckles, z to the index finger's side, y the third: so no turn at
  * all is a hand held out with the thumb up */
@@ -117,6 +118,7 @@ typedef struct fph_in {
     const float (*fist[2])[4];                           /* left, right: 0, or the hand holds something (the gun, the Amp): its fingers' turns round it (fph_fist), .. */
     float loose[2][5];                                   /* .. and how far each finger, the thumb first, has let go of it and stands as the hand says: 0 .. 1 */
     float held, back[3];                                 /* 0 .. 1: the hand has hold of the world (a ledge, a pole): it stays the pose's own, less `back`; only the arm comes from below */
+    float fix[2], fix_at[2][3]; fpa_rot fix_turn[2];     /* 0 .. 1: the hand is on what the other one holds (a long gun): there its wrist is in the world, and so its joint is turned (fph_other) */
     int grips; float grip[2][3]; fpa_rot turned[2];      /* 1: and this is where its wrist is in the world, and what the hand is turned by on top (pc_fp_climb.h) */
 } fph_in;
 /* the turns round the grip as the gun's pack has them (a joint and x y z w each), put in the order of the joints here; a joint it does not name stays 0 0 0 0 */
@@ -145,6 +147,31 @@ static inline float fph_let_go(const fph_hand* h)
 static inline void fph_round(fph_in* in, const fph_hand* h, int right)
 {
     const float x = fph_let_go(h); in->fist[right] = x < 1.0f ? kFphAmp : 0; for (int f = 0; f < 5; f++) in->loose[right][f] = x;
+}
+/* A long gun has a second handle, and his right hand lies on it as the left one does on the first: his hands are each other's mirror image. gun: the gun in the world, rows; hold:
+ * gun space -> the left wrist's joint, as its pack has it; X: from the first handle to where the right hand has hold (pc_gun_other). Out: where the right wrist belongs, and how its
+ * joint is turned then */
+static inline void fph_other(const float gun[12], const float hold[12], const float X[12], float at[3], fpa_rot* turn)
+{
+    float t[3], v[3]; fpa_rot r, back; fph_mat m, x, o;  /* gun -> the right wrist's joint, on the first handle: the hold turned half round about y */
+    for (int i = 0; i < 3; i++) { r.r[3 * i] = -hold[4 * i]; r.r[3 * i + 1] = hold[4 * i + 1]; r.r[3 * i + 2] = -hold[4 * i + 2]; }
+    for (int i = 0; i < 3; i++) t[i] = hold[4 * i + 3];
+    for (int i = 0; i < 3; i++) for (int c = 0; c < 3; c++) back.r[3 * i + c] = r.r[3 * c + i];
+    fpa_turn(v, &back, t); memcpy(m.m, gun, 48); memcpy(x.m, X, 48); o = fph_mul(&m, &x);
+    for (int i = 0; i < 3; i++) at[i] = o.m[4 * i] * v[0] + o.m[4 * i + 1] * v[1] + o.m[4 * i + 2] * v[2] + o.m[4 * i + 3];
+    const fpa_rot g = fph_turn_of(&o); *turn = fpa_mul(&g, &back);
+}
+/* his right elbow in gun space, about: it hangs under the shoulder, and that is where fph_arm will have it, low on the right behind the eye */
+static inline void fph_elbow(const float gun[12], const float eye[3], float yaw, float l[3])
+{
+    const float cy = cosf(yaw), sy = sinf(yaw), elbow[3] = { eye[0] + 4.0f * cy + 24.0f * sy, eye[1] + 4.0f * sy - 24.0f * cy, eye[2] - 46.0f }; float d[3];
+    for (int i = 0; i < 3; i++) d[i] = elbow[i] - gun[4 * i + 3];
+    for (int i = 0; i < 3; i++) l[i] = gun[i] * d[0] + gun[4 + i] * d[1] + gun[8 + i] * d[2];
+}
+/* round a handle that has no trigger the first finger closes like the second */
+static inline void fph_fist_plain(fph_fist* o)
+{
+    for (int i = 0; i < FPH_JOINTS; i++) for (int k = 0; k < FPH_JOINTS; k++) if (kFphJoint[i][0] >= 52 && kFphJoint[i][0] <= 55 && kFphJoint[k][0] == kFphJoint[i][0] + 4) memcpy(o->q[i], o->q[k], sizeof o->q[i]);
 }
 /* where our own lightning finds his hand, in the world: thumb, index, middle, ring, little; the palm and the way it looks */
 typedef struct fph_points { float tip[5][3], mid[5][3], knuckle[5][3], palm[3], way[3], wrist[3], elbow[3]; } fph_points;
@@ -193,6 +220,15 @@ static inline int fph_arm(const fph_in* in, const fph_hand* h, int right, float 
         a->turn = held < 0.999f ? fpa_part(&a->turn, 1.0f - held) : (fpa_rot){ { 1, 0, 0, 0, 1, 0, 0, 0, 1 } };
         if (in->grips) { const fpa_rot more = held < 0.999f ? fpa_part(&in->turned[right], held) : in->turned[right]; a->turn = fpa_mul(&more, &a->turn); }
         to = fpa_mul(&a->turn, &own_);
+    }
+    if (in->fix[right] > 0.0f) {                         /* (with the place the shoulder and the elbow follow as they do else) */
+        const float f = in->fix[right] < 1.0f ? in->fix[right] : 1.0f;
+        const fpa_rot has = fph_turn_of(&w[2]), own_ = { { x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2] } };
+        fpa_rot b, d; for (int i = 0; i < 3; i++) for (int c = 0; c < 3; c++) b.r[3 * i + c] = has.r[3 * c + i];
+        const fpa_rot want = fpa_mul(&in->fix_turn[right], &b);
+        for (int i = 0; i < 3; i++) for (int c = 0; c < 3; c++) b.r[3 * i + c] = a->turn.r[3 * c + i];
+        d = fpa_mul(&want, &b); d = fpa_part(&d, f); a->turn = fpa_mul(&d, &a->turn); to = fpa_mul(&a->turn, &own_);
+        for (int k = 0; k < 3; k++) a->goal[k] += (in->fix_at[right][k] - a->goal[k]) * f;
     }
     /* where the palette has them, before anything is moved: every part is turned about its own end of these */
     const float own[2][3] = { { a->shoulder[0], a->shoulder[1], a->shoulder[2] }, { a->elbow[0], a->elbow[1], a->elbow[2] } }, own_w[3] = { a->wrist[0], a->wrist[1], a->wrist[2] };

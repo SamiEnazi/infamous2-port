@@ -10,6 +10,12 @@
  *   Tripwire  sticks where it hits (to a thing that moves too: it goes with it). Two of them = a fence between them: an enemy who
  *             touches or crosses it is shocked, again every `fence_every` seconds while he is in it
  *
+ * What a gun may have beside its plain shot (a number of 0 = it has not):
+ *   charge    M16Hz: a pull shoots at once, the trigger held after it loads; let go = one strong shot that jumps from enemy to enemy
+ *   ball      ColeRay: a slow ball that goes to the point under the reticle, drags everybody near it to itself and bursts
+ *   pierce    Bolt Action: a laser, there at once, through people and thin things
+ *   zoom      Bolt Action: aiming looks through a scope
+ *
  * Numbers that come in are bounded, directions have length 1 or are none: no NaN, no infinity goes out. */
 #ifndef PC_GUNS_CORE_H
 #define PC_GUNS_CORE_H
@@ -31,6 +37,16 @@ typedef struct {
     float push;                     /* cm/s: the blow */
     float head;                     /* a head hit counts so many times */
     float kick;                     /* 0..1: shot_strength */
+    float burst;                    /* one pull = so many shots, `rate` apart */
+    float charge;                   /* seconds until a held trigger is fully loaded */
+    float charge_damage, charge_energy;     /* a full load counts and costs so many times a plain shot */
+    float chain, chain_keep, chain_seek;    /* it jumps so many times, keeps that share of its force at each, looks so far for the next (cm) */
+    float ball;                     /* cm/s */
+    float ball_life, ball_hold;     /* seconds it flies at most, seconds it stands at its end before it bursts */
+    float pull_reach, pull, pull_damage;    /* whom it drags (cm), how fast (cm/s), health points a second meanwhile */
+    float burst_reach;              /* cm: `damage` in the middle, half of it at the rim */
+    float pierce, pierce_keep, thin;        /* people it goes through, the share it keeps each time, how thick a wall may be (cm) */
+    float zoom;                     /* times nearer in the scope */
     float kick_body;                /* degrees his shoulders and head go with a kick of 1 (0: the arm and a little of the chest only) */
     float kick_series;              /* 0..1: a shot right after another kicks so much of `kick` */
     float kick_back;                /* seconds until such a kick is over */
@@ -51,6 +67,12 @@ static const pcg_field kPcgWeapon[] = {
     { "damage", PCG_AT(pcg_weapon, damage), 0, 100000 }, { "energy", PCG_AT(pcg_weapon, energy), 0, 1000 }, { "spread", PCG_AT(pcg_weapon, spread), 0, 30 },
     { "spread_move", PCG_AT(pcg_weapon, spread_move), 0, 30 }, { "range", PCG_AT(pcg_weapon, range), 100, 50000 }, { "push", PCG_AT(pcg_weapon, push), 0, 10000 },
     { "head", PCG_AT(pcg_weapon, head), 0, 100 }, { "kick", PCG_AT(pcg_weapon, kick), 0, 1 },
+    { "burst", PCG_AT(pcg_weapon, burst), 1, 8 }, { "charge", PCG_AT(pcg_weapon, charge), 0, 10 }, { "charge_damage", PCG_AT(pcg_weapon, charge_damage), 1, 100 },
+    { "charge_energy", PCG_AT(pcg_weapon, charge_energy), 0, 100 }, { "chain", PCG_AT(pcg_weapon, chain), 0, 12 }, { "chain_keep", PCG_AT(pcg_weapon, chain_keep), 0, 1 },
+    { "chain_seek", PCG_AT(pcg_weapon, chain_seek), 0, 20000 }, { "ball", PCG_AT(pcg_weapon, ball), 0, 20000 }, { "ball_life", PCG_AT(pcg_weapon, ball_life), 0.1f, 20 },
+    { "ball_hold", PCG_AT(pcg_weapon, ball_hold), 0, 20 }, { "pull_reach", PCG_AT(pcg_weapon, pull_reach), 0, 5000 }, { "pull", PCG_AT(pcg_weapon, pull), 0, 3000 },
+    { "pull_damage", PCG_AT(pcg_weapon, pull_damage), 0, 10000 }, { "burst_reach", PCG_AT(pcg_weapon, burst_reach), 1, 5000 }, { "pierce", PCG_AT(pcg_weapon, pierce), 0, 16 },
+    { "pierce_keep", PCG_AT(pcg_weapon, pierce_keep), 0, 1 }, { "thin", PCG_AT(pcg_weapon, thin), 0, 200 }, { "zoom", PCG_AT(pcg_weapon, zoom), 1, 12 },
     { "kick_body", PCG_AT(pcg_weapon, kick_body), 0, 8 }, { "kick_series", PCG_AT(pcg_weapon, kick_series), 0, 1 },
     { "kick_back", PCG_AT(pcg_weapon, kick_back), 0.05f, 0.19f }, { 0, 0, 0, 0 } };
 static const pcg_field kPcgBullet[] = {
@@ -63,8 +85,16 @@ static const char* const kPcgBulletName[PC_BULLET_COUNT] = { "zap", "pinball", "
 
 static inline void pcg_defaults(pcg_rules* r)
 {
-    static const pcg_weapon first = { 4.5f, 9.0f, 1, 75, 1.2f, 0.0f, 0.5f, 10000, 8000, 2.5f, 1.0f, 2.5f, 0.5f, 0.1f };
-    for (int i = 0; i < PC_GUN_COUNT; i++) r->w[i] = first;
+#define PCG_PLAIN .kick_body = 2.5f, .kick_series = 0.5f, .kick_back = 0.1f, .burst = 1, .charge_damage = 1, .charge_energy = 1, .ball_life = 1, .burst_reach = 1, .zoom = 1
+    static const pcg_weapon short_fuse = { .rate = 4.5f, .tap_rate = 9, .autofire = 1, .damage = 75, .energy = 1.2f, .spread = 0, .spread_move = 0.5f, .range = 10000, .push = 8000, .head = 2.5f, .kick = 1, PCG_PLAIN };
+    static const pcg_weapon m16hz = { .rate = 14, .tap_rate = 5, .autofire = 0, .damage = 45, .energy = 0.7f, .spread = 0.15f, .spread_move = 0.8f, .range = 12000, .push = 6000, .head = 2, .kick = 0.35f, .kick_body = 2.5f, .kick_series = 0.5f, .kick_back = 0.1f,
+        .burst = 3, .charge = 0.8f, .charge_damage = 9, .charge_energy = 14, .chain = 4, .chain_keep = 0.85f, .chain_seek = 1500, .ball_life = 1, .burst_reach = 1, .zoom = 1 };
+    static const pcg_weapon coleray = { .rate = 1.1f, .tap_rate = 1.1f, .autofire = 0, .damage = 420, .energy = 16, .spread = 0, .spread_move = 0.5f, .range = 8000, .push = 9000, .head = 1, .kick = 0.8f, .kick_body = 2.5f, .kick_series = 0.5f, .kick_back = 0.1f,
+        .burst = 1, .charge_damage = 1, .charge_energy = 1, .ball = 1600, .ball_life = 2.5f, .ball_hold = 0.9f, .pull_reach = 900, .pull = 750, .pull_damage = 40, .burst_reach = 650, .zoom = 1 };
+    static const pcg_weapon boltaction = { .rate = 0.75f, .tap_rate = 0.75f, .autofire = 0, .damage = 600, .energy = 22, .spread = 0, .spread_move = 0.1f, .range = 20000, .push = 10000, .head = 4, .kick = 1, .kick_body = 2.5f, .kick_series = 0.5f, .kick_back = 0.1f,
+        .burst = 1, .charge_damage = 1, .charge_energy = 1, .ball_life = 1, .burst_reach = 1, .pierce = 4, .pierce_keep = 0.85f, .thin = 40, .zoom = 4 };
+#undef PCG_PLAIN
+    r->w[PC_GUN_AMP] = r->w[PC_GUN_SHORT_FUSE] = short_fuse; r->w[PC_GUN_M16HZ] = m16hz; r->w[PC_GUN_COLERAY] = coleray; r->w[PC_GUN_BOLTACTION] = boltaction;
     static const pcg_bullet b[PC_BULLET_COUNT] = {
         { 1, 1, 30000, 0, 0, 0, 1, 100, 1, 0, 1 },
         { 0.85f, 1.5f, 7000, 4, 0.9f, 2500, 1, 100, 1, 0, 1 },
@@ -144,20 +174,24 @@ static inline int pcg_wait_step(pcg_wait* w, double now, int pulls, int can, int
     return 0;
 }
 #define PCG_BUFFER 0.15             /* a pull a little too early still counts */
-typedef struct { double last, pulled; int waiting, first; } pcg_trigger;     /* last: the moment of the last shot; first: no repeat yet */
-static inline void pcg_trigger_reset(pcg_trigger* g) { g->last = -1.0e9; g->pulled = 0; g->waiting = 0; g->first = 0; }
+typedef struct { double last, pulled; int waiting, left; } pcg_trigger;     /* last: the moment of the last shot; left: of a burst that runs */
+static inline void pcg_trigger_reset(pcg_trigger* g) { g->last = -1.0e9; g->pulled = 0; g->waiting = 0; g->left = 0; }
 /* how many shots fall into (now - dt, now]. can = 0: none, and what waits is forgotten */
 static inline int pcg_trigger_step(pcg_trigger* g, const pcg_weapon* w, double now, double dt, int pulls, int held, int can)
 {
-    if (!can) { g->waiting = 0; return 0; }
+    if (!can) { g->waiting = g->left = 0; return 0; }
     const double from = now - dt, tap = 1.0 / pcg_clamp(w->tap_rate, 0.1f, 60), hold = 1.0 / pcg_clamp(w->rate, 0.1f, 60);
     if (pulls > 0) { g->waiting = pulls < 3 ? pulls : 3; g->pulled = now; }
     int shots = 0;
     while (shots < 8) {
-        if (g->waiting) {
+        if (g->left) {
+            const double t = g->last + hold > from ? g->last + hold : from;
+            if (t > now + 1e-9) break;
+            g->last = t; g->left--; shots++;
+        } else if (g->waiting) {
             const double t = g->last + tap > from ? g->last + tap : from;
             if (t > now + 1e-9) { if (now - g->pulled > PCG_BUFFER) g->waiting = 0; if (g->waiting) break; continue; }
-            g->last = t; g->waiting--; shots++;
+            g->last = t; g->waiting--; shots++; g->left = (int)pcg_clamp(w->burst, 1, 8) - 1;
         } else if (held && w->autofire > 0.5f) {
             const double t = g->last + hold > from ? g->last + hold : from;
             if (t > now + 1e-9) break;
@@ -165,6 +199,34 @@ static inline int pcg_trigger_step(pcg_trigger* g, const pcg_weapon* w, double n
         } else break;
     }
     return shots;
+}
+
+/* A gun that loads: from the moment it can (the pull's own shots go first and do not wait for it). Let go -> how much it is loaded, 0..1,
+ * once; 0 = nothing, or too little to count. Away, or no aim: it is lost */
+#define PCG_LEAST 0.35f
+typedef struct { double since; int on; float level; } pcg_load;
+static inline float pcg_load_step(pcg_load* l, const pcg_weapon* w, double now, int pulls, int held, int can)
+{
+    if (!can || !(w->charge > 0.0f)) { l->on = 0; l->level = 0; return 0; }
+    float shot = 0;
+    if (l->on) l->level = pcg_clamp((float)((now - l->since) / (double)w->charge), 0, 1);
+    if (l->on && (!held || pulls > 0)) { shot = l->level >= PCG_LEAST ? l->level : 0; l->on = 0; l->level = 0; }
+    if (!l->on && held) { l->on = 1; l->since = now; l->level = 0; }
+    return shot;
+}
+/* what a shot takes from the meter; load 0: a plain one. And how far a load may count with so much left in it */
+static inline float pcg_cost(const pcg_weapon* w, const pcg_bullet* b, float load) { return load > 0.0f ? w->energy * w->charge_energy * load : w->energy * b->energy; }
+static inline float pcg_afford(const pcg_weapon* w, float load, float energy)
+{
+    const float whole = w->energy * w->charge_energy, most = whole > 0.0f ? pcg_clamp(energy / whole, 0, 1) : 1.0f;
+    return load <= most ? load : most >= PCG_LEAST ? most : 0;
+}
+/* the scope: k goes 0 -> 1 while he aims, quickly back. -> how many times nearer, 1 = none; each moment of it looks as long as the others */
+static inline float pcg_scope_step(float* k, const pcg_weapon* w, int aiming, double dt)
+{
+    const float z = pcg_clamp(w->zoom, 1, 12), t = pcg_clamp((float)dt, 0, 1);
+    *k = pcg_clamp(aiming && z > 1.0f ? *k + t / 0.16f : *k - t / 0.08f, 0, 1);
+    return *k > 0.0f ? expf(*k * *k * (3.0f - 2.0f * *k) * logf(z)) : 1.0f;
 }
 
 /* ---- the world the bullets fly in ------------------------------------------------------------------------------------------------ */
@@ -179,6 +241,9 @@ typedef struct {
     int (*hurt)(void* user, uint32_t object, const float from[3], const float at[3], const float n[3], const float dir[3], float points, float push, int weapon, int bullet);
     /* a thing's place and turn (3 rows of 3, then the place); 0 = it does not move, or is gone */
     int (*frame)(void* user, uint32_t object, float m[12]);
+    /* somebody is dragged by so much over the ground (never through a wall: then less, or not at all). at: where the middle of his body
+     * is now. 0 = he stays. May be 0 itself */
+    int (*drag)(void* user, uint32_t object, const float by[3], float at[3]);
 } pcg_world;
 
 #define PCG_FOES 64
@@ -186,6 +251,8 @@ typedef struct {
 #define PCG_MINES 20
 #define PCG_FENCES 8
 #define PCG_MARKS 24
+#define PCG_CHAINS 8
+#define PCG_ORBS 6
 #define PCG_LATE 32
 typedef struct {
     int live, weapon, left, n;      /* left: bounces it has still */
@@ -199,25 +266,34 @@ typedef struct { int live, fence; uint32_t shot, object; float at[3], n[3], loca
                  int kind; float was[3]; double seen; /* the object it hangs on: what it is, where it was, when */ } pcg_mine;
 typedef struct { int live, a, b; uint32_t shot; double born, dies; float was_a[3], was_b[3], points; int weapon;
                  struct { uint32_t key; double next; } mark[PCG_MARKS]; } pcg_fence;
+typedef struct { int live, weapon, left, n; float at[3], points, push, keep, seek; double next; uint32_t met[14]; int n_met; } pcg_chain;       /* at: whom it met last, there */
+typedef struct {
+    int live, weapon, bullet, left, n, wall, held;      /* wall: it ends at one; held: it stands */
+    uint32_t shot; float p[3], d[3], end[3], n_[3], points, push;
+    int bend, then_got; pcg_hit then; float then_end[3];      /* a shot round an edge: the way after the bend */
+    double born, t, t_end, dies;    /* t, t_end: this leg, when it left p, when it is at the end; dies: when it bursts */
+    struct { uint32_t key; double look, next; int sees; } mark[PCG_FOES];         /* one for everybody there may be: a man never has two */
+} pcg_orb;
 typedef struct { pcg_hit h; float from[3], dir[3], points, push; int weapon, bullet, n; uint32_t tracer; double at; } pcg_blow;
 typedef struct {
-    double now; uint32_t next_id, seed;
+    double now, was; uint32_t next_id, seed;
     uint32_t n_bent, n_cover;       /* shots that went round an edge, that hit his cover */
     int later, n_late; pcg_blow late[PCG_LATE];     /* later: what is hit now is hurt at the next pcg_land (the shot is fired where nobody may be hurt) */
     pc_shot shot[PC_SHOTS_MAX]; double shot_born[PC_SHOTS_MAX]; int n_shot;
     pcg_ball ball[PCG_BALLS]; pcg_mine mine[PCG_MINES]; pcg_fence fence[PCG_FENCES]; int waiting;     /* the mine that waits for its second, + 1 */
     pcg_foe foe[PCG_FOES], foe_was[PCG_FOES]; int n_foe, n_foe_was;
-    uint32_t n_hit, n_down, n_bounce, n_shock, n_sought;        /* counts, for the log and the tests */
+    pcg_chain chain[PCG_CHAINS]; pcg_orb orb[PCG_ORBS];
+    uint32_t n_hit, n_down, n_bounce, n_shock, n_sought, n_link, n_drag, n_burst, n_through;        /* counts, for the log and the tests */
 } pcg_sim;
 
-static inline void pcg_sim_reset(pcg_sim* s) { const uint32_t id = s->next_id; const double now = s->now; memset(s, 0, sizeof *s); s->next_id = id ? id : 1; s->now = now; s->seed = 0x2F6E2B1u; }
+static inline void pcg_sim_reset(pcg_sim* s) { const uint32_t id = s->next_id; const double now = s->now; memset(s, 0, sizeof *s); s->next_id = id ? id : 1; s->now = s->was = now; s->seed = 0x2F6E2B1u; }
 
 /* a new entry of the effects' list; the oldest short-lived one goes when it is full */
 static inline pc_shot* pcg_emit(pcg_sim* s, int kind, int bullet, int weapon, const float a[3], const float b[3], const float dir[3], float life, double at)
 {
     int i = s->n_shot;
     if (i == PC_SHOTS_MAX) {
-        for (i = 0; i < PC_SHOTS_MAX - 1; i++) if (s->shot[i].kind != PC_SHOT_MINE && s->shot[i].kind != PC_SHOT_FENCE) break;
+        for (i = 0; i < PC_SHOTS_MAX - 1; i++) if (s->shot[i].kind != PC_SHOT_MINE && s->shot[i].kind != PC_SHOT_FENCE && s->shot[i].kind != PC_SHOT_BALL) break;
         memmove(&s->shot[i], &s->shot[i + 1], sizeof s->shot[0] * (size_t)(PC_SHOTS_MAX - 1 - i));
         memmove(&s->shot_born[i], &s->shot_born[i + 1], sizeof s->shot_born[0] * (size_t)(PC_SHOTS_MAX - 1 - i));
         i = PC_SHOTS_MAX - 1;
@@ -260,7 +336,7 @@ static inline void pcg_land(pcg_sim* s, const pcg_world* w)
     for (int i = 0; i < n; i++) {
         const pcg_blow l = s->late[i];
         const int what = pcg_strike(s, w, &l.h, l.from, l.dir, l.points, l.push, l.weapon, l.bullet, l.n, l.at);
-        pc_shot* e = pcg_shot_of(s, l.tracer); if (e && e->kind == PC_SHOT_TRACER) e->what = (int16_t)what;
+        pc_shot* e = pcg_shot_of(s, l.tracer); if (e && (e->kind == PC_SHOT_TRACER || e->kind == PC_SHOT_BEAM)) e->what = (int16_t)what;
     }
 }
 
@@ -369,9 +445,46 @@ static inline int pcg_trace(pcg_sim* s, const pcg_world* w, const pcg_aim* m, fl
     float last[3]; pcg_sub(last, y->end, y->bent ? y->via : m->muzzle); pcg_unit(last, d); memcpy(y->dir, last, 12);
     return got;
 }
+/* the part of a shot from the barrel to where it bends; returns its length (0: straight), from: where the rest begins */
+static inline float pcg_bend(pcg_sim* s, int bullet, int weapon, const pcg_aim* m, const pcg_way* y, float speed, double at, float from[3])
+{
+    if (!y->bent) { memcpy(from, m->muzzle, 12); return 0.0f; }
+    memcpy(from, y->via, 12);
+    float d[3]; pcg_sub(d, y->via, m->muzzle); const float l = pcg_len(d); pcg_unit(d, y->out);
+    pc_shot* e = pcg_emit(s, PC_SHOT_TRACER, bullet, weapon, m->muzzle, y->via, d, l / speed + 0.2f, at);
+    e->speed = speed;
+    return l;
+}
+
+/* the nearest enemy that can be seen from there within `seek`: not `off` (whom the ray leaves out too), none of `met`; n: only in front of
+ * that surface, 0 = all around. h: where on him */
+static inline int pcg_next(const pcg_sim* s, const pcg_world* w, const float from[3], const float* n, uint32_t off, uint32_t skip, const uint32_t* met, int n_met, float seek, pcg_hit* h)
+{
+    int order[PCG_FOES], c = 0; float far_[PCG_FOES];
+    for (int i = 0; i < s->n_foe; i++) {
+        float d[3]; pcg_sub(d, s->foe[i].at, from);
+        const float l = pcg_len(d);
+        int was = 0; for (int k = 0; k < n_met; k++) was |= met[k] == s->foe[i].key;
+        if (!(l < seek) || l < 20.0f || s->foe[i].key == off || was) continue;
+        if (n && pcg_dot(d, n) < 0.0f) continue;
+        int k = c++; for (; k > 0 && far_[k - 1] > l; k--) { far_[k] = far_[k - 1]; order[k] = order[k - 1]; }
+        far_[k] = l; order[k] = i;
+    }
+    for (int i = 0; i < c && i < 8; i++) {
+        const pcg_foe* f = &s->foe[order[i]];
+        const int got = w->ray(w->user, from, f->at, skip, h);
+        if (got && h->object != f->key) continue;
+        if (!got) {
+            const float up[3] = { 0, 0, 1 };
+            memset(h, 0, sizeof *h); memcpy(h->at, f->at, 12); h->object = f->key; h->enemy = 1;
+            pcg_sub(h->n, from, f->at); pcg_unit(h->n, up);
+        }
+        return 1;
+    }
+    return 0;
+}
 
 /* ---- Pinball --------------------------------------------------------------------------------------------------------------------- */
-static inline int pcg_met(const pcg_ball* b, uint32_t key) { for (int i = 0; i < b->n_met; i++) if (b->met[i] == key) return 1; return 0; }
 static inline void pcg_leg(pcg_sim* s, pcg_ball* b, int got, const float end[3], float speed)
 {
     b->hits = got;
@@ -396,24 +509,11 @@ static inline void pcg_bounce(pcg_sim* s, const pcg_world* w, const pcg_bullet* 
     float from[3]; pcg_mad(from, b->h.at, b->h.n, 8.0f);
     const uint32_t skip = b->h.enemy ? off : 0;
     /* the nearest enemy it can see from here, one it has not met, in front of the surface */
-    int order[PCG_FOES], n = 0; float far_[PCG_FOES];
-    for (int i = 0; i < s->n_foe; i++) {
-        float d[3]; pcg_sub(d, s->foe[i].at, from);
-        const float l = pcg_len(d);
-        if (!(l < r->seek) || l < 20.0f || s->foe[i].key == off || pcg_met(b, s->foe[i].key)) continue;
-        if (!b->h.enemy && pcg_dot(d, b->h.n) < 0.0f) continue;
-        int k = n++; for (; k > 0 && far_[k - 1] > l; k--) { far_[k] = far_[k - 1]; order[k] = order[k - 1]; }
-        far_[k] = l; order[k] = i;
-    }
-    for (int i = 0; i < n && i < 8; i++) {
-        const pcg_foe* f = &s->foe[order[i]];
-        pcg_hit h; const int got = w->ray(w->user, from, f->at, skip, &h);
-        if (got && h.object != f->key) continue;
-        if (!got) { memset(&h, 0, sizeof h); memcpy(h.at, f->at, 12); h.object = f->key; h.enemy = 1; }
-        float d[3]; pcg_sub(d, h.at, from); pcg_unit(d, b->h.n);
-        if (!got) for (int k = 0; k < 3; k++) h.n[k] = -d[k];
-        memcpy(b->p, from, 12); memcpy(b->d, d, 12); b->h = h; s->n_sought++;
-        pcg_leg(s, b, 1, h.at, r->speed);
+    pcg_hit to_him;
+    if (pcg_next(s, w, from, b->h.enemy ? 0 : b->h.n, off, skip, b->met, b->n_met, r->seek, &to_him)) {
+        float d[3]; pcg_sub(d, to_him.at, from); pcg_unit(d, b->h.n);
+        memcpy(b->p, from, 12); memcpy(b->d, d, 12); b->h = to_him; s->n_sought++;
+        pcg_leg(s, b, 1, to_him.at, r->speed);
         return;
     }
     float d[3]; const float in = pcg_dot(b->d, b->h.n);          /* nobody: as a ball does */
@@ -547,22 +647,240 @@ static inline void pcg_fence_step(pcg_sim* s, const pcg_world* w, const pcg_bull
     memcpy(f->was_a, A->at, 12); memcpy(f->was_b, B->at, 12);
 }
 
+/* ---- the loaded shot of the M16Hz ------------------------------------------------------------------------------------------------ */
+#define PCG_LINK 0.05               /* seconds from one jump to the next: seen as one bolt that runs on */
+static inline void pcg_chain_step(pcg_sim* s, const pcg_world* w, pcg_chain* c)
+{
+    while (c->live && c->next <= s->now) {
+        pcg_hit h; const uint32_t off = c->met[c->n_met - 1];
+        if (c->left <= 0 || c->n_met >= (int)(sizeof c->met / sizeof c->met[0]) || !pcg_next(s, w, c->at, 0, off, off, c->met, c->n_met, c->seek, &h)) { c->live = 0; return; }
+        const float up[3] = { 0, 0, 1 }; float d[3]; pcg_sub(d, h.at, c->at); pcg_unit(d, up);
+        c->left--; c->n++; c->points *= c->keep; c->push *= c->keep; s->n_link++;
+        pc_shot* e = pcg_emit(s, PC_SHOT_CHAIN, PC_BULLET_ZAP, c->weapon, c->at, h.at, d, 0.35f, c->next);
+        const uint32_t id = e->id; e->n = c->n; e->object = h.object; e->power = pcg_clamp(powf(c->keep, (float)c->n), 0, 1);
+        const int what = pcg_strike(s, w, &h, c->at, d, c->points, c->push, c->weapon, PC_BULLET_ZAP, c->n, c->next);
+        e = pcg_shot_of(s, id); if (e) e->what = (int16_t)what;
+        c->met[c->n_met++] = h.object; memcpy(c->at, h.at, 12);
+        c->next += PCG_LINK;
+    }
+}
+/* load: 0..1. Straight and at once whatever the bullet is; from the first enemy it hits it runs on */
+static inline void pcg_fire_loaded(pcg_sim* s, const pcg_world* w, const pcg_rules* rules, int weapon, const pcg_aim* aim, float load, double at)
+{
+    const pcg_weapon* g = &rules->w[weapon];
+    load = pcg_clamp(load, 0, 1);
+    pcg_hit h; pcg_way y; float dir[3], end[3]; memset(&h, 0, sizeof h);
+    const int got = pcg_trace(s, w, aim, g->range, &h, &y); memcpy(dir, y.dir, 12); memcpy(end, y.end, 12);
+    const float points = g->damage * (1.0f + (g->charge_damage - 1.0f) * load), speed = rules->b[PC_BULLET_ZAP].speed;
+    pc_shot* e = pcg_emit(s, PC_SHOT_FLASH, PC_BULLET_ZAP, weapon, aim->muzzle, aim->muzzle, y.out, 0.2f, at); e->power = load;
+    float from[3]; const float first = pcg_bend(s, PC_BULLET_ZAP, weapon, aim, &y, speed, at, from); if (y.bent) s->shot[s->n_shot - 1].power = load;
+    e = pcg_emit(s, PC_SHOT_TRACER, PC_BULLET_ZAP, weapon, from, end, dir, (first + pcg_apart(from, end)) / speed + 0.3f, at);
+    const uint32_t id = e->id; e->speed = speed; e->n = y.bent; e->start = first / speed; e->object = h.object; e->power = load;
+    if (!got) return;
+    const int what = pcg_strike(s, w, &h, aim->muzzle, dir, h.head ? points * g->head : points, g->push, weapon, PC_BULLET_ZAP, 0, at);
+    if (s->later && s->n_late) s->late[s->n_late - 1].tracer = id;
+    e = pcg_shot_of(s, id); if (e) e->what = (int16_t)what;
+    const int left = (int)(g->chain * load + 0.5f);
+    if (!h.enemy || left <= 0) return;
+    int i = 0; for (int k = 0; k < PCG_CHAINS; k++) { if (!s->chain[k].live) { i = k; break; } if (s->chain[k].next < s->chain[i].next) i = k; }
+    pcg_chain* c = &s->chain[i];
+    memset(c, 0, sizeof *c);
+    c->live = 1; c->weapon = weapon; c->left = left; c->points = points; c->push = g->push; c->keep = g->chain_keep; c->seek = g->chain_seek;
+    memcpy(c->at, h.at, 12); c->met[0] = h.object; c->n_met = 1; c->next = at + PCG_LINK;
+}
+
+/* ---- the laser of the Bolt Action ------------------------------------------------------------------------------------------------ */
+/* is the wall at h thinner than `thin`? Looked at from behind: a face there on the way back = where the laser comes out. Nothing there: it is
+ * inside something thick (or a sheet without a back, which cannot be told from that: it holds) */
+static inline int pcg_thin(const pcg_world* w, const pcg_hit* h, const float dir[3], float thin, float out[3])
+{
+    if (!(thin > 1.0f)) return 0;
+    float a[3], b[3]; pcg_mad(a, h->at, dir, thin); pcg_mad(b, h->at, dir, 1.0f);
+    pcg_hit g; uint32_t skip = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!w->ray(w->user, a, b, skip, &g)) return 0;
+        if (!g.enemy) { pcg_mad(out, g.at, dir, 1.0f); return 1; }
+        skip = g.object;                                 /* somebody leans on it */
+    }
+    return 0;
+}
+#define PCG_WALLS 4
+static inline void pcg_laser(pcg_sim* s, const pcg_world* w, const pcg_rules* rules, int weapon, int bullet, const pcg_aim* aim, double at)
+{
+    const pcg_weapon* g = &rules->w[weapon]; const pcg_bullet* r = &rules->b[bullet];
+    pcg_hit h; pcg_way y; float dir[3], end[3]; memset(&h, 0, sizeof h);
+    int got = pcg_trace(s, w, aim, g->range, &h, &y); memcpy(dir, y.dir, 12); memcpy(end, y.end, 12);
+    pc_shot* e = pcg_emit(s, PC_SHOT_FLASH, bullet, weapon, aim->muzzle, aim->muzzle, y.out, 0.25f, at); e->power = 1;
+    float points = g->damage * r->damage, push = g->push, range = g->range, start[3], p[3];
+    uint32_t met[24]; int n_met = 0, people = (int)g->pierce, walls = 0, legs = bullet == PC_BULLET_PINBALL ? (int)r->bounces : 0;
+    memcpy(start, aim->muzzle, 12);
+    if (y.bent) {                                       /* round an edge first */
+        float d[3]; pcg_sub(d, y.via, start); pcg_unit(d, y.out);
+        e = pcg_emit(s, PC_SHOT_BEAM, bullet, weapon, start, y.via, d, 0.4f, at); e->power = 1;
+        range -= pcg_apart(start, y.via); memcpy(start, y.via, 12);
+    }
+    memcpy(p, start, 12);
+    for (int leg = 0; leg < 17; leg++) {
+        int held = 0, what = 0;                         /* held: something stopped it, h */
+        e = pcg_emit(s, PC_SHOT_BEAM, bullet, weapon, start, end, dir, 0.4f, at);
+        const uint32_t id = e->id; e->n = leg + y.bent; e->power = 1; const int late = s->n_late;
+        for (int k = 0; k < 40; k++) {
+            if (!got) { pcg_mad(end, p, dir, range); break; }
+            range -= pcg_apart(p, h.at); memcpy(end, h.at, 12);
+            uint32_t skip = 0; int again = 0;
+            for (int i = 0; i < n_met; i++) again |= h.object && met[i] == h.object;
+            if (!again) {
+                what = pcg_strike(s, w, &h, start, dir, h.head ? points * g->head : points, push, weapon, bullet, leg, at);
+                if (h.object && n_met < 24) met[n_met++] = h.object;
+            }
+            if (h.enemy) {
+                if (!again && people-- <= 0) { held = 1; break; }
+                skip = h.object; pcg_mad(p, h.at, dir, 5.0f);
+            } else {
+                if (walls >= PCG_WALLS || !pcg_thin(w, &h, dir, g->thin, p)) { held = 1; break; }
+                walls++;
+            }
+            if (!again) { points *= g->pierce_keep; push *= g->pierce_keep; s->n_through++; }
+            range -= pcg_apart(p, h.at);
+            if (range < 50.0f) break;
+            float to[3]; pcg_mad(to, p, dir, range);
+            got = w->ray(w->user, p, to, skip, &h);
+        }
+        for (int k = late; k < s->n_late; k++) s->late[k].tracer = id;
+        e = pcg_shot_of(s, id); if (e) { memcpy(e->b, end, 12); e->what = (int16_t)what; e->object = held ? h.object : 0; }
+        if (!held) return;
+        if (bullet == PC_BULLET_TRIPWIRE) { pcg_stick(s, w, r, &h, weapon, g->damage > 0.0f ? r->fence_damage : 0.0f); return; }
+        if (legs-- <= 0 || range < 50.0f) return;
+        /* Pinball: on from the wall, to the next enemy or as light does */
+        float d[3]; const float in = pcg_dot(dir, h.n);
+        pcg_mad(p, h.at, h.n, 8.0f); points *= r->keep; push *= r->keep; s->n_bounce++;
+        const uint32_t off = h.enemy ? h.object : 0;
+        pcg_hit to_him;
+        if (pcg_next(s, w, p, h.enemy ? 0 : h.n, off, off, met, n_met, r->seek, &to_him)) { pcg_sub(d, to_him.at, p); s->n_sought++; }
+        else if (in < 0.0f) pcg_mad(d, dir, h.n, -2.0f * in); else memcpy(d, h.n, 12);
+        pcg_unit(d, h.n); memcpy(dir, d, 12); memcpy(start, p, 12);
+        float to[3]; pcg_mad(to, p, dir, range);
+        got = w->ray(w->user, p, to, off, &h);
+    }
+}
+
+/* ---- the ball of the ColeRay ----------------------------------------------------------------------------------------------------- */
+#define PCG_TICK 0.25               /* seconds between two small shocks of the same man while he is dragged */
+#define PCG_LOOK 0.2                /* ... between two looks whether a wall is between */
+#define PCG_CORE 50.0f              /* cm: nobody is dragged nearer */
+static inline void pcg_orb_leg(pcg_orb* o, int got, const pcg_hit* h, const float end[3], float speed)
+{
+    o->wall = got && !h->enemy;
+    memcpy(o->end, end, 12); memcpy(o->n_, o->d, 12);
+    const float room = pcg_apart(o->p, end);
+    if (o->wall) { memcpy(o->n_, h->n, 12); pcg_mad(o->end, end, h->n, room < 60.0f ? room * 0.5f : 30.0f); }     /* it has a size */
+    pcg_sub(o->d, o->end, o->p); pcg_unit(o->d, o->n_);
+    o->t_end = o->t + (double)(pcg_apart(o->p, o->end) / speed);
+}
+static inline void pcg_throw(pcg_sim* s, const pcg_world* w, const pcg_rules* rules, int weapon, int bullet, const pcg_aim* aim, double at)
+{
+    const pcg_weapon* g = &rules->w[weapon]; const pcg_bullet* r = &rules->b[bullet];
+    pcg_hit h; pcg_way y; memset(&h, 0, sizeof h);
+    const int got = pcg_trace(s, w, aim, g->range, &h, &y);
+    pc_shot* e = pcg_emit(s, PC_SHOT_FLASH, bullet, weapon, aim->muzzle, aim->muzzle, y.out, 0.25f, at); e->power = 1;
+    int i = 0; for (int k = 0; k < PCG_ORBS; k++) { if (!s->orb[k].live) { i = k; break; } if (s->orb[k].dies < s->orb[i].dies) i = k; }
+    pcg_orb* o = &s->orb[i];
+    if (o->live) { e = pcg_shot_of(s, o->shot); if (e) e->life = e->age; }
+    memset(o, 0, sizeof *o);
+    o->live = 1; o->weapon = weapon; o->bullet = bullet; o->left = bullet == PC_BULLET_PINBALL ? (int)r->bounces : 0; o->points = g->damage * r->damage; o->push = g->push;
+    o->born = o->t = at; o->dies = at + (double)g->ball_life; memcpy(o->p, aim->muzzle, 12); memcpy(o->d, y.dir, 12);
+    if (y.bent) { o->bend = 1; o->then_got = got; o->then = h; memcpy(o->then_end, y.end, 12); pcg_orb_leg(o, 0, &h, y.via, g->ball); }      /* round an edge first */
+    else pcg_orb_leg(o, got, &h, y.end, g->ball);
+    e = pcg_emit(s, PC_SHOT_BALL, bullet, weapon, aim->muzzle, o->end, o->d, g->ball_life + g->ball_hold + 1.0f, at);
+    o->shot = e->id; e->speed = g->ball; e->size = g->pull_reach;
+}
+static inline void pcg_orb_step(pcg_sim* s, const pcg_world* w, const pcg_rules* rules, pcg_orb* o)
+{
+    const pcg_weapon* g = &rules->w[o->weapon]; const pcg_bullet* r = &rules->b[o->bullet];
+    const double from = o->born > s->was ? o->born : s->was;
+    for (int k = 0; k < 20 && !o->held && o->t_end <= s->now && o->t_end < o->dies; k++) {
+        if (o->bend) { o->bend = 0; memcpy(o->p, o->end, 12); o->t = o->t_end; pcg_orb_leg(o, o->then_got, &o->then, o->then_end, g->ball); continue; }
+        if (!(o->wall && o->left > 0)) {                /* it stays here, and then bursts */
+            o->held = 1; o->dies = o->t_end + (double)(g->ball_hold * (o->bullet == PC_BULLET_TRIPWIRE ? 4.0f : 1.0f));
+            memcpy(o->p, o->end, 12); o->t = o->t_end;
+            break;
+        }
+        o->left--; o->n++; s->n_bounce++;
+        float d[3], n[3]; const float in = pcg_dot(o->d, o->n_); memcpy(n, o->n_, 12);
+        memcpy(o->p, o->end, 12); o->t = o->t_end;
+        pcg_hit h; memset(&h, 0, sizeof h); int got;
+        if (pcg_next(s, w, o->p, n, 0, 0, 0, 0, r->seek, &h)) { pcg_sub(d, h.at, o->p); got = 1; s->n_sought++; pcg_unit(d, n); memcpy(o->d, d, 12); }
+        else {
+            if (in < 0.0f) pcg_mad(d, o->d, n, -2.0f * in); else memcpy(d, n, 12);
+            pcg_unit(d, n); memcpy(o->d, d, 12);
+            float to[3]; pcg_mad(to, o->p, d, g->range);
+            got = w->ray(w->user, o->p, to, 0, &h); if (!got) memcpy(h.at, to, 12);
+        }
+        pcg_orb_leg(o, got, &h, h.at, g->ball);
+    }
+    const double t = s->now < o->dies ? s->now : o->dies;
+    float at[3]; if (o->held) memcpy(at, o->end, 12); else pcg_mad(at, o->p, o->d, pcg_clamp((float)(t - o->t), 0, 60) * g->ball);
+    const float step = g->pull * pcg_clamp((float)(t - from), 0, 0.25f);
+    pc_shot* e = pcg_shot_of(s, o->shot);
+    if (e) { memcpy(e->a, at, 12); memcpy(e->b, o->end, 12); memcpy(e->dir, o->d, 12); e->n = o->n; e->what = (int16_t)(o->held ? PC_HIT_WORLD : 0); e->power = o->held ? pcg_clamp(1.0f - (float)(o->dies - t) / (g->ball_hold > 0.01f ? g->ball_hold : 0.01f), 0, 1) : 0; }
+    for (int k = 0; k < s->n_foe; k++) {
+        pcg_foe* f = &s->foe[k];
+        float d[3]; pcg_sub(d, at, f->at);
+        const float far_ = pcg_len(d);
+        if (!(far_ <= g->pull_reach)) continue;
+        int m = -1, old = 0;
+        for (int j = 0; j < PCG_FOES; j++) { if (o->mark[j].key == f->key) m = j; if (o->mark[j].look < o->mark[old].look) old = j; }
+        if (m < 0) { m = old; o->mark[m].key = f->key; o->mark[m].look = 0; o->mark[m].next = s->now; o->mark[m].sees = 0; }
+        if (s->now >= o->mark[m].look) {
+            pcg_hit h; o->mark[m].look = s->now + PCG_LOOK;
+            o->mark[m].sees = !w->ray(w->user, at, f->at, 0, &h) || h.enemy;        /* (another man between is no wall) */
+        }
+        if (!o->mark[m].sees) continue;
+        const float up[3] = { 0, 0, 1 }, flat = sqrtf(d[0] * d[0] + d[1] * d[1]), go = flat - PCG_CORE < step ? flat - PCG_CORE : step;
+        if (go > 0.0f && w->drag) {
+            const float by[3] = { d[0] / flat * go, d[1] / flat * go, 0 };
+            float now_at[3];
+            if (w->drag(w->user, f->key, by, now_at) && pcg_fine(now_at)) { memcpy(f->at, now_at, 12); s->n_drag++; }
+        }
+        if (s->now < o->dies && s->now >= o->mark[m].next && g->pull_damage > 0.0f) {
+            o->mark[m].next = (s->now - o->mark[m].next < PCG_TICK ? o->mark[m].next : s->now) + PCG_TICK;
+            pcg_unit(d, up); const float n[3] = { -d[0], -d[1], -d[2] };
+            const uint32_t key = f->key; float where[3]; memcpy(where, f->at, 12);
+            const int what = w->hurt(w->user, key, where, where, n, d, g->pull_damage * (float)PCG_TICK, g->pull, o->weapon, o->bullet);
+            s->n_shock++; if (what & PC_HIT_DEFEATED) s->n_down++;
+            pc_shot* z = pcg_emit(s, PC_SHOT_ZAPPED, o->bullet, o->weapon, where, at, d, 0.3f, s->now);
+            z->what = (int16_t)(what ? what : PC_HIT_ENEMY); z->object = key;
+        }
+    }
+    if (s->now < o->dies) return;
+    /* it bursts: everybody near and in sight of it is thrown away from it */
+    o->live = 0; s->n_burst++;
+    e = pcg_shot_of(s, o->shot); if (e) e->life = e->age;
+    const float up[3] = { 0, 0, 1 };
+    e = pcg_emit(s, PC_SHOT_BURST, o->bullet, o->weapon, at, at, o->wall ? o->n_ : up, 0.7f, o->dies); e->size = g->burst_reach; e->power = 1;
+    for (int k = 0; k < s->n_foe; k++) {
+        const pcg_foe f = s->foe[k];
+        float d[3]; pcg_sub(d, f.at, at);
+        const float far_ = pcg_len(d);
+        if (!(far_ <= g->burst_reach)) continue;
+        pcg_hit h;
+        if (far_ > 5.0f && w->ray(w->user, at, f.at, 0, &h) && !h.enemy) continue;
+        pcg_unit(d, up); d[2] += 0.35f; pcg_unit(d, up);
+        memset(&h, 0, sizeof h); memcpy(h.at, f.at, 12); for (int j = 0; j < 3; j++) h.n[j] = -d[j];
+        h.object = f.key; h.enemy = 1;
+        const float share = 1.0f - 0.5f * far_ / g->burst_reach;
+        pcg_strike(s, w, &h, at, d, o->points * share, o->push * share, o->weapon, o->bullet, o->n, o->dies);
+    }
+}
+
 /* ---- the sim --------------------------------------------------------------------------------------------------------------------- */
 /* one shot, at the moment `at` (inside this frame) */
-/* the part of a shot from the barrel to where it bends; returns its length (0: straight), from: where the rest begins */
-static inline float pcg_bend(pcg_sim* s, int bullet, int weapon, const pcg_aim* m, const pcg_way* y, float speed, double at, float from[3])
-{
-    if (!y->bent) { memcpy(from, m->muzzle, 12); return 0.0f; }
-    memcpy(from, y->via, 12);
-    float d[3]; pcg_sub(d, y->via, m->muzzle); const float l = pcg_len(d); pcg_unit(d, y->out);
-    pc_shot* e = pcg_emit(s, PC_SHOT_TRACER, bullet, weapon, m->muzzle, y->via, d, l / speed + 0.2f, at);
-    e->speed = speed;
-    return l;
-}
 static inline void pcg_fire(pcg_sim* s, const pcg_world* w, const pcg_rules* rules, int weapon, int bullet, const pcg_aim* aim, double at)
 {
     const pcg_weapon* g = &rules->w[weapon];
     const pcg_bullet* r = &rules->b[bullet];
+    if (g->ball > 0.0f) { pcg_throw(s, w, rules, weapon, bullet, aim, at); return; }
+    if (g->pierce > 0.0f) { pcg_laser(s, w, rules, weapon, bullet, aim, at); return; }
     pcg_hit h; pcg_way y;
     memset(&h, 0, sizeof h);
     const int got = pcg_trace(s, w, aim, g->range, &h, &y);
@@ -592,7 +910,7 @@ static inline void pcg_fire(pcg_sim* s, const pcg_world* w, const pcg_rules* rul
 /* the frame's new moment, before its shots; foes = the enemies now */
 static inline void pcg_begin(pcg_sim* s, double now, const pcg_foe* foe, int n)
 {
-    s->now = now;
+    s->was = s->now > 0.0 && s->now < now ? s->now : now; s->now = now;
     memcpy(s->foe_was, s->foe, sizeof s->foe[0] * (size_t)s->n_foe); s->n_foe_was = s->n_foe;
     s->n_foe = n < PCG_FOES ? n : PCG_FOES;
     memcpy(s->foe, foe, sizeof *foe * (size_t)s->n_foe);
@@ -602,6 +920,8 @@ static inline void pcg_step(pcg_sim* s, const pcg_world* w, const pcg_rules* rul
     const pcg_bullet* p = &rules->b[PC_BULLET_PINBALL];
     for (int i = 0; i < PCG_BALLS; i++)
         for (int k = 0; k < 20 && s->ball[i].live && s->ball[i].t_end <= s->now; k++) pcg_bounce(s, w, p, &s->ball[i]);
+    for (int i = 0; i < PCG_CHAINS; i++) if (s->chain[i].live) pcg_chain_step(s, w, &s->chain[i]);
+    for (int i = 0; i < PCG_ORBS; i++) if (s->orb[i].live) pcg_orb_step(s, w, rules, &s->orb[i]);
     for (int i = 0; i < PCG_MINES; i++) if (s->mine[i].live) {
         if (s->now >= s->mine[i].dies) { if (s->mine[i].fence) pcg_fence_off(s, s->mine[i].fence - 1); pcg_mine_off(s, i); continue; }
         pcg_mine_place(&s->mine[i], w, s->now);
@@ -625,6 +945,8 @@ static inline int pcg_busy(const pcg_sim* s)
     if (s->n_shot) return 1;
     for (int i = 0; i < PCG_BALLS; i++) if (s->ball[i].live) return 1;
     for (int i = 0; i < PCG_MINES; i++) if (s->mine[i].live) return 1;
+    for (int i = 0; i < PCG_CHAINS; i++) if (s->chain[i].live) return 1;
+    for (int i = 0; i < PCG_ORBS; i++) if (s->orb[i].live) return 1;
     return 0;
 }
 #endif

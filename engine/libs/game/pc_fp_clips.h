@@ -20,8 +20,8 @@ typedef struct fpc_key { float t; fpc_side l, r; } fpc_key;
  * the right hand's first finger into the gun's drum */
 typedef struct fpc_glow { float t, left, right, vein, tense, radius, ball, wild, side, hop, bead, run, feed; } fpc_glow;
 /* what the gun does in his left hand meanwhile: how far thumb and the three fingers have let go of the grip, how far the first finger is off the trigger
- * (0 .. 1: then they stand as the key says); the gun's turn round that finger (+ = the muzzle goes down) and about its own up (+ = to the left), its drum's; degrees */
-typedef struct fpc_hold { float t, loose, index, spin, tilt, drum; } fpc_hold;
+ * (0 .. 1: then they stand as the key says); apart: how far his right hand is from the second handle of a long gun; the gun's turn round that finger (+ = the muzzle goes down) and about its own up (+ = to the left), its drum's; degrees */
+typedef struct fpc_hold { float t, loose, index, spin, tilt, drum, apart; } fpc_hold;
 typedef struct fpc_event { float t; int kind, hand; float power; } fpc_event;                /* hand: 0 left, 1 right, 2 the ball's place, 3 each of them, 4 the gun's muzzle, 5 its drum */
 enum { FPC_N = 15 };                                     /* numbers of a hand once its turn is a quaternion: at 3, q 4, elbow, thumb 2, finger 4, fan */
 

@@ -6,6 +6,7 @@
  *                              the gun chosen), k (Zap in the thickest crowd, at anybody), e (Zap until the meter is empty), c (climbs, and
  *                              pulls the trigger there), w (after g: Zap standing on a wire), d (Zap with 1 health until he dies, then until he is back), x (weapon 0 and hands off), i (stands on a wire with the gun, hands off),
  *                              v (knocks people of the street down with his bolt and helps them up, ties them or drains them: what the game offers)
+ *                              2 3 4 = M16Hz (held until it is loaded), ColeRay, Bolt Action standing; after g: 6 7 8 = the same riding
  *                              where he stands (see PS3_PC_GUNS_RING): q quick taps (L1 and R1 together, or R1 up to 0.3 s after it), a one shot
  *                              after the other all around, the camera at rest, u turning fast, n running, y looks for near edges and shoots
  *                              there; h: the trigger held until the energy is gone, and longer
@@ -239,6 +240,7 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
     if (!pcg_fine(at)) return 1;
     if (s_at < 0) { if (s_t < 3) return 1; s_at = 0; s_t0 = s_t; s_have = 0; s_left = 0; }
     const char w = s_steps[s_at];
+    const int other = isdigit((unsigned char)w), rides = isupper((unsigned char)w) || (other && w >= '6'), walks = islower((unsigned char)w) || (other && w < '6');
     if (!w) { pc_guns_test_press(0); g_pc_guns_test_old = 0; return 1; }
     const double t = s_t - s_t0;
     pc_guns_test_fill(w == 'd' ? 1 : 2, w == 'e' ? (t < 0.5 ? 0.04f : -1.0f) : w == 'h' ? -1.0f : 1.0f);
@@ -258,6 +260,7 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
         began = s_at; down0 = pc_guns_test_down();
         fprintf(stderr, "[guns-test] step '%c' begins at %.0f %.0f %.0f\n", w, (double)at[0], (double)at[1], (double)at[2]);
         const int k = tolower(w);
+        if (isdigit((unsigned char)w)) pc_guns_choose(w >= '6' ? w - '4' : w - '0', 0); else
         pc_guns_choose(k == 'b' || k == 'x' || k == 'v' ? 0 : 1, k == 'p' ? 1 : k == 't' ? 2 : 0);
         s_have = 0; s_turn = 0;
         if (w == 'g') { find_rails(at); sort_rails(); s_try = -1; s_good = -1; }
@@ -268,7 +271,7 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
         pcg_foe f[PCG_FOES]; const int foes = pc_guns_people(at, 0, f, PCG_FOES), all = pc_guns_people(at, 1, f, PCG_FOES);
         if (!counted++) for (int i = 0; i < all && i < 12; i++) fprintf(stderr, "[guns-test] person %08X kind %d faction %X at %.0f %.0f %.0f, %.0f m, health %.0f\n", f[i].key, (int)R32(f[i].key + 0x12B0u), R32(f[i].key + 0x12ACu),
                 (double)f[i].at[0], (double)f[i].at[1], (double)f[i].at[2], (double)pcg_apart(f[i].at, at) / 100, (double)RF(f[i].key + 0x7F0u));
-        fprintf(stderr, "[guns-test] %d to fight, %d people within 80 m\n", foes, all);
+        fprintf(stderr, "[guns-test] %d to fight within 200 m, %d people within 80 m\n", foes, all);
         if (!s_at) fprintf(stderr, "[guns-test] his bolt costs %.2f of %.0f\n", (double)RF(c + 0x1F74u + 16u * 5u), (double)RF(c + 0x1F70u));
     }
     uint16_t helps = 0;
@@ -351,14 +354,14 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
         static double again;
         static double seen; static int rode, saw;
         if (st->grinding) { rode = 1; if (s_have) { saw = 1; seen = s_t; } }
-        if (isupper((unsigned char)w) && s_rails && ((!st->grinding && s_t - again > 1.2) || (st->grinding && s_t - seen > 3 && s_t - again > 3))) {        /* a line with somebody in sight, or the next one */
+        if (rides && s_rails && ((!st->grinding && s_t - again > 1.2) || (st->grinding && s_t - seen > 3 && s_t - again > 3))) {        /* a line with somebody in sight, or the next one */
             static int kth; kth = rode && saw ? 0 : (kth + 1) % (s_rails < 12 ? s_rails : 12); sort_rails(); s_good = kth;
             if (s_bring && s_rail[s_good].sort > 100000.0f) bring(&s_rail[s_good]);
             ride(s_good); again = seen = s_t; rode = saw = 0;
         }
         if (w == 'w' && s_rails && !st->balancing && !st->grinding && s_t - again > 2.5) { static int kth; sort_rails(); const int i = kth++ % (s_rails < 6 ? s_rails : 6); if (s_bring && s_rail[i].sort > 100000.0f) bring(&s_rail[i]); stand(i); again = s_t; }
         if (st->away == PC_AWAY_DEAD) s_went = s_t;      /* (and 4 s after his return) */
-        if (w != 'w' && islower((unsigned char)w) && !s_have && s_t - s_went > 4.0) { s_went = s_t; go_to_enemy(at); }
+        if (w != 'w' && walks && !s_have && s_t - s_went > 4.0) { s_went = s_t; go_to_enemy(at); }
         if (w == 'j' && !st->in_air && s_t - again > 1.0) { float p[3] = { at[0], at[1], at[2] + 900 }; pc_guns_test_place(p, st->cole_yaw * 0.0174533f); again = s_t; }
         /* the nearest one he fights */
         pcg_foe f[PCG_FOES]; int n = w == 'k' ? 0 : pc_guns_people(at, 0, f, PCG_FOES); if (!n && (s_all || w == 'k')) n = pc_guns_people(at, 1, f, PCG_FOES);
@@ -382,9 +385,10 @@ int pc_guns_test_frame(uint32_t c, pc_guns_state* st)
             const float dy = remainderf(atan2f(to[1], to[0]) - atan2f(ahead[1], ahead[0]), 6.2831853f), dp = asinf(pcg_clamp(to[2], -1, 1)) - asinf(pcg_clamp(ahead[2], -1, 1));
             s_turn_yaw = 0.6f * dy; s_turn_pitch = 0.6f * dp; s_turn = 1;
             static double pulled;
-            const double every = w == 'v' ? 1.2 : tolower(w) == 't' ? 0.35 : 0.2;
+            /* M16Hz: held until it is loaded; the ball and the laser: as fast as they go */
+            const double every = other ? 1.5 : w == 'v' ? 1.2 : tolower(w) == 't' ? 0.35 : 0.2, press_s = w == '2' || w == '6' ? 0.95 : 0.05;
             if (s_t < pulled) pulled = 0;
-            if (s_t - pulled < 0.05) press |= PC_GUNS_R1;        /* (a pull: 50 ms) */
+            if (s_t - pulled < press_s) press |= PC_GUNS_R1;        /* (a pull: 50 ms) */
             else if (s_t - pulled > every && fabsf(dy) < 0.02f && fabsf(dp) < 0.02f && t > 1.0) { pulled = s_t; press |= PC_GUNS_R1; }
         }
         static double said;

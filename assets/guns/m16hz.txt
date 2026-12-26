@@ -1,7 +1,28 @@
-# M16Hz. No numbers yet: the built-in ones.
+# M16Hz. A pull shoots a short burst at once; the trigger held after it loads the gun: let go = one strong shot that jumps from enemy to
+# enemy. Saved while the game runs = used within a second. A line that is missing or wrong keeps the built-in number.
+rate = 14           # shots a second inside a burst
+tap_rate = 5        # from a burst's last shot to the next burst: 1 / this, in seconds
+burst = 3           # shots of one pull
+autofire = 0        # 0: held, it loads
+damage = 45         # health points of a plain shot, before the game's own scaling (x 0.75)
+energy = 0.7        # taken from Cole's meter for each plain shot
+spread = 0.15       # degrees off the reticle, standing
+spread_move = 0.8   # ... at full run, in the air, on a rail
+range = 12000       # cm
+push = 6000         # the blow, cm/s
+head = 2            # a head hit counts so many times
+kick = 0.35         # 0..1: how hard it kicks in his hand (a loaded shot: 1)
+kick_body = 2.5     # degrees his shoulders and head go with a kick of 1 (0: only the arm)
+charge = 0.8        # seconds until it is fully loaded; less than a third of it does not shoot
+charge_damage = 9   # a full load counts as so many plain shots
+charge_energy = 14  # ... and costs as many as this
+chain = 4           # so many jumps from the first enemy on
+chain_keep = 0.85   # the share of its force it keeps at each
+chain_seek = 1500   # cm: how far it looks for the next one
+
 # The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
 #: name   = M16Hz
-#: line   = A rifle that keeps firing as long as the trigger is held.
+#: line   = A quick burst for each pull. Hold the trigger to load one strong shot that jumps between enemies.
 #: order  = 2
-#: ready  = 0
-#: locked = Coming soon.
+#: ready  = 1
+#: locked = Built from scrap.

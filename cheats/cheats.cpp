@@ -328,6 +328,9 @@ void script_hit_done(uint32_t victim, uint32_t dmg, float amount, float left);
 void timeline_poll(struct ppu_context* ctx, uint32_t c);
 void fov_mode_body(struct ppu_context* ctx, ppu_hook_body body, int m, bool enter);   /* [fov] below */
 constexpr int kModeAim = 6;                                                            /* [fov] s_modes[] */
+uint32_t s_scope_cam; double s_scope_z = 1.0;    /* the camera that is nearer now (0: none), and how many times */
+float s_aim_zoom = 1.0f;       /* [guns] the scope: how many times nearer the aim camera is in this frame (pc_guns_zoom); 1 = the game's */
+float scope_zoom();            /* [guns] what the guns ask for; 1 where the view cannot be made nearer (PS3_FOV_HOOK=0): then there is no scope either */
 void probe_tick(uint32_t c);
 void bench_tick(struct ppu_context* ctx, uint32_t c);                                  /* [bench] the end of this file */
 void bench_camera(struct ppu_context* ctx, uint32_t cam);
@@ -2334,10 +2337,12 @@ void hook_aim_cam(struct ppu_context* ctx, ppu_hook_body body)
 }
 void hook_aim_cam_step(struct ppu_context* ctx, ppu_hook_body body)
 {
+    s_aim_zoom = scope_zoom();
     if (!s_mouse_hook) { fov_mode_body(ctx, body, kModeAim, false); return; }   /* [fov] alone (PS3_MOUSE_CAM_HOOK=0) */
     const uint32_t a = (uint32_t)ctx->gpr[3];
     float sens = 1.0f, aim = 1.0f;
     const bool on = gptr(a) && mouse_take(&sens, &aim);
+    aim /= s_aim_zoom;               /* [guns] in the scope the same hand motion crosses the picture as fast */
     const bool moved = on && (s_mt_dx != 0.0f || s_mt_dy != 0.0f);
     s_owe_yaw = s_owe_pitch = 0.0f;  /* the free camera's carried turn ends with it */
     s_free_hold = 0.0f;
@@ -2402,6 +2407,14 @@ void hook_cam_rate(struct ppu_context* ctx, ppu_hook_body body)
     const uint32_t lr = (uint32_t)ctx->lr;
     ppu_hook_call(ctx, body);
     if ((s_mt_cam == CAM_FREE && lr == kLrFreeRate) || (s_mt_cam == CAM_AIM && lr == kLrAimRate)) s_mt_rate = true;
+    if (s_aim_zoom > 1.0f && lr == kLrAimRate && gptr((uint32_t)ctx->gpr[1])) {
+        /* [guns] the scope: the stick turns as much slower as the picture is nearer. The two rates it wants (rad/s) are in the aim
+         * camera's own frame, sp + 0xAC and + 0xB0 (the pointers it passes at 0x000993C4 / C8) */
+        for (uint32_t o = 0xACu; o <= 0xB0u; o += 4u) {
+            const uint32_t at = (uint32_t)ctx->gpr[1] + o; const float v = rdf(at);
+            if (std::isfinite(v)) wrf(at, v / s_aim_zoom);
+        }
+    }
     if (s_mt_cam == CAM_MOVE && lr == kLrMoveRate) {   /* GitHub #98 */
         s_mt_cam = CAM_NONE;
         move_cam_turn(ctx);
@@ -2830,6 +2843,7 @@ std::atomic<int> s_fov_pct{100};
 std::atomic<bool> s_fov_read{false};   /* PS3_FOV read (after main: settings.ini is exported then) or set by the menu */
 bool s_fov_hook = true;                /* PS3_FOV_HOOK */
 int s_fov_probe;                       /* PS3_FOV_PROBE */
+float scope_zoom() { return s_fov_hook ? pc_guns_zoom() : 1.0f; }
 std::atomic<long long> s_fov_mapped{0}, s_fov_conj{0}, s_fov_tgt_fixed{0};
 /* The gameplay mode running now on the guest's main thread, and its camera's true fov (bits) while the mode sees
  * the game's value (temp). */
@@ -3062,10 +3076,20 @@ void lod_after_update(uint32_t cam)
     const float k = s_lod_k.load(std::memory_order_relaxed);
     float fix = 1.0f, fov = 0.0f, g = 0.0f;
     const double fk = s_fov_k.load(std::memory_order_relaxed);
+    /* [guns] The scope: what is as large in the picture has the same detail, so the bands are as many times longer as it is nearer. The
+     * game's own rule for a narrow view gives more than that (x6.4 at x4), and to the shadows too: they stay as they are without it */
+    float scope = 1.0f, scope_fix = 1.0f, wide = 0.0f;
+    if (cam == s_scope_cam && s_scope_z > 1.0) {
+        const float v = rdf(cam + kCamFov);
+        if (v > 0.01f && v < 3.0f) {
+            scope = scope_fix = (float)s_scope_z; wide = (float)fov_map(v, s_scope_z);
+            if (vm_read8(kLodRuleOn) && vm_read32(kLodRuleOff) == 0) { const float rn = lod_rule(v), rw = lod_rule(wide); if (rn > 0.0f && rw > 0.0f) scope_fix = rw * scope / rn; }
+        }
+    }
     if (s_lod_fovfix && s_fov_hook && fk > 1.0 && cam == s_lod_play_cam.load(std::memory_order_relaxed) &&
         now_s() - s_lod_play_t.load(std::memory_order_relaxed) < 0.5 &&
         vm_read8(kLodRuleOn) && vm_read32(kLodRuleOff) == 0) {
-        fov = rdf(cam + kCamFov);
+        fov = wide > 0.0f ? wide : rdf(cam + kCamFov);
         if (fov > 0.01f && fov < 3.0f) {
             g = (float)fov_unmap(fov, fk);
             const float rf = lod_rule(fov), rg = lod_rule(g);
@@ -3073,12 +3097,13 @@ void lod_after_update(uint32_t cam)
         }
     }
     const float game = rdf(cam + kCamLod);
-    const float m0 = k * fix;
+    const float m0 = k * fix * scope;
     if (m0 == 1.0f && !s_lod_log && !s_ring_want.load(std::memory_order_relaxed)) { lod_shadow_div(0.0f); return; }   /* the game's own, untouched */
     const double t = now_s();
     const float m = lod_governor(m0, t);
-    lod_shadow_div(m / fix);   /* (#165) the Detail distance part (the fov fix's part stays: it is the game's own rule) */
-    if (m != 1.0f && game > 0.0f && game < 1.0e6f) wrf(cam + kCamLod, game * m);
+    lod_shadow_div(m / fix);   /* (#165) the Detail distance part (the fov fix's part stays: it is the game's own rule), and the scope's */
+    const float mul = m / scope * scope_fix;             /* (the governor has seen the whole of it) */
+    if (mul != 1.0f && game > 0.0f && game < 1.0e6f) wrf(cam + kCamLod, game * mul);
     if (s_lod_log && t - s_lod_log_t >= 1.0) {
         s_lod_log_t = t;
         uint32_t a = 0, b = 0, size = 0;
@@ -3214,6 +3239,21 @@ void fov_conj_restore(uint32_t cam)   /* the true value back before the game's o
         s_conj.live = false;
     }
 }
+/* [guns] The scope: the aim camera is s_aim_zoom times nearer in tan(fov / 2), by the same way as PS3_FOV's factor (k / zoom). Its own
+ * field of view (A+0x25C) knows nothing of it. The camera object keeps the narrow one when he stops aiming, and the free camera would open
+ * it slowly with its own smoothing: so the first frame or start of any other mode puts back what the aim camera had without the scope. */
+void scope_off(struct ppu_context* ctx, uint32_t cam)
+{
+    const uint32_t c = s_scope_cam; const double z = s_scope_z;
+    s_scope_cam = 0; s_scope_z = 1.0;
+    if (c != cam || !gptr(cam) || s_conj.on) return;
+    const double fov = (double)rdf(cam + kCamFov);
+    if (!(fov > 0.01 && fov < 3.0)) return;
+    const float wide = (float)fov_map(fov, z);
+    if (!(wide > 0.01f && wide < 3.0f)) return;
+    const uint32_t frame = ((uint32_t)ctx->gpr[1] & ~0xFu) - 0x100u;
+    call_game(ctx, CHEATS_GAME_FN(0x0047D8D8u), [&](struct ppu_context* x) { x->gpr[1] = frame; x->gpr[2] = 0x009DB730u; x->gpr[3] = cam; x->fpr[1] = (double)wide; });
+}
 /* A camera mode's frame (start = false: r3 the mode, its camera at +0x108) or start (r4 the camera). */
 void fov_mode_body(struct ppu_context* ctx, ppu_hook_body body, int m, bool start)
 {
@@ -3222,12 +3262,15 @@ void fov_mode_body(struct ppu_context* ctx, ppu_hook_body body, int m, bool star
     const uint32_t self = (uint32_t)ctx->gpr[3];
     const uint32_t cam = start ? (uint32_t)ctx->gpr[4] : (gptr(self) ? vm_read32(self + kModeCam) : 0u);
     if (gptr(cam)) pc_fp_put_back(ctx, cam);   /* [first person] the game's own camera again, before anything reads it */
+    if (gptr(cam)) pc_guns_eye_back(ctx, cam); /* [guns] ... and out of the scope: moved first, so put back last */
     if (!s_fov_hook) { ppu_hook_call(ctx, body); return; }
     struct BenchCamera {                  /* [bench] the tour's camera goes last, whichever way this returns */
         struct ppu_context* x; uint32_t cam;
         ~BenchCamera() { if (cam) bench_camera(x, cam); }
     } bench_last{ ctx, !start && md.play && gptr(cam) ? cam : 0u };
     fov_first();
+    const bool aims = m == kModeAim && !start;
+    if (s_scope_cam && !aims) scope_off(ctx, cam);
     if (!start && s_fov_k.load(std::memory_order_relaxed) > 1.0) {   /* [lod] the field of view fix: whose camera */
         s_lod_play_cam.store(md.play ? cam : 0u, std::memory_order_relaxed);
         s_lod_play_t.store(now_s(), std::memory_order_relaxed);
@@ -3246,7 +3289,9 @@ void fov_mode_body(struct ppu_context* ctx, ppu_hook_body body, int m, bool star
         if (md.play && gptr(cam)) s_ft_cam = cam;
         fov_probe_flush();
     }
-    const double k = s_fov_k.load(std::memory_order_relaxed);
+    const double near_ = aims && s_aim_zoom > 1.0f ? (double)s_aim_zoom : 1.0;       /* [guns] the scope */
+    if (aims && !s_conj.on) { s_scope_cam = near_ > 1.0 && gptr(cam) ? cam : 0u; s_scope_z = near_; }
+    const double k = s_fov_k.load(std::memory_order_relaxed) / near_;
     if (!md.play || k == 1.0 || !gptr(cam) || s_conj.on) { ppu_hook_call(ctx, body); return; }
     const uint32_t saved = vm_read32(cam + kCamFov);
     float cur; memcpy(&cur, &saved, 4);
@@ -3341,6 +3386,7 @@ void hook_cam_update(struct ppu_context* ctx, ppu_hook_body body)
     const uint32_t cam = (uint32_t)ctx->gpr[3];
     fov_conj_restore(cam);
     if (s_fov_probe) fov_tally(5u << 28 | kFnCamUpdate, cam, gptr(cam) ? rdf(cam + kCamFov) : 0.0f);
+    if (gptr(cam) && cam == s_scope_cam) pc_guns_eye(ctx, cam);     /* [guns] in the scope it is taken from the glass (a film's step ends the scope) */
     pc_fp_eye(ctx, cam, 0);               /* [first person] the picture is taken from his eyes (libs/game/pc_fp.c) */
     ppu_hook_call(ctx, body);
     lod_after_update(cam);                /* [lod] the game's factor is made: Detail distance, the fov fix */
@@ -3356,7 +3402,7 @@ void hook_cam_copy(struct ppu_context* ctx, ppu_hook_body body)
 }
 void fov_hooks_update()
 {
-    const bool map = s_fov_hook && s_fov_k.load(std::memory_order_relaxed) != 1.0;
+    const bool map = s_fov_hook && (s_fov_k.load(std::memory_order_relaxed) != 1.0 || pc_guns_on());      /* [guns] the scope */
     const bool probe = s_fov_hook && s_fov_probe;
     ppu_hook_set(kFnFovNow, map || probe ? hook_fov_now : nullptr);
     ppu_hook_set(kFnFovTarget, map || probe ? hook_fov_target : nullptr);

@@ -27,6 +27,7 @@ void pc_fp_settings(int* on, int* fov, int* move, int* speed);      /* the value
 typedef struct pc_fp_rush { float go[3], fast, side; uint32_t alive; } pc_fp_rush;
 int  pc_fp_rushes(pc_fp_rush* o);
 float pc_fp_near(void);                   /* the near plane of the picture, cm (any thread): the game's 10, nearer from his eyes */
+int  pc_fp_amp(uint32_t cole);            /* where the game has the Amp: 0 nowhere, 1 on his back, 2 in his hand (the game's thread) */
 int  pc_fp_inside(void);                  /* 1 = the picture is from his eyes (any thread) */
 /* the pad (cellPad.c): what the title is about to read; returns the buttons to take away */
 void pc_fp_button(int from, int down, int own);               /* the "First person" control: from = 0 the keys, 1.. a controller; own: that controller has a button for it */

@@ -2390,8 +2390,8 @@ en: Six fuses and a copper coil. Tap for fast shots or hold to keep firing. Uses
 ar: ستة فيوزات وملف نحاسي. اضغط مرارًا لطلقات سريعة، أو استمر بالضغط لإطلاق متواصل. يستهلك طاقة قليلة.
 en: M16Hz
 ar: M16Hz
-en: A rifle that keeps firing as long as the trigger is held.
-ar: بندقية تطلق بلا توقف ما دمت تضغط الزناد.
+en: A quick burst for each pull. Hold the trigger to load one strong shot that jumps between enemies.
+ar: رشقة سريعة مع كل ضغطة. استمر بالضغط لتشحن طلقة واحدة قوية تقفز من عدو إلى آخر.
 en: Pinball
 ar: بينبول
 en: Bounces off walls and turns to the nearest enemy each time. Shoots round corners.

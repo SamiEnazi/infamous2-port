@@ -34,8 +34,13 @@ int main(int c, char** v)
       s_where = 0; words_find("C:\\a\\", w, sizeof w, there); OK(!strcmp(w, "C:\\a\\guns"), "nowhere: %s", w); }
 
     if (c < 3) return 2;
-    const char* words = v[1]; char root[600], a[700], b[700];
-    MKDIR(v[2]);
+    char words[600], root[600], a[700], b[700];
+    MKDIR(v[2]); snprintf(words, sizeof words, "%s/words", v[2]); MKDIR(words);
+    /* the shipped words, every one of them ready; here three of the guns are still to come */
+    for (int k = 0; k < N_KIND; k++) for (int i = 0; i < kCount[k]; i++) {
+        snprintf(a, sizeof a, "%s/%s.txt", v[1], key_of(k, i)); snprintf(b, sizeof b, "%s/%s.txt", words, key_of(k, i)); slurp(a); OK(strstr(s_text, "\n#: ready  = 1"), "%s is not ready", key_of(k, i));
+        if (k == PC_OWN_GUNS && i >= PC_GUN_M16HZ) { char* r = strstr(s_text, "\n#: ready  = 1"); if (r) strcpy(r, "\n#: ready  = 0\n#: locked = Coming soon.\n"); }
+        spew(b, s_text); }
     snprintf(root, sizeof root, "%s/dev_hdd0/home/00000001/savedata", v[2]);
     snprintf(a, sizeof a, "%s/guns/SLOT_1.txt", v[2]); snprintf(b, sizeof b, "%s/guns/SLOT_2.txt", v[2]);
     remove(a); remove(b);

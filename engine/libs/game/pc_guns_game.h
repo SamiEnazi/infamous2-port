@@ -15,6 +15,10 @@ void pc_guns_game_view(struct ppu_context* ctx, int place);             /* the c
 void pc_guns_game_event(struct ppu_context* ctx, uint32_t event, uint32_t a0, uint32_t a1);
 void pc_guns_game_new_world(void);                                      /* any thread: the game empties its world (a load, a respawn) */
 void pc_guns_game_damage(uint32_t victim, uint32_t damage);             /* PS3_PC_GUNS_PROBE: writes down the game's own hits */
+void pc_guns_eye(struct ppu_context* ctx, uint32_t cam);                /* before the camera's update: in the scope the picture is taken from the glass */
+void pc_guns_eye_back(struct ppu_context* ctx, uint32_t cam);           /* before a camera mode's frame or start: the game's own place again */
+float pc_guns_zoom(void);                               /* the aim camera, once in each of its frames: how many times nearer (the scope); 1 = none */
+float pc_guns_zoom_now(void);                           /* the same, only read (his own eyes: pc_fp.c) */
 int  pc_guns_test_aim(uint32_t aim_camera, float* yaw, float* pitch);    /* 1 = the test turns the aim camera to these (rad) */
 
 /* ---- the pad (cellPad.c): what the title is about to read. Returns the buttons to take away, *add = to press (the test's) */

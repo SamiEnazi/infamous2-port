@@ -261,11 +261,11 @@ static void gfx_after(void)
 {
     const eng_vp_memo* vp = NULL; const eng_fp_memo* fp = NULL;
     if (eng_guest_programs(&vp, &fp) && fp && PO_FP(fp->structural) == 0x136d0d1989147bd8ull) return;
-    s_gfx.phase = 0;
     if (g.be->set_composite && s_up_gate_comp) eng_composite_note();         /* the picture is brought up to the window's size now, not with the draw itself */
     rsx_dsp_surface sf;
     rsx_dsp_get_surface(&g.rsx, &sf);
-    if (sf.clip_w != g.width || sf.clip_h != g.height || eng_surface_format(sf.color_format) != RSX_BE_FMT_R8G8B8A8) return;
+    if (sf.clip_w != g.width || sf.clip_h != g.height || eng_surface_format(sf.color_format) != RSX_BE_FMT_R8G8B8A8) return;       /* one of the HUD's own small pictures, which may come first: still to do */
+    s_gfx.phase = 0;
     const u32 slot = eng_surface_get(sf.color_location[0], sf.color_offset[0], sf.clip_w, sf.clip_h, RSX_BE_FMT_R8G8B8A8);
     if (slot != ENG_INVALID) gfx_send(slot, 0, s_gfx.s.tick_i, s_gfx.s.tick_n);
 }
@@ -294,5 +294,5 @@ static void gfx_install(void)
     s_gfx.on = 1;
     g_pc_gfx_lights = gfx_lights;
     { extern float (*g_pc_fx_hand_hook)(float hand[3]); g_pc_fx_hand_hook = pc_guns_fx_hand; }      /* pc_fx_emitters.c */
-    if (!getenv("PS3_PC_GUNS_LINES")) ps3_setting_setenv("PS3_PC_GUNS_LINES", "0");       /* the simple lines of vk_overlay_guns.inc were only there until now */
+    if (!getenv("PS3_PC_GUNS_LINES")) ps3_setting_setenv("PS3_PC_GUNS_LINES", "0");       /* the simple lines of vk_overlay_guns.inc: every kind has its effect */
 }

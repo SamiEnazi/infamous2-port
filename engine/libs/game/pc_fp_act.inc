@@ -33,7 +33,7 @@ void pc_fp_power(uint32_t event, uint32_t power)
     if (event == 81u) s_act.cast = k; else if (event == 80u) { s_act.fired = k; s_act.flash = k; s_act.lead_t = 0.0f; } else s_act.over = k;
 }
 /* where the game has the Amp: 0 nowhere, 1 on his back, 2 in his hand */
-static int amp_where(uint32_t cole)
+int pc_fp_amp(uint32_t cole)
 {
     int amp = 0;
     for (uint32_t c = R32(cole + O_CHILD), i = 0; ok(c, 0x240u) && i < 64u; c = R32(c + O_NEXT), i++)
@@ -48,17 +48,22 @@ static void act_left(void)                               /* back in third person
 /* on the game's thread, once a frame of play */
 static void act_frame(uint32_t cole, uint32_t gun, int state, int fresh, int on, float dt)
 {
-    if (!s_act.set) { act_there(); s_act.amp = amp_where(cole); s_act.p.hold = s_act.amp == 2; }
-    if (!s_b.body && s_act.dt > 0.0f) { fpp_pass(&s_act.p, s_act.dt); s_act.dt = 0.0f; s_act.amp = amp_where(cole); }
+    if (!s_act.set) { act_there(); s_act.amp = pc_fp_amp(cole); s_act.p.hold = s_act.amp == 2; }
+    if (!s_b.body && s_act.dt > 0.0f) { fpp_pass(&s_act.p, s_act.dt); s_act.dt = 0.0f; s_act.amp = pc_fp_amp(cole); }
     s_act.dt = clamp(s_act.dt + dt, 0.0f, 0.1f); s_act.state = s_fp_state = state;
     pc_guns_state g;
     fpp_in in; memset(&in, 0, sizeof in);
     if (pc_guns_on() && pc_guns_read(&g)) {
-        in.armed = g.weapon != PC_GUN_AMP && g.out && pc_gun_model_grip();
+        in.armed = g.weapon != PC_GUN_AMP && g.out && pc_gun_model_grip(g.weapon) ? g.weapon : 0;
+        if (in.armed) {                                  /* the gun against his wrist: its axes are the hand's own (fph_hand), its zero 8.5 cm ahead of the wrist, 4.0 to its right and 0.4 above */
+            const pc_gun_grip* const k = pc_gun_model_grip(g.weapon);
+            in.rig.kind = k->two ? FPC_LONG : g.weapon == PC_GUN_SHORT_FUSE ? FPC_SHORT : FPC_RAY; in.rig.sights = k->eye[2] > 1.0f ? k->eye[2] : 15.0f;
+            if (g.weapon != PC_GUN_SHORT_FUSE) { in.rig.muzzle[0] = 8.46f + k->muzzle[0]; in.rig.muzzle[1] = -3.98f + k->muzzle[1]; in.rig.muzzle[2] = 0.39f + k->muzzle[2]; }
+        }
         in.shots = g.shot_count; in.dry = g.dry_count; in.shot_age = clamp(g.shot_age, 0.0f, 1e3f); in.kick = clamp(g.shot_strength, 0.0f, 1.0f); s_act.frame = g.frame;
         const float to[3] = { g.reticle[0] - s_b.eye[0], g.reticle[1] - s_b.eye[1], g.reticle[2] - s_b.eye[2] }, far_ = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
         in.far_ = g.aiming && far_ < 20000.0f ? far_ : 1500.0f;
-        memset(&s_act.shot, 0, sizeof s_act.shot); pc_gun_shot(g.shot_count, g.shot_age, &s_act.shot);
+        memset(&s_act.shot, 0, sizeof s_act.shot); pc_gun_idle(g.weapon, g.time, &s_act.shot); pc_gun_shot(g.weapon, g.shot_count, g.shot_age, &s_act.shot);
     }
     /* a blow: he goes into it, or the game writes its start again in the middle of a chain */
     const uint32_t since = R32(gun + 0x728u);
@@ -125,7 +130,8 @@ static int act_arms(uint32_t cole, uint32_t joints, const float* pal, const floa
     fpp* const m = &s_act.p;
     fpp_step(m, dt, s_act.shown);
     const int ours = m->clip >= 0; s_fp_ours = ours;
-    { const float w = clamp(m->w * s_b.w, 0.0f, 1.0f); s_by = 1.0f + (s_close - 1.0f) * w * w * (3.0f - 2.0f * w); }
+    { const float w = clamp(m->w * s_b.w, 0.0f, 1.0f); static float long_; long_ += ((m->gun && m->rig.kind == FPC_LONG ? 1.0f : 0.0f) - long_) * (1.0f - expf(-10.0f * dt)); if (!(long_ >= 0.0f && long_ <= 1.0f)) long_ = 0.0f;
+      s_by = 1.0f + (s_close * (1.0f - 0.3f * long_) - 1.0f) * w * w * (3.0f - 2.0f * w); }      /* (a long gun reaches further ahead than his hands do) */
     pc_fp_sparks sp; memset(&sp, 0, sizeof sp); s_sparks = sp;
     if (!fine(s_act.shown, 2 * FPC_N) || !fine(&m->w, 1)) { memset(&s_act.shown, 0, sizeof s_act.shown); s_act.set = 0; pc_fp_sparks_set(&sp); return 0; }
     if (off) { pc_fp_sparks_set(&sp); return 0; }
@@ -136,14 +142,14 @@ static int act_arms(uint32_t cole, uint32_t joints, const float* pal, const floa
     for (uint32_t j = 0; j < all; j++) up[j] = (int16_t)R16(par + 2u * j);
     fph_in in; memset(&in, 0, sizeof in);
     in.joint = act_joint; in.rest = act_rest; in.of = &h; in.parent = up; in.joints = (int)bones; memcpy(in.eye, s_b.eye, 12); in.yaw = s_yaw; in.pitch = s_pitch; in.anchored = 1;
-    static fph_fist fist; static int fists;
+    static fph_fist fist, other; static int fists;
     if (m->gun && ours) {                                /* round the gun as its pack says, but as far as the movement lets them go */
-        if (!fists) { const pc_gun_grip* g = pc_gun_model_grip(); if (g) { fph_fist_of(g->nfist, g->fist_j, g->fist_q, &fist); fists = 1; } }
-        if (fists) in.fist[0] = (const float (*)[4])fist.q;
+        if (fists != m->which) { const pc_gun_grip* g = pc_gun_model_grip(m->which); if (g) { fph_fist_of(g->nfist, g->fist_j, g->fist_q, &fist); other = fist; fph_fist_plain(&other); fists = m->which; } }
+        if (fists == m->which) in.fist[0] = (const float (*)[4])fist.q;
         for (int f = 0; f < 5; f++) in.loose[0][f] = f == 1 ? m->hold_.index : m->hold_.loose;
     }
     static float go[2];                                  /* how far each hand goes along with the view up and down: as what it is doing says (with the gun out the left one has a movement of its own) */
-    { const float r_ = ours ? kClip[m->clip].follow : 0.5f, to_[2] = { ours && m->left >= 0 ? kClip[m->left].follow : r_, r_ }; for (int i = 0; i < 2; i++) go[i] += (to_[i] - go[i]) * (1.0f - expf(-8.0f * dt)); }
+    { const float r_ = ours ? kClip[m->clip].follow : 0.5f, to_[2] = { ours && m->left >= 0 ? fpp_clip(m, m->left)->follow : r_, r_ }; for (int i = 0; i < 2; i++) go[i] += (to_[i] - go[i]) * (1.0f - expf(-8.0f * dt)); }
     int any = 0, seen = 0;
     pc_fp_hand_at pts[2]; memset(pts, 0, sizeof pts);
     /* on a ledge, a pipe, a wall: his hands are the game's, for they have hold of it; his arms would pass right before the eye */
@@ -204,6 +210,17 @@ static int act_arms(uint32_t cole, uint32_t joints, const float* pal, const floa
         fpp_qmul(z, s + 3, hand.q);
         hand.elbow = s[7]; hand.thumb[0] = s[8]; hand.thumb[1] = s[9]; for (int k = 0; k < 4; k++) hand.finger[k] = clamp(s[10 + k] + air.finger[k], fminf(s[10 + k], 0.0f), 100.0f);
         hand.fan = s[14];
+        in.fix[i] = 0.0f;
+        if (i && m->gun && ours && m->with > 0.0f && arm[0].on) {      /* the second handle, wherever the gun is by now; and on the bolt */
+            float rows[PC_GUN_PARTS][12], at[12], to[12]; const pc_gun_grip* const g = pc_gun_model_grip(m->which);
+            if (g && g->two && pc_gun_model_rows(m->which, q + 12u * PC_GUN_HAND, &m->move, rows, at)) {
+                const float x = m->with * m->with * (3.0f - 2.0f * m->with);
+                float elbow[3]; fph_elbow(at, in.eye, in.yaw, elbow);
+                pc_gun_other(g->fore, g->knob, g->pins.hammer, elbow, m->which == PC_GUN_BOLTACTION && m->shots ? m->age : 99.0f, to);
+                fph_other(at, g->hand, to, in.fix_at[1], &in.fix_turn[1]);
+                if (fine(in.fix_at[1], 3) && fine(in.fix_turn[1].r, 9)) { in.fix[1] = x; in.fist[1] = (const float (*)[4])other.q; for (int f = 0; f < 5; f++) in.loose[1][f] = 1.0f - x; }
+            }
+        }
         if (ours && !in.fist[i]) fph_round(&in, &hand, i);
         arm[i].on = fph_arm(&in, &hand, i, go[i], all_, s_rig.arm, q, &arm[i].a, &arm[i].m, &arm[i].tip, &arm[i].pts);
         if (!arm[i].on) { static int said; if (s_log && said++ < 5) fprintf(stderr, "[first-person] his %s arm cannot be led there\n", i ? "right" : "left"); continue; }
@@ -221,8 +238,8 @@ static int act_arms(uint32_t cole, uint32_t joints, const float* pal, const floa
     }
     /* where the gun is by now */
     if (m->gun && ours && arm[0].on) {
-        float rows[PC_GUN_PARTS][12], at[12]; const pc_gun_grip* g = pc_gun_model_grip();
-        if (g && pc_gun_model_rows(q + 12u * PC_GUN_HAND, &m->move, rows, at)) {
+        float rows[PC_GUN_PARTS][12], at[12]; const pc_gun_grip* g = pc_gun_model_grip(m->which);
+        if (g && pc_gun_model_rows(m->which, q + 12u * PC_GUN_HAND, &m->move, rows, at)) {
             const float up_[3] = { g->muzzle[0], g->muzzle[1], g->muzzle[2] + 10.0f }, back_[3] = { g->muzzle[0] - 10.0f, g->muzzle[1], g->muzzle[2] }; float w[4][3];
             for (int a = 0; a < 3; a++) {
                 const float* r = at + 4 * a;
@@ -232,7 +249,7 @@ static int act_arms(uint32_t cole, uint32_t joints, const float* pal, const floa
             }
             float e[3][3]; from_eye(w[0], sp.muzzle); from_eye(w[1], e[1]); from_eye(w[2], e[2]); from_eye(w[3], sp.drum);
             for (int a = 0; a < 3; a++) { sp.way[a] = sp.muzzle[a] - e[1][a]; sp.over[a] = e[2][a] - sp.muzzle[a]; }
-            if (fpa_unit(s_act.way) > 1e-3f && fpa_unit(sp.way) > 1e-3f && fpa_unit(sp.over) > 1e-3f) { sp.gun = 1; sp.turned = m->move.drum; }
+            if (fpa_unit(s_act.way) > 1e-3f && fpa_unit(sp.way) > 1e-3f && fpa_unit(sp.over) > 1e-3f) { sp.gun = m->which; sp.turned = m->move.drum; }
         }
     }
     /* whatever ends the clip, the current goes out softly */
@@ -248,7 +265,7 @@ static int act_arms(uint32_t cole, uint32_t joints, const float* pal, const floa
         s_drop.burst = 0; const float at[3] = { 1.0f, -7.0f, 74.0f }, up_[3] = { 0.0f, 1.0f, 0.0f };
         if (m->clip == FPC_SLAM) { fps_burst(&s_act.show, PC_FP_CLAP, 1.0f, at, up_); fps_burst(&s_act.show, PC_FP_OPEN, 1.0f, at, up_); }
     }
-    fps_step(&s_act.show, !ours ? 0 : act ? &kClip[act] : cast ? &kClip[FPC_CAST] : &kClip[m->clip], act ? m->act_t : m->t, dt, m->moment && m->mirror, pts, seen, &sp);
+    fps_step(&s_act.show, !ours ? 0 : act ? &kClip[act] : cast ? &kClip[FPC_CAST] : fpp_clip(m, m->clip), act ? m->act_t : m->t, dt, m->moment && m->mirror, pts, seen, &sp);
     /* the lightning itself starts at the hand in the picture */
     s_lead.on = 0;
     for (int i = 0; i < 2; i++) {
@@ -260,6 +277,9 @@ static int act_arms(uint32_t cole, uint32_t joints, const float* pal, const floa
         for (int a = 0; a < 3; a++) { s_hands[i].ours[a] = arm[i].pts.palm[a]; s_hands[i].way[a] = arm[i].pts.way[a]; }
         if (!fine(s_hands[i].ours, 3) || !fine(s_hands[i].way, 3)) s_hands[i].on = 0;
     }
+    s_game_amp.left -= dt;
+    if (ours && s_fp_state != 15 && s_act.amp == 2 && (!m->hold || m->right == FPC_AWAY)) s_game_amp.left = 1.2f;      /* (what is left of it dies away after the game has put it away too) */
+    if (s_game_amp.left > 0.0f && !(read3(joints + 64u * J_CARRIED + 0x30u, s_game_amp.at[0]) && read3(joints + 64u * J_BACK + 0x30u, s_game_amp.at[1]))) s_game_amp.left = 0.0f;
     { const int i = act == FPC_THROW; float at[3];
       if (cast && act != FPC_BLAST && s_act.lead_t < 0.6f && arm[i].on && read3(joints + 64u * (i ? 83u : 52u) + 0x30u, at)) {
         s_lead.on = 1; for (int a = 0; a < 3; a++) { s_lead.from[a] = at[a]; s_lead.by[a] = arm[i].pts.palm[a] + 3.0f * arm[i].pts.way[a] - at[a]; }
@@ -272,7 +292,7 @@ static int act_arms(uint32_t cole, uint32_t joints, const float* pal, const floa
       on += ((!m->hold || !arm[1].on ? 0.0f : swing ? 1.0f : 0.30f + 0.45f * full) - on) * (1.0f - expf(-11.0f * dt));
       for (int i = 0; i < 2; i++) if (seen >> i & 1) { const float p = 0.40f * full, v = 0.60f * full; if (sp.power[i] < p) sp.power[i] = p; if (sp.vein[i] < v) sp.vein[i] = v; }
       sp.amp = on; }
-    if (sp.gun) {                                        /* its fork is never quite dead: more when he aims, most right after a shot and when it has been charged */
+    if (sp.gun) {                                        /* its mouth is never quite dead: more when he aims, most right after a shot and when it has been charged */
         static float fork; float to = m->left == FPC_GUN_AIM ? 0.42f : 0.20f; if (m->clip == FPC_GUN_CHARGE && m->t > 2.05f) to = m->t < 3.2f ? 1.0f : 0.6f;
         const float hot = 1.1f * expf(-m->shot_t / 0.35f); if (hot > to) to = hot;
         fork += ((to > 1.0f ? 1.0f : to) - fork) * (1.0f - expf(-(to > fork ? 25.0f : 4.0f) * dt)); sp.fork = fork;

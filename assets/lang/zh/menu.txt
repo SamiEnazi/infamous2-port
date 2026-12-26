@@ -2557,8 +2557,8 @@ en: Fires a slow ball that pulls everything in and then explodes.
 zh: 发射缓慢的能量球，把周围的一切吸进来，然后爆炸。
 en: M16Hz
 zh: M16Hz
-en: A rifle that keeps firing as long as the trigger is held.
-zh: 按住扳机就会持续射击的步枪。
+en: A quick burst for each pull. Hold the trigger to load one strong shot that jumps between enemies.
+zh: 每扣一次扳机就是一轮快速点射。按住可以蓄力，打出一发在敌人之间跳跃的重击。
 en: Pinball
 zh: Pinball
 en: Bounces off walls and turns to the nearest enemy each time. Shoots round corners.

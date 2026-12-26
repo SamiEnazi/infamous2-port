@@ -11,16 +11,19 @@
 #include "pc_gun_parts.h"
 
 typedef struct fpp_soft { float x, v; } fpp_soft;
+/* a gun in his hand: FPC_SHORT .. FPC_LONG; its muzzle against his wrist when that is not turned (all 0: Short Fuse's); how high its sights are over its own zero, cm */
+typedef struct fpp_rig { int kind; float muzzle[3], sights; } fpp_rig;
 /* what the game says, once a frame */
 typedef struct fpp_in {
     int state, fresh, blow;                              /* the game's number for what he does; it has just begun; a blow begins (or the next of a chain) */
-    int wire, hover, aim, armed, amp;                    /* on a wire or a rail; held up; aiming; the gun is out; the Amp: 0 none, 1 on his back, 2 in his hand */
+    int wire, hover, aim, armed, amp;                    /* on a wire or a rail; held up; aiming; which gun is out (0: none); the Amp: 0 none, 1 on his back, 2 in his hand */
     float dt, speed, stick, up, quiet;                   /* s; cm/s; 0 .. 1; cm/s upwards; for how long nobody has touched anything */
     unsigned chance;
     unsigned shots, dry; float shot_age, kick, far_;     /* the gun: how often it has fired, and clicked with nothing in it; s since the last shot, how hard it was; cm to what he aims at */
     int hang, grabs, drop; float soon, toward;           /* he hangs by his hands; the game is about to catch something with them; the thunder drop: s until the ground; cm/s towards what he last hung on */
     int cast, fired, over;                               /* his own powers (FPP_BOLT ..): one begins, it leaves his hand, it is over */
     int open, thrown;                                    /* nothing in front of him that hands could take hold of; a blow threw him down */
+    fpp_rig rig;                                         /* what the gun that is out is like: read when it comes into his hand */
 } fpp_in;
 enum { FPP_BOLT = 1, FPP_THROW, FPP_LAUNCH, FPP_BLAST, FPP_SHIELD };
 typedef struct fpp_hand {
@@ -35,15 +38,16 @@ typedef struct fpp {
     float w, paced, was_phase; fpp_soft soft;            /* 0 the game's own hands .. 1 ours; steps a second */
     fpp_hand hand[2];
     int blows, blow, last, land, up, right; float blow_at, land_for, air, next, right_t, drawn;
-    /* the gun in his left hand: 0 none, 1 on its way out of the holster, 2 in the hand, 3 on its way back; what the hand does; since when */
-    int have, left, armed, in_hand; float left_t, dry_t, shot_t, far_, aimed;
-    unsigned shots, dry; float age; fpp_soft up_, back_, way_[5], sway[3];   /* the kick; what the gun did in the hand before another movement began: it dies away */
+    /* the gun in his left hand: which one (the last he had out); 0 none, 1 on its way out of the holster, 2 in the hand, 3 on its way back; what the hand does; since when */
+    fpp_rig rig; float with;                             /* .. and what that one is like; 0 .. 1: his right hand is on its second handle */
+    int which, have, left, armed, in_hand; float left_t, dry_t, shot_t, far_, aimed;
+    unsigned shots, dry; float age; fpp_soft up_, back_, way_[6], sway[3];   /* the kick; what the gun did in the hand before another movement began: it dies away */
     float sunk;                                          /* s since the thunder drop was last at it */
     float hung, held;                                    /* s since he last hung by his hands; s on what he holds now */
     int act, act_gone; float act_t, act_for, cast_t;              /* a power of his own: its clip (0 none), whether it has left the hand; since when; since the last one left */
     fpc_hold hold_; pc_gun_move move;                    /* in the picture: how far the fingers have let go (hold_.loose, .index); where the gun's parts are */
 } fpp;
-enum { FPP_FREE = 5 };
+enum { FPP_FREE = 6 };
 #define FPP_UP   3.2f                                    /* the kick: there in two or three pictures, back before the next shot */
 #define FPP_BACK 3.6f
 
@@ -51,6 +55,8 @@ static inline int fpp_swing(int c) { return c >= FPC_SWING1 && c <= FPC_SWING3; 
 static inline int fpp_drops(int c) { return c == FPC_DROP || c == FPC_SLAM; }        /* the thunder drop: the Amp is in his hand as in a blow */
 static inline float fpp_left_t(const fpp* p) { return p->left == p->clip ? p->t : p->left_t; }      /* the same movement as both: in step with it */
 static inline float fpp_len(int c) { return kClip[c].key[kClip[c].n - 1].t; }
+static inline const fpc_clip* fpp_clip(const fpp* p, int c) { return fpc_of(p->rig.kind, c); }      /* a clip as the gun he has makes it */
+static inline float fpp_long(const fpp* p, int c) { const fpc_clip* k = fpp_clip(p, c); return k->key[k->n - 1].t; }
 static inline void fpp_follow(fpp_soft* s, float hz, float dt)               /* to nothing, without going past it */
 {
     const float w = 6.28318531f * hz, e = expf(-w * dt), j = s->v + w * s->x;
@@ -89,6 +95,7 @@ static inline void fpp_choose(fpp* p, const fpp_in* g)
     p->sunk = g->drop ? 0.0f : p->sunk + g->dt;
     p->hung = g->hang ? 0.0f : g->state != 7 && g->state != 13 && g->state != 14 ? 99.0f : p->hung + g->dt; p->held = g->state == 13 || g->state == 14 ? p->held + g->dt : 0.0f;
     const int goes = g->stick > 0.2f && (g->state == 2 || g->state == 3 || g->state == 0);
+    const int long_ = g->armed && g->rig.kind == FPC_LONG;      /* it needs both hands: the Amp goes away first, and at once */
     int want = -1;
     switch (g->state) {
     case 0: case 2: case 3: want = goes && g->speed > 40.0f ? g->speed > (p->clip == FPC_RUN ? 470.0f : 560.0f) ? FPC_RUN : FPC_WALK : FPC_IDLE; break;
@@ -121,7 +128,7 @@ static inline void fpp_choose(fpp* p, const fpp_in* g)
     if (g->blow) want = FPC_SWING1 + p->blows;
     else if (fpp_swing(p->clip) && want >= 0 && (want == FPC_IDLE || want == FPC_READY || want == FPC_WALK || want == FPC_RUN) && p->t < (goes && g->state != 15 ? 0.62f : fpp_len(p->clip))) want = p->clip;
     /* and then he stands ready, as long as the game has the Amp out */
-    else if (want == FPC_IDLE && p->hold && (g->amp == 2 || p->blow_at < 1.5f) && p->blow_at < FPP_READY_FOR) want = FPC_READY;
+    else if (want == FPC_IDLE && p->hold && !long_ && (g->amp == 2 || p->blow_at < 1.5f) && p->blow_at < FPP_READY_FOR) want = FPC_READY;
     /* a landing is shown to its end, standing; walking on, its first part */
     if (p->land) {
         if (want < 0 || g->state == 7 || g->state == 13 || g->state == 14 || g->state == 15 || fpp_swing(want) || g->state == 5 || p->land_for > (goes ? 0.24f : fpp_len(p->land))) p->land = 0;
@@ -131,7 +138,7 @@ static inline void fpp_choose(fpp* p, const fpp_in* g)
     const int still = want == FPC_IDLE && g->state == 0 && g->quiet > 0.0f && !p->hold && !g->aim && g->armed == p->armed && (!g->armed || p->have == 2);
     p->armed = g->armed;
     if (!still) { p->moment = 0; if (!(g->quiet > 0.0f)) p->next = 7.0f + (float)(g->chance % 400u) * 0.01f; }
-    else if (p->moment) { if (p->clip == p->moment && p->t >= fpp_len(p->moment)) { p->moment = 0; p->next = g->quiet + 11.0f + (float)(g->chance % 900u) * 0.01f; } }
+    else if (p->moment) { if (p->clip == p->moment && p->t >= fpp_long(p, p->moment)) { p->moment = 0; p->next = g->quiet + 11.0f + (float)(g->chance % 900u) * 0.01f; } }
     else if (g->quiet > p->next) {
         p->last = g->armed ? p->last == FPC_GUN_TWIRL ? FPC_GUN_CHARGE : FPC_GUN_TWIRL : p->last == FPC_SPARK ? FPC_BALL : FPC_SPARK;
         p->moment = p->last; p->mirror = p->last == FPC_SPARK && (g->chance >> 7 & 1u);
@@ -145,7 +152,7 @@ static inline void fpp_choose(fpp* p, const fpp_in* g)
     if (want < 0) p->hold = g->amp == 2;                 /* (the game's hands: as the game has it) */
     else if (fpp_swing(want) || fpp_drops(want)) { if (!p->hold && (p->t >= FPC_DRAWN || want == FPC_SLAM)) { p->hold = 1; p->drawn = 0.0f; } }
     else if (want == FPC_READY) { if (!p->hold && g->amp == 2) p->hold = 1; }
-    else if (p->hold) right = p->right == FPC_AWAY || !(g->amp == 2 && p->blow_at < FPP_READY_FOR) ? FPC_AWAY : FPC_CARRY;
+    else if (p->hold) right = p->right == FPC_AWAY || long_ || !(g->amp == 2 && p->blow_at < FPP_READY_FOR) ? FPC_AWAY : FPC_CARRY;
     else if (p->right == FPC_AWAY && p->right_t < fpp_len(FPC_AWAY)) right = FPC_AWAY;
     /* his own powers, without the gun: a hand towards the place, and what each of them does */
     const int bare = want >= 0 && !g->armed && !p->have && !fpp_swing(want) && !fpp_drops(want) && !kClip[want].hold && want != FPC_GRIND && want != FPC_HOVER && want != FPC_DRAIN;
@@ -166,13 +173,11 @@ static inline void fpp_choose(fpp* p, const fpp_in* g)
         p->cast_t = 0.0f;
     }
     if (p->act && p->act != FPC_LAUNCH && p->act != FPC_SHIELD && !p->hold) right = p->act;
-    if (right != p->right || g->blow || (anew && right == p->act)) { p->right = right; p->right_t = 0.0f; }
-    if (right == FPC_AWAY && p->right_t >= FPC_STOWED) p->hold = 0;
     /* his left: the gun */
     if (g->shots != p->shots) {
         if (p->shots != ~0u && g->armed) {               /* the arm takes the kick: up and back, a series less than the first */
             const float k = (g->kick < 0.2f ? 0.2f : g->kick > 1.0f ? 1.0f : g->kick) * (p->shot_t < 0.35f ? 0.65f : 1.0f), wild = 0.8f + 0.4f * (float)(g->chance >> 9 & 255u) / 255.0f;
-            p->up_.v += 17.0f * k * wild * 2.71828f * 6.28318531f * FPP_UP; p->back_.v += 4.6f * k * 2.71828f * 6.28318531f * FPP_BACK; p->shot_t = 0.0f;
+            p->up_.v += (p->rig.kind == FPC_LONG ? 6.5f : 17.0f) * k * wild * 2.71828f * 6.28318531f * FPP_UP; p->back_.v += 4.6f * k * 2.71828f * 6.28318531f * FPP_BACK; p->shot_t = 0.0f;
         }
         p->shots = g->shots;
     }
@@ -180,21 +185,31 @@ static inline void fpp_choose(fpp* p, const fpp_in* g)
     if (g->dry != p->dry) { if (p->dry != ~0u && g->armed) p->dry_t = 0.0f; p->dry = g->dry; }
     p->far_ += ((g->far_ > 60.0f ? g->far_ < 20000.0f ? g->far_ : 20000.0f : 60.0f) - p->far_) * (1.0f - expf(-14.0f * g->dt));
     const int hot = g->aim || p->shot_t < 0.45f || p->dry_t < 0.4f;
+    int other = g->armed && g->armed != p->which;        /* another gun: first the one he has goes, and then the one he wants comes */
+    if (other && (want < 0 || !p->in_hand)) p->have = other = 0;
+    if (g->armed && !p->have) p->which = g->armed;
+    if (g->armed == p->which) p->rig = g->rig;
     if (want < 0) p->have = g->armed && !g->hang ? 2 : 0;      /* (on a wall his hands are the game's, and both hold on) */
     else if (g->armed && want != FPC_CLIMB && want != FPC_REACH && !(g->state == 7 && p->hung < 0.6f && !g->aim)) {      /* (up a wall, and from hold to hold, he needs both hands) */
-        if (p->have == 3) p->have = p->in_hand ? 2 : 0;
-        if (!p->have) { p->have = 1; p->left = -1; }
-        else if (p->have == 1 && (p->left_t >= fpp_len(FPC_GUN_DRAW) || (hot && p->left_t >= FPC_GUN_GRAB + 0.05f))) p->have = 2;
+        if (other) { if (p->have != 3) { p->have = 3; p->left = -1; } }
+        else if (p->have == 3) p->have = p->in_hand ? 2 : 0;
+        if (!p->have) { if (!(long_ && p->hold)) { p->have = 1; p->left = -1; } }
+        else if (p->have == 1 && (p->left_t >= fpp_long(p, FPC_GUN_DRAW) || (hot && p->left_t >= FPC_GUN_GRAB + 0.05f))) p->have = 2;
     } else if (p->have == 1 && p->left_t < FPC_GUN_GRAB) p->have = 0;
     else if (p->have == 1 || p->have == 2) { p->have = 3; p->left = -1; }
-    else if (p->have == 3 && p->left_t >= fpp_len(p->left)) p->have = 0;
-    const int quick = g->state == 15 || g->state == 5 || g->state == 7 || fpp_swing(want) || fpp_drops(want);
+    else if (p->have == 3 && p->left_t >= fpp_long(p, p->left)) p->have = 0;
+    const int quick = other || g->state == 15 || g->state == 5 || g->state == 7 || fpp_swing(want) || fpp_drops(want);
     int left = want;
     if (want >= 0 && p->have) left = p->have == 1 ? FPC_GUN_DRAW : p->have == 3 ? p->left == FPC_GUN_STOW && !quick ? FPC_GUN_STOW : p->left == FPC_GUN_DROP || quick ? FPC_GUN_DROP : FPC_GUN_STOW :
         hot ? FPC_GUN_AIM : kClip[want].hold ? want : want == FPC_RUN ? FPC_GUN_RUN : FPC_GUN;
     if (bare && p->act && p->act != FPC_THROW) left = p->act;
     else if (bare && (g->aim || p->act || p->cast_t < 0.45f)) left = FPC_CAST;
     if (left != p->left || (g->blow && left == want) || (anew && left == p->act)) { p->left = left; p->left_t = 0.0f; }
+    if (p->rig.kind == FPC_LONG && p->have && right == want && !p->hold) right = left;      /* a long gun is for both hands */
+    if (right != p->right || g->blow || (anew && right == p->act)) { p->right = right; p->right_t = 0.0f; }
+    if (right == left && right >= FPC_GUN && right <= FPC_GUN_CHARGE) p->right_t = fpp_left_t(p);
+    if (right == FPC_AWAY && long_) p->right_t += g->dt * (hot ? 1.7f : 0.8f);      /* the gun waits for that hand: quicker, and quickest when he aims */
+    if (right == FPC_AWAY && p->right_t >= FPC_STOWED) p->hold = 0;
     if (p->act) { if (left == p->act) p->left_t = p->act_t; if (right == p->act) p->right_t = p->act_t; }
     p->in_hand = p->have == 2 || (p->have == 1 && p->left_t >= FPC_GUN_GRAB) || (p->have == 3 && p->left_t < (p->left == FPC_GUN_DROP ? FPC_GUN_LOST : FPC_GUN_GONE));
     p->gun = p->in_hand;
@@ -206,8 +221,8 @@ static inline void fpp_turn(const float up, float q[4])      /* about the view's
 /* the gun in his hand, on top of what the hand does: brought onto the place he aims at, the kick, a click with nothing in it; and its parts */
 static inline void fpp_gun(fpp* p, float dt, float o[FPC_N])
 {
-    const int with = p->left >= 0 && kClip[p->left].hold; fpc_hold h; memset(&h, 0, sizeof h);
-    if (with) h = fpc_hold_at(kClip[p->left].hold, kClip[p->left].holds, fpp_left_t(p));
+    const int with = p->left >= 0 && fpp_clip(p, p->left)->hold; fpc_hold h; memset(&h, 0, sizeof h);
+    if (with) h = fpc_hold_at(fpp_clip(p, p->left)->hold, fpp_clip(p, p->left)->holds, fpp_left_t(p));
     float *a = &h.loose, *was = &p->hold_.loose;
     if (p->hold_.t != (float)p->left) {                  /* another movement: from where it is, the short way round */
         for (int k = 0; k < FPP_FREE; k++) {
@@ -217,13 +232,14 @@ static inline void fpp_gun(fpp* p, float dt, float o[FPC_N])
         p->hold_.t = (float)p->left;
     }
     for (int k = 0; k < FPP_FREE; k++) { fpp_follow(&p->way_[k], 4.2f, dt); was[k] = a[k] + p->way_[k].x; }
-    for (int k = 0; k < 2; k++) was[k] = was[k] < 0.0f ? 0.0f : was[k] > 1.0f ? 1.0f : was[k];
+    for (int k = 0; k < FPP_FREE; k += k == 1 ? 4 : 1) was[k] = was[k] < 0.0f ? 0.0f : was[k] > 1.0f ? 1.0f : was[k];
+    { const float to = p->rig.kind == FPC_LONG && p->gun && !p->hold && p->right == p->left ? 1.0f - p->hold_.apart : 0.0f; p->with += (to - p->with) * (1.0f - expf(-18.0f * dt)); if (p->with < 0.001f) p->with = 0.0f; }
     fpp_follow(&p->up_, FPP_UP, dt); fpp_follow(&p->back_, FPP_BACK, dt);
     p->up_.x = p->up_.x > 34.0f ? 34.0f : p->up_.x; p->back_.x = p->back_.x > 9.0f ? 9.0f : p->back_.x;
     memset(&p->move, 0, sizeof p->move);
-    pc_gun_shot(p->shots == ~0u ? 0u : p->shots, p->age, &p->move);
-    p->move.drum += p->hold_.drum; p->move.spin = p->hold_.spin; p->move.tilt = p->hold_.tilt;
-    if (p->dry_t < 0.3f && p->dry_t < p->shot_t) { pc_gun_move m; memset(&m, 0, sizeof m); pc_gun_shot(1u, p->dry_t, &m); p->move.hammer = m.hammer; p->move.press = m.press; }
+    pc_gun_idle(p->which, p->time, &p->move); pc_gun_shot(p->which, p->shots == ~0u ? 0u : p->shots, p->age, &p->move);
+    if (p->which == 1) p->move.drum += p->hold_.drum; p->move.spin = p->hold_.spin; p->move.tilt = p->hold_.tilt;
+    if (p->dry_t < 0.3f && p->dry_t < p->shot_t) { pc_gun_move m; memset(&m, 0, sizeof m); pc_gun_shot(p->which, 1u, p->dry_t, &m); if (p->which == 1) p->move.hammer = m.hammer; p->move.press = m.press; }
     const float to = p->left == FPC_GUN_AIM ? 1.0f : 0.0f; p->aimed += (to - p->aimed) * (1.0f - expf(-13.0f * dt));
     if (!p->gun) {                                       /* the bare hand takes its own kick, and the fingers fly open */
         if (p->left != FPC_CAST) return;
@@ -234,7 +250,9 @@ static inline void fpp_gun(fpp* p, float dt, float o[FPC_N])
         return;
     }
     if (p->aimed > 0.004f) {                             /* the barrel's line through the place itself: from the muzzle, 30.5 cm before the wrist, 3.6 to its right, 7.6 above it */
-        const fpa_rot r = fph_quat(o + 3); const float m[3] = { 30.5f, -3.56f, 7.65f }; float v[3]; fpa_turn(v, &r, m);
+        static const float kShort[3] = { 30.5f, -3.56f, 7.65f };
+        if (p->rig.kind == FPC_LONG) o[2] -= p->aimed * (p->rig.sights - 15.0f);
+        const fpa_rot r = fph_quat(o + 3); const float* const m = p->rig.muzzle[0] > 1.0f ? p->rig.muzzle : kShort; float v[3]; fpa_turn(v, &r, m);
         const float x = p->far_ - o[0] - v[0], f = x > 25.0f ? x : 25.0f, yaw = p->aimed * atan2f(-(o[1] + v[1]), f), up = p->aimed * atan2f(-(o[2] + v[2]), f);
         const float t[4] = { 0.0f, 0.0f, sinf(0.5f * yaw), cosf(0.5f * yaw) }; float q[4]; fpp_qmul(t, o + 3, q); memcpy(o + 3, q, 16); fpp_turn(up * 57.29578f, o + 3);
     }
@@ -248,7 +266,7 @@ static inline void fpp_mirror(float o[2 * FPC_N])        /* left and right chang
 /* what a clip has at its time t, both hands */
 static inline void fpp_at(const fpp* p, int clip, float t, float o[2 * FPC_N])
 {
-    const fpc_clip* c = &kClip[clip];
+    const fpc_clip* c = fpp_clip(p, clip);
     fpc_eval(c->key, c->n, c->loop, clip == FPC_RUN || clip == FPC_WALK || clip == FPC_GUN_RUN ? p->phase : t, o);
 }
 static inline float fpp_rate(int c)                      /* how quickly what was before dies away, Hz */
@@ -259,9 +277,9 @@ static inline float fpp_rate(int c)                      /* how quickly what was
 static inline void fpp_both(const fpp* p, float on, float both[2 * FPC_N])
 {
     const float phase = p->phase + p->paced * on, u = phase - floorf(phase);
-    fpp q; q.phase = u;
+    fpp q; q.phase = u; q.rig = p->rig;
     fpp_at(&q, p->clip, p->t + on, both);
-    if (kClip[p->clip].glow) fps_alive(both, fpc_glow_at(kClip[p->clip].glow, kClip[p->clip].glows, kClip[p->clip].loop ? 1.0f : p->t).tense, p->time + on);
+    { const fpc_clip* const c = fpp_clip(p, p->clip); if (c->glow) fps_alive(both, fpc_glow_at(c->glow, c->glows, c->loop ? 1.0f : p->t).tense, p->time + on); }
     if ((p->moment && p->mirror) || (p->lead && (p->clip == FPC_CLIMB || p->clip == FPC_REACH))) fpp_mirror(both);
     if (p->right != p->clip && p->right >= 0) { float r[2 * FPC_N]; fpp_at(&q, p->right, p->right == FPC_CARRY ? u * fpp_len(FPC_CARRY) : p->right_t + on, r); memcpy(both + FPC_N, r + FPC_N, FPC_N * sizeof(float)); }
     if (p->left != p->clip && p->left >= 0) {

@@ -150,7 +150,7 @@ static void pose_copy(uint32_t unit)
         bad = _mm_or_si128(bad, _mm_cmpeq_epi32(_mm_and_si128(v, top), top));
         _mm_storeu_si128((__m128i*)(out + 4u * r), v);
     }
-    if (q->bones == g_pc_gun_bones && pc_gun_model_mine(q->ea)) pc_gun_model_shot(out, q->bones);     /* the parts of the gun in his hand */
+    if (q->bones == g_pc_gun_bones && pc_gun_model_mine(q->ea)) pc_gun_model_shot(q->ea, out, q->bones);     /* the parts of the gun in his hand */
     memcpy(s_map + (size_t)unit * PSK_UNIT, out, 16u * (size_t)rows);
     const int nan = _mm_movemask_epi8(bad) != 0;
     COUNT(N_COPIES, 1); COUNT(N_BYTES, 16u * rows);

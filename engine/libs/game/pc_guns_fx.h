@@ -32,7 +32,9 @@ enum { PC_GFX_BOLT,                 /* a piece of a line of light: v -1 .. 1 acr
        PC_GFX_MARK,                 /* on a surface: p = which mark; the pixel's own place decides (pc_gfx_mark) */
        PC_GFX_FLAT,                 /* on the finished picture: x, y in -1 .. 1 (y up), v across, no depth */
        PC_GFX_LIVE,                 /* a ribbon in which strands run (../video/pc_fp_fx_eval.h): u = cm along it, v -1 .. 1 across, p = its half width, q = how much hair */
-       PC_GFX_BALL };               /* round: a ball of strands of half that radius; p = how wild, q = its radius */
+       PC_GFX_BALL,                 /* round: a ball of strands of half that radius; p = how wild, q = its radius */
+       PC_GFX_ORB,                  /* the ColeRay's ball: dark, with a burning rim and arms that turn into it. a = how close to its burst, p = seconds, q = its radius */
+       PC_GFX_SCOPE };              /* the scope, on the finished picture: u, v in half heights from the middle; p = how open, q = how far the gun is again, a = seconds since the shot */
 typedef struct { float x, y, z;     /* from the camera: right, up, ahead (cm) */
                  float u, v, r, g, b;    /* light it adds; above 1 = burnt out */
                  float a;           /* how much of the picture behind it goes away at the middle (0 .. 1) */
@@ -78,7 +80,7 @@ unsigned pc_guns_fx_keep_bytes(void);
 void pc_guns_fx_set_arm(const float shoulder[3], const float elbow[3], const float hand[3], uint32_t frame);
 
 /* ---- PS3_PC_GUNS_FX_TEST=<steps>: made-up shots in a made-up street in front of the camera, without the shooting (pc_guns_fx_test.c) */
-typedef struct { pc_guns_state st; int n; pc_shot shot[PC_SHOTS_MAX]; float muzzle[3], dir[3], foe[3], cole[3], back; int step; } pc_guns_fx_play;
+typedef struct { pc_guns_state st; int n; pc_shot shot[PC_SHOTS_MAX]; float muzzle[3], dir[3], foe[3], cole[3], back; int step; int more; float foes[2][3]; } pc_guns_fx_play;      /* foes: two more people, when `more` */
 int pc_guns_fx_test_on(void);
 /* the street's corner is under the first camera it sees. now: seconds (< 0: the computer's clock); steps: NULL = the switch's */
 void pc_guns_fx_test_play(const pc_gfx_view* view, double now, const char* steps, pc_guns_fx_play* out);

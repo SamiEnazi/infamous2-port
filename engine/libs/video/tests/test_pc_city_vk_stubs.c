@@ -86,8 +86,10 @@ void pc_city_src_moves(unsigned n[2]) { n[0] = n[1] = 0; }
 #include "pc_fp_test_stubs.h"
 /* the first person's own view and the pictures of the saves: none here */
 int  inf2_movie_playing(void) { return 0; }
+#ifndef TEST_HAS_GUNS
 int  pc_gfx_drawn_of(const void* rows, const float* org, void* o) { (void)rows; (void)org; (void)o; return 0; }
 void pc_gfx_drawn_at(const void* v) { (void)v; }
 int  pc_gfx_drawn_is(void* c) { (void)c; return 0; }
 void pc_gfx_drawn_none(void) { }
+#endif
 int  stbi_write_jpg_to_func(void* f, void* c, int w, int h, int n, const void* d, int q) { (void)f; (void)c; (void)w; (void)h; (void)n; (void)d; (void)q; return 0; }

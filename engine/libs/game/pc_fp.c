@@ -9,6 +9,7 @@
 #include "pc_fp_sparks.h"
 #include "pc_fp_rush.h"
 #include "pc_gun_model.h"
+#include "pc_guns_game.h"
 #include "../video/pc_fx.h"
 #include <math.h>
 #include <stdio.h>
@@ -171,6 +172,7 @@ static float s_yaw, s_pitch;
 static float s_turned;                                   /* how much the player turned it since the last picture */
 static float s_hold, s_front; static int s_on_class;     /* the most the view may be from his front, 0 = any; his front */
 static struct { int on; float much, now; fph_mat m; } s_chest; static int s_fp_state, s_fp_ours, s_fp_cast;      /* cast: a power of his own is in his hand or has just left it */
+static struct { float at[2][3], left; } s_game_amp;          /* the Amp the game still has in his hand, or on the way to his back, while the picture has put it away: between where, and for how long yet (s) */
 static struct { int on; float game[3], ours[3], way[3]; } s_hands[2];      /* where the game has his hand and where the picture has it (left, right), and where its palm looks */
 static struct { int on; float at[3], yaw; } s_palm[2];       /* he draws current into these: from the eye, and how the view stood then */
 static struct { int on; float from[3], by[3]; } s_lead;      /* the game's hand that fires, and from there to the one in the picture */
@@ -744,7 +746,9 @@ void pc_fp_eye(struct ppu_context* ctx, uint32_t cam, int after)
         const float still_ = s_mode == 2 ? s_fov * (0.75f / 1.05f) : s_fov, mine = fminf(2.0f * atanf(tanf(0.5f * still_) * (1.0f + (s_mode == 2 ? 0.04f : 0.10f) * s_told.fast + 0.15f * fmaxf(s_told.fast - 1.0f, 0.0f))), 1.9f);
         static float zoom; if (!(zoom > 0.0f)) zoom = mine;
         zoom += (mine - zoom) * (1.0f - expf(-clamp(RF(CLOCK), 0.0f, 0.1f) * 14.0f)); if (isfinite(zoom)) s_up_now = zoom;
-        call(ctx, FN_SET_FOV, cam, 0, s_kept.fov + (zoom - s_kept.fov) * w);
+        /* the scope of his gun: the same picture, that many times nearer. (The game's own view behind him is that much nearer already) */
+        const float near_ = s_mode == 2 ? pc_guns_zoom_now() : 1.0f, seen = near_ > 1.0f ? 2.0f * atanf(tanf(0.5f * zoom) / near_) : zoom;
+        call(ctx, FN_SET_FOV, cam, 0, s_kept.fov + (seen - s_kept.fov) * w);
         s_near_now = s_kept.near_ + (s_near - s_kept.near_) * w;
         call(ctx, FN_SET_NEAR, cam, 0, s_near_now);
         /* (how much detail far away: the game's factor stays, made just now from its own field of view and the player's setting) */
@@ -807,6 +811,7 @@ void pc_fp_eye(struct ppu_context* ctx, uint32_t cam, int after)
     /* on the way between his eyes and the camera behind him it goes through his neck and what he has on his back: nothing of him for these two or three pictures */
     { const float l[3] = { o[12] - s_b.eye[0], o[13] - s_b.eye[1], o[14] - s_b.eye[2] }, far_ = l[0] * l[0] + l[1] * l[1] + l[2] * l[2]; const int on_way = w < 0.999f && far_ > 9.0f * 9.0f;
       s_b.gone = on_way && far_ < 78.0f * 78.0f;
+      if (s_mode == 2 && w >= 0.999f && pc_guns_zoom_now() > 1.3f) s_b.gone = 1;      /* (the scope is at his eye: the gun and his hands are round it, not in it) */
       if (on_way && !s_b.gone) s_b.body = 0; }           /* and from there on the game's own pose, whole: it leaves out the triangles that look away in that one */
     /* the camera behind him, which nobody sees, may be pushed into him by a wall: then the game draws him as a ghost */
     if (ok(s_free, 0x300u) && vm_base[s_free + D_GHOST]) call(ctx, FN_GHOST, s_free, 0, 0.0f);
@@ -1035,7 +1040,7 @@ static int gun_parts(float* q, uint32_t bones, int say)
     float rows[PC_GUN_PARTS][12];
     pc_gun_move still; memset(&still, 0, sizeof still);
     const int ours = s_act.p.clip >= 0 && s_act.p.gun;
-    if (!pc_gun_model_rows(q + 12u * PC_GUN_HAND, ours ? &s_act.p.move : &s_act.shot, rows, 0)) return 0;
+    if (!pc_gun_model_rows(s_act.p.which, q + 12u * PC_GUN_HAND, ours ? &s_act.p.move : &s_act.shot, rows, 0)) return 0;
     for (int k = 0; k < PC_GUN_PARTS; k++) if (k != PC_GUN_PART_HOLSTER) memcpy(q + 12u * kGunJoint[k], rows[k], 48);
     if (say && ours) pc_guns_lead_muzzle(s_act.muzzle, s_act.way, s_act.frame);
     return 1;
@@ -1248,7 +1253,7 @@ void pc_fp_walk(void)
         pc_fp_sparks none; memset(&none, 0, sizeof none); none.row = mine; pc_fp_sparks_set(&none);
     }
     memcpy(gpu, q, 48u * used);
-    s_ring[k].gun = s_b.gone ? PC_GUN_AT_NONE : led && s_act.p.clip >= 0 ? s_act.p.gun ? PC_GUN_AT_HAND : PC_GUN_AT_BELT : PC_GUN_AT_NONE;
+    s_ring[k].gun = s_b.gone ? PC_GUN_AT_NONE : led && s_act.p.clip >= 0 ? s_act.p.gun ? PC_GUN_AT_HAND | s_act.p.which << 8 : PC_GUN_AT_BELT : PC_GUN_AT_NONE;
     memcpy(s_ring[k].eye, s_b.eye, 12); s_ring[k].close = led ? s_by : 1.0f; s_ring[k].over = led && s_arms_over && s_b.in >= 1.0f;
     for (uint32_t i = 0; i < parts; i++) s_ring[k].part[i].ea = pc_skin_row_ea(s_ring[k].part[i].of);
     s_ring[k].n = parts; s_ring[k].frame = frame;
@@ -1353,6 +1358,7 @@ static void to_his_hands(float (*row)[4], uint32_t arcs, uint32_t rows)
         float (*const r)[4] = row + i * rows, best = 1e9f; int hand = 0, end = 0;
         for (int h = 0; h < 2; h++) if (s_hands[h].on) for (int e = 0; e < 2; e++) { float d = 0; for (int k = 0; k < 3; k++) { const float x = r[e][k] - s_hands[h].game[k]; d += x * x; } if (d < best) { best = d; hand = h; end = e; } }
         best = sqrtf(best);
+        if (s_game_amp.left > 0.0f && !drop && best < 130.0f) { r[3][3] = 0.0f; continue; }      /* off the Amp that goes over his shoulder: it would cross the picture right before the eye */
         const int all_ = drop && s_fp_state == 7;        /* (in the drop it wraps all of him) */
         if (!(best < (all_ ? 260.0f : 45.0f))) continue;      /* (all of it or nothing: half way is the empty air) */
         const float w = s_b.w;
@@ -1379,7 +1385,14 @@ static void to_his_hands(float (*row)[4], uint32_t arcs, uint32_t rows)
 /* and the soft balls of light it hangs there: his hands in the picture have a light of their own. (The hands are those of the last picture: at speed they lag) */
 float pc_fp_glow(const float at[3], uint32_t def, int hangs)
 {
-    if (!g_pc_fp_body || !(s_b.w > 0.3f) || !(in_the_air() || he_drops()) || !fine(at, 3)) return 1.0f;
+    if (!g_pc_fp_body || !(s_b.w > 0.3f) || !fine(at, 3)) return 1.0f;
+    if (s_game_amp.left > 0.0f) {                        /* its light belongs to an Amp that is not in the picture */
+        float e[2] = { 0, 0 }; for (int j = 0; j < 2; j++) for (int k = 0; k < 3; k++) e[j] += (at[k] - s_game_amp.at[j][k]) * (at[k] - s_game_amp.at[j][k]);
+        const float d = e[0] < e[1] ? e[0] : e[1];
+        if (s_log > 1) { static struct { uint32_t def; int out; } said[32]; static int n; const int out = d < 130.0f * 130.0f; int k = 0; while (k < n && !(said[k].def == def && said[k].out == out)) k++; if (k == n && n < 32) { said[n].def = def; said[n++].out = out; fprintf(stderr, "[first-person] a glow %.0f cm from the Amp the game still holds: effect %08X, %s: %s\n", (double)sqrtf(d), def, hangs ? "hangs on it" : "loose", out ? "left out" : "drawn"); } }
+        if (d < 130.0f * 130.0f) return 1.0f - s_b.w;
+    }
+    if (!(in_the_air() || he_drops())) return 1.0f;
     const float d = at_hand(at, at), by = 45.0f + 0.035f * clamp(s_speed, 0.0f, 2500.0f); const int out = d < by;
     if (s_log > 1 && d < 400.0f) {
         static struct { uint32_t def; int out; } said[32]; static int n; int k = 0; while (k < n && !(said[k].def == def && said[k].out == out)) k++;

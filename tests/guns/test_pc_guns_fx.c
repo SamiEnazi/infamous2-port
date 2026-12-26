@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <time.h>
 unsigned long long ps3_ms_now(void) { return 0; }
+#include "../../engine/libs/video/tests/pc_fp_test_stubs.h"
 int pc_guns_on(void) { return 1; }
 static pc_guns_state g_st; static pc_shot g_shot[PC_SHOTS_MAX]; static int g_n;
 int pc_guns_read(pc_guns_state* o) { *o = g_st; return g_st.frame != 0; }
@@ -29,21 +30,27 @@ int main(void)
     s.v = v; s.ix = ix;
     pc_gfx_view cam = { { -300, 40, 190 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0.72f, 0.405f }, 1080 };
     pc_gfx_keep* keep = (pc_gfx_keep*)calloc(1, pc_guns_fx_keep_bytes());
-    /* the same moment, come to with 30 and with 300 pictures a second */
-    static pc_guns_fx_play t; const char* steps = "zepdt"; int same = 1, at_all = 0; static int nv[2][64]; static float sum[2][64];
+    /* every picture of 30 a second against what 300 a second show at that moment, or up to one of its frames earlier (what begins between two
+     * frames is seen by the next one) */
+    #define SEC 27
+    static pc_guns_fx_play t; const char* steps = "zepdtmcso"; int at_all = 0, off = 0; static int nv[2][SEC * 300]; static float sum[2][SEC * 300];
     for (int r = 0; r < 2; r++) {
         memset(keep, 0, pc_guns_fx_keep_bytes());
-        const int fps = r ? 300 : 30; int m = 0;
-        for (int f = 0; f < 15 * fps; f++) {
+        const int fps = r ? 300 : 30;
+        for (int f = 0; f < SEC * fps; f++) {
             const double now = 1000.0 + (double)f / fps;
             pc_guns_fx_test_play(&cam, now, steps, &t); pc_guns_fx_test_keep(keep, &t);
             pc_guns_fx_make(&cam, &t.st, t.shot, t.n, keep, &s);
             if (!scene_ok()) at_all++;
-            if (f % (fps / 3) == 0 && m < 64) { nv[r][m] = s.nv; for (int i = 0; i < s.nv; i++) sum[r][m] += v[i].r + v[i].g + v[i].b; m++; }
+            nv[r][f] = s.nv; for (int i = 0; i < s.nv; i++) sum[r][f] += v[i].r + v[i].g + v[i].b;
         }
     }
-    int off = 0; for (int m = 0; m < 45; m++) if (abs(nv[0][m] - nv[1][m]) > 40 + nv[1][m] / 8 || fabsf(sum[0][m] - sum[1][m]) > 20.0f + 0.15f * sum[1][m]) { off++; printf("   moment %d: %d / %d corners, light %.0f / %.0f\n", m, nv[0][m], nv[1][m], (double)sum[0][m], (double)sum[1][m]); }
-    same = off <= 2;
+    for (int f = 0; f < SEC * 30; f++) {
+        int n0 = 1 << 30, n1 = 0; float l0 = 1e30f, l1 = 0;
+        for (int k = f * 10 - 10 < 0 ? 0 : f * 10 - 10; k <= f * 10; k++) { if (nv[1][k] < n0) n0 = nv[1][k]; if (nv[1][k] > n1) n1 = nv[1][k]; if (sum[1][k] < l0) l0 = sum[1][k]; if (sum[1][k] > l1) l1 = sum[1][k]; }
+        if (nv[0][f] < n0 - 40 - n0 / 8 || nv[0][f] > n1 + 40 + n1 / 8 || sum[0][f] < l0 * 0.85f - 20 || sum[0][f] > l1 * 1.15f + 20) { if (off++ < 8) printf("   step %c, %.3f s: %d corners (%d .. %d), light %.0f (%.0f .. %.0f)\n", steps[f / 90], (f % 90) / 30.0, nv[0][f], n0, n1, sum[0][f], l0, l1); }
+    }
+    const int same = off <= SEC * 30 / 100; printf("   %d of %d pictures differ\n", off, SEC * 30);
     check(!at_all, "every number of a made-up fight is in range");
     check(same, "30 and 300 pictures a second show the same moment");
     /* broken numbers everywhere */
@@ -51,18 +58,20 @@ int main(void)
     for (int k = 0; k < 20000; k++) {
         pc_guns_state st = t.st; pc_shot e[24]; int n = 1 + (int)(r01() * 23);
         for (int i = 0; i < n; i++) {
-            memset(&e[i], 0, sizeof e[i]); e[i].id = (uint32_t)(k * 24 + i + 1); e[i].kind = (int16_t)(1 + (int)(r01() * 6)); e[i].bullet = (int16_t)(r01() * 4 - 1); e[i].weapon = (int16_t)(r01() * 7 - 1);
-            e[i].what = (int16_t)(r01() * 16); e[i].n = (int)(r01() * 5); e[i].age = r01(); e[i].life = 1 + r01(); e[i].speed = 30000 * r01(); e[i].start = r01() * 0.3f;
+            memset(&e[i], 0, sizeof e[i]); e[i].id = (uint32_t)(k * 24 + i + 1); e[i].kind = (int16_t)(1 + (int)(r01() * 11)); e[i].bullet = (int16_t)(r01() * 4 - 1); e[i].weapon = (int16_t)(r01() * 7 - 1);
+            e[i].what = (int16_t)(r01() * 16); e[i].n = (int)(r01() * 5); e[i].age = r01(); e[i].life = 1 + r01(); e[i].speed = 30000 * r01(); e[i].start = r01() * 0.3f; e[i].power = r01(); e[i].size = 900 * r01();
             for (int c = 0; c < 3; c++) { e[i].a[c] = 3000 * (r01() - 0.5f); e[i].b[c] = 3000 * (r01() - 0.5f); e[i].dir[c] = r01() - 0.5f; }
             if (r01() < 0.4f) { float* f = e[i].a; ((float*)f)[(int)(r01() * 9)] = evil[(int)(r01() * 8)]; }
             if (r01() < 0.2f) (&e[i].age)[(int)(r01() * 2)] = evil[(int)(r01() * 8)];
             if (r01() < 0.2f) (&e[i].start)[(int)(r01() * 2)] = evil[(int)(r01() * 8)];
+            if (r01() < 0.2f) (&e[i].power)[(int)(r01() * 2)] = evil[(int)(r01() * 8)];
         }
         if (r01() < 0.3f) { float* f = st.reticle; f[(int)(r01() * 3)] = evil[(int)(r01() * 8)]; }
+        st.scoped = r01() < 0.3f; st.zoom = 1 + 3 * r01(); if (r01() < 0.2f) st.zoom = evil[(int)(r01() * 8)]; if (r01() < 0.1f) st.refire = evil[(int)(r01() * 8)]; if (r01() < 0.1f) st.shot_age = evil[(int)(r01() * 8)];
         if (r01() < 0.2f) st.charge = evil[(int)(r01() * 8)];
         if (r01() < 0.2f) st.cole[(int)(r01() * 3)] = evil[(int)(r01() * 8)];
         pc_gfx_view c = cam; if (r01() < 0.1f) c.eye[(int)(r01() * 3)] = evil[(int)(r01() * 8)];
-        st.time = 2000.0 + k * 0.01; st.out = 1; st.weapon = 1 + (k & 3); st.bullet = (int)(r01() * 5) - 1;
+        st.time = 2000.0 + k * 0.01; st.out = 1; st.weapon = 1 + k % (PC_GUN_COUNT - 1); st.bullet = (int)(r01() * 5) - 1;
         pc_guns_fx_test_keep(keep, &t);
         pc_guns_fx_make(&c, &st, e, n, keep, &s);
         if (!scene_ok()) { if (!bad++) printf("   first at %d: %d corners\n", k, s.nv); }

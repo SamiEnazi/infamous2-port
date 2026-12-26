@@ -21,6 +21,7 @@
  *   world        in view, or out of view within 15 m. It is the PS3's own rate, so every class may have it
  *   far          in view past 40 m (inf2_farwork.c's distance; for something big or fast up to 80), out of view up to 40 m
  *   hidden       out of view past 40 m
+ *   Through a scope (a view narrower than any camera of the game's play has, pc_guns.h): what is in view counts as near as it looks
  *   Slower than the PS3 (far, hidden) only: street people of the pedestrian manager, cars of the traffic manager, breakables and
  *   loose props. What hangs on another object goes with it, in the same frames.
  *   A car of the traffic manager keeps its tier (its ray, wheels and effects go by it) but is itself updated at the world's 30 Hz at least:
@@ -551,6 +552,8 @@ static void pass(void)
 #define S(v) _mm_set1_ps(v)
     const __m128 ex = S(s_cam.eye[0]), ey = S(s_cam.eye[1]), ez = S(s_cam.eye[2]), hx = S(s_cam.cole[0]), hy = S(s_cam.cole[1]), hz = S(s_cam.cole[2]);
     const __m128 ax = S(s_cam.ahead[0]), ay = S(s_cam.ahead[1]), az = S(s_cam.ahead[2]);
+    const float nearer = s_cam.tan < 0.12f ? 0.2553f / s_cam.tan : 1.0f;        /* a scope: so many times nearer than the aim camera (0.5 rad high); PS3_FOV at its least, aiming: 0.121 */
+    const __m128 scope = nearer > 1.0f ? _mm_castsi128_ps(_mm_set1_epi32(-1)) : _mm_setzero_ps(), scope_far = S(s_far_cm * nearer);
     const __m128 near_per_radius = S(4.0f / s_cam.tan), near_most = S(2000.0f * 0.36f / s_cam.tan);        /* a quarter of the screen's height */
     for (uint32_t i = 0; i < s_n; i += 4) {
         const __m128 x = _mm_load_ps(o_x + i), y = _mm_load_ps(o_y + i), z = _mm_load_ps(o_z + i), r = _mm_load_ps(o_radius + i), v = _mm_load_ps(o_speed + i);
@@ -579,7 +582,7 @@ static void pass(void)
         const __m128 looks = _mm_mul_ps(dist, _mm_max_ps(S(0.5f), _mm_min_ps(S(1.5f), _mm_div_ps(S(110.0f), r))));
         for (int wider = 0; wider < 2; wider++) {
             const __m128 w = S(wider ? 1.2f : 1.0f);
-            const __m128 every = _mm_or_ps(aimed, _mm_or_ps(_mm_and_ps(view, _mm_cmple_ps(dist, _mm_mul_ps(close, w))), _mm_cmple_ps(any, _mm_mul_ps(S(800.0f), w))));
+            const __m128 every = _mm_or_ps(_mm_or_ps(aimed, _mm_and_ps(scope, _mm_and_ps(view, _mm_cmple_ps(dist, _mm_mul_ps(scope_far, w))))), _mm_or_ps(_mm_and_ps(view, _mm_cmple_ps(dist, _mm_mul_ps(close, w))), _mm_cmple_ps(any, _mm_mul_ps(S(800.0f), w))));
             const __m128 in_world = _mm_or_ps(_mm_cmple_ps(looks, _mm_mul_ps(S(s_near_cm), w)), _mm_and_ps(fast, _mm_cmple_ps(dist, _mm_mul_ps(S(s_far_cm), w))));
             const __m128 out_world = _mm_cmple_ps(any, _mm_mul_ps(S(1500.0f), w)), out_far = _mm_cmple_ps(any, _mm_mul_ps(S(s_near_cm), w));
             const __m128i one = _mm_set1_epi32(1);

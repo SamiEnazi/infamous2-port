@@ -115,7 +115,7 @@ int pc_guns_read(pc_guns_state* out)
 {
     const int old = pc_guns_old();
     if (!take(out, 0, 0, 0)) { memset(out, 0, sizeof *out); return 0; }
-    if (old) { out->weapon = PC_GUN_AMP; out->out = out->aiming = 0; out->away = PC_AWAY_CUTSCENE; out->charge = 0; }
+    if (old) { out->weapon = PC_GUN_AMP; out->out = out->aiming = 0; out->away = PC_AWAY_CUTSCENE; out->charge = 0; out->scoped = 0; out->zoom = 1.0f; }
     return 1;
 }
 int pc_guns_shots_read(pc_shot* out, int max, uint32_t* frame)

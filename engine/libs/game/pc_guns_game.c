@@ -21,6 +21,7 @@
 #include "pc_guns_core.h"
 #include "pc_guns_game.h"
 #include "pc_gun_model.h"
+#include "pc_fp.h"
 #include "inf2_worldclock.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/ps3_module.h"
@@ -160,11 +161,12 @@ static int logs(void) { if (s_log < 0) { const char* e = getenv("PS3_PC_GUNS_LOG
  * and its speed, 8000 cm/s, as the push */
 #define BOLT_TYPE 0x2000u
 static uint32_t s_type = BOLT_TYPE;
-static uint32_t s_down_by[PC_BULLET_COUNT], s_down_riding;
+static uint32_t s_down_by[PC_BULLET_COUNT], s_down_gun[PC_GUN_COUNT], s_down_riding;
 static int s_riding;
 /* A Pinball gets there up to a second after its way was looked up: is what it flew at still in the world? A person: in the game's list of
  * them; a thing: a short ray at the hit still meets it. (Damage to an object that is gone would run on freed memory) */
 static uint32_t s_n_gone;
+static int s_why; static double s_why_since;             /* why the gun is away (away()) */
 static int s_landing;                                   /* the blows of the last frame's shots: whom they hit may be gone */
 static int still_there(uint32_t o, int cls, int person, const float at[3], const float dir[3])
 {
@@ -175,6 +177,8 @@ static int still_there(uint32_t o, int cls, int person, const float at[3], const
     }
     float a[3], b[3]; pcg_hit h;
     pcg_mad(a, at, dir, -60.0f); pcg_mad(b, at, dir, 20.0f);
+    if (ray(0, a, b, 0, &h) && h.object == o) return 1;
+    pcg_mad(a, at, dir, -4.0f);                          /* (close behind a person or a thin wall that the Bolt Action went through: that is met first) */
     return ray(0, a, b, 0, &h) && h.object == o;
 }
 /* a thing: did the hit count? Then event 11 names it on the way (cheats.cpp's bus hook); for the log only */
@@ -196,9 +200,9 @@ static void thing_after(uint32_t o, int cls, float points)
 }
 static int hurt(void* u, uint32_t o, const float from[3], const float at[3], const float n[3], const float dir[3], float points, float push, int weapon, int bullet)
 {
-    (void)u; (void)weapon;
+    (void)u;
     const int cls = class_at(o);
-    if (cls < 5 || cls > 217 || (cls >= 50 && cls <= 60) || o == s_cole || !fn(FN_HIT) || !(points > 0.0f)) return PC_HIT_WORLD;
+    if (cls < 5 || cls > 217 || (cls >= 50 && cls <= 60) || o == s_cole || !fn(FN_HIT) || !(points > 0.0f) || s_why == PC_AWAY_CUTSCENE) return PC_HIT_WORLD;      /* (what still flies when a scene begins touches nobody in it) */
     const int person = cls == CLS_NPC || cls == CLS_BEAST;
     if ((bullet == PC_BULLET_PINBALL || s_landing) && !still_there(o, cls, person, at, dir)) { s_n_gone++; return PC_HIT_WORLD; }
     const float hp = person ? RF(o + C_HP) : 0.0f;
@@ -222,9 +226,9 @@ static int hurt(void* u, uint32_t o, const float from[3], const float at[3], con
     const float left = RF(o + C_HP);
     const uint32_t now = R32(o + N_DEFEAT);
     const int down = !before && (now || !(left > 0.0f)) && hp > 0.0f;
-    if (down) { s_down_by[bullet]++; if (s_riding) s_down_riding++; }
+    if (down) { s_down_by[bullet]++; s_down_gun[weapon]++; if (s_riding) s_down_riding++; }
     if (logs() && (down || logs() > 1))
-        fprintf(stderr, "[guns] %s %s: %08X class %d kind %d%s, %.0f cm up, part %d, health %.0f -> %.0f, defeat flags %X -> %X%s\n", kPcgBulletName[bullet], down ? "DEFEATED" : "hit", o, cls, (int)R32(o + N_KIND),
+        fprintf(stderr, "[guns] %s %s %s: %08X class %d kind %d%s, %.0f cm up, part %d, health %.0f -> %.0f, defeat flags %X -> %X%s\n", kPcgWeaponName[weapon], kPcgBulletName[bullet], down ? "DEFEATED" : "hit", o, cls, (int)R32(o + N_KIND),
                 hostile(o) ? " (enemy)" : "", (double)(at[2] - RF(o + O_PLACE + 8u)), (int)part, (double)hp, (double)left, before, now, s_riding ? ", riding" : "");
     return PC_HIT_ENEMY | (down ? PC_HIT_DEFEATED : 0);
 }
@@ -239,16 +243,57 @@ static int frame_of(void* u, uint32_t o, float m[12])
     pcg_unit(&m[0], X); pcg_unit(&m[3], Y); pcg_unit(&m[6], Z);
     return 1 + cls;                                      /* what it is: another kind at the same address is another object */
 }
-static const pcg_world kWorld = { 0, ray, hurt, frame_of };
+/* the game's own placing, as cheats.cpp's place(): upright, looking to yaw */
+static uint32_t put(uint32_t who, const float p[3], float yaw)
+{
+    if (!s_ctx || !fn(0x004AE348u) || !pcg_fine(p) || !isfinite(yaw)) return 0;
+    const uint32_t m = ((uint32_t)s_ctx->gpr[1] & ~15u) - 0x200u + 0x80u;
+    const float cs = cosf(yaw), sn = sinf(yaw), rows[16] = { cs, sn, 0, 0, -sn, cs, 0, 0, 0, 0, 1, 0, p[0], p[1], p[2], 1 };
+    ppu_context after_;
+    CALL(0x004AE348u, { for (uint32_t i = 0; i < 16; i++) WF(m + 4u * i, rows[i]); x->gpr[3] = who; x->gpr[4] = m; });
+    return (uint32_t)after_.gpr[3] | 1u;
+}
+/* The ColeRay drags people. The push of a hit (record +0x30) does not do it: 0x364044 leaves it to the reactions, and only a body that falls is
+ * thrown by it. So they are placed, a little further in every frame, along the ground: up a kerb or down a step, not through a wall, not
+ * into somebody else. Whoever hangs on something, sits in a car or is no longer up is left alone; a heavy one comes slower */
+enum { ROOM = 45, STEP = 60 };                          /* cm: from the middle of his body to a wall; the highest step */
+static uint32_t s_n_drag, s_n_drag_stop;
+static int drag(void* u, uint32_t o, const float by[3], float at[3])
+{
+    (void)u;
+    float p[3], row[3], d[3], mid[3], to[3];
+    if (s_why == PC_AWAY_CUTSCENE || class_at(o) != CLS_NPC || !stands(o) || vm_base[o + O_ATTACHED] || vm_base[o + O_OFF] || !place_of(o + O_PLACE, p) || !place_of(o + O_WORLD, row) || !pcg_fine(by)) return 0;
+    memcpy(d, by, 12); d[2] = 0;
+    const float X[3] = { 1, 0, 0 }, k = pcg_clamp(600.0f / pcg_clamp(RF(o + C_HP_MAX), 1.0f, 1.0e6f), 0.0f, 1.0f), go = pcg_len(d) * k;
+    if (!(go > 0.01f) || go > 1000.0f || fabsf(row[0]) + fabsf(row[1]) < 0.1f) return 0;
+    pcg_unit(d, X);
+    memcpy(mid, p, 12); mid[2] += (float)MIDDLE;
+    pcg_hit h;
+    pcg_mad(to, mid, d, go + (float)ROOM);
+    if (ray(0, mid, to, o, &h) && (h.enemy || h.n[2] < 0.5f)) { s_n_drag_stop++; return 0; }
+    pcg_mad(to, p, d, go);
+    const float over[3] = { to[0], to[1], p[2] + (float)MIDDLE }, under[3] = { to[0], to[1], p[2] - (float)STEP };
+    if (ray(0, over, under, o, &h) && !h.enemy) {
+        if (h.at[2] > p[2] + (float)STEP) { s_n_drag_stop++; return 0; }
+        if (h.at[2] > p[2] || h.at[2] < p[2] - 8.0f) to[2] = h.at[2] + 2.0f;    /* (even ground: his height stays as the game has it) */
+    }
+    wc_promote(o, 0.5f);                                 /* every frame: not the world clock's slower turns */
+    if (!put(o, to, atan2f(row[1], row[0]))) return 0;
+    s_n_drag++;
+    memcpy(at, to, 12); at[2] += (float)MIDDLE;
+    return 1;
+}
+static const pcg_world kWorld = { 0, ray, hurt, frame_of, drag };
 
-/* everybody he fights, within 80 m; `all`: the people of the street too (the tests, where there is nobody to fight) */
+/* everybody he fights, within 200 m (the laser's range); `all`: the people of the street too, within 80 m (the tests, where there is nobody
+ * to fight) */
 int pc_guns_people(const float from[3], int all, pcg_foe* out, int cap)
 {
     int n = 0, seen = 0;
     for (uint32_t cls = CLS_NPC; cls <= CLS_BEAST; cls++)
         for (uint32_t o = R32(CLASS_LISTS + 8u * cls); ok(o, 0x140) && n < cap && seen < 4000; o = R32(o + NEXT), seen++) {
             float at[3];
-            if (!place_of(o + O_PLACE, at) || pcg_apart(at, from) > 8000.0f || !stands(o) || !(all || hostile(o))) continue;
+            if (!place_of(o + O_PLACE, at) || pcg_apart(at, from) > (all ? 8000.0f : 20000.0f) || !stands(o) || !(all || hostile(o))) continue;
             at[2] += MIDDLE;
             out[n].key = o; memcpy(out[n].at, at, 12); n++;
         }
@@ -262,12 +307,22 @@ static pc_guns_state s_st;
 static uint32_t s_skill;                                 /* the gun skill itself */
 static int s_state = -1;                                 /* the gun skill's, of the last frame */
 static pcg_wait s_wait;                                  /* a pull that waits for the gun */
-static int s_why; static double s_why_since;
+static pcg_load s_load;                                  /* M16Hz: the trigger is held */
+static float s_scope;                                    /* 0..1: how far he is in the scope */
+static uint32_t s_zoom_asked;                            /* the frame in which the aim camera asked for the zoom: only it can do it */
+/* the aim camera (cheats.cpp), once in each of its frames: how many times nearer; 1 = as the game has it */
+float pc_guns_zoom(void)
+{
+    if (!pc_guns_on() || !s_st.frame) return 1.0f;
+    s_zoom_asked = s_st.frame;
+    return pcg_clamp(s_st.zoom, 1.0f, 12.0f);
+}
+float pc_guns_zoom_now(void) { return pc_guns_on() && s_st.frame && s_st.out ? pcg_clamp(s_st.zoom, 1.0f, 12.0f) : 1.0f; }
 static double s_out_since, s_aim_since, s_shot_at = -1.0e9, s_back_at;
 static struct { uint32_t frame; float at[3], yaw; } s_past[32];
 static pcg_come s_come;                                  /* the camera that comes in after L1 */
 /* the shots of this frame, until the camera has moved (pc_guns_game_view) */
-static struct { int n, weapon, bullet; double at[8]; float wide, waited; } s_due;
+static struct { int n, weapon, bullet; double at[8]; float load[8], wide, waited; } s_due;
 int g_pc_guns_test_old;                                  /* the test: as it was before (no waiting, the last frame's camera), to compare */
 
 /* On what he holds on to or stands on (state 13, 14): the skill at the gun skill's +0x24. On top of a bar, a wire, a rail or a post his hands
@@ -276,13 +331,17 @@ int g_pc_guns_test_old;                                  /* the test: as it was 
 enum { GUN_ON = 0x24, CLS_BALANCED_IDLE = 386, CLS_BALANCED_RUN = 405, CLS_BAR = 446 };
 static int on_feet(uint32_t gun) { const int k = class_at(R32(gun + GUN_ON)); return k == CLS_BAR || k == CLS_BALANCED_IDLE || k == CLS_BALANCED_RUN; }
 /* why the gun is away; the state is the gun skill's +0x724 */
-static int away(uint32_t c, uint32_t gun, int riding, int feet, int state)
+static int away(uint32_t c, uint32_t gun, int riding, int feet, int state, double now)
 {
+    static double climbed = -1.0e9;
+    if (now < climbed) climbed = -1.0e9;
     if (!(RF(c + C_HP) > 0.0f) || state == 17) return PC_AWAY_DEAD;
     if (vm_base[c + O_OFF] || ps3_title_view_gameplay(ps3_ms_now()) == 0) return PC_AWAY_CUTSCENE;
     if (!gun) return PC_AWAY_BUSY;
     if (state == 11 || state == 15) return PC_AWAY_MELEE;
-    if ((state == 13 || state == 14) && !riding && !feet) return PC_AWAY_CLIMB;
+    if ((state == 13 || state == 14) && !riding && !feet) { climbed = now; return PC_AWAY_CLIMB; }
+    /* a leap from hold to hold: it stays on his back or his belt, unless he aims. Else it came out in the air and went back at the next hold */
+    if (state == 7 && now - climbed < 0.9 && (!gun || (int32_t)R32(gun + 0xBD8u) == -1)) return PC_AWAY_CLIMB;
     if (state == 28) return PC_AWAY_BUSY;
     return PC_AWAY_NO;
 }
@@ -328,6 +387,45 @@ static int camera_now(seen_by* v)
     v->tan[0] = RF(cam + 0x2A8u); v->tan[1] = RF(cam + 0x2ACu);
     return v->tan[0] > 0.01f && v->tan[0] < 20.0f && v->tan[1] > 0.01f && v->tan[1] < 20.0f;
 }
+/* In the scope he has his eye at the glass, so the picture is taken from there: the camera goes on along its own line until he is behind it. What is in
+ * the middle stays there, and his head and what he has on his back are never in the glass (on a wire the camera looks right past his ear). The ring
+ * closes at that moment. cheats.cpp calls it before the camera's update; the game's own place is back before a camera's step reads it */
+static struct { int has; uint32_t cam, m[16], put[3]; } s_glass;         /* the game's own matrix, and where the picture was taken from */
+enum { FN_CAM_MATRIX = 0x00480B54, CAM_AT = 0x00AA12A0, CAM_MATRIX = 0x70 };
+static void glass_put(uint32_t cam, const uint32_t m[16])
+{
+    ppu_context after_; const uint32_t at = ((uint32_t)s_ctx->gpr[1] & ~15u) - 0x100u;
+    for (uint32_t i = 0; i < 16; i++) W32(at + 4u * i, m[i]);
+    CALL(FN_CAM_MATRIX, { x->gpr[3] = cam; x->gpr[4] = at; }); (void)after_;
+}
+void pc_guns_eye_back(struct ppu_context* ctx, uint32_t cam)
+{
+    if (!s_glass.has) return;
+    s_glass.has = 0;
+    if (s_ctx || cam != s_glass.cam || !ok(cam, 0x400u)) return;
+    s_ctx = ctx; glass_put(cam, s_glass.m); s_ctx = 0;
+}
+void pc_guns_eye(struct ppu_context* ctx, uint32_t cam)
+{
+    if (__builtin_expect(!pc_guns_on(), 1) || !s_st.scoped || !s_st.out || s_ctx || cam != R32(CAM_AT) || !ok(cam, 0x400u) || pc_fp_inside() || !s_cole || !fn(FN_CAM_MATRIX) || pc_guns_old() || s_why == PC_AWAY_CUTSCENE || __atomic_load_n(&s_new_world, __ATOMIC_ACQUIRE)) return;
+    if (s_glass.has && s_glass.cam == cam && !memcmp(s_glass.put, (uint32_t[3]){ R32(cam + CAM_MATRIX + 48u), R32(cam + CAM_MATRIX + 52u), R32(cam + CAM_MATRIX + 56u) }, 12)) return;      /* no camera's step since: it is still there (the game stands still) */
+    seen_by v; if (!camera_now(&v) || !pcg_fine(v.eye) || !pcg_fine(v.ahead)) return;
+    const float to[3] = { s_st.cole[0] - v.eye[0], s_st.cole[1] - v.eye[1], s_st.cole[2] + (float)SHOULDER - v.eye[2] };
+    float by = pcg_dot(to, v.ahead) + 45.0f;             /* (as far as his gun's glass is before his shoulders) */
+    if (!(by > 1.0f) || !(by < 900.0f)) return;
+    s_ctx = ctx;
+    float on[3]; pcg_mad(on, v.eye, v.ahead, by + 30.0f); pcg_hit h;
+    if (ray(0, v.eye, on, s_cole, &h)) { const float room_ = pcg_apart(v.eye, h.at) - 30.0f; if (room_ < by) by = room_; }
+    if (by > 1.0f) {
+        uint32_t m[16];
+        for (uint32_t i = 0; i < 16; i++) m[i] = R32(cam + CAM_MATRIX + 4u * i);
+        memcpy(s_glass.m, m, sizeof m); s_glass.cam = cam; s_glass.has = 1;
+        for (int k = 0; k < 3; k++) { const float p = v.eye[k] + v.ahead[k] * by; memcpy(&m[12 + k], &p, 4); }
+        memcpy(s_glass.put, &m[12], 12);
+        glass_put(cam, m);
+    }
+    s_ctx = 0;
+}
 
 /* ---- the measurement (PS3_PC_GUNS_RING=1): how far from the ring, in pixels of a picture of 1280 x 720, a shot's hit is in the picture it
  * is fired in and in the ones after it */
@@ -342,7 +440,8 @@ static void ring_note(const pcg_aim* aim, int later)
 {
     if (!ring_on()) return;
     /* where it really ended: the newest tracer (a Pinball's first leg as well) */
-    const pc_shot* e = 0; for (int i = 0; i < s_sim.n_shot; i++) if (s_sim.shot[i].kind == PC_SHOT_TRACER) e = &s_sim.shot[i];
+    if (pc_guns_rules()->w[s_due.weapon].ball > 0.0f) return;        /* (a ball flies on its own) */
+    const pc_shot* e = 0; for (int i = 0; i < s_sim.n_shot; i++) if (s_sim.shot[i].kind == PC_SHOT_TRACER || s_sim.shot[i].kind == PC_SHOT_BEAM) e = &s_sim.shot[i];
     if (!e) return;
     static int k_; ring_shot* r = &s_ring[k_++ % RINGS];
     memset(r, 0, sizeof *r);
@@ -421,14 +520,15 @@ static void shoot(uint32_t c, int later)
     pcg_aim aim; memset(&aim, 0, sizeof aim);
     if (!under_ring(c, w, yaw, &aim, eye)) return;
     memcpy(s->reticle, aim.aim, 12); s->reticle_hit = aim.hits;
-    aim.wide = s_due.wide;
     s_sim.later = later;
     if (later) s_n_late += (uint32_t)n; else s_n_direct += (uint32_t)n;
     for (int i = 0; i < n; i++) {
         barrel(at, yaw, shoulder, &aim);
-        pcg_fire(&s_sim, &kWorld, rules, s_due.weapon, s_due.bullet, &aim, s_due.at[i]);
+        const float loaded = s_due.load[i]; aim.wide = loaded > 0.0f ? 0.0f : s_due.wide;
+        if (loaded > 0.0f) pcg_fire_loaded(&s_sim, &kWorld, rules, s_due.weapon, &aim, loaded, s_due.at[i]);
+        else pcg_fire(&s_sim, &kWorld, rules, s_due.weapon, s_due.bullet, &aim, s_due.at[i]);
         ring_note(&aim, later);
-        if (logs()) fprintf(stderr, "[guns] shot %u %s: %.0f cm to %s%s, %s; from z %.0f to z %.0f, he is at z %.0f\n", s->shot_count - (uint32_t)(n - 1 - i), kPcgBulletName[s_due.bullet], (double)pcg_apart(aim.muzzle, aim.aim),
+        if (logs()) fprintf(stderr, "[guns] shot %u %s %s, loaded %.2f, zoom %.1f: %.0f cm to %s%s, %s; from z %.0f to z %.0f, he is at z %.0f\n", s->shot_count - (uint32_t)(n - 1 - i), kPcgWeaponName[s_due.weapon], kPcgBulletName[s_due.bullet], (double)loaded, (double)s->zoom, (double)pcg_apart(aim.muzzle, aim.aim),
                             !aim.hits ? "nothing" : aim.under.enemy ? "somebody" : "the world", aim.under.head ? " (head)" : "", s->grinding ? "riding" : s->balancing ? "on a wire" : s->in_air ? "in the air" : s->speed > 100.0f ? "running" : "standing", (double)aim.muzzle[2], (double)aim.aim[2], (double)at[2]);
         if (probe() && aim.hits) {                       /* what is there, whatever its class */
             float d_[3], b_[3]; pcg_hit h_; memset(&h_, 0, sizeof h_); pcg_sub(d_, aim.aim, aim.muzzle); const float X[3] = { 1, 0, 0 }; pcg_unit(d_, X); pcg_mad(b_, aim.aim, d_, 20.0f);
@@ -458,15 +558,9 @@ void pc_guns_game_view(struct ppu_context* ctx, int place)
 }
 
 int pc_guns_test_frame(uint32_t cole, pc_guns_state* st);        /* pc_guns_test.c: 1 = a test plays */
-uint32_t pc_guns_test_put(uint32_t who, const float p[3], float yaw)          /* the game's own placing, as cheats.cpp's place() */
+uint32_t pc_guns_test_put(uint32_t who, const float p[3], float yaw)
 {
-    if (!is_person(class_at(who)) && who != s_cole) return 0;
-    if (!s_ctx || !fn(0x004AE348u) || !pcg_fine(p) || !isfinite(yaw)) return 0;
-    const uint32_t m = ((uint32_t)s_ctx->gpr[1] & ~15u) - 0x200u + 0x80u;
-    const float cs = cosf(yaw), sn = sinf(yaw), rows[16] = { cs, sn, 0, 0, -sn, cs, 0, 0, 0, 0, 1, 0, p[0], p[1], p[2], 1 };
-    ppu_context after_;
-    CALL(0x004AE348u, { for (uint32_t i = 0; i < 16; i++) WF(m + 4u * i, rows[i]); x->gpr[3] = who; x->gpr[4] = m; });
-    return (uint32_t)after_.gpr[3] | 1u;
+    return is_person(class_at(who)) || who == s_cole ? put(who, p, yaw) : 0;
 }
 /* (not a dead Cole, and none whose world is being made anew: moved then, he came back 77 s later once) */
 uint32_t pc_guns_test_place(const float p[3], float yaw)
@@ -515,7 +609,7 @@ static void off(void)
         const uint32_t f = s_st.frame;
         pc_guns_live(0, 0);
         pcg_sim_reset(&s_sim); s_due.n = 0; memset(&s_come, 0, sizeof s_come);
-        memset(&s_st, 0, sizeof s_st); s_st.frame = f + 1u; s_st.shot_age = 1e9f;
+        memset(&s_st, 0, sizeof s_st); s_st.frame = f + 1u; s_st.shot_age = 1e9f; s_st.zoom = 1.0f; s_scope = 0; memset(&s_load, 0, sizeof s_load);
         s_back_at = s_why_since = s_aim_since = 0;       /* the clock begins again: a moment of the old one is in its future (the gun would stay away until then) */
         pc_guns_publish(&s_st, s_sim.shot, 0);
     }
@@ -531,27 +625,37 @@ static void check(uint32_t c, const pc_guns_state* s, int state, int pulled, int
 {
     static int on = -1; if (on < 0) { const char* e = getenv("PS3_PC_GUNS_CHECK"); on = e && *e == '1'; }
     if (!on) return;
-    static uint32_t frames, people, fast, slow; static float longest[7]; static double wants = -1, state_since, said; static int state_was = -2, state_said; static float was[3], gone;
+    static uint32_t frames, people, fast, slow; static float far_most[2]; static uint64_t far_n[2][5]; static float longest[7]; static double wants = -1, state_since, said; static int state_was = -2, state_said; static float was[3], gone;
     const double now = s->time;
     frames++; if (s->dt > 0.0f && s->dt < 0.005f) fast++; if (s->dt > 0.030f) slow++;
     /* what the pose, the effects and the pages read */
-    const float own[] = { s->dt, s->out_time, s->aim_time, s->aim_yaw, s->aim_pitch, s->reticle[0], s->reticle[1], s->reticle[2], s->speed, s->cole[0], s->cole[1], s->cole[2], s->cole_yaw, s->shot_age, s->shot_strength, s->shot_body, s->charge, s->refire, s->energy };
+    const float own[] = { s->dt, s->out_time, s->aim_time, s->aim_yaw, s->aim_pitch, s->reticle[0], s->reticle[1], s->reticle[2], s->speed, s->cole[0], s->cole[1], s->cole[2], s->cole_yaw, s->shot_age, s->shot_strength, s->charge, s->refire, s->energy, s->zoom, s->shot_body };
     ck_numbers("the state", own, (int)(sizeof own / sizeof *own)); ck_numbers("the camera", s->cam_eye, 3); ck_numbers("the camera's axes", s->cam_ahead, 3);
-    for (int i = 0; i < s_sim.n_shot; i++) { const pc_shot* e = &s_sim.shot[i]; const float t[] = { e->age, e->life, e->start, e->speed }; ck_numbers("a shot", t, 4); ck_numbers("a shot's a", e->a, 3); ck_numbers("a shot's b", e->b, 3); ck_numbers("a shot's dir", e->dir, 3); }
+    for (int i = 0; i < s_sim.n_shot; i++) { const pc_shot* e = &s_sim.shot[i]; const float t[] = { e->age, e->life, e->start, e->speed, e->power, e->size }; ck_numbers("a shot", t, 6); ck_numbers("a shot's a", e->a, 3); ck_numbers("a shot's b", e->b, 3); ck_numbers("a shot's dir", e->dir, 3); }
     /* the game: Cole, and everybody the bullets can touch */
     ck_guest("Cole's place", c + O_WORLD, 16); ck_guest("Cole's speed", c + COLE_SPEED, 3); ck_guest("Cole's health", c + C_HP, 1); ck_guest("Cole's energy", c + COLE_ENERGY, 1);
     int n = 0;
-    for (uint32_t o = R32(CLASS_LISTS + 8u * CLS_NPC); ok(o, 0x140) && n < 4000; o = R32(o + NEXT), n++) { ck_guest("somebody's place", o + O_WORLD, 16); ck_guest("somebody's health", o + C_HP, 1); }
+    for (uint32_t o = R32(CLASS_LISTS + 8u * CLS_NPC); ok(o, 0x140) && n < 4000; o = R32(o + NEXT), n++) { ck_guest("somebody's place", o + O_WORLD, 16); ck_guest("somebody's health", o + C_HP, 1);
+        float p[3]; if (!place_of(o + O_PLACE, p) || !stands(o)) continue;      /* how far away there are people at all */
+        const float d = pcg_apart(p, s->cole); const int f = hostile(o);
+        if (d > far_most[f]) far_most[f] = d;
+        far_n[f][d < 4000.0f ? 0 : d < 6000.0f ? 1 : d < 8000.0f ? 2 : d < 12000.0f ? 3 : 4]++;
+    }
     if ((uint32_t)n > people) people = (uint32_t)n;
     /* hangs: away too long, a pull that does not shoot, a state that does not end */
     if (!s->out && s->away >= 0 && s->away < 7 && s->out_time > longest[s->away]) longest[s->away] = s->out_time;
     if (!could || fired) wants = -1; else if (pulled && wants < 0) wants = now;
-    if (wants >= 0 && now - wants > 1.0) { s_ck_stuck++; wants = -1; fprintf(stderr, "[guns-check] STUCK: a pull and no shot for a second, state %d\n", state); }
+    if (wants >= 0 && now - wants > 1.0 + 1.0 / (double)pc_guns_rules()->w[s->weapon].tap_rate) { s_ck_stuck++; wants = -1; fprintf(stderr, "[guns-check] STUCK: a pull and no shot for a second, state %d\n", state); }
     if (state != state_was) { state_was = state; state_since = now; state_said = 0; }
     if (!s->out && !state_said && now - state_since > (s->away == PC_AWAY_CLIMB ? 25.0 : 12.0)) { state_said = 1; s_ck_stuck++; fprintf(stderr, "[guns-check] STUCK: the gun is away and the state is %d for %.0f s (reason %d)\n", state, now - state_since, s->away); }
     float d[3]; pcg_sub(d, s->cole, was); if (pcg_len(d) < 300.0f) gone += pcg_len(d); memcpy(was, s->cole, 12);
     if (now - said >= 10.0) {
         said = now;
+        for (int f = 0; f < 2; f++) {
+            uint64_t n_ = 0; for (int k = 0; k < 5; k++) n_ += far_n[f][k];
+            const double q = n_ ? 100.0 / (double)n_ : 0;
+            fprintf(stderr, "[guns-check] %s: the farthest %.0f m; of all, under 40 m %.0f%%, 60 m %.0f%%, 80 m %.0f%%, 120 m %.0f%%, farther %.0f%%\n", f ? "who he fights" : "people", (double)far_most[f] / 100, q * (double)far_n[f][0], q * (double)far_n[f][1], q * (double)far_n[f][2], q * (double)far_n[f][3], q * (double)far_n[f][4]);
+        }
         fprintf(stderr, "[guns-check] %.0f s: %u frames (%u under 5 ms, %u over 30 ms), up to %u people; NOT FINITE %u, STUCK %u; longest away: melee %.1f climbing %.1f cutscene %.1f dead %.1f busy %.1f s; he went %.0f m, shots %u, dry pulls %u, targets gone in flight %u; round an edge %u, into his cover %u; with this frame's camera %u, the last one's %u\n", now, frames, fast, slow, people,
                 s_ck_bad, s_ck_stuck, (double)longest[PC_AWAY_MELEE], (double)longest[PC_AWAY_CLIMB], (double)longest[PC_AWAY_CUTSCENE], (double)longest[PC_AWAY_DEAD], (double)longest[PC_AWAY_BUSY], (double)gone / 100, s->shot_count, s->dry_count, s_n_gone, s_sim.n_bent, s_sim.n_cover, s_n_late, s_n_direct);
     }
@@ -571,7 +675,7 @@ static void frame(uint32_t c)
     s->frame++; if (!s->frame) s->frame = 1;
     s->time += (double)dt; s->dt = dt;
     const double now = s->time;
-    if (s->weapon != weapon) { pcg_trigger_reset(&s_trigger); s_wait.n = 0; s_out_since = now; }
+    if (s->weapon != weapon) { pcg_trigger_reset(&s_trigger); s_wait.n = 0; s_load.on = 0; s_out_since = now; }
     s->weapon = weapon; s->bullet = bullet; s->shot_body = w->kick_body; s->kick_series = w->kick_series; s->kick_back = w->kick_back;
 
     /* Cole */
@@ -593,7 +697,8 @@ static void frame(uint32_t c)
     s_past[s->frame & 31u].frame = s->frame; memcpy(s_past[s->frame & 31u].at, at, 12); s_past[s->frame & 31u].yaw = yaw;
     s_riding = s->grinding;
 
-    const int why = away(c, ok(gun, 0x1180u) ? gun : 0u, s->grinding, s->balancing, state);
+    const int why = away(c, ok(gun, 0x1180u) ? gun : 0u, s->grinding, s->balancing, state, now);
+    s->amp = pc_fp_amp(c) == 2;
     if (why != s_why) { s_why = why; s_why_since = now; }
     if (why) { s->away = why; s_back_at = now + (double)kBackAfter[why]; }
     const int out = !why && now >= s_back_at;
@@ -631,6 +736,16 @@ static void frame(uint32_t c)
         }
         cam_is = is;
     }
+    {   /* the scope, while the aim camera is there to show it. Aimed out of a jump that camera first has to come round him: until his back is
+         * out of the middle the picture stays wide, half a second at most */
+        int past = 1;
+        if (cam_is && s_scope <= 0.0f && s->aim_time < 0.5f) {
+            const uint32_t was = (s->frame - 1u) & 31u; float o[3]; pcg_sub(o, cam.eye, s_past[was].frame == s->frame - 1u ? s_past[was].at : at); o[2] -= (float)SHOULDER;
+            past = pcg_dot(o, cam.ahead) >= 0.0f || fabsf(pcg_dot(o, cam.left)) >= 62.0f;
+        }
+        s->zoom = pcg_scope_step(&s_scope, w, aiming && past && s->frame - s_zoom_asked <= 4u, (double)dt);
+        s->scoped = s_scope > 0.6f;
+    }
     /* the point under the reticle */
     pcg_aim aim; memset(&aim, 0, sizeof aim);
     float eye[3] = { 0, 0, 0 };
@@ -665,7 +780,7 @@ static void frame(uint32_t c)
     float energy = RF(c + COLE_ENERGY); if (!isfinite(energy)) energy = 0.0f;
     /* the draw takes 0.32 s: no shot from the belt; and the camera has to be there (pcg_come_step). A pull waits. Whoever lets go of L1 before
      * that gets the shot at that moment: a quick tap is never lost */
-    const int up = aiming && s->out_time > 0.28f;
+    const float drawn = s->weapon == PC_GUN_M16HZ || s->weapon == PC_GUN_BOLTACTION ? 0.36f : 0.28f; const int up = aiming && s->out_time > drawn;
     float seen_from[3] = { 1e9f, 0, 0 };
     if (cam_is) {
         const uint32_t was = (s->frame - 1u) & 31u; float v_[3]; const float* him = s_past[was].frame == s->frame - 1u ? s_past[was].at : at;
@@ -674,7 +789,7 @@ static void frame(uint32_t c)
     }
     const float far_cm = seen && cam_is ? pcg_clamp(pcg_apart(cam.eye, aim.aim), 150.0f, 1.0e6f) : 1000.0f;
     const int there = pcg_come_step(&s_come, now, (double)dt, up, seen_from, cam_is ? 640.0f / cam.tan[0] / far_cm : 0.0f) || g_pc_guns_test_old;
-    const int can = seen && dt > 0.0f && ((up && there) || (let_go && s_wait.n && s->out_time > 0.28f));
+    const int can = seen && dt > 0.0f && ((up && there) || (let_go && s_wait.n && s->out_time > drawn));
     if (ring_on()) {
         static double from = -1; static int lines; const double a = now - s_aim_since;
         if (aiming && a < 0.0001) { from = now; lines++; }
@@ -683,15 +798,22 @@ static void frame(uint32_t c)
     }
     if (pulls > 0 && !can && s_waited_from < 0) s_waited_from = now;
     pulls = pcg_wait_step(&s_wait, now, pulls, can, out || soon);
-    const int n = pcg_trigger_step(&s_trigger, w, now, (double)dt, pulls, held, can);
-    for (int i = 0; i < n; i++) {
-        if (energy < cost) { s->dry_count++; break; }
-        energy -= cost; WF(c + COLE_ENERGY, energy);
+    /* (a frame of no time, a pause: nothing happens, and nothing is forgotten) */
+    const int n = dt > 0.0f ? pcg_trigger_step(&s_trigger, w, now, (double)dt, pulls, held, can) : 0;
+    float load = dt > 0.0f ? pcg_load_step(&s_load, w, now, pulls, held, can) : 0.0f;
+    s->charge = s_load.level;
+    int all = n;
+    if (load > 0.0f) { load = pcg_afford(w, load, energy); if (load > 0.0f) all++; else s->dry_count++; }
+    for (int i = 0; i < all; i++) {
+        const float loaded = load > 0.0f && !i ? load : 0.0f, takes = loaded > 0.0f ? pcg_clamp(pcg_cost(w, &rules->b[bullet], loaded), 0, energy) : cost;      /* (the loaded one goes first: it was let go before the next pull) */
+        if (energy < takes) { s->dry_count++; s_trigger.left = 0; break; }
+        energy = energy > takes ? energy - takes : 0.0f; WF(c + COLE_ENERGY, energy);
         const float off_ = s->grinding || s->in_air ? 1.0f : pcg_clamp(s->speed / 700.0f, 0.0f, 1.0f);
-        const double when = s_trigger.last - (double)(n - 1 - i) / (double)w->rate;
+        const double when = loaded > 0.0f ? now : s_trigger.last - (double)(all - 1 - i) / (double)w->rate, then = when > now ? now : when < now - (double)dt ? now - (double)dt : when;
         s_due.wide = w->spread + (w->spread_move - w->spread) * off_; s_due.weapon = weapon; s_due.bullet = bullet; s_due.waited = s_waited_from >= 0 ? (float)(now - s_waited_from) : 0;
-        if (s_due.n < 8) s_due.at[s_due.n++] = when > now ? now : when;
-        s->shot_count++; s_shot_at = when; s->shot_strength = w->kick;
+        if (s_due.n < 8) { s_due.load[s_due.n] = loaded; s_due.at[s_due.n++] = then; }
+        if (loaded > 0.0f && !n) s_trigger.last = now;
+        s->shot_count++; s_shot_at = then; s->shot_strength = loaded > 0.0f ? w->kick + (1.0f - w->kick) * loaded : w->kick;
     }
     if (s_due.n && (g_pc_guns_test_old || !(place_counts(0) || place_counts(1)))) shoot(c, 0);      /* else when the camera has moved */
     if (can) s_waited_from = -1;
@@ -704,8 +826,8 @@ static void frame(uint32_t c)
     if (logs()) {
         static double said; static uint32_t frames; frames++;
         if (now - said >= 5.0) {
-            fprintf(stderr, "[guns] %.0f s: %s%s%s state %d, %u shots, hits %u, defeated zap %u pinball %u tripwire %u (riding %u), bounces %u (to an enemy %u), shocks %u, rays %.1f a frame, enemies %d\n", now, out ? "out" : "away",
-                    aiming ? " aiming" : "", s->grinding ? " riding" : s->balancing ? " on a wire" : "", state, s->shot_count, s_sim.n_hit, s_down_by[0], s_down_by[1], s_down_by[2], s_down_riding, s_sim.n_bounce, s_sim.n_sought, s_sim.n_shock, (double)s_n_ray / (double)frames, s_sim.n_foe);
+            fprintf(stderr, "[guns] %.0f s: %s%s%s state %d, %u shots, hits %u, defeated zap %u pinball %u tripwire %u (riding %u), bounces %u (to an enemy %u), shocks %u, rays %.1f a frame, enemies %d; by gun %u %u %u %u, jumps %u, bursts %u, dragged %u (stopped %u), through %u\n", now, out ? "out" : "away",
+                    aiming ? " aiming" : "", s->grinding ? " riding" : s->balancing ? " on a wire" : "", state, s->shot_count, s_sim.n_hit, s_down_by[0], s_down_by[1], s_down_by[2], s_down_riding, s_sim.n_bounce, s_sim.n_sought, s_sim.n_shock, (double)s_n_ray / (double)frames, s_sim.n_foe, s_down_gun[1], s_down_gun[2], s_down_gun[3], s_down_gun[4], s_sim.n_link, s_sim.n_burst, s_n_drag, s_n_drag_stop, s_sim.n_through);
             said = now; frames = 0; s_n_ray = 0;
         }
     }
@@ -727,7 +849,7 @@ static void new_world(void)
     for (int i = 0; i < PCG_MINES; i++) mines += s_sim.mine[i].live != 0;
     for (int i = 0; i < PCG_FENCES; i++) fences += s_sim.fence[i].live != 0;
     fprintf(stderr, "[guns] a new world: %d shots, %d balls, %d ends, %d fences, %d blows and %d waiting shots of the old one are gone\n", s_sim.n_shot, balls, mines, fences, s_sim.n_late, s_due.n);
-    pcg_sim_reset(&s_sim); pcg_trigger_reset(&s_trigger); s_part_of = 0; s_due.n = 0; memset(&s_come, 0, sizeof s_come);
+    pcg_sim_reset(&s_sim); pcg_trigger_reset(&s_trigger); s_part_of = 0; s_due.n = 0; memset(&s_come, 0, sizeof s_come); s_load.on = 0; s_scope = 0;
 }
 void pc_guns_game_frame(struct ppu_context* ctx, uint32_t cole)
 {

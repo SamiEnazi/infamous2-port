@@ -108,7 +108,7 @@ static void gun_draw(rsx_dispatch* e, u32 ix_off, u32 ix_fmt, u32 nidx)
     pc_gun_look look;
     const pcr_mesh* const m = pc_gun_model_mesh(pc_skin_row_ea(ps->cur), pc_fp_gun_at(ps->cur), &look);
     if (!m) { s_gun_n[2]++; return; }
-    if (!depth) pc_gun_model_draws(pc_skin_ram(ps->cur), pc_skin_ram(ps->prev), ps->prev != ps->cur ? ps->w : 1.0f, ps->move, bones, m->idx && pc_gun_model_belted(m) ? PC_GUN_AT_BELT : PC_GUN_AT_HAND);
+    if (!depth) pc_gun_model_draws(pc_skin_ram(ps->cur), pc_skin_ram(ps->prev), ps->prev != ps->cur ? ps->w : 1.0f, ps->move, bones, m);
     /* the piece's own state, but for its arrays and its picture */
     static const u16 at[5] = { 0x1680 + 12, 0x1680 + 32, 0x1A00, 0x1A04, 0x1A18 };
     u32 reg[5 + 3 * 4], was[5 + 3 * 4], n = 0;

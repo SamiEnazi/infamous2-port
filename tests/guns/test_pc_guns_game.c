@@ -12,6 +12,9 @@ static unsigned long long s_now = 1000;
 unsigned long long ps3_ms_now(void) { return s_now; }
 int pc_guns_test_frame(uint32_t cole, pc_guns_state* s) { (void)cole; (void)s; return 0; }
 static uint32_t s_posed; uint32_t pc_gun_model_times(void) { return s_posed++; }
+int pc_fp_inside(void) { return 0; }
+int pc_fp_amp(uint32_t cole) { (void)cole; return 1; }
+void wc_promote(uint32_t obj, float seconds) { (void)obj; (void)seconds; }
 int wc_class(uint32_t vt) { return vt == VT_COLE ? CLS_COLE : vt == 0x00B88500u ? 61 : vt == 0x00B88600u ? CLS_NPC : -1; }
 
 /* the game's functions */
@@ -170,6 +173,8 @@ static void test_thing(void)
     /* the Pinball looks again when it lands: the shape it finds then; gone: no hit at all */
     s_n_hits = 0; hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_PINBALL); OK(s_n_hits == 1 && s_hit[0x50 / 4] == SHAPE, "the Pinball's hit has no shape");
     s_there = 0; hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_SHORT_FUSE, PC_BULLET_PINBALL); OK(s_n_hits == 1, "a hit on a thing that is gone");
+    s_why = PC_AWAY_CUTSCENE; s_n_hits = 0; hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_COLERAY, PC_BULLET_ZAP); OK(s_n_hits == 0, "a scene: a ball that still flies hurt somebody");
+    s_why = PC_AWAY_NO; hurt(0, THING, a, h.at, h.n, d, 75, 8000, PC_GUN_COLERAY, PC_BULLET_ZAP); OK(s_n_hits == 1, "after the scene it hurts nobody"); s_n_hits = 1;
     /* people as before: the place on the body, no shape */
     W32(THING, VT_NPC_); WF(THING + C_HP, 300); s_there = SHAPE;
     OK(ray(0, a, b, 0, &h) && h.enemy, "the ray does not meet the person");

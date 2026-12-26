@@ -1,7 +1,25 @@
-# Bolt Action. No numbers yet: the built-in ones.
+# Bolt Action. A laser: there at once, very strong, slow to be ready again, through people and thin things. Aiming looks through a scope.
+# Saved while the game runs = used within a second. A line that is missing or wrong keeps the built-in number.
+rate = 0.75         # shots a second at most
+tap_rate = 0.75
+autofire = 0
+damage = 600        # health points before the game's own scaling (x 0.75)
+energy = 22         # taken from Cole's meter for each shot (his meter: 210)
+spread = 0          # degrees off the reticle, standing
+spread_move = 0.1   # ... at full run, in the air, on a rail
+range = 20000       # cm
+push = 10000        # the blow, cm/s
+head = 4            # a head hit counts so many times
+kick = 1            # 0..1: how hard it kicks in his hand
+kick_body = 2.5     # degrees his shoulders and head go with a kick of 1 (0: only the arm)
+pierce = 4          # people it goes through
+pierce_keep = 0.85  # the share of its force it keeps each time
+thin = 40           # cm: a wall as thick as this does not stop it (4 walls at most)
+zoom = 4            # times nearer in the scope; 1 = no scope
+
 # The words of the Weapons page (lines that begin with "#:"; see engine/libs/game/pc_guns_own.h):
 #: name   = Bolt Action
 #: line   = A sniper rifle. One heavy shot, a long way.
 #: order  = 4
-#: ready  = 0
-#: locked = Coming soon.
+#: ready  = 1
+#: locked = Built from scrap.

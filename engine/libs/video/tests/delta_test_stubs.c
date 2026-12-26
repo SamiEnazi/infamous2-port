@@ -46,7 +46,7 @@ int      pc_gun_model_can(int say) { (void)say; return 0; }
 volatile uint32_t g_pc_gun_bones;
 int      pc_gun_model_mine(uint32_t palette) { (void)palette; return 0; }
 uint32_t pc_gun_model_dot(int which) { (void)which; return 0; }
-const void* pc_gun_model_mesh(uint32_t palette, void* look) { (void)palette; (void)look; return 0; }
+const void* pc_gun_model_mesh(uint32_t palette, int where, void* look) { (void)palette; (void)where; (void)look; return 0; }
 uint32_t pc_skin_row_ea(uint32_t row) { (void)row; return 0; }
 #include "pc_fp_test_stubs.h"
 int      pc_gfx_drawn_of(const uint32_t rows[4][4], const float org[3], void* o) { (void)rows; (void)org; (void)o; return 0; }

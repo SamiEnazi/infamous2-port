@@ -1,6 +1,6 @@
 /* vk_overlay_guns.inc -- [guns] simple bright lines for the bullets of Cole's guns (libs/game/pc_guns.h), until they have their real
  * effects; and the keys F8 (the next gun) and F9 (the next bullet), until there is a Weapons page. Included by vk_overlay.cpp.
- * PS3_PC_GUNS_LINES=0: no lines (the effects track draws them). Nothing here runs while PS3_PC_GUNS is off. */
+ * PS3_PC_GUNS_LINES=0: no lines; 2: only the kinds pc_guns_fx.c does not draw yet (chain, ball, burst, beam) = what it is with the effects on. Nothing here runs while PS3_PC_GUNS is off. */
 #include "../game/pc_guns_game.h"
 #include "../game/pc_fp.h"
 #include "../../include/ps3emu/ps3_pad_icons.h"
@@ -14,10 +14,15 @@ static double s_gun_t;
 static int guns_drawn(double now)                        /* how many there are to draw; none when the game stands still (a menu, a pause) */
 {
     if (!pc_guns_on()) return 0;
-    if (s_gun_lines < 0) { const char* e = getenv("PS3_PC_GUNS_LINES"); s_gun_lines = !(e && *e == '0'); }
+    if (s_gun_lines < 0) { const char* e = getenv("PS3_PC_GUNS_LINES"); s_gun_lines = e && *e == '0' ? 0 : e && *e == '2' ? 2 : 1; }
     if (!s_gun_lines) return 0;
     pc_shot one; uint32_t f = 0;
-    const int n = pc_guns_shots_read(&one, 1, &f);
+    int n = pc_guns_shots_read(&one, 1, &f);
+    if (n && s_gun_lines == 2) {                         /* the Glock's shots alone do not wake the overlay */
+        static thread_local pc_shot all[PC_SHOTS_MAX];   /* (the window's thread and the drawing one both ask) */
+        const int m = pc_guns_shots_read(all, PC_SHOTS_MAX, &f);
+        n = 0; for (int i = 0; i < m; i++) n += all[i].kind > PC_SHOT_FLASH;
+    }
     if (f != s_gun_frame) { s_gun_frame = f; s_gun_t = now; }
     return n && now - s_gun_t < 0.15;
 }
@@ -117,6 +122,7 @@ static void draw_guns(void)
     static const int tint[3][3] = { { 110, 200, 255 }, { 255, 190, 70 }, { 190, 120, 255 } };      /* Zap, Pinball, Tripwire */
     for (int i = 0; i < n; i++) {
         const pc_shot& s = s_gun_shot[i];
+        if (s_gun_lines == 2 && s.kind <= PC_SHOT_FLASH) continue;      /* the effects have it */
         const int* t = tint[s.bullet >= 0 && s.bullet < 3 ? s.bullet : 0];
         const float left = s.life > 0 ? 1.0f - s.age / s.life : 0.0f, f = left < 0 ? 0 : left > 1 ? 1 : left;
         const ImU32 glow = IM_COL32(t[0], t[1], t[2], (int)(110 * f)), core = IM_COL32(235, 245, 255, (int)(255 * f));
@@ -138,6 +144,9 @@ static void draw_guns(void)
             }
             for (int k = 0; k < 6; k++) gun_line(&p, at[k], at[k + 1], IM_COL32(t[0], t[1], t[2], (int)(110 * f2)), IM_COL32(235, 225, 255, (int)(230 * f2)), 3.0f);
             break; }
+        case PC_SHOT_CHAIN: case PC_SHOT_BEAM: gun_line(&p, s.a, s.b, glow, core, s.kind == PC_SHOT_BEAM ? 7.0f : 5.0f); break;
+        case PC_SHOT_BALL: gun_star(&p, s.a, 60.0f + 60.0f * s.power, 8.0f, IM_COL32(200, 255, 170, 235), s.id + (uint32_t)(s.age * 25.0f)); break;
+        case PC_SHOT_BURST: gun_star(&p, s.a, s.size, 20.0f, glow, s.id + (uint32_t)(s.age * 30.0f)); break;
         case PC_SHOT_MINE: gun_star(&p, s.a, 10.0f, 3.0f, IM_COL32(t[0], t[1], t[2], 220), s.id + (uint32_t)(s.age * 12.0f)); break;
         case PC_SHOT_FLASH: gun_star(&p, s.a, 22.0f, 5.0f, core, s.id); break;
         case PC_SHOT_HIT: if (s.age >= s.start) gun_star(&p, s.a, s.what & PC_HIT_DEFEATED ? 70.0f : s.what & PC_HIT_ENEMY ? 45.0f : 20.0f, 4.0f, s.what & PC_HIT_HEAD ? IM_COL32(255, 240, 120, (int)(255 * f)) : core, s.id); break;

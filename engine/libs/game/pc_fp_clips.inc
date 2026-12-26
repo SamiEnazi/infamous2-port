@@ -429,6 +429,91 @@ static const fpc_key kGunCharge[] = {
     { 3.90f, G_LOW, REST_R },
 };
 static const fpc_hold kGunChargeHold[] = { { 0.0f, 0, 1 }, { 0.90f, 0, 1, 0, 0, 0 }, { 0.98f, 0, 1, 0, 0, 90 }, { 1.20f, 0, 1, 0, 0, 390 }, { 1.60f, 0, 1, 0, 0, 720 }, { 2.05f, 0, 1, 0, 0, 890 }, { 2.35f, 0, 1, 0, 0, 900 }, { 3.90f, 0, 1, 0, 0, 900 } };
+/* A long gun, his right hand on its second handle: that hand's keys only count where it is `apart` (fpc_hold), and else are near the place it is led to. The wrist is close to him,
+ * out of the picture, for the gun is nearly as long as his arm; what is seen of it comes from the left below and looks to the middle */
+#define ON_FORE HAND(43, 3, -26, 10, 4, 10, 40, 30, 40, 60, 66, 70, 72, 2)
+#define L_LOW G(8.5f, 16.4f, -20.4f, -13, 5, -5, 34)
+static const fpc_key kLong[] = { { 0.0f, L_LOW, ON_FORE }, { 1.2f, G(8.7f, 16.4f, -19.9f, -13, 6.0f, -5, 34), ON_FORE }, { 2.6f, G(8.4f, 16.6f, -20.7f, -12.4f, 4.4f, -4.4f, 34), ON_FORE }, { 3.9f, L_LOW, ON_FORE } };
+/* running, across him and low, it swings with his shoulders */
+static const fpc_key kLongRun[] = {
+    { 0.00f, G(9.0f, 19.2f, -25.6f, -47, 13, -12, 40), ON_FORE }, { 0.25f, G(9.8f, 18.0f, -24.0f, -50, 17, -14, 40), ON_FORE }, { 0.50f, G(10.6f, 17.0f, -25.4f, -53, 14, -16, 41), ON_FORE },
+    { 0.75f, G(9.8f, 18.2f, -23.9f, -50, 18, -14, 40), ON_FORE }, { 1.00f, G(9.0f, 19.2f, -25.6f, -47, 13, -12, 40), ON_FORE },
+};
+/* at his shoulder: his eye behind the sights (how high those are is the gun's: pc_fp_play.h) */
+static const fpc_key kLongAim[] = {
+    { 0.0f, G(9.0f, 4.0f, -18.2f, 0, 0, 0, 44), ON_FORE }, { 1.5f, G(9.1f, 4.0f, -18.1f, 0, 0, -0.4f, 44), ON_FORE }, { 3.2f, G(9.0f, 4.0f, -18.3f, 0, 0, 0.3f, 44), ON_FORE }, { 4.5f, G(9.0f, 4.0f, -18.2f, 0, 0, 0, 44), ON_FORE },
+};
+/* from his back: the hand goes up behind his shoulder, the gun comes over it, its nose first up and then down before him, and the other hand catches it */
+static const fpc_key kLongDraw[] = {
+    { 0.00f, HAND(-3, 23, -40, -4, -20, 2, 40, 18, 24, 26, 34, 40, 46, 4), REST_R },
+    { 0.12f, HAND(-6, 24, -8, 0, 70, -4, 70, 6, 10, 10, 16, 22, 28, 8), REST_R },
+    { 0.21f, G(-11, 21, 1, 0, 118, 0, 80), REST_R },
+    { 0.27f, G(-10, 21, 3, 0, 112, 0, 80), HAND(6, 21, -52, -6, -40, -8, 30, 18, 26, 26, 32, 38, 44, 4) },
+    { 0.42f, G(0, 21.6f, -3.0f, -4, 66, 4, 62), HAND(28, 13, -34, 4, -6, 0, 38, 6, 10, 10, 14, 18, 24, 8) },
+    { 0.58f, G(7.5f, 18.4f, -15.4f, -12, 21, 2, 44), HAND(41, 6, -25, 8, 6, 6, 40, 4, 8, 8, 10, 14, 18, 8) },
+    { 0.72f, G(9.4f, 16.6f, -21.8f, -14, 1, -5, 35), ON_FORE },
+    { 0.88f, G(8.2f, 16.3f, -19.6f, -13, 7.5f, -6, 34), ON_FORE },
+    { 1.12f, L_LOW, ON_FORE },
+};
+static const fpc_hold kLongDrawHold[] = { { 0.0f, 1, 1, 0, 0, 0, 1 }, { 0.17f, 1, 1, 0, 0, 0, 1 }, { 0.23f, 0, 1, 0, 0, 0, 1 }, { 0.50f, 0, 1, 0, 0, 0, 1 }, { 0.70f, 0, 1 } };
+/* calmly back over his shoulder: the right hand gives it the push and lets go */
+static const fpc_key kLongStow[] = {
+    { 0.00f, L_LOW, ON_FORE },
+    { 0.14f, G(8.0f, 16.8f, -21.4f, -12, 1, -4, 35), ON_FORE },
+    { 0.34f, G(6.0f, 19.0f, -13.0f, -8, 34, 0, 46), HAND(36, 4, -13, 6, 26, 6, 42, 14, 20, 24, 30, 36, 42, 6) },
+    { 0.52f, G(-2, 21.8f, -1.0f, -2, 84, 2, 68), HAND(20, 17, -36, -4, -14, -4, 34, 20, 28, 30, 36, 42, 48, 4) },
+    { 0.64f, G(-10, 21, 3, 0, 114, 0, 80), HAND(8, 21, -52, -6, -50, 0, 28, 24, 32, 34, 42, 48, 54, 3) },
+    { 0.72f, G(-11, 21, 1, 0, 120, 0, 80), REST_R },
+    { 0.84f, HAND(-7, 24, -6, 0, 74, -4, 68, 8, 12, 14, 20, 26, 32, 6), REST_R },
+    { 1.04f, HAND(-3, 24.6f, -36, -4, -14, 0, 38, 18, 26, 28, 36, 42, 48, 4), REST_R },
+    { 1.30f, REST_L, REST_R },
+};
+static const fpc_hold kLongStowHold[] = { { 0.0f, 0, 1 }, { 0.20f, 0, 1 }, { 0.36f, 0, 1, 0, 0, 0, 1 }, { 0.70f, 0, 1, 0, 0, 0, 1 }, { 0.78f, 1, 1, 0, 0, 0, 1 } };
+/* no time: down and away to his left, out of the way of what he does now */
+static const fpc_key kLongDrop[] = {
+    { 0.00f, L_LOW, ON_FORE }, { 0.10f, G(3, 21, -36, 4, -34, 0, 44), HAND(24, 15, -40, -4, -20, -4, 34, 14, 20, 20, 26, 32, 38, 6) }, { 0.19f, G(-6, 25, -56, 8, -76, 0, 46), REST_R },
+    { 0.26f, HAND(-4, 24, -58, 0, -70, -6, 38, 8, 12, 14, 20, 26, 32, 6), REST_R }, { 0.34f, HAND(-3.5f, 23.4f, -64, -3, -78, 2, 28, 20, 28, 28, 36, 42, 48, 3), REST_R }, { 0.44f, REST_L, REST_R },
+};
+static const fpc_hold kLongDropHold[] = { { 0.0f, 0, 1 }, { 0.02f, 0, 1 }, { 0.09f, 0, 1, 0, 0, 0, 1 }, { 0.18f, 0, 1, 0, 0, 0, 1 }, { 0.24f, 1, 1, 0, 0, 0, 1 } };
+/* nothing to do: up across him, he looks along its side, turns it over to see the other, and back; and the other time he weighs it and looks down its length */
+static const fpc_key kLongLook[] = {
+    { 0.00f, L_LOW, ON_FORE },
+    { 0.30f, G(8.0f, 16.6f, -22.0f, -16, 2, -4, 35), ON_FORE },
+    { 0.85f, G(13.0f, 15.6f, -15.8f, -45, 17, 12, 46), ON_FORE },
+    { 1.10f, G(13.2f, 15.4f, -15.2f, -48, 19, 15, 46), ON_FORE },
+    { 1.95f, G(13.4f, 15.0f, -15.4f, -50, 18, 17, 46), ON_FORE },
+    { 2.45f, G(14.4f, 15.6f, -13.8f, -52, 21, -14, 44), ON_FORE },
+    { 2.70f, G(14.6f, 15.8f, -13.6f, -53, 22, -20, 44), ON_FORE },
+    { 3.45f, G(14.2f, 16.0f, -14.0f, -50, 20, -22, 44), ON_FORE },
+    { 4.00f, G(9.8f, 16.6f, -21.8f, -20, 2, -8, 36), ON_FORE },
+    { 4.22f, G(8.4f, 16.3f, -19.8f, -13, 7, -6, 34), ON_FORE },
+    { 4.55f, L_LOW, ON_FORE },
+};
+static const fpc_key kLongWeigh[] = {
+    { 0.00f, L_LOW, ON_FORE },
+    { 0.26f, G(8.4f, 16.0f, -22.4f, -11, 0, -4, 34), ON_FORE },
+    { 0.52f, G(9.0f, 14.6f, -17.4f, -15, 13, -7, 36), ON_FORE },
+    { 0.72f, G(8.8f, 14.8f, -19.4f, -14, 8, -6, 36), ON_FORE },
+    { 1.10f, G(9.4f, 8.6f, -14.8f, -9, 24, -34, 44), ON_FORE },
+    { 1.36f, G(9.6f, 7.8f, -14.0f, -8, 27, -44, 45), ON_FORE },
+    { 2.10f, G(9.5f, 7.6f, -14.2f, -8, 26, -47, 45), ON_FORE },
+    { 2.56f, G(9.2f, 14.0f, -21.6f, -12, 2, -10, 36), ON_FORE },
+    { 2.80f, G(8.4f, 16.4f, -19.8f, -13, 7, -5, 34), ON_FORE },
+    { 3.10f, L_LOW, ON_FORE },
+};
+/* the ColeRay has one handle, and moves like Short Fuse; but there is no drum to strike: he holds it up and looks at one side and then the other */
+static const fpc_key kRayLook[] = {
+    { 0.00f, G_LOW, REST_R },
+    { 0.24f, G(27.0f, 16.6f, -18.2f, -8, 4, -4, 32), REST_R },
+    { 0.66f, G(27.0f, 14.2f, -14.8f, -48, 14, 20, 42), REST_R },
+    { 0.86f, G(27.2f, 14.0f, -14.2f, -51, 16, 25, 43), REST_R },
+    { 1.62f, G(27.2f, 13.8f, -14.4f, -54, 15, 27, 43), REST_R },
+    { 2.02f, G(27.6f, 10.4f, -13.6f, -10, 34, -46, 38), REST_R },
+    { 2.24f, G(27.6f, 9.8f, -13.4f, -6, 37, -54, 38), REST_R },
+    { 2.94f, G(27.4f, 9.8f, -13.8f, -7, 35, -56, 38), REST_R },
+    { 3.36f, G(27.0f, 16.0f, -17.4f, -9, 6, -8, 32), REST_R },
+    { 3.72f, G_LOW, REST_R },
+};
 #undef G
 /* the current that goes with a clip: how much of it runs over each hand (0 .. 1), the ball's radius in cm and how bright it is, a burst */
 /*                                     t   left right  vein tense radius ball wild side hop bead run */
@@ -552,6 +637,18 @@ static const fpc_clip kClip[FPC_COUNT] = {
     GLOWS("cast", kCast, kCastGlow, 1, 1.0f), GLOWS("throw", kThrow, kThrowGlow, 0, 1.0f), GLOWS("launch", kLaunch, kLaunchGlow, 0, 1.0f), GLOWS("blast", kBlast, kBlastGlow, 0, 1.0f), GLOWS("shield", kShield, kShieldGlow, 1, 1.0f), GLOWS("drain", kDrain, kDrainGlow, 1, 0.90f),
     CLIP("climb", kClimb, 0, 0.55f), CLIP("reach", kReach, 0, 0.55f), CLIP("balance", kBalance, 0, 0.0f), GLOWS("drop", kDrop, kDropGlow, 0, 0.95f), GLOWS("slam", kSlam, kSlamGlow, 0, 0.95f),
 };
+/* the same movements with the other guns, FPC_GUN .. FPC_GUN_CHARGE */
+enum { FPC_SHORT, FPC_RAY, FPC_LONG };                   /* what a gun is in his hand: like Short Fuse; without a drum; with a handle for the right hand */
+static const fpc_clip kClipLong[FPC_GUN_CHARGE - FPC_GUN + 1] = {
+    GUNS("long", kLong, kGunHold, 1, 0.90f), GUNS("long_run", kLongRun, kGunHold, 1, 0.70f), GUNS("long_aim", kLongAim, kGunAimHold, 1, 1.0f), GUNS("long_draw", kLongDraw, kLongDrawHold, 0, 0.90f),
+    GUNS("long_stow", kLongStow, kLongStowHold, 0, 0.70f), GUNS("long_drop", kLongDrop, kLongDropHold, 0, 0.60f), GUNS("long_look", kLongLook, kGunHold, 0, 0.90f), GUNS("long_weigh", kLongWeigh, kGunHold, 0, 0.90f),
+};
+static const fpc_clip kClipRay = GUNS("ray_look", kRayLook, kGunHold, 0, 0.90f);
+static inline const fpc_clip* fpc_of(int kind, int c)
+{
+    if (!kind || c < FPC_GUN || c > FPC_GUN_CHARGE) return &kClip[c];
+    return kind == FPC_LONG ? &kClipLong[c - FPC_GUN] : c == FPC_GUN_CHARGE ? &kClipRay : &kClip[c];
+}
 #undef CLIP
 #undef GLOWS
 #undef SHOWS

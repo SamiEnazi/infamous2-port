@@ -23,6 +23,25 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
+## New in v0.7.5: three more guns
+
+**Cole built himself an arsenal.** Pause → Powers → Weapons, pick one, hold aim, fire. Like the Short Fuse, every one of them was made
+from nothing for this port, and every one works in third and first person, on foot, in the air and while you ride a rail or a power line.
+
+![Cole's new guns: the M16Hz rifle, the ColeRay ray gun and the Bolt Action sniper](docs/feat-guns.jpg)
+
+- **M16Hz: the rifle.** A quick burst for each pull. Hold the trigger instead and it loads one strong shot that **jumps from enemy to enemy**.
+- **ColeRay: the ray gun.** Fires a slow ball of lightning that **drags everyone near it together, and then it bursts**.
+- **Bolt Action: the sniper.** Aim to look through the scope, four times nearer. One heavy shot goes straight through people and thin walls.
+  Then Cole works the bolt.
+
+The long guns hang on his back and take both hands. In a fist fight, on a wall or in a story scene they put themselves away.
+The three bullets, **Zap, Pinball and Tripwire**, work in all of them, and each gun changes what a bullet does.
+
+### 🔧 Fixed
+- The mark that tells you a shot hit was missing in many moments. Now it is always there.
+- A shot right in front of Cole no longer fills the screen with white.
+
 ## New in v0.7.4: saves the way you always wanted them
 
 **Save as often as you like, see everything about a save at a glance, and jump back to any mission.**

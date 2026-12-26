@@ -51,11 +51,14 @@ typedef struct {
     float shot_age;                 /* seconds since the last shot (1e9: none yet) */
     float shot_strength;            /* 0..1 of the last shot (a charged one later): the kick's size */
     uint32_t dry_count;             /* pulls of the trigger with no energy: the weak click-spark */
-    float charge;                   /* 0..1, for guns that charge */
+    float charge;                   /* 0..1: how far a held trigger has loaded the gun (M16Hz); 0 = it does not load */
     float refire;                   /* 0..1: how far the gun is on its way to be ready again; 1 = ready */
     float energy;                   /* 0..1: his meter */
     float cam_eye[3], cam_right[3], cam_up[3], cam_ahead[3], cam_tan[2];   /* the game's camera in this frame; the tangents of half the view. 0 = not known */
     int32_t balancing;              /* he stands or walks on a wire or a rail (grinding is 0 then): his hands are free, the gun stays out */
+    int32_t amp;                    /* 1: the game has the Amp in his right hand (a blow, and a while after it): that hand is not free for a long gun */
+    int32_t scoped;                 /* 1: he looks through the scope now: draw it. The camera is already that much nearer (cam_tan) */
+    float zoom;                     /* how many times nearer the camera is in this frame; 1 = as the game has it. It gets there in 0.16 s */
     float shot_body;                /* degrees his shoulders and head go with a kick of strength 1: the weapon's kick_body, always there */
     float kick_series, kick_back;   /* a shot right after another: the share of the kick it has, the seconds until it is over (always there) */
 } pc_guns_state;
@@ -77,7 +80,14 @@ enum { PC_SHOT_NONE,
        PC_SHOT_FENCE,               /* a live fence a -- b */
        PC_SHOT_HIT,                 /* something was hit at a; dir = the surface's normal (or back along the shot) */
        PC_SHOT_ZAPPED,              /* a fence shocked somebody at a */
-       PC_SHOT_FLASH };             /* the shot leaves the muzzle at a towards dir */
+       PC_SHOT_FLASH,               /* the shot leaves the muzzle at a towards dir; power: 0 a plain one, else how much it was loaded */
+       PC_SHOT_CHAIN,               /* M16Hz: the loaded shot jumps from a (an enemy) to b (the next one); n = 1, 2 .. which jump, power = what it
+                                     * still has of its force. They come 0.05 s apart. (The way to the first enemy is a TRACER with power > 0) */
+       PC_SHOT_BALL,                /* ColeRay: the ball is at a now (every frame anew) and goes to b along dir; size = how far it drags people (cm).
+                                     * what = 0: it flies; else it stands, and power goes 0 -> 1 until it bursts. Gone = it burst (see BURST) */
+       PC_SHOT_BURST,               /* ColeRay: it burst at a, size = how far that reaches (cm). Everybody it hurts has a HIT too */
+       PC_SHOT_BEAM };              /* Bolt Action: the laser, there at once, whole: a -> b through everything it went through (each a HIT).
+                                     * Pinball: one for every leg, n = which. what / object = what stopped it */
 enum { PC_HIT_WORLD = 1, PC_HIT_ENEMY = 2, PC_HIT_DEFEATED = 4, PC_HIT_HEAD = 8 };      /* `what` of HIT / ZAPPED, and of a TRACER's end */
 
 typedef struct {
@@ -90,6 +100,7 @@ typedef struct {
     float start, speed;             /* a tracer's front leaves a at age `start` and moves at `speed` cm/s (Zap and Tripwire hit at once whatever
                                      * is seen; a Pinball's HIT comes when the ball gets there) */
     uint32_t object;                /* who was hit (a game address, only to tell one from another); 0 = none */
+    float power, size;              /* see the kinds above; else 0 */
 } pc_shot;
 
 #define PC_SHOTS_MAX 192

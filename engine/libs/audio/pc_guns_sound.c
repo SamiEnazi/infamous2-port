@@ -23,13 +23,15 @@
 enum { SND_SHORT_FUSE, SND_M16HZ, SND_COLERAY, SND_BOLTACTION,                       /* the gun's own part of a shot */
        SND_ZAP, SND_PINBALL, SND_TRIPWIRE,                                      /* the bullet's */
        SND_BOUNCE, SND_WALL, SND_STICK, SND_BODY, SND_HEAD, SND_KILL, SND_DRY, SND_SNAP, SND_FENCE, SND_CHARGE,
-       SND_TICK, SND_TICK_HEAD, SND_TICK_KILL, SND_COUNT };
+       SND_TICK, SND_TICK_HEAD, SND_TICK_KILL,
+       SND_LOADED, SND_JUMP, SND_LASER, SND_BALL, SND_BURST, SND_COUNT };      /* the M16Hz's loaded shot and its jumps, the Bolt Action's laser, the ColeRay's ball */
 static const struct { const char* name; float sec; int many; float peak; } k_snd[SND_COUNT] = {
     { "gun_short_fuse", 0.42f, 5, 0.80f }, { "gun_m16hz", 0.30f, 5, 0.70f }, { "gun_coleray", 0.70f, 4, 0.90f }, { "gun_boltaction", 1.10f, 4, 0.95f },
     { "zap", 0.55f, 6, 0.85f }, { "pinball", 0.55f, 5, 0.80f }, { "tripwire", 0.45f, 5, 0.75f },
     { "bounce", 0.40f, 6, 0.75f }, { "wall", 0.45f, 6, 0.70f }, { "stick", 0.40f, 4, 0.70f }, { "body", 0.45f, 6, 0.85f }, { "head", 0.35f, 4, 0.80f },
     { "kill", 1.10f, 4, 0.95f }, { "dry", 0.22f, 5, 0.50f }, { "fence_snap", 0.60f, 4, 0.90f }, { "fence_hum", 4.0f, 2, 0.60f }, { "charge", 2.0f, 1, 0.50f },
-    { "tick", 0.05f, 3, 0.60f }, { "tick_head", 0.10f, 2, 0.60f }, { "tick_kill", 0.20f, 2, 0.70f } };
+    { "tick", 0.05f, 3, 0.60f }, { "tick_head", 0.10f, 2, 0.60f }, { "tick_kill", 0.20f, 2, 0.70f },
+    { "loaded", 0.95f, 4, 0.95f }, { "jump", 0.32f, 6, 0.80f }, { "laser", 1.30f, 4, 0.95f }, { "ball", 3.0f, 2, 0.60f }, { "burst", 1.80f, 3, 0.98f } };
 #define MANY 6
 static struct { float* s; int n; } s_snd[SND_COUNT][MANY];
 
@@ -215,6 +217,36 @@ static void make(desk* d, int kind)
     case SND_TICK: ring_(d, 0, vary(d, 2300, 0.03f), k_glass, 2, 0.8f, 0.006f); spark(d, 0, 0.5f, 0.35f, 5000, 1.0f); break;
     case SND_TICK_HEAD: ring_(d, 0, 2500, k_glass, 3, 0.7f, 0.010f); ring_(d, 0.034f, vary(d, 3750, 0.01f), k_glass, 2, 0.8f, 0.014f); spark(d, 0, 0.5f, 0.35f, 6000, 1.0f); break;
     case SND_TICK_KILL: ring_(d, 0, 1480, k_glass, 3, 0.8f, 0.016f); ring_(d, 0.045f, vary(d, 1110, 0.01f), k_glass, 3, 0.9f, 0.034f); push_(d, 0, 260, 120, 0.02f, 0.6f, 0.035f); spark(d, 0, 0.6f, 0.5f, 4500, 1.0f); break;
+    /* the guns that do more. The loaded shot: everything that was wound up lets go at once */
+    case SND_LOADED:
+        spark(d, 0, 1.6f, 2.4f, 2900, 0.8f); push_(d, 0, vary(d, 260, 0.05f), 40, 0.040f, 1.5f, 0.13f);
+        coil(d, 0, 0.55f, vary(d, 2100, 0.06f), 95, 0.060f, 1.0f, 0.15f, 0.40f, 3000, 0.8f); rush(d, 0, 0.30f, 7000, 500, 1.2f, 0.9f, 0.0006f, 0.060f);
+        crackling(d, 0.04f, 0.80f, 620, 0.17f, 0.65f, 0.6f, 4000); darken(d, 15000, 4500, 0.16f); drive(d, 1.8f); houses(d, 0.30f); break;
+    case SND_JUMP:                      /* from one to the next: a whip */
+        spark(d, 0, 1.2f, 1.0f, 4600, 0.9f); coil(d, 0, 0.13f, vary(d, 380, 0.08f), vary(d, 1500, 0.08f), 0.035f, 1.0f, 0.050f, 0.30f, 3300, 0.6f);
+        rush(d, 0, 0.10f, 1800, 7000, 2.2f, 0.7f, 0.004f, 0.030f); push_(d, 0, 260, 90, 0.018f, 0.6f, 0.035f); crackling(d, 0.02f, 0.24f, 480, 0.06f, 0.55f, 0.5f, 4600); darken(d, 15000, 6500, 0.09f); drive(d, 1.6f); break;
+    case SND_LASER: {                   /* a hard tone that falls out of hearing's top, thunder behind it, and the air that closes again */
+        spark(d, 0, 1.7f, 0.9f, 5600, 0.8f); push_(d, 0, vary(d, 330, 0.05f), 33, 0.035f, 1.5f, 0.17f);
+        float a = 0, b = 0; const float hi = vary(d, 3300, 0.05f), lo = vary(d, 210, 0.05f);
+        for (int i = 0; i < d->n; i++) { const float t = (float)i / FS, f = lo + (hi - lo) * expf(-t / 0.055f); a += f / FS; b += f * 1.507f / FS; put(d, i, (0.75f * sinf(TAU * a + 1.6f * sinf(TAU * b)) + 0.25f * sinf(TAU * 2.0f * a)) * expf(-t / 0.085f) * (t < 0.0006f ? t / 0.0006f : 1.0f)); }
+        rush(d, 0, 0.60f, 5200, 160, 0.8f, 1.0f, 0.0005f, 0.12f); crackling(d, 0.05f, 1.0f, 260, 0.26f, 0.45f, 0.6f, 4300); darken(d, 16000, 3200, 0.17f); drive(d, 1.8f); houses(d, 0.45f); break; }
+    case SND_BALL: {                    /* three seconds that begin where they end: it turns, and every turn swallows a breath of air */
+        d->loop = 1;
+        for (int i = 0; i < d->n; i++) {
+            const float t = (float)i / FS, w = TAU * t, turn = 0.5f + 0.5f * sinf(w * 7.0f), slow = 0.8f + 0.2f * sinf(w * 1.0f + 0.6f);
+            d->o[i] += slow * ((0.20f + 0.16f * turn) * sinf(w * 62.0f + 0.9f * sinf(w * 31.0f)) + (0.05f + 0.16f * turn * turn) * sinf(w * 186.0f + 1.4f * sinf(w * 93.0f)) + 0.05f * turn * sinf(w * 559.0f));
+        }
+        for (int k = 0; k < 21; k++) {      /* the breaths: noise that rises and is cut off */
+            band b = { 0, 0 }; const int at = (int)((float)k / 7.0f * FS), n = (int)(0.125f * FS);
+            for (int i = 0; i < n; i++) { const float x = (float)i / (float)n; put(d, at + i, 0.42f * band_run(&b, r11(d), 500.0f * powf(6.5f, x), 2.4f) * x * x * (x > 0.94f ? (1.0f - x) / 0.06f : 1.0f)); }
+        }
+        for (int k = 0; k < 110; k++) spark(d, (int)(r01(d) * 2.99f * FS), 0.42f * r01(d) * r01(d) + 0.06f, 0.6f, vary(d, 4200, 0.4f), 1.5f);
+        break; }
+    case SND_BURST:                     /* everything it drank comes out */
+        rush(d, 0, 0.012f, 1500, 7000, 1.4f, 0.8f, 0.009f, 0.003f);
+        spark(d, (int)(0.008f * FS), 1.8f, 3.5f, 2200, 0.7f); push_(d, 0.008f, vary(d, 170, 0.05f), 26, 0.075f, 2.0f, 0.30f); push_(d, 0.008f, 420, 70, 0.03f, 0.9f, 0.07f);
+        rush(d, 0.008f, 0.90f, 4600, 140, 0.7f, 1.3f, 0.001f, 0.17f); coil(d, 0.010f, 0.90f, vary(d, 900, 0.06f), 38, 0.13f, 1.0f, 0.24f, 0.55f, 2500, 1.1f);
+        crackling(d, 0.05f, 1.50f, 640, 0.36f, 0.70f, 0.6f, 4000); darken(d, 15000, 2800, 0.26f); drive(d, 2.0f); houses(d, 0.40f); break;
     }
 }
 int pc_guns_sound_make(void)
@@ -321,10 +353,10 @@ void pc_guns_sound_feed(const pc_guns_state* st, const pc_shot* shot, int n)
     const int first = !s_m.first; s_m.first = 1;                 /* what flew before we began is not news */
     if (first) s_m.dry = st->dry_count;
     for (int k = 0; k < VOICES; k++) s_v[k].held = 0;
-    int zapped = 0; float fence_at[3] = { 0, 0, 0 }, fence_d = 1.0e9f; int fences = 0; float fence_g = 0;
+    int zapped = 0, balls = 0; float fence_at[3] = { 0, 0, 0 }, fence_d = 1.0e9f; int fences = 0; float fence_g = 0;
     for (int i = 0; i < n; i++) {
         const pc_shot* e = &shot[i];
-        if (e->kind <= PC_SHOT_NONE || e->kind > PC_SHOT_FLASH || !pcg_fine(e->a) || !pcg_fine(e->b) || !(e->age >= 0.0f)) continue;
+        if (e->kind <= PC_SHOT_NONE || e->kind > PC_SHOT_BEAM || !pcg_fine(e->a) || !pcg_fine(e->b) || !(e->age >= 0.0f)) continue;
         const int is_new = fresh(e->id) && !first && e->age < 0.25f;
         const float p = 0.965f + 0.07f * chance(), g = 0.88f + 0.12f * chance();
         const int foe = (e->what & PC_HIT_ENEMY) != 0, down = (e->what & PC_HIT_DEFEATED) != 0, head = (e->what & PC_HIT_HEAD) != 0;
@@ -333,7 +365,9 @@ void pc_guns_sound_feed(const pc_guns_state* st, const pc_shot* shot, int n)
             const int w = e->weapon > PC_GUN_AMP && e->weapon < PC_GUN_COUNT ? e->weapon : PC_GUN_SHORT_FUSE, b = e->bullet >= 0 && e->bullet < PC_BULLET_COUNT ? e->bullet : 0;
             const float big = w == PC_GUN_BOLTACTION || w == PC_GUN_COLERAY ? 1.15f : 1.0f;
             say(SND_SHORT_FUSE + w - PC_GUN_SHORT_FUSE, e->a, 0.46f * g * big, 900, p, 0);
-            say(SND_ZAP + b, e->a, 0.62f * g * big, 900, p * (0.98f + 0.04f * chance()), 0);
+            if (w == PC_GUN_M16HZ && e->power > 0.0f) say(SND_LOADED, e->a, (0.42f + 0.33f * pcg_clamp(e->power, 0, 1)) * g, 1300, p * (1.12f - 0.12f * pcg_clamp(e->power, 0, 1)), 0);
+            else if (w == PC_GUN_BOLTACTION) { say(SND_LASER, e->a, 0.76f * g, 1700, p, 0); say(SND_ZAP + b, e->a, 0.24f * g, 900, p, 0); }
+            else say(SND_ZAP + b, e->a, (w == PC_GUN_M16HZ ? 0.50f : w == PC_GUN_COLERAY ? 0.40f : 0.62f) * g * big, 900, p * (0.98f + 0.04f * chance()) * (w == PC_GUN_M16HZ ? 1.12f : 1.0f), 0);      /* (three in a row: lighter, each a little higher) */
             } break;
         case PC_SHOT_HIT: if (is_new) {
             float late = 0;
@@ -347,6 +381,12 @@ void pc_guns_sound_feed(const pc_guns_state* st, const pc_shot* shot, int n)
             } else if (e->bullet == PC_BULLET_PINBALL) say(SND_BOUNCE, e->a, 0.58f * g, 1000, (0.94f + 0.085f * (float)(e->n > 0 ? e->n < 8 ? e->n : 8 : 0)) * p, late);      /* each bounce a little higher */
             else if (e->bullet != PC_BULLET_TRIPWIRE) say(SND_WALL, e->a, 0.50f * g, 800, p, late);
             } break;
+        case PC_SHOT_CHAIN: if (is_new) say(SND_JUMP, e->a, (0.42f + 0.20f * pcg_clamp(e->power, 0, 1)) * g, 1300, (0.94f + 0.07f * (float)(e->n > 0 ? e->n < 8 ? e->n : 8 : 0)) * p, 0); break;       /* each jump a little higher */
+        case PC_SHOT_BALL: if (balls < 3) {              /* it hums where it is; the nearer its burst, the faster and louder it turns */
+            const float x = e->what ? pcg_clamp(e->power, 0, 1) : 0.0f; balls++;
+            hold(SND_BALL, 16u + (e->id & 0xFFFFu), e->a, (0.30f + 0.34f * x) * pcg_clamp(e->age / 0.08f, 0, 1), 900, 0.92f + 0.95f * x * x);
+            } break;
+        case PC_SHOT_BURST: if (is_new) say(SND_BURST, e->a, 0.78f * (0.92f + 0.08f * chance()), 2600, p, 0); break;
         case PC_SHOT_MINE: if (is_new) say(SND_STICK, e->a, 0.55f * g, 900, p, 0); break;
         case PC_SHOT_FENCE: {
             float d[3], q[3]; pcg_sub(d, e->b, e->a); const float l2 = pcg_dot(d, d);
@@ -358,7 +398,7 @@ void pc_guns_sound_feed(const pc_guns_state* st, const pc_shot* shot, int n)
             if (away < fence_d) { fence_d = away; memcpy(fence_at, q, 12); fence_g = pcg_clamp(left / 0.3f, 0, 1) * (left < 1.6f ? 0.55f + 0.45f * chance() : 1.0f); }
             } break;
         case PC_SHOT_ZAPPED: if (is_new && zapped++ < 3) {
-            say(SND_BODY, e->a, 0.62f * g, 1200, 0.88f * p, 0);
+            say(SND_BODY, e->a, (e->weapon == PC_GUN_COLERAY ? 0.26f : 0.62f) * g, 1200, 0.88f * p, 0);          /* (the ColeRay's ball: four small ones a second for everybody it holds) */
             if (down) { say(SND_KILL, e->a, 0.62f * g, 1500, p, 0.02f); say(SND_TICK_KILL, 0, 0.26f, 1000, 1, 0); }
             } break;
         }

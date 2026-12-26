@@ -308,6 +308,17 @@ static void changes(void)
     for (int f = 0; f < 2400; f++) { place(OBJ(0), 3830.0f + 150.0f * sinf((float)f * 0.02f), 1200, 0); tick(D, 1, 1, 1); due(OBJ(0)); const int t = wc_tier(OBJ(0)); flips += t != was; was = t; }
     CHECK(flips <= 2, "tier changed %d times at the border", flips);
 
+    /* a scope, 4 times nearer than the aim camera: somebody 90 m away beside the crosshair counts as near while it is up, not before and
+     * not after; somebody out of its view, and the aim camera with PS3_FOV at its least, change nothing */
+    clear(); object(OBJ(0), 9, 9000, 1500); object(OBJ(1), 9, -9000, 300); managed(0, 2); run(960, D, 2);
+    CHECK(wc_tier(OBJ(0)) == WC_FAR, "90 m away without a scope: tier %d", wc_tier(OBJ(0)));
+    PF(CAMERA + 0x2AC, 0.1210f); run(480, D, 2); CHECK(wc_tier(OBJ(0)) == WC_FAR, "a narrow aim camera: tier %d", wc_tier(OBJ(0)));
+    PF(CAMERA + 0x2AC, 0.0638f); run(2, D, 2);
+    CHECK(wc_tier(OBJ(0)) == WC_EVERY_FRAME && wc_tier(OBJ(1)) == WC_HIDDEN, "in the scope: tier %d, behind him: %d", wc_tier(OBJ(0)), wc_tier(OBJ(1)));
+    for (int f = 0; f < 60; f++) { tick(D, 1, 1, 1); CHECK(due(OBJ(0)), "in the scope: every frame"); }
+    { wc_why_t w; CHECK(wc_explain(OBJ(0), &w) && w.why == WC_WHY_NEAR, "in the scope: reason %d", w.why); }
+    camera(0); run(960, D, 2); CHECK(wc_tier(OBJ(0)) == WC_FAR, "the scope is down: tier %d", wc_tier(OBJ(0)));
+
     /* promoted before anybody asked: this frame; after a no: the answer stays, the next frame */
     clear(); object(OBJ(0), 9, -6000, 300); object(OBJ(1), 9, -6100, 300); managed(0, 2); run(960, D, 2);
     int tries = 0;
