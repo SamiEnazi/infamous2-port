@@ -18,6 +18,7 @@
 #include "../../include/ps3emu/pc_debug_world.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -144,6 +145,34 @@ void inf2_debug_world_take(void)
     pc_dbg_world_done();
 }
 
+/* PS3_CAM_TRACE=<file> (tests): one row of numbers a drawn picture for a minute, the file is written every 600 rows:
+ *   seconds, the clock's ticks and its three lengths, the camera's place / ahead / left / up / tangents, Cole's place as the game has it and
+ *   as the picture has it, the fov, and what the picture is taken with: the eye and the way ahead with the game's shake and sway in them.
+ *   tools/cam_trace.py looks for jitter in them (issue 218). */
+enum { ROW = 34, ROWS = 12000 };
+static float (*s_row)[ROW]; static const char* s_trace;
+static void cam_trace(void)
+{
+    static int n; static double t0;
+    const uint32_t cam = R32(CAMERA_AT), cole = R32(0x00A6E9E4u);
+    if (n >= ROWS || !ok(cam, 0x340u) || !ok(cole, 0x200u)) return;
+    struct timespec t; timespec_get(&t, TIME_UTC);
+    const double now = (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+    if (!n) t0 = now;
+    float* r = s_row[n++];
+    *r++ = (float)(now - t0); *r++ = (float)(R32(0x00A2C504u) % 10000000u); *r++ = RF(0x00A2C500u); *r++ = RF(0x00A2C508u); *r++ = RF(0x00A2C518u);
+    for (uint32_t v = 0; v < 4u; v++) for (uint32_t k = 0; k < 3u; k++) *r++ = RF(cam + 0x70u + 16u * ((v + 3u) % 4u) + 4u * k);     /* place, ahead, left, up */
+    *r++ = RF(cam + 0x2A8u); *r++ = RF(cam + 0x2ACu);
+    for (uint32_t k = 0; k < 3u; k++) *r++ = RF(cole + 0xE0u + 4u * k);
+    float m[4][4] = { { 0 } };
+    const int drawn = pcb_drawn_matrix(cole, -1, m);
+    for (int k = 0; k < 3; k++) *r++ = drawn ? m[3][k] : 0.0f;
+    *r++ = (float)drawn; *r++ = RF(cam + 0x29Cu);
+    for (uint32_t k = 0; k < 3u; k++) *r++ = RF(cam + 0x170u + 4u * k);
+    *r++ = RF(cam + 0x180u + 12u); *r++ = RF(cam + 0x190u + 12u); *r++ = RF(cam + 0x1A0u + 12u);
+    if (n % 600 == 0 || n == ROWS) { FILE* f = fopen(s_trace, "wb"); if (f) { fwrite(s_row, sizeof *s_row, (size_t)n, f); fclose(f); } }
+}
+
 static ppu_hook_fn s_was_walk;
 static void hook_walk(ppu_context* c, ppu_hook_body body)
 {
@@ -151,6 +180,7 @@ static void hook_walk(ppu_context* c, ppu_hook_body body)
         inf2_debug_world_take();
         __atomic_and_fetch(&g_pc_debug_world, ~2, __ATOMIC_ACQ_REL);       /* the report has its copy */
     }
+    if (__builtin_expect(s_row != NULL, 0) && c->thread_id == 1) cam_trace();
     if (s_was_walk) s_was_walk(c, body); else ppu_hook_call(c, body);
 }
 void inf2_debug_world_install(void);
@@ -159,6 +189,8 @@ void inf2_debug_world_install(void)
     static int done;
     if (done++) return;
     if (!ppu_hook_exists(0x002E7BECu)) { fprintf(stderr, "[debug] no hook slot 0x002E7BEC in this lift: the debug tool cannot look at the world\n"); return; }
+    s_trace = getenv("PS3_CAM_TRACE");
+    if (s_trace && *s_trace) s_row = calloc(ROWS, sizeof *s_row);
     s_was_walk = ppu_hook_get(0x002E7BECu);
     ppu_hook_set(0x002E7BECu, hook_walk);
 }

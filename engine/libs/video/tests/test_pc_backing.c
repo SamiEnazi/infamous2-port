@@ -2,6 +2,7 @@
  * frame round both (GitHub issue 210), a picture on a wall, things that turn away.
  *   clang -std=gnu17 -O1 -I engine/libs/video engine/libs/video/tests/test_pc_backing.c -o t.exe && t.exe */
 #include "../pc_backing.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -47,8 +48,60 @@ static void is(const char* what, uint32_t e, uint32_t want)
     checks++;
     if (v != want) { bad++; printf("FAIL %s: %u, want %u\n", what, v, want); }
 }
+/* pictures on walls: a class as the game has it, then spoiled ones */
+static void put32(uint8_t* p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static void putf(uint8_t* p, float f) { uint32_t v; memcpy(&v, &f, 4); put32(p, v); }
+static uint32_t cls(float x, float y, float z, float w, uint32_t block)
+{
+    uint8_t c[0x3C] = { 0 };
+    putf(c + 0x20, x); putf(c + 0x24, y); putf(c + 0x28, z); putf(c + 0x2C, w); put32(c + 0x38, block);
+    return (uint32_t)pc_backing_is_picture(c, 0x4840FB00u);
+}
+/* the depth a corner gets: away units from the camera, seen through the game's matrix (near 10) with a depth offset, 32-bit, no
+ * fused steps; the corner stands x and y beside the middle, as the matrices' sums take it */
+static float depth(float x, float y, float away, float offset)
+{
+    const float dx = 0.61f, dy = 0.53f, dz = 0.5888f;               /* the way the camera looks */
+    volatile float w = x * dx, z = x * (dx + offset * dx);
+    w = w + y * dy; z = z + y * (dy + offset * dy);
+    w = w + away * dz; z = z + away * (dz + offset * dz);
+    z = z + -20.0f;
+    volatile float d = z * 0.5f, h = w * 0.5f; d = d + h;
+    return d / w;
+}
+static void yes(const char* what, int ok) { checks++; if (!ok) { bad++; printf("FAIL %s\n", what); } }
+static void pictures(void)
+{
+    const float o = -2e-7f; float nan; { const uint32_t v = 0x7FC00000u; memcpy(&nan, &v, 4); }
+    yes("a class of pictures", cls(o, o, o, o, 0x4840FB00u));
+    yes("a class without an offset", !cls(0, 0, 0, 0, 0x4840FB00u));
+    yes("no class at all: it points elsewhere", !cls(o, o, o, o, 0x4840FB04u));
+    yes("four different numbers", !cls(o, o, 1.0f, o, 0x4840FB00u));
+    yes("an offset away from the camera", !cls(-o, -o, -o, -o, 0x4840FB00u));
+    yes("a large number", !cls(-1.0f, -1.0f, -1.0f, -1.0f, 0x4840FB00u));
+    yes("no number", !cls(nan, nan, nan, nan, 0x4840FB00u));
+    /* a sheet 0.2 units in front of its plate, 40 to 360 m away: never closer than 2 depth steps, and never pulled out far */
+    srand(3);
+    float least[2] = { 1e9f, 1e9f }, most = 0.0f;
+    for (uint32_t i = 0; i < 400000u; i++) {
+        const float x = (float)(rand() % 60000 - 30000) * 0.1f, y = (float)(rand() % 60000 - 30000) * 0.1f, away = 4000.0f / 0.5888f + (float)(rand() % 32000) * 1.6f;
+        const float l = sqrtf(x * x + y * y + away * away), n = (l - 0.2f) / l, s = pc_backing_picture_scale(l);
+        if (x * 0.61f + y * 0.53f + away * 0.5888f < 3000.0f) continue;
+        const float plate = depth(x, y, away, 0.0f), game = depth(x * n, y * n, away * n, o), ours = depth(x * n * s, y * n * s, away * n * s, o);
+        const float g = (plate - game) * 16777216.0f, u = (plate - ours) * 16777216.0f;
+        if (g < least[0]) least[0] = g;
+        if (u < least[1]) least[1] = u;
+        if (l * (1.0f - s) > most) most = l * (1.0f - s);
+    }
+    printf("a sheet 0.2 in front: at least %.0f steps with the game's offset, %.0f with ours; pulled out by up to %.0f units\n", (double)least[0], (double)least[1], (double)most);
+    yes("the game's own offset is not enough", least[0] < 1.0f);
+    yes("ours is", least[1] >= 2.0f);
+    yes("a picture stays at its wall", most < 75.0f);
+    yes("next to the camera nothing changes", pc_backing_picture_scale(100.0f) > 0.999998f && pc_backing_picture_scale(0.0f) == 1.0f && pc_backing_picture_scale(1e6f) > 0.98f);
+}
 int main(void)
 {
+    pictures();
     enum { PLUS = PC_BACKING_PLUS, MINUS = PC_BACKING_MINUS, TURN = PC_BACKING_TURN };
     for (uint32_t type = 1; type <= 2; type++) {
         /* the freight car: wall, ribbed door 1.33 in front, a frame that reaches through the wall's plane beside and behind */

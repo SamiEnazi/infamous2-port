@@ -19,6 +19,8 @@
 #include <string.h>
 
 static int fails;
+static unsigned long long s_now = 1000;
+unsigned long long ps3_ms_now(void) { return s_now; }
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 static PadInputMap s_test_map;
@@ -282,6 +284,33 @@ int main(void)
     CHECK(!memcmp(img, ref, sizeof img));
     CHECK(rsx_button_icons_upload(0x86, 512, 256, 1, &img[0][0][0], 2048) == 0);   /* DXT1 */
     CHECK(rsx_button_icons_upload(0x85, 256, 256, 1, &img[0][0][0], 1024) == 0);
+
+    /* The guns' pictures stand on the game's own logo, square, flag and tick: only while their page is up, and while it fades out. */
+    {
+        ps3_button_icons_set_mode(PS3_ICONS_PLAYSTATION);
+        rsx_button_icons_test_atlas(1);
+        rsx_button_icons_guns(1);
+        const uint32_t before = rsx_button_icons_frame();
+        CHECK(rsx_button_icons_upload(0x85, 512, 256, 1, &img[0][0][0], 2048) == 1);
+        CHECK(!memcmp(img, ref, sizeof img) && !rsx_button_icons_guns_up());       /* the start of the game: the logo is whole */
+        rsx_button_icons_guns_page();
+        CHECK(!rsx_button_icons_guns_up());                                        /* not before a frame has begun */
+        const uint32_t with = rsx_button_icons_frame();
+        CHECK(with != before && rsx_button_icons_guns_up());
+        CHECK(rsx_button_icons_upload(0x85, 512, 256, 1, &img[0][0][0], 2048) == 1);
+        CHECK(box_differs(0, 0, 235, 119) && box_differs(357, 102, 406, 151) && box_differs(459, 102, 508, 151));
+        CHECK(!box_differs(236, 0, 511, 101) && !box_differs(0, 120, 356, 255) && !box_differs(357, 152, 511, 255));   /* nothing beside them */
+        for (int i = 0; i < 100; i++) { s_now += 50; rsx_button_icons_guns_page(); CHECK(rsx_button_icons_frame() == with); }       /* it stays up: one upload */
+        s_now += 400;                                                              /* closed: while the menu fades out they stay */
+        CHECK(rsx_button_icons_frame() == with && rsx_button_icons_guns_up());
+        s_now += 400;                                                              /* then the game's are back */
+        CHECK(rsx_button_icons_frame() != with && !rsx_button_icons_guns_up());
+        memcpy(img, ref, sizeof img);
+        CHECK(rsx_button_icons_upload(0x85, 512, 256, 1, &img[0][0][0], 2048) == 1 && !memcmp(img, ref, sizeof img));
+        rsx_button_icons_guns(0); rsx_button_icons_guns_page(); rsx_button_icons_frame();
+        CHECK(!rsx_button_icons_guns_up());                                        /* no guns: never */
+        rsx_button_icons_test_atlas(0); ps3_button_icons_set_mode(-1);
+    }
 
     /* Xbox glyphs: drawn inside the button boxes only. */
     memset(img, 0, sizeof img);

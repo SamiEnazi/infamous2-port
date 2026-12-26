@@ -974,12 +974,16 @@ static const uint8_t* back_get(void* user, uint32_t ea, uint32_t size)
     J* const j = (J*)user;
     return size - 1u < 0x10000u && ea >= 0x10000u && ea + size > ea && pg_ok(ea) && pg_ok(ea + size - 1u) ? j->vb + ea : NULL;
 }
-static __attribute__((noinline)) int f_backing(J* j, const v4 M[4], v4 B[4], uint32_t e_ea, uint32_t h_ea, const uint8_t* E, const uint8_t* rec)
+static int backing_on(void)
 {
     static int s_on = -1;
     if (__builtin_expect(s_on < 0, 0)) { const char* e = getenv("PS3_PC_BACKING"); s_on = !(e && *e == '0'); }
+    return s_on;
+}
+static __attribute__((noinline)) int f_backing(J* j, const v4 M[4], v4 B[4], uint32_t e_ea, uint32_t h_ea, const uint8_t* E, const uint8_t* rec)
+{
     const float d2 = vDOT3(M[3], M[3]);
-    if (!s_on || !(d2 >= PC_BACKING_FROM * PC_BACKING_FROM && d2 < 1e12f)) return 0;
+    if (!backing_on() || !(d2 >= PC_BACKING_FROM * PC_BACKING_FROM && d2 < 1e12f)) return 0;
     const float sc = RF(rec + 0x34), x = (RF(rec + 0x1C) - RF(rec + 0x10)) * sc, y = (RF(rec + 0x20) - RF(rec + 0x14)) * sc, z = (RF(rec + 0x24) - RF(rec + 0x18)) * sc;
     if (!(x < 1.02f || y < 1.02f || z < 1.02f)) return 0;       /* flat along no axis */
     uint32_t w[8]; memcpy(w, E + 4, 12); memcpy(w + 3, rec + 0x10, 20);
@@ -1000,6 +1004,23 @@ static __attribute__((noinline)) int f_backing(J* j, const v4 M[4], v4 B[4], uin
     const int plus = -vDOT3(M[3], M[a]) > at * vDOT3(M[a], M[a]);
     if (!(val & (plus ? PC_BACKING_PLUS : PC_BACKING_MINUS))) return 0;
     const v4 f = vK(1.0f + PC_BACKING_PER_UNIT * fSQRT(d2));
+    for (int r = 0; r < 4; r++) B[r] = vM(M[r], f);
+    B[3] = vXYZ1(B[3]);
+    return 1;
+}
+/* Is this pass one of the pictures on walls (pc_backing.h)? */
+static __attribute__((noinline)) int is_picture(J* j)
+{
+    const uint8_t* const c = j->vb && IN1[0x178] && SLOT(0) >= 0 && SLOT(1) < 0 && backing_on() ? back_get(j, j->in1_ea - PC_BACKING_CLASS, 0x3Cu) : NULL;
+    return c && pc_backing_is_picture(c, j->in1_ea);
+}
+/* ... then its object comes PC_BACKING_PICTURE depth steps nearer: everything seen from the camera a bit smaller, so nothing moves
+ * on the screen */
+static __attribute__((noinline)) int f_picture(const v4 M[4], v4 B[4])
+{
+    const float d2 = vDOT3(M[3], M[3]);
+    if (!(d2 > 0.0f && d2 < 1e12f)) return 0;
+    const v4 f = vK(pc_backing_picture_scale(fSQRT(d2)));
     for (int r = 0; r < 4; r++) B[r] = vM(M[r], f);
     B[3] = vXYZ1(B[3]);
     return 1;
@@ -1732,6 +1753,7 @@ static void run_main(J* j)
     const uint32_t matsz = (R32(IN1 + 0xBC) + 15) & ~15u, thin = R32(IN2 + 0xC);
     j->matsz = matsz;
     int started = 0;
+    const int picture = type == 0 && is_picture(j);
     j->pt1 = j4p_tsc();
     /* (city) only draws of the size the city has: the pass's scale is the game's own 1.00005 (0x9DA390) in every pass seen, and
      * the city's matrices are made with it */
@@ -1784,7 +1806,7 @@ static void run_main(J* j)
                 if (SLOT(43) >= 0 && !f_fade43(j, M)) break;
                 if (j->need_mat) {
                     v4 B[4];
-                    const int back = j->vb && R16(rec + 4) <= PC_BACKING_TRIS && IN1[0x178] &&
+                    const int back = picture ? f_picture(M, B) : j->vb && R16(rec + 4) <= PC_BACKING_TRIS && IN1[0x178] &&
                                      f_backing(j, M, B, R32(items + 8 * k), R32(items + 8 * k + 4), E, rec);
                     f_matrices(j, back ? B : M);
                 }

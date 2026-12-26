@@ -196,6 +196,7 @@ static uint32_t s_menu, s_child, s_column, s_t_row, s_t_bar;   /* the powers men
 static Row s_row[ROWS]; static int s_n;
 static int s_in, s_wait, s_built;             /* our tab is the open one; frames until its rows are made; they are there */
 static int s_focus = -1, s_want = -1, s_shown = -2, s_gun = -1, s_icons;
+static int s_late;                            /* frames until our letters may show: their pictures come into the font's page with the menu */
 
 static int is_powers(uint32_t m) { if (!gptr(m) || R32(m) != VT_MENU) return 0; const uint32_t id = def_id(m); return id == 0x816D4u || id == 0x2B3u; }
 
@@ -257,7 +258,8 @@ static void page_open(ppu_context* c, uint32_t m)
     s_box[BX_TAB] = box_make(c, BX_TAB, 128.0f, 680.0f, 12.0f, 120.0f, 42.0f, 0x000000FFu);
     s_box[BX_BIG] = box_make(c, BX_BIG, 880.0f, 254.0f, 40.0f, 280.0f, 116.0f, 0xFFFFFFE0u);
     if (s_icons) { icon(c, BX_ARROW, RSX_GUN_ARROW); icon(c, BX_TAB, RSX_GUN_TAB); }
-    show(c, s_box[BX_ARROW], 0); show(c, s_box[BX_BIG], 0); shape(c, m, SH_ARROW, 1);
+    show(c, s_box[BX_ARROW], 0); show(c, s_box[BX_TAB], 0); show(c, s_box[BX_BIG], 0); shape(c, m, SH_ARROW, 1);
+    rsx_button_icons_guns_page(); s_late = s_icons ? 30 : 0;
     for (int i = 0; i < ROW_BOXES; i++) if (s_box[BX_ROW + i] && child(m, MY_BOX + BX_ROW + (uint32_t)i) == s_box[BX_ROW + i]) show(c, s_box[BX_ROW + i], 0); else s_box[BX_ROW + i] = 0;
     if (!said) { said = 1; fprintf(stderr, "[weapons] the powers menu (%X) has its tenth tab (pictures: %s)\n", def_id(m), s_icons ? "yes" : "no"); }
 }
@@ -368,6 +370,11 @@ static void focus_row(ppu_context* c, int k) { if (k >= 0) { gcall(c, FN_FOCUS, 
 /* After every frame of the menu and of its rows. */
 static void tick(ppu_context* c)
 {
+    rsx_button_icons_guns_page();
+    if (s_late) {
+        if (!rsx_button_icons_guns_up() && --s_late) return;
+        s_late = 0; show(c, s_box[BX_TAB], 1);
+    }
     const int in = R32(s_menu + M_FOCUS) == MY_TAB;
     if (in != s_in) {
         s_in = in; s_built = 0; s_n = 0; s_focus = s_want = -1; s_wait = 1;

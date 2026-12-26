@@ -15,6 +15,13 @@
  * and there must be nothing in its own plane or on the other side: a picture hung on a wall has the wall BEHIND it and would
  * sink into it, so it stays where it is. The camera must be on the covered side.
  *
+ * Pictures on walls (graffiti, signs, dirt) are see-through sheets 0.2 to 1.6 units in front of what they are on, and there the
+ * game helps itself: their classes hold a depth offset (+0x20: -2e-7 in all 32 of them) that 0x300ED8 puts into the view's matrix,
+ * clip z += offset * clip w. That is 1.7 depth steps nearer: enough on the PS3, which had the simpler model from 6,000 units on; at
+ * 9,000 a corner of the sheet 0.2 in front was left with as little as 0.2 steps, less than the card's own rounding, and pieces of
+ * the picture were missing until the camera moved. So job 204 draws them PC_BACKING_PICTURE steps nearer still (2 units at 10,000).
+ * The city draws no see-through things.
+ *
  * Used by job 204 (native_jobs/job204.c: it moves the object's matrix) and the city (pc_city_src.c, pc_city_cull.c: a depth
  * bias). PS3_PC_BACKING=0 turns both off. No part of this writes anything; all numbers read are the game's, big endian. */
 #ifndef PC_BACKING_H
@@ -29,9 +36,11 @@
 #define PC_BACKING_NEAR  0.2f           /* nearer than this the two lie in one plane: the game's own order counts */
 #define PC_BACKING_GAP   8.0f           /* farther off: no danger at any distance the detail reaches */
 #define PC_BACKING_LOOK  16u            /* entries before and after it that are looked at (a model's parts stand together) */
+#define PC_BACKING_PICTURE 3.0f         /* depth steps a picture on a wall comes nearer, besides the game's own */
 /* The depth is 1 - near / w (near: 10): a step at w is w * w / (near * 2^24) units, so n steps are the factor
  * 1 + n * w / (near * 2^24) on everything seen from the camera */
 #define PC_BACKING_PER_UNIT (PC_BACKING_STEPS / (10.0f * 16777216.0f))
+#define PC_BACKING_CLASS 0xF0u          /* a drawing class's block (IN1 of job 204) stands so far behind its start */
 
 #ifdef __cplusplus
 extern "C"
@@ -42,6 +51,16 @@ typedef const uint8_t* (*pc_backing_get)(void* user, uint32_t ea, uint32_t size)
 static inline uint32_t pb_r32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
 static inline uint32_t pb_r16(const uint8_t* p) { return (uint32_t)p[0] << 8 | p[1]; }
 static inline float pb_rf(const uint8_t* p) { const uint32_t v = pb_r32(p); float f; memcpy(&f, &v, 4); return f; }
+
+/* c: the 0x3C bytes the drawing class of the block at block_ea would start with. It is one, and one of the pictures on walls: it
+ * points at its block (+0x38), and its depth offset (+0x20) is the same number four times, a bit nearer to the camera */
+static inline int pc_backing_is_picture(const uint8_t* c, uint32_t block_ea)
+{
+    const float o = pb_rf(c + 0x20);
+    return pb_r32(c + 0x38) == block_ea && o < 0.0f && o > -1e-4f && !memcmp(c + 0x20, c + 0x24, 12);
+}
+/* what an object of it, that far from the camera (below 1e6), is made smaller by, seen from the camera */
+static inline float pc_backing_picture_scale(float away) { return 1.0f - PC_BACKING_PICTURE / (10.0f * 16777216.0f) * away; }
 
 /* a record's box in the object's own units: its numbers, scaled and moved as the object's matrix does it. The game's boxes are at
  * least one unit thick, half a unit on both sides of a flat part: those are flat here */

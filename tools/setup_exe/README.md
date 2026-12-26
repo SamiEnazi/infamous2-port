@@ -163,7 +163,7 @@ machine for every change to these files, and keeps the exe as the run's artifact
 
 ## Releases
 
-Setup.exe is **not code-signed** and not part of v0.7.0 to v0.7.6. How a signed release would be made:
+Setup.exe is **not code-signed** and not part of v0.7.0 to v0.7.7. How a signed release would be made:
 `tools/installer/README.md`, *A signed release*. Windows SmartScreen or an antivirus may
 still warn about a new file: the README's FAQ says more and links the release's VirusTotal scan.
 

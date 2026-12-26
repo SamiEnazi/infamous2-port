@@ -789,11 +789,24 @@ static int resolve(int setting)
 
 /* ---- the port's own pictures: Cole's guns (libs/game/inf2_guns_page.c, PS3_PC_GUNS) -----------------------------------------------------
  *
- * The Weapons page of the powers menu shows them as letters of the same font page, with codes of its own. They stand where the atlas has
- * four glyphs that none of the title's texts uses (F095, a wide one, and F098..F09A). Drawings of this file, in the powers' own style: a
- * disc with a thin ring near its edge, the thing cut out of it. White like every glyph: the text's colour makes them black. */
-static int s_guns;                                       /* 1: draw them, in every mode */
-void rsx_button_icons_guns(int on) { if (s_guns != on) { s_guns = on; __atomic_store_n(&s_knob_dirty, 1, __ATOMIC_RELAXED); } }
+ * The Weapons page of the powers menu shows them as letters of the same font page, with codes of its own. The page has no room left for
+ * them, so they stand on four of the game's own: the logo of its loading screens (F095, the wide one), a square, a flag and a tick
+ * (F098..F09A). None of the title's texts has those, but the program itself writes them, so ours are there only while the powers menu is
+ * up: it says so in every frame, and GUN_MS after the last word the game's are back (the menu fades out for a third of a second). (Until v0.7.6 ours stood there always: gun
+ * pictures in the logo's place at every start.)
+ * Drawings of this file, in the powers' own style: a disc with a thin ring near its edge, the thing cut out of it. White like every
+ * glyph: the text's colour makes them black. */
+unsigned long long ps3_ms_now(void);                     /* libs/video/cellGcmSys.c */
+static int s_guns;                                       /* 1: there is such a page */
+static unsigned long long s_guns_until;                  /* when the game's are back */
+static int s_guns_up;                                    /* 1: ours are in the page from this frame on */
+static int s_test_atlas;                                 /* (tests: any picture of the page's size is the page) */
+void rsx_button_icons_test_atlas(int on) { s_test_atlas = on; }
+static uint8_t* s_guns_px;                               /* them, drawn once: a page with nothing else in it */
+enum { GUN_MS = 700 };
+void rsx_button_icons_guns(int on) { s_guns = on; }
+void rsx_button_icons_guns_page(void) { if (s_guns) __atomic_store_n(&s_guns_until, ps3_ms_now() + GUN_MS, __ATOMIC_RELEASE); }
+int  rsx_button_icons_guns_up(void) { return __atomic_load_n(&s_guns_up, __ATOMIC_ACQUIRE); }
 
 static const short kGunCells[RSX_GUN_ICONS][4] = {       /* x, y, w, h */
     {   0,  0, 58, 58 }, {  59,  0, 58, 58 }, { 118,  0, 58, 58 }, { 177,  0, 58, 58 },     /* the tab, AMP, Short Fuse, M16Hz */
@@ -929,6 +942,29 @@ void rsx_button_icons_guns_draw(uint8_t* rgba, uint32_t row_bytes)
     free(sc);
 }
 
+/* the same from the kept ones: every place whole, with the empty edge round it */
+static void guns_paint(uint8_t* rgba, uint32_t row_bytes)
+{
+    static const short at[][4] = { { 0, 0, 236, 120 }, { 357, 102, 50, 50 }, { 408, 102, 50, 50 }, { 459, 102, 50, 50 } };
+    if (!s_guns_px) {
+        s_guns_px = (uint8_t*)calloc(ATLAS_H, ATLAS_W * 4u);
+        if (!s_guns_px) return;
+        rsx_button_icons_guns_draw(s_guns_px, ATLAS_W * 4u);
+    }
+    for (unsigned i = 0; rgba && i < sizeof at / sizeof at[0]; i++)
+        for (int y = at[i][1]; y < at[i][1] + at[i][3]; y++)
+            memcpy(rgba + (size_t)y * row_bytes + (size_t)at[i][0] * 4u, s_guns_px + ((size_t)y * ATLAS_W + (size_t)at[i][0]) * 4u, (size_t)at[i][2] * 4u);
+}
+
+/* once a frame: is the page still up? (a function of its own: one more branch in the one below and it loses its speed profile) */
+static __attribute__((noinline)) int guns_step(void)
+{
+    const unsigned long long until = __atomic_load_n(&s_guns_until, __ATOMIC_ACQUIRE);
+    const int up = until && ps3_ms_now() < until;
+    if (up != s_guns_up) __atomic_store_n(&s_guns_up, up, __ATOMIC_RELEASE);
+    return up;
+}
+
 uint32_t rsx_button_icons_frame(void)
 {
     static int init;
@@ -951,7 +987,7 @@ uint32_t rsx_button_icons_frame(void)
         p = (const uint8_t*)s_map.pad;   for (size_t i = 0; i < sizeof s_map.pad; i++)   { h ^= p[i]; h *= 16777619u; }
         key ^= h ^ (uint32_t)s_mouse_cam;
     }
-    if (s_guns) key ^= 0x6A09E667u;
+    if (guns_step()) key ^= 0x6A09E667u;
     if (key != s_key || !s_gen) {
         if (s_gen && eff != s_effective)
             fprintf(stderr, "[button icons] %s\n", eff == PS3_ICONS_XBOX ? "xbox" : eff == PS3_ICONS_KEYBOARD ? "keyboard" : "playstation");
@@ -965,14 +1001,14 @@ int rsx_button_icons_upload(uint32_t fmt, uint32_t w, uint32_t h, uint32_t level
                             uint8_t* rgba, uint32_t row_bytes)
 {
     if ((fmt & 0x9Fu) != 0x85u || w != ATLAS_W || h != ATLAS_H || !rgba || row_bytes < ATLAS_W * 4u) return 0;
-    if (!is_atlas(rgba, row_bytes)) return 0;
+    if (!is_atlas(rgba, row_bytes) && !s_test_atlas) return 0;
     static int logged;
     if (!logged) { logged = 1; fprintf(stderr, "[button icons] prompt atlas found (mode %s)\n",
                                        s_effective == PS3_ICONS_XBOX ? "xbox" : s_effective == PS3_ICONS_KEYBOARD ? "keyboard" : "playstation"); }
     if (levels > 1) return 1;   /* (one level in this title; a mip chain would need every level redrawn) */
     if (s_effective == PS3_ICONS_XBOX) draw_xbox(rgba, row_bytes, &s_map);
     else if (s_effective == PS3_ICONS_KEYBOARD) draw_keyboard(rgba, row_bytes, &s_map, s_mouse_cam);
-    if (s_guns) rsx_button_icons_guns_draw(rgba, row_bytes);
+    if (s_guns) guns_paint(s_guns_up ? rgba : NULL, row_bytes);          /* (drawn at the first upload, while the game loads) */
     return 1;
 }
 

@@ -1,8 +1,8 @@
 {
  "format": 1,
- "made": "2026-12-26 15:39:31",
- "release": "v0.7.6",
- "engine_kit": "b3a74431c4d7",
+ "made": "2026-12-26 19:43:22",
+ "release": "v0.7.7",
+ "engine_kit": "e53ccc916738",
  "module": {
   "abi": 15,
   "layout": [
@@ -93,7 +93,7 @@
     "launcher/inFAMOUS 2.exe"
    ],
    "files_sha256": {
-    "Infamous2Recomp.exe": "A91CEBEB4B25CDF07129E04A421E8E6C64A37978E9861428CE3BD8B6CF4AAA59",
+    "Infamous2Recomp.exe": "E15B8BFA456163E853B2994F45A6F785658966DD40D1E91E07C7DC286DE3B2CB",
     "SDL3.dll": "6CFFCF8ABEA2D0368AC7685E1E9BDF02A4F8D02BC33F623801F5898DE70C9AA1",
     "nvngx_dlss.dll": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E",
     "amd_fidelityfx_loader_vk.dll": "38A56A01FB3565C0757D9F5C1E4E69DE4B65E5F2E5769B323B200DC1F142BAB9",
@@ -101,11 +101,11 @@
     "nvngx_dlss_LICENSE.txt": "3027F23CA5A46DD9CB8183FBD522983A86F64D7DAAC5982912BF9F214671F294",
     "amd_fidelityfx_LICENSE.md": "410F9C138E766E846ACF2DC93DB768198DEF0293A017D7E3296815B451688DBE",
     "Infamous2Game.proftext": "357C1D3CF93059A58296F30B709D4B5230615882893E57E1402289F71CC0CBAF",
-    "launcher/inFAMOUS 2.exe": "212DD6C423BEB6C84D38CDD4EF087EF6D6DC6347BA5AED53F4D705FFB28B4D60"
+    "launcher/inFAMOUS 2.exe": "F5B0EDB287F027BB6418D3F25A277134F9DE2214259AE39AFE7C652682A9A903"
    },
-   "release": "v0.7.6",
-   "size": 73226889,
-   "sha256": "77F4AD73E2C7971DDDFB423FE7A15426F66B6F98C1064A7992D24056522383DC"
+   "release": "v0.7.7",
+   "size": 73233145,
+   "sha256": "19B45CCF7D58FF747CD485E78F10169DDD0169FCC5F096A772166851BF63C666"
   }
  ],
  "release_note": "each asset names the release that holds it (\"release\"): the engine is new in v0.6.3, the compiler is v0.6.1's, Python and pycryptodome are v0.6.0's",
@@ -114,6 +114,6 @@
   "size": 1055264,
   "sha256": "CDE8E60FAE200D8BAC52D2CC3805679419AA2027D3067EB1A49B92FA72461DD1",
   "use": "tools/setup.sh: tools/module_profile.py prepare --abi itanium, then the module's -fprofile-use",
-  "release": "v0.7.6"
+  "release": "v0.7.7"
  }
 }

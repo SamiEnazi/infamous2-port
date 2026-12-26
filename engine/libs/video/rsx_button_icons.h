@@ -66,12 +66,17 @@ uint32_t rsx_button_icons_frame(void);
 int rsx_button_icons_upload(uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
                             uint8_t* rgba, uint32_t row_bytes);
 
-/* Cole's guns (PS3_PC_GUNS, libs/game/inf2_guns_page.c): ten pictures of the port's own in the atlas, in places the title's texts never
- * use, drawn in every mode. The page gives the font letters for them. */
+/* Cole's guns (PS3_PC_GUNS, libs/game/inf2_guns_page.c): ten pictures of the port's own in the atlas, in every mode, on places the title
+ * needs when that page is not up. The page gives the font letters for them.
+ * _guns(1): there is such a page. _guns_page(): it is up in this frame (the game's main thread, every frame). _guns_up(): the frames
+ * that begin from now on have the pictures: show the letters now, not before. */
 enum { RSX_GUN_TAB, /* then AMP, Short Fuse, M16Hz, ColeRay, Bolt Action, Zap, Pinball, Tripwire */ RSX_GUN_ARROW = 9, RSX_GUN_ICONS };
 void rsx_button_icons_guns(int on);
+void rsx_button_icons_guns_page(void);
+int  rsx_button_icons_guns_up(void);
 int  rsx_button_icons_gun_cell(int i, short out[4]);     /* where one is: x, y, w, h */
 void rsx_button_icons_guns_draw(uint8_t* rgba, uint32_t row_bytes);   /* (for tests: the pictures alone) */
+void rsx_button_icons_test_atlas(int on);                            /* (for tests: takes any picture of the size for the atlas) */
 
 /* The setting (PS3_ICONS_*): the in-game menu sets it for the session; -1
  * goes back to PS3_BUTTON_ICONS / the toggle file. */

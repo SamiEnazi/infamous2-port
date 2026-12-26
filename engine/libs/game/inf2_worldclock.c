@@ -62,6 +62,7 @@ unsigned long long ps3_ms_now(void);
 
 #define CLOCK 0x00A2C500u
 #define COLE_AT 0x00A6E9E4u
+#define CAMERA_SWAY_AT 0x00B01A00u                      /* the thing whose first joint sways the camera (0x481380): Cole's sprint; issue 218 */
 #define CAMERA_AT 0x00AA12A0u                           /* the camera the game's own "is it in view" is asked with */
 #define TRAFFIC_AT 0x009A66CCu                          /* -> the variable that holds the traffic manager */
 #define TOC 0x009DB730u
@@ -821,6 +822,11 @@ static void roll(uint64_t stamp)
     for (uint32_t i = 0; i < s_n; i++) {
         o_flags[i] &= (uint8_t)~F_AT_ONCE;
         if (o_ran[i] == last || ((s_frame + i) & 15u) == 0 || all) look_at(i);
+    }
+    {   /* the thing whose joint sways the camera is not drawn, so nobody blends it: the camera takes it as it is, in every picture. (Here, once a
+         * frame: one more branch in look_at() and the compiler drops what the speed profile knows about that) */
+        const int sway = find(R32(CAMERA_SWAY_AT));
+        if (sway >= 0) o_flags[sway] |= F_PINNED;
     }
     if ((s_frame & 3u) == 0) read_managers();
     read_camera();

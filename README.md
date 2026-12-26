@@ -23,6 +23,13 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
+## New in v0.7.7: sprint as smooth as your screen
+
+- **Sprinting is smooth now.** When Cole runs, the camera sways a little with him. That sway used to move in small jumps, however high your
+  frame rate was, and far buildings shook. Now it moves in every single frame, so a 144 Hz or 240 Hz screen finally shows it.
+- **Graffiti stay whole.** Pictures on train cars and walls no longer lose pieces when you see them from far away.
+- **The right logo at the start.** The small inFAMOUS 2 logo on the black loading screen is back. Gun pictures flashed in its place.
+
 ## New in v0.7.6: calm faces, and shadows that stay
 
 - **No more flickering faces.** Characters no longer flash with dark stripes in cutscenes. You could see it from the very first
