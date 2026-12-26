@@ -2602,3 +2602,11 @@ en: Stereo
 ar: ستيريو
 en: The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.
 ar: صوت محيطي من اللعبة نفسها. تلقائي: كما في إعدادات الصوت على جهازك. اختر ستيريو إن كانت سماعتك تعرّف نفسها بأنها 7.1.
+
+# ---- shadow distance (0.7.6) ----
+en: Shadow distance
+ar: مسافة الظلال
+en: How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.
+ar: إلى أي بُعد عن كول تبقى ظلال الشمس واضحة. خيار «بعيدة» يُبطئ اللعبة قليلًا في الزحام.
+en: Far
+ar: بعيدة

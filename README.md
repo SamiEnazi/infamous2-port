@@ -23,6 +23,14 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
+## New in v0.7.6: calm faces, and shadows that stay
+
+- **No more flickering faces.** Characters no longer flash with dark stripes in cutscenes. You could see it from the very first
+  scene on the ship.
+- **Sharp shadows reach twice as far:** 60 metres instead of 30. The thin shadows of wires, poles and railings no longer vanish on the
+  other side of the street and pop back in as you walk closer.
+- It's on by itself at the quality levels High and Ultra. **F2 → Lighting and effects → Shadow distance** switches it, live.
+
 ## New in v0.7.5: three more guns
 
 **Cole built himself an arsenal.** Pause → Powers → Weapons, pick one, hold aim, fire. Like the Short Fuse, every one of them was made

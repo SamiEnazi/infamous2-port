@@ -96,6 +96,7 @@
      "heading": null,
      "rows": [
       "shadowres",
+      "shdist",
       "soft",
       "ao",
       "glow",
@@ -1164,6 +1165,33 @@
      "label": "Ultra (4096)",
      "writes": {
       "PS3RECOMP_SHADOW_RES": "4"
+     }
+    }
+   ],
+   "default": "2"
+  },
+  {
+   "key": "shdist",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Shadow distance",
+   "kind": "choice",
+   "hint": "How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.",
+   "ini": "PS3_SHADOW_DISTANCE",
+   "game_only": false,
+   "preset": true,
+   "choices": [
+    {
+     "label": "PS3",
+     "writes": {
+      "PS3_SHADOW_DISTANCE": "1"
+     }
+    },
+    {
+     "label": "Far",
+     "writes": {
+      "PS3_SHADOW_DISTANCE": "2"
      }
     }
    ],
@@ -2882,6 +2910,24 @@
     "ultra": {
      "PS3RECOMP_SHADOW_RES": "4",
      "label": "Ultra (4096)"
+    }
+   },
+   "shdist": {
+    "low": {
+     "PS3_SHADOW_DISTANCE": "1",
+     "label": "PS3"
+    },
+    "medium": {
+     "PS3_SHADOW_DISTANCE": "1",
+     "label": "PS3"
+    },
+    "high": {
+     "PS3_SHADOW_DISTANCE": "2",
+     "label": "Far"
+    },
+    "ultra": {
+     "PS3_SHADOW_DISTANCE": "2",
+     "label": "Far"
     }
    },
    "ao": {

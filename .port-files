@@ -394,6 +394,7 @@ engine/libs/game/inf2_script.h
 engine/libs/game/inf2_script_lua.c
 engine/libs/game/inf2_script_test.c
 engine/libs/game/inf2_shadowcache.c
+engine/libs/game/inf2_shadowdist.c
 engine/libs/game/inf2_sys5.c
 engine/libs/game/inf2_tick.h
 engine/libs/game/inf2_tick_core.h

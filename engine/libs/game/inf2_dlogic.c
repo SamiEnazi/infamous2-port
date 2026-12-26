@@ -1597,6 +1597,7 @@ void inf2_dlogic_install(void)
     { void pc_light_kicks_install(void); pc_light_kicks_install(); }   /* (pc/gpu) PS3_PC_LIGHT_JOBS (pc_light_kicks.c); after the job runner's own hook on 0x350864, which it calls */
     { int pc_shadow_install(void); void inf2_shadowcache_install(void); if (!pc_shadow_install()) inf2_shadowcache_install(); }
     { void inf2_triggers_install(void); inf2_triggers_install(); }   /* [triggers] PS3_TRIGGER_EFFECTS: a DualSense's trigger motors (inf2_triggers.c) */
+    { void inf2_shadowdist_install(void); inf2_shadowdist_install(); }   /* PS3_SHADOW_DISTANCE: how far the sharp sun shadows reach (inf2_shadowdist.c) */
     { void inf2_quicksave_install(void); inf2_quicksave_install(); }   /* [saves] PS3_QUICK_SAVE (inf2_quicksave.c) */
       /* (pc/gpu) PS3_PC_SHADOW (pc_shadow.c), else: */   /* (native/shadow) the far sun-shadow cascade kept in VRAM (inf2_shadowcache.c); after critprobe: it checks the 0xCDE2C slot is free */
     { void pc_city_game_install(void); pc_city_game_install(); }   /* (pc/city) PS3_PC_CITY: what goes into the scene's static lists is the renderer's (pc_city_game.c); after pcb_install: its 0x138288 hook chains to that one */

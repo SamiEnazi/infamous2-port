@@ -27,18 +27,26 @@ static void shadow_quality_set(int i)
     ps3_setting_apply("PS3RECOMP_SHADOW_RES", kShadowQualityVal[i]);
     extra_set("PS3RECOMP_SHADOW_RES", kShadowQualityVal[i]);
 }
+/* How far the sharp shadows reach: libs/game/inf2_shadowdist.c, the title's own ring table */
+extern "C" float inf2_shadowdist_get(void);
+static const char* const kShadowDistName[] = { "PS3", "Far" };
+static const char* const kShadowDistVal[]  = { "1", "2" };
+static int shadow_dist_get(void) { return inf2_shadowdist_get() >= 1.5f ? 1 : 0; }
 static bool shadow_quality_live(void) { return ps3_setting_applier("PS3RECOMP_SHADOW_RES") != NULL; }
 
 /* F3 compare: the PS3's maps while comparing, the choice back after (not
  * saved: the file keeps the choice). */
-static char s_shq_saved[8];
+static char s_shq_saved[8], s_shd_saved[8];
 static void shadow_quality_compare(bool ps3_look)
 {
     if (ps3_look) {
         snprintf(s_shq_saved, sizeof s_shq_saved, "%s", kShadowQualityVal[shadow_quality_get()]);
         ps3_setting_apply("PS3RECOMP_SHADOW_RES", "1");
+        snprintf(s_shd_saved, sizeof s_shd_saved, "%s", kShadowDistVal[shadow_dist_get()]);
+        ps3_setting_apply("PS3_SHADOW_DISTANCE", "1");
     } else if (s_shq_saved[0]) {
         ps3_setting_apply("PS3RECOMP_SHADOW_RES", s_shq_saved);
+        ps3_setting_apply("PS3_SHADOW_DISTANCE", s_shd_saved);
     }
 }
 

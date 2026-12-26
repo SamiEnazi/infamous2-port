@@ -214,7 +214,14 @@ static int vk_dr_data(const rsx_be_batch* b, u32 k, u32 i, int* why)
     if (!bound) { vk_bl_bind(s0, s1, 0, 0); s_dmg.b_valid = 0; }
     if (sk) { vk_bls_bind(); s_dmg.b_valid = 0; }
     s_dm.valid = 0;
-    if (s_ecs.pipe != tw) { pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tw); s_ecs.pipe = tw; s_ecs.vik = 0; }
+    if (s_ecs.pipe != tw) {
+        pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tw); s_ecs.pipe = tw; s_ecs.vik = 0;
+        /* (GitHub #216) PS3RECOMP_VK_BIAS_RESET holds here as well: a pipeline without polygon offset makes the depth bias
+         * set before it invalid. Not noted, the next piece of a character drawn into the shadow map the body's way (one
+         * picture in 64 each, NPS_RECHECK, and its first ones) got the batch pipeline's 0, met its own depth and had
+         * stripes of shadow over face and clothes for that picture. */
+        s_ecs.bias_set &= -(int)(((s_vdt.idx >> 1) & 1u) | (u32)(s_bias_reset == 0));   /* (no branch: one more here and the function loses its speed profile) */
+    }
     if (s_dmg.r_open && s_dmg.r_cmd == s_vk.cmd && s_dmg.r_pipe == tw && s_dmg.r_buf == s_batch.uarena.buf && s_dmg.r_n < s_dmg.r_max &&
         s_dmg.r_ep == vk_dmg_epoch()) s_vdr.n_cont++;
     const u32 k0 = k;

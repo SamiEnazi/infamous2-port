@@ -560,6 +560,7 @@ static const struct { int page; const char* id; float v[QP_LEVELS]; } kPreset[] 
     { 1, "shlod",     {   1,    0,    0,    0 } },   /* Far shadow detail: Reduced, Full, Full, Full */
     { 1, "crowd",     {   2,    1,    0,    0 } },   /* 50%, 75%, 100%, 100% */
     { 5, "shadowres", {   0,    1,    1,    2 } },   /* PS3 (1024), High (2048), High, Ultra (4096) */
+    { 5, "shdist",    {   0,    0,    1,    1 } },   /* PS3, PS3, Far, Far */
     { 5, "ao",        {   0,    1,    2,    2 } },   /* PS3, Full, Full high, Full high */
     { 6, "fxres",     {   0,    1,    2,    2 } },   /* As game, High, Full, Full */
 };
@@ -1080,6 +1081,10 @@ static void page_lighting(Rows& R)
     mrow_choice(R, "shadowres", "Shadow quality", vs(kShadowQualityName, SHADOW_QUALITY_N), shadow_quality_get(),
                 [](int i) { shadow_quality_set(i); })
         .d(kShadowQualityHint).c(2).cm(CMP_F3).ex("PS3RECOMP_SHADOW_RES").off(cmp).st(cmp ? showing : std::string(), cmp);
+    /* (GitHub #210, #213) libs/game/inf2_shadowdist.c */
+    { const bool have = ps3_setting_applier("PS3_SHADOW_DISTANCE") != NULL;
+      mrow_choice(R, "shdist", "Shadow distance", vs(kShadowDistName, 2), shadow_dist_get(), [](int i) { apply_setting(V_SHADOW_DIST, kShadowDistVal[i]); })
+          .d("How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.").c(2).cm(CMP_F3).ex("PS3_SHADOW_DISTANCE").off(cmp || !have).st(cmp ? showing : std::string(), cmp); }
     lrow(mrow_choice(R, "ao", "Ambient occlusion", vs({ "PS3", "Full", "Full, high" }), ps3_lightfx_get(PS3_LFX_SSAO),
                      [](int i) { lfx_choose(PS3_LFX_SSAO, i); }).d("Soft darkening in corners and under objects.").c(2).cm(CMP_F3), PS3_LFX_SSAO, gpu_ssao);
     { const int v = ps3_lightfx_get(PS3_LFX_SSAO_STRENGTH);

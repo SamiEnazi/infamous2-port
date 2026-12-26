@@ -100,6 +100,7 @@ INI = {
                       default={"PS3RECOMP_MESH_TRIM": "0", "PS3RECOMP_EDGE_VP": "1"}),
     # Lighting and effects
     "shadowres": dict(ini="PS3RECOMP_SHADOW_RES", values=("array", "kShadowQualityVal"), default="2"),
+    "shdist":    dict(ini="PS3_SHADOW_DISTANCE", values=("array", "kShadowDistVal"), default="2"),
     "soft":      dict(ini="PS3RECOMP_SOFT_SHADOWS", values=("index",), default="0"),
     "ao":        dict(ini="PS3RECOMP_SSAO", values=("index",), default="0"),
     "aoS":       dict(ini="PS3RECOMP_SSAO_STRENGTH", values=("slider", 1, "%d"), default="100"),

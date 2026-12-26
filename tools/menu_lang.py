@@ -163,7 +163,7 @@ ONLY = {  # files of which only these functions show anything
     V + "rsx_hdtex.c": {"rsx_hdtex_verdict"}, V + "vk_upscale_live.inc": {"*notice"},
 }
 TABLES = {  # tables of texts: the kind, and the columns (None = all of a flat table)
-    "kAaChoiceName": ("choice", None), "kShadowQualityName": ("choice", None), "kCapShort": ("choice", None), "kQualityName": ("choice", None),
+    "kAaChoiceName": ("choice", None), "kShadowQualityName": ("choice", None), "kShadowDistName": ("choice", None), "kCapShort": ("choice", None), "kQualityName": ("choice", None),
     "kQualitySays": ("status", None), "kTone": ("label", (2, 3)), "kCol": ("label", None), "kGroups": ("label", (0,)), "kLang": ("choice", (3,)),
     "prm_rows": ("label", (1, 2)), "prm_key_names": ("choice", (0,)), "names@prm_pad_name": ("choice", None),
     "kName@auto_apply_at_start": ("choice", None),

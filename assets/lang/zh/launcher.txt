@@ -1135,3 +1135,11 @@ en: Stereo
 zh: 立体声
 en: The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.
 zh: 游戏自带的环绕声。自动：按电脑的声音设置。如果你的耳机自称 7.1，请选立体声。
+
+# ---- shadow distance (0.7.6) ----
+en: Shadow distance
+zh: 阴影距离
+en: How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.
+zh: 阳光的阴影在离科尔多远的范围内保持清晰。选“远”时，人群密集处会稍慢一些。
+en: Far
+zh: 远

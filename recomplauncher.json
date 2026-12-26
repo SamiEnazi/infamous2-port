@@ -273,6 +273,7 @@
             "PS3RECOMP_SHADOW_LOD": "20",
             "PS3_CROWD_DENSITY": "50",
             "PS3RECOMP_SHADOW_RES": "1",
+            "PS3_SHADOW_DISTANCE": "1",
             "PS3RECOMP_SSAO": "0",
             "PS3RECOMP_FX_RES": "1",
             "PS3_QUALITY_PRESET": "low"
@@ -292,6 +293,7 @@
             "PS3RECOMP_SHADOW_LOD": "1",
             "PS3_CROWD_DENSITY": "75",
             "PS3RECOMP_SHADOW_RES": "2",
+            "PS3_SHADOW_DISTANCE": "1",
             "PS3RECOMP_SSAO": "1",
             "PS3RECOMP_FX_RES": "2",
             "PS3_QUALITY_PRESET": "medium"
@@ -311,6 +313,7 @@
             "PS3RECOMP_SHADOW_LOD": "1",
             "PS3_CROWD_DENSITY": "100",
             "PS3RECOMP_SHADOW_RES": "2",
+            "PS3_SHADOW_DISTANCE": "2",
             "PS3RECOMP_SSAO": "2",
             "PS3RECOMP_FX_RES": "full",
             "PS3_QUALITY_PRESET": "high"
@@ -330,6 +333,7 @@
             "PS3RECOMP_SHADOW_LOD": "1",
             "PS3_CROWD_DENSITY": "100",
             "PS3RECOMP_SHADOW_RES": "4",
+            "PS3_SHADOW_DISTANCE": "2",
             "PS3RECOMP_SSAO": "2",
             "PS3RECOMP_FX_RES": "full",
             "PS3_QUALITY_PRESET": "ultra"
@@ -350,6 +354,7 @@
         "PS3RECOMP_SHADOW_LOD": "1",
         "PS3_CROWD_DENSITY": "100",
         "PS3RECOMP_SHADOW_RES": "2",
+        "PS3_SHADOW_DISTANCE": "2",
         "PS3RECOMP_SSAO": "2",
         "PS3RECOMP_FX_RES": "full",
         "PS3_QUALITY_PRESET": "high"
@@ -535,6 +540,14 @@
         {"label": "Ultra (4096)", "set": {"PS3RECOMP_SHADOW_RES": "4"}}
       ],
       "defaults": {"PS3RECOMP_SHADOW_RES": "2"}
+    },
+    {
+      "id": "shdist",
+      "label": "Shadow distance",
+      "group": "Lighting and effects",
+      "help": "How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.",
+      "choices": [{"label": "PS3", "set": {"PS3_SHADOW_DISTANCE": "1"}}, {"label": "Far", "set": {"PS3_SHADOW_DISTANCE": "2"}}],
+      "defaults": {"PS3_SHADOW_DISTANCE": "2"}
     },
     {
       "id": "soft",

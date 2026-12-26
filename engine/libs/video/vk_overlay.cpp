@@ -201,6 +201,7 @@ enum {
     V_FP, V_FP_FOV, V_FP_MOVE, V_FP_SPEED,   /* [first person] libs/game/pc_fp.c, live */
     V_SAVE_HISTORY, V_QUICK_SAVE, V_PLAY_TIMER,   /* [saves] vk_overlay_quick.inc, libs/system/savedata_pc.h, live */
     V_SPEAKERS,               /* [surround] libs/audio/audio_surround.h, read at start */
+    V_SHADOW_DIST,            /* (GitHub #210, #213) libs/game/inf2_shadowdist.c, live */
     V_TRIGGERS,               /* [triggers] a DualSense's trigger motors (libs/game/inf2_triggers.c), live */
     V_N
 };
@@ -232,6 +233,7 @@ static const char* const kVar[V_N] = {
     "PS3_FIRST_PERSON", "PS3_FIRST_PERSON_FOV", "PS3_FIRST_PERSON_MOVE", "PS3_FIRST_PERSON_SPEED",   /* 0 | 1; degrees across at 16:9; percent; percent */
     "PS3_SAVE_HISTORY", "PS3_QUICK_SAVE", "PS3_PLAY_TIMER",   /* [saves] 1 | 0, 1 | 0, 0 | 1 */
     "PS3_AUDIO_CHANNELS",                             /* [surround] auto | 2 | 6 | 8 */
+    "PS3_SHADOW_DISTANCE",                            /* 1 (the game's) | 2: how far the sharp sun shadows reach; unset = with the maps' size */
     "PS3_TRIGGER_EFFECTS",                            /* [triggers] 0 | 1 light | 2 full */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
@@ -302,6 +304,7 @@ static const struct { const char* var; const char* row; const char* v[4]; } kAut
     { "PS3RECOMP_SHADOW_LOD",      "shlod",     { "20",   "1",    "1",    "1"    } },
     { "PS3_CROWD_DENSITY",         "crowd",     { "50",   "75",   "100",  "100"  } },
     { "PS3RECOMP_SHADOW_RES",      "shadowres", { "1",    "2",    "2",    "4"    } },
+    { "PS3_SHADOW_DISTANCE",       "shdist",    { "1",    "1",    "2",    "2"    } },
     { "PS3RECOMP_SOFT_SHADOWS",    "soft",      { "0",    "2",    "2",    "2"    } },
     { "PS3RECOMP_SSAO",            "ao",        { "0",    "1",    "2",    "2"    } },
     { "PS3RECOMP_FX_RES",          "fxres",     { "1",    "2",    "full", "full" } },
@@ -865,7 +868,7 @@ static const MGroup kGroups[] = {
     { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#First person,0:fpv,0:fpfov,0:fpmove,0:fpspeed,#Advanced,0:capture,1:vkthr" },
     { "Quality",              "quality",   1,            "1:preset,1:res,1:drs,1:drsmin,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,1:bench,#Advanced,1:up,1:thin" },
     { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,#Advanced,1:trim" },
-    { "Lighting and effects", "lighting",  5,            "5:shadowres,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
+    { "Lighting and effects", "lighting",  5,            "5:shadowres,5:shdist,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
     { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:trigger,3:mouse,3:sens,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
