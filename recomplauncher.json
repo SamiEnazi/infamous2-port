@@ -36,10 +36,18 @@
     "done": ["{install}/work/launcher-built-with.txt"],
     "keeps_copy": true
   },
-  "start": {"program": ["RecompLauncher.cmd", "setup.sh"], "args": ["--play"]},
+  "start": {"program": ["RecompLauncher.cmd", "setup.sh"], "args": ["--play"], "opens": "game"},
   "system": {
     "windows": {"version": "10", "graphics": {"vulkan": "1.0"}},
-    "linux": {"glibc": "2.35", "graphics": {"vulkan": "1.0"}}
+    "linux": {"glibc": "2.35", "graphics": {"vulkan": "1.0"}},
+    "minimum": {
+      "os": "Windows 10/11 64-bit (or Linux)",
+      "cpu": "A 64-bit CPU with SSE4.2 (AVX2, Intel 4th gen / AMD Ryzen or newer, is faster; older ones get a slower build)",
+      "gpu": "A Vulkan graphics card",
+      "ram": "16 GB RAM",
+      "storage": "About 16 GB free disk space on a local drive (not a network drive)"
+    },
+    "notes": "Internet for the install: about 150 MB from GitHub and 433 MB from Sony."
   },
   "config": [{"id": "main", "format": "ini", "file": [{"path": "{install}/settings.ini"}]}],
   "saves": [
