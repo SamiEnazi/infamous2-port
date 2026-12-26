@@ -18,6 +18,15 @@ The AppImage is written to the current folder and is about 15 GB. Add `--with-sa
 To pack a port in another folder, add its path at the end.
 
 To update the port and pack again: `./tools/appimage/update.sh` (`--rebuild` compiles the same version again).
+If it was stopped or failed, run it again in the same folder: it goes on, and doesn't compile a finished build twice.
+
+Keep the port's folder for the next update. If it is gone, the game can come out of your AppImage: unpack the newest Linux zip of the port into a new folder and run there
+
+```bash
+./tools/appimage/update.sh --from ~/path/to/your.AppImage
+```
+
+It needs about 2.5 times the AppImage's size in free space. Your old AppImage stays as it is.
 
 ## How it works
 
@@ -28,6 +37,6 @@ To update the port and pack again: `./tools/appimage/update.sh` (`--rebuild` com
 
 ## Limits
 
-- Tested on two PCs: port v0.7.2 (US disc version, CachyOS, AMD integrated graphics), and v0.7.3 on Ubuntu, where `PS3_INSTALL_COPY=0` read the game without the 2.4 GB copy. `update.sh` has not been tried with a real update yet.
+- Tested on two PCs: port v0.7.2 (US disc version, CachyOS, AMD integrated graphics), and v0.7.3 on Ubuntu, where `PS3_INSTALL_COPY=0` read the game without the 2.4 GB copy. `update.sh` was tried with a real update from v0.7.2 to v0.7.4 on the first one.
 - A build with AVX2 needs a CPU with AVX2. Other systems need glibc 2.35 or newer and a Vulkan driver.
 - The in-game updater can't change an AppImage: use `update.sh`.
