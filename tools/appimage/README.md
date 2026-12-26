@@ -18,6 +18,15 @@ The AppImage is written to the current folder and is about 15 GB. Add `--with-sa
 To pack a port in another folder, add its path at the end.
 
 To update the port and pack again: `./tools/appimage/update.sh` (`--rebuild` compiles the same version again).
+If it was stopped or failed, run it again in the same folder: it goes on, and doesn't compile a finished build twice.
+
+Keep the port's folder for the next update. If it is gone, the game can come out of your AppImage: unpack the newest Linux zip of the port into a new folder and run there
+
+```bash
+./tools/appimage/update.sh --from ~/path/to/your.AppImage
+```
+
+It needs about 2.5 times the AppImage's size in free space. Your old AppImage stays as it is.
 
 ## How it works
 
