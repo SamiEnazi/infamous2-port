@@ -721,9 +721,9 @@ static void report(void)
 #define D(x) (unsigned long long)(s.x - l.x)
 #define E(i) (unsigned long long)(n[i] - lc[i])
     fprintf(stderr, "[fxgpu] 30s: nodes held %llu, stepped %llu (GPU %llu, CPU %llu, empty %llu, declined %llu); %u emitters now; packets %llu (kept back %llu), "
-            "emitters in them %llu (%llu out of view), births %llu (lost %llu); results %llu (lost %llu); no slot %llu, crowded %llu, births dropped %llu, places %llu, swept %llu, "
+            "emitters in them %llu (%llu out of view), births %llu (%llu of them extra, lost %llu); results %llu (lost %llu); no slot %llu, crowded %llu, births dropped %llu, places %llu, swept %llu, "
             "born while the world stood %llu; draws too late %llu\n",
-            E(0), E(1), E(2), E(3), E(4), E(5), s_slots_used, D(packets), D(kept_back), D(emitters), D(hidden), D(births), D(births_lost), D(results), D(results_lost),
+            E(0), E(1), E(2), E(3), E(4), E(5), s_slots_used, D(packets), D(kept_back), D(emitters), D(hidden), D(births), D(births_more), D(births_lost), D(results), D(results_lost),
             E(6), D(crowded), E(7), E(8), E(9), E(10), D(stale));
     fprintf(stderr, "[fxgpu] 30s: came over from the CPU %llu emitters with %llu particles; packets run %llu (lost %llu), draws %llu (not of the last packet %llu), "
             "asked for with no packet of theirs yet %llu (few: a frame that needed none; about as many as emitters drawn: job 203 runs too early)\n", D(taken), D(taken_particles), D(note[PC_FX_RAN]), D(note[PC_FX_LOST]), D(note[PC_FX_DREW]), D(note[PC_FX_MISSED]), D(note[PC_FX_EARLY]));

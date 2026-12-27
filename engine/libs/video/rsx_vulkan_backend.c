@@ -4950,6 +4950,17 @@ static void vk_window_borderless(int on)
     }
 }
 
+/* PS3RECOMP_VK_CAPTURE_FRIENDLY's window of its own size and place is for Windows: on Wayland a program cannot place its window
+ * (a panel would cover or shrink it), and capture there takes a full-screen window as well. */
+static int vk_capture_borderless(void)
+{
+#ifdef _WIN32
+    return vk_env_on("PS3RECOMP_VK_CAPTURE_FRIENDLY");
+#else
+    return 0;
+#endif
+}
+
 static void vk_window_open(const char* title)
 {
     if (!vk_env_on("PS3RECOMP_VK_WINDOW")) return;
@@ -4960,7 +4971,7 @@ static void vk_window_open(const char* title)
     /* RESIZABLE: a window that can be dragged to any size (GitHub #51: stuck at the guest's size); the
      * swapchain follows (vk_swapchain_lost on out-of-date), the picture is fitted by its own shape. */
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;   /* (SDL3: shown unless SDL_WINDOW_HIDDEN) */
-    const int cap_full = vk_env_on("PS3RECOMP_VK_FULLSCREEN") && vk_env_on("PS3RECOMP_VK_CAPTURE_FRIENDLY");
+    const int cap_full = vk_env_on("PS3RECOMP_VK_FULLSCREEN") && vk_capture_borderless();
     /* SDL3's fullscreen with no display mode chosen is the desktop's (SDL2's FULLSCREEN_DESKTOP) */
     if (vk_env_on("PS3RECOMP_VK_FULLSCREEN") && !cap_full) flags |= SDL_WINDOW_FULLSCREEN;
     /* [wide] PS3RECOMP_VK_WINDOW_SIZE=<w>x<h>: the window's size (unset: the
@@ -4968,6 +4979,11 @@ static void vk_window_open(const char* title)
      * shape at the guest's height, shrunk to fit the screen */
     int win_w = (int)s_vk.width, win_h = (int)s_vk.height;
     const SDL_DisplayMode* dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+#ifndef _WIN32
+    /* A desktop scaled to 125 or 150 %: without this flag Wayland gives the window that many fewer pixels and blurs them up. A 4K
+     * screen keeps the desktop's own size, as before: four times the pixels is more than most cards behind one can draw. */
+    if (dm && dm->pixel_density > 1.01f && dm->h * dm->pixel_density < 1450.0f) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     { const char* ws = getenv("PS3RECOMP_VK_WINDOW_SIZE");
       unsigned a = 0, b = 0;
       char* e = NULL;
@@ -4999,8 +5015,20 @@ static void vk_window_open(const char* title)
       SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title && title[0] ? title : "ps3recomp");
       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED);
       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
-      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, win_w);
-      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, win_h);
+#ifndef _WIN32
+      /* the size asked for is in pixels, SDL's in the scaled desktop's units */
+      if (dm && (flags & SDL_WINDOW_HIGH_PIXEL_DENSITY)) {
+          win_w = (int)(win_w / dm->pixel_density + 0.5f); win_h = (int)(win_h / dm->pixel_density + 0.5f);
+      }
+#endif
+      int mk_w = win_w, mk_h = win_h;
+#ifndef _WIN32
+      /* full screen: made with the screen's size. Some compositors (Sway) say it only once the first picture is there, after all
+       * sizes were chosen from the window's. (Back to a window: vk_set_fullscreen gives it win_w x win_h.) */
+      if ((flags & SDL_WINDOW_FULLSCREEN) && dm && dm->w > 0 && dm->h > 0) { mk_w = dm->w; mk_h = dm->h; }
+#endif
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, mk_w);
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, mk_h);
       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
       s_vk.window = props ? SDL_CreateWindowWithProperties(props) : NULL;
       SDL_DestroyProperties(props); }
@@ -5011,6 +5039,23 @@ static void vk_window_open(const char* title)
         vk_window_drop(why);
         return;
     }
+#ifndef _WIN32
+    /* Wayland: a window made full screen may first be told the size a plain one could have (KDE: the screen less its panel,
+     * 1920x1022), the screen's a moment later. The picture's sizes are chosen once, from the window: wait for the real one. */
+    if (flags & SDL_WINDOW_FULLSCREEN) {
+        int w = 0, h = 0, tries = 0;
+        SDL_SyncWindow(s_vk.window);
+        for (; tries < 50; tries++) {
+            const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(s_vk.window));
+            SDL_GetWindowSizeInPixels(s_vk.window, &w, &h);
+            const float d = m && (flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) ? m->pixel_density : 1.0f;
+            if (!m || (abs(w - (int)(m->w * d + 0.5f)) <= 2 && abs(h - (int)(m->h * d + 0.5f)) <= 2)) break;   /* (2: a scaled size is rounded) */
+            SDL_PumpEvents();
+            SDL_Delay(10);
+        }
+        VK_LOG("window: full screen, %dx%d%s\n", w, h, tries ? tries < 50 ? " (after a wait)" : " (still not the screen's size)" : "");
+    }
+#endif
     s_cap_win_w = win_w; s_cap_win_h = win_h;
     if (cap_full) vk_window_borderless(1);   /* PS3RECOMP_VK_CAPTURE_FRIENDLY: see vk_window_borderless */
 #ifdef _WIN32
@@ -5871,6 +5916,26 @@ static void vk_swapchain_suboptimal(void)
     vk_swapchain_lost();
     tw = s_vk.sc_extent.width; th = s_vk.sc_extent.height; n = 0;
 }
+/* Wayland again: no driver ever says "out of date" there, the program itself has to see that its window has another size. Asked
+ * at a present: 1 = the window has had another size than the swapchain for ten presents (a drag is over). One try a size. */
+static int s_win_resized;                   /* (the picture's own sizes follow: vk_upscale_live.inc) */
+static int vk_window_resized(void)
+{
+#ifdef _WIN32
+    return 0;
+#else
+    static int lw, lh, n, tw, th;
+    int w = 0, h = 0;
+    if (!s_vk.window || !SDL_GetWindowSizeInPixels(s_vk.window, &w, &h) || w <= 0 || h <= 0) return 0;
+    if ((u32)w == s_vk.sc_extent.width && (u32)h == s_vk.sc_extent.height) { n = 0; tw = th = 0; return 0; }
+    if (w != lw || h != lh) { lw = w; lh = h; n = 0; return 0; }
+    if (++n < 10 || (w == tw && h == th)) return 0;
+    tw = w; th = h; n = 0;
+    VK_LOG("window: %dx%d now, the swapchain %ux%u: made anew\n", w, h, s_vk.sc_extent.width, s_vk.sc_extent.height);
+    __atomic_store_n(&s_win_resized, 1, __ATOMIC_RELEASE);
+    return 1;
+#endif
+}
 /* 1 when a frame can go to the window: windowed, a swapchain, and -- after a
  * minimize -- the window back with an area (the swapchain rebuilt here).
  * (2026-12-23) The same after a swapchain the driver could not make (video memory full, another program full screen):
@@ -5908,13 +5973,19 @@ static int vk_set_fullscreen(const char* v)
 {
     if (!s_vk.window) return 0;
     const int on = v && v[0] && v[0] != '0';
-    if (vk_env_on("PS3RECOMP_VK_CAPTURE_FRIENDLY")) {      /* a composed borderless window (GitHub #51) */
+    if (vk_capture_borderless()) {      /* a composed borderless window (GitHub #51) */
         if (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN) SDL_SetWindowFullscreen(s_vk.window, false);
         vk_window_borderless(on);
     } else {
         if (s_borderless_full) vk_window_borderless(0);    /* the mode was switched off while borderless */
         /* (no display mode set on the window: SDL3's fullscreen is the desktop's, SDL2's FULLSCREEN_DESKTOP) */
+#ifndef _WIN32
+        const int was = (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN) != 0;
+#endif
         if (!SDL_SetWindowFullscreen(s_vk.window, on != 0)) return 0;
+#ifndef _WIN32
+        if (was && !on && s_cap_win_w > 0 && s_cap_win_h > 0) SDL_SetWindowSize(s_vk.window, s_cap_win_w, s_cap_win_h);
+#endif
     }
     s_present_dirty = 1;
     return 1;
@@ -5923,8 +5994,11 @@ static int vk_set_fullscreen(const char* v)
 static int vk_set_capture_friendly(const char* v)
 {
     if (!s_vk.window) return 0;
-    const int cap = v && v[0] && v[0] != '0';
+    const int cap = vk_capture_borderless() && v && v[0] && v[0] != '0';
     const int full = s_borderless_full || (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN);
+#ifndef _WIN32
+    if (!s_borderless_full) return 1;                      /* the same window either way */
+#endif
     if (full) {
         if (cap) { SDL_SetWindowFullscreen(s_vk.window, false); vk_window_borderless(1); }
         else { vk_window_borderless(0); SDL_SetWindowFullscreen(s_vk.window, true); }
@@ -6388,7 +6462,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
 {
     int sc = s_vk.windowed && s_vk.swapchain && !s_sc_minimized;
     if (hold) sc = 0;                           /* (freeze) submitted, not shown: the last picture stays */
-    if (sc && s_present_dirty) {                /* [overlay] present mode / fullscreen changed live */
+    if (sc && (vk_window_resized() || s_present_dirty)) {                /* [overlay] present mode / fullscreen changed live */
         s_present_dirty = 0;
         vk_swapchain_lost();
         sc = s_vk.windowed && s_vk.swapchain && !s_sc_minimized;
@@ -6704,7 +6778,7 @@ static void vk_present_window(void)
 static void vk_present_window_body(void)
 {
     if (!s_vk.windowed || !s_vk.swapchain || s_sc_minimized) return;
-    if (s_present_dirty) {                  /* [overlay] present mode / fullscreen changed live */
+    if (vk_window_resized() || s_present_dirty) {                  /* [overlay] present mode / fullscreen changed live */
         s_present_dirty = 0;
         vk_swapchain_lost();
         if (!s_vk.windowed || !s_vk.swapchain || s_sc_minimized) return;

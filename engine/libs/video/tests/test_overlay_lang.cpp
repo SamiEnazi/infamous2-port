@@ -228,6 +228,15 @@ int main(int argc, char** argv)
     CHECK(vk_ov_lang_pick("en", "arabic") == VK_OV_EN);
     CHECK(vk_ov_lang_pick("auto", "chinese_s") == VK_OV_ZH && vk_ov_lang_pick(NULL, "chinese_s") == VK_OV_ZH);
     CHECK(vk_ov_lang_pick("auto", "chinese") == VK_OV_EN && vk_ov_lang_pick("en", "chinese_s") == VK_OV_EN);
+    CHECK(vk_ov_lang_pick("auto", "latino") == VK_OV_ES && vk_ov_lang_pick(NULL, "spanish") == VK_OV_ES && vk_ov_lang_pick("en", "latino") == VK_OV_EN);
+    CHECK(vk_ov_lang_pick("auto", "brazilian") == VK_OV_PT && vk_ov_lang_pick("auto", "portuguese") == VK_OV_PT && vk_ov_lang_pick("es", "arabic") == VK_OV_ES);
+    CHECK(vk_ov_lang_parse("es_MX.UTF-8") == VK_OV_ES && vk_ov_lang_parse("pt-BR") == VK_OV_PT && vk_ov_lang_parse("estonian") == VK_OV_EN && vk_ov_lang_parse("e") == VK_OV_EN);
+    frame(VK_OV_ES, -10, -10);
+    CHECK(vk_ov_lang() == VK_OV_ES && !vk_ov_rtl() && vk_ov_tr("Quality") == std::string("Calidad") && vk_ov_tr("QUALITY") == std::string("CALIDAD"));
+    CHECK(vk_ov_tr("AUDIO AND LANGUAGE") == std::string("AUDIO E IDIOMA") && vk_ov_tr("ADVANCED") == std::string("AVANZADO") && vk_ov_comma() == std::string(", "));
+    CHECK(vk_ov_tr("This display: 144 Hz.") == std::string("Esta pantalla: 144 Hz.") && vk_ov_tr(vk_ov_tr("Controls")) == std::string("Controles"));
+    frame(VK_OV_PT, -10, -10);
+    CHECK(vk_ov_tr("Trophies") == std::string("Trof\xC3\xA9us") && vk_ov_tr("TROPHIES") == std::string("TROF\xC3\x89US"));
     CHECK(vk_ov_lang_pick("zh", "arabic") == VK_OV_ZH && vk_ov_lang_pick("ar", "chinese_s") == VK_OV_AR);
     CHECK(cn_named("zh-CN") && cn_named("zh_SG") && cn_named("zh-Hans") && !cn_named("zh-TW") && !cn_named("zh-hant") && !cn_named("zu") && !cn_named("") && !cn_named(NULL));
 

@@ -135,6 +135,7 @@ extern volatile int      g_pad_overlay_open;   /* libs/input/cellPad.c */
 extern volatile int      g_pad_overlay_present; /* cellPad: a menu exists */
 extern volatile int      g_pad_layout_note;     /* cellPad: 1 = the player's old input.toml just got Esc as START */
 extern volatile uint32_t g_pad_overlay_nav, g_pad_overlay_nav2, g_pad_overlay_raw;
+extern volatile int      g_pad_overlay_start_select;   /* cellPad: SELECT + START is the menu's, not the game's */
 int  inf2_movie_open_now(void);                                  /* libs/game/inf2_movie_skip.c: the skip ring */
 int  inf2_movie_skip_ring(float* fill, float* alpha, int* glyph);
 void inf2_movie_skip_mouse(int down_on_ring);
@@ -636,7 +637,7 @@ static int settings_save(void)
     mkdirs_for(s_ini_path);
     FILE* f = fopen(tmp, "w");
     if (!f) return 0;
-    fprintf(f, "# inFAMOUS 2 port -- settings of the in-game menu (F2, or hold L3+R3).\n"
+    fprintf(f, "# inFAMOUS 2 port -- settings of the in-game menu (F2, Select+Start, or hold L3+R3).\n"
                "# Same names and values as the environment variables; a variable that is\n"
                "# set when the game starts wins over its line here.\n");
     {
@@ -866,11 +867,11 @@ enum { TAB_MODS = 7, TAB_UPDATE = 8, TAB_TROPHIES = 9, TAB_CHEATS = 10, TAB_ABOU
 struct MGroup { const char* name; const char* key; int page; const char* rows; };
 static const MGroup kGroups[] = {
     { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#First person,0:fpv,0:fpfov,0:fpmove,0:fpspeed,#Advanced,0:capture,1:vkthr" },
-    { "Quality",              "quality",   1,            "1:preset,1:res,1:drs,1:drsmin,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,1:bench,#Advanced,1:up,1:thin" },
+    { "Quality",              "quality",   1,            "1:preset,1:amdigpu,1:res,1:drs,1:drsmin,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,1:bench,#Advanced,1:up,1:thin" },
     { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,#Advanced,1:trim" },
-    { "Lighting and effects", "lighting",  5,            "5:shadowres,5:shdist,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
+    { "Lighting and effects", "lighting",  5,            "5:shadowres,5:shdist,5:soft,5:ao,6:fxmore,6:fxsmoke,6:fxreal,6:fxhit,6:fximpact,6:fxwake,6:fxlight,6:fxlife,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
-    { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:trigger,3:mouse,3:sens,3:invy,3:aim,3:remap,"
+    { "Controls",             "controls",  3,            "3:input,3:startsel,3:icons,3:rumble,3:rumbleS,3:trigger,3:mouse,3:sens,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
     { "Audio and language",   "audio",     2,            "2:vol,2:musicvol,2:speakers,2:lang,2:voice,2:text,2:menulang" },
     { "Interface",            "interface", 0,            "0:theme,0:hudscale,11:discord,#Saves,0:qsnow,0:qlnow,0:qsave,0:mishist,0:ptimer,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
@@ -1100,6 +1101,13 @@ extern "C" void vk_overlay_poll(void)
         if (!both) { t0 = 0; fired = false; }
         else if (!t0) t0 = now;
         else if (!fired && now - t0 >= 1.0) { fired = true; set_open(!s_open); }
+        /* SELECT + START together: at once (cellPad keeps the pair from the game) */
+        static bool ss_was;
+        const uint32_t two = (1u << 4) | (1u << 6);   /* SDL: back, start */
+        const bool ss = g_pad_overlay_start_select && ((g_pad_overlay_nav & (PAD_SELECT | PAD_START)) == (PAD_SELECT | PAD_START) ||
+                                                       (g_pad_overlay_raw & two) == two);
+        if (ss && !ss_was) set_open(!s_open);
+        ss_was = ss;
     }
 }
 
@@ -2577,6 +2585,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     { const char* e = getenv("PS3_OVERLAY_HUD_GRAPH"); if (e && *e) s_hud_graph = strcmp(e, "0") != 0; }
     { const char* e = getenv("PS3_OVERLAY_HUD_CPU"); if (e && *e) s_hud_cpu = strcmp(e, "0") != 0; }
     { const char* e = getenv("PS3_OVERLAY_PAD"); s_pad_chord = !(e && e[0] == '0'); }
+    { const char* e = getenv("PS3_OVERLAY_START_SELECT"); g_pad_overlay_start_select = !(e && e[0] == '0'); }
     vk_ov_theme_select(vk_ov_theme_parse(getenv(kVar[V_THEME])));   /* [theme] default Hero */
     ps3_setting_register("PS3_OVERLAY_THEME", theme_apply);
     { const char* e = getenv(kVar[V_TEXT_LANG]); snprintf(s_text_lang0, sizeof s_text_lang0, "%s", e ? e : ""); }
@@ -2612,7 +2621,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     menu_census();                   /* [menu-e] every setting has a row (else a loud warning), the startup line */
     dbg_attach();                    /* [debug] the report folder; PS3_PC_DEBUG=1 */
     update_active();
-    fprintf(stderr, "[overlay] in-game menu: F2 (or hold L3+R3); HUD %s (F1); fullscreen Alt+Enter / F11; settings %s\n",
+    fprintf(stderr, "[overlay] in-game menu: F2 (or Select+Start, or hold L3+R3); HUD %s (F1); fullscreen Alt+Enter / F11; settings %s\n",
             s_hud ? "on" : "off", s_ini_path[0] ? s_ini_path : "not saved (PS3_OVERLAY_INI empty)");
 }
 

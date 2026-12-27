@@ -2741,6 +2741,32 @@ volatile uint32_t g_pad_overlay_nav, g_pad_overlay_nav2;
  * (PAD_SCRIPT, PAD_FILE) then go to it -- as a player's would -- instead of the
  * title: port 0's mask of them on its latest read, here. */
 volatile uint32_t g_pad_overlay_inject;
+/* SELECT + START together open the menu too (PS3_OVERLAY_START_SELECT, F2 > Controls; vk_overlay.cpp sets this). Two thumbs
+ * are never down in the same poll, and the first button alone would open the game's pause menu or map: so one of the two
+ * waits up to SS_WAIT_US for the other. Alone it then reaches the title; let go before that, as a press of SS_TAP_US. As a
+ * pair neither does, until both are up again. */
+volatile int g_pad_overlay_start_select = 1;
+#define SS_WAIT_US 90000ull
+#define SS_TAP_US  60000ull
+typedef struct { unsigned long long since, tap_end; u16 first, tap; int pair, passed; } pad_ss;
+static u16 pad_ss_step(pad_ss* s, u16 b, unsigned long long now)
+{
+    const u16 both = CELL_PAD_CTRL_SELECT | CELL_PAD_CTRL_START, d = b & both, rest = b & (u16)~both;
+    if (s->pair) { if (!d) memset(s, 0, sizeof *s); return rest; }
+    if (d == both) { memset(s, 0, sizeof *s); s->pair = 1; return rest; }
+    if (d && !s->first) { s->first = d; s->since = now; s->passed = 0; s->tap = 0; }
+    if (d) {
+        if (!s->passed && now - s->since < SS_WAIT_US) return rest;
+        s->passed = 1;
+        return b;
+    }
+    if (s->first) {
+        if (!s->passed) { s->tap = s->first; s->tap_end = now + SS_TAP_US; }
+        s->first = 0; s->passed = 0;
+    }
+    if (s->tap) { if (now < s->tap_end) return rest | s->tap; s->tap = 0; }
+    return rest;
+}
 static void pad_overlay_gate(void)
 {
     static int combo_on = -1, held;
@@ -2760,6 +2786,14 @@ static void pad_overlay_gate(void)
     }
     if (held)
         for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) s_host_state[i].buttons &= (u16)~both;
+    static pad_ss ss[PAD_MAX_HOST_PORTS];
+    if (combo_on && g_pad_overlay_start_select) {
+        const unsigned long long now = pad_now_us();
+        for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+            if (s_host_state[i].connected) s_host_state[i].buttons = pad_ss_step(&ss[i], s_host_state[i].buttons, now);
+            else memset(&ss[i], 0, sizeof ss[i]);
+        }
+    } else memset(ss, 0, sizeof ss);
 }
 static void pad_overlay_neutral(void)
 {

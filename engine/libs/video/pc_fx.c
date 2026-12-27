@@ -11,7 +11,9 @@
  * Numbers: whatever goes into a packet is finite and bounded (clean4), whatever comes back is looked at before it is used.
  * PS3_PC_FXGPU_CHECK=1 looks once more at every finished packet and counts what is not. */
 #include "pc_fx.h"
+#include "../game/pc_hits.h"
 #include "pc_fx_build.h"
+#include "../../include/ps3emu/ps3_settings.h"
 
 #include <math.h>
 #include <smmintrin.h>
@@ -101,6 +103,61 @@ static u32 clean4(float* f, u32 n)
 }
 
 /* ---- the start ------------------------------------------------------------------------------------------------------------ */
+/* (more particles) PS3_PC_FX_MORE = 1 (the game's number), 1.5, 2, 3, 5 or 8 times the sparks; PS3_PC_FX_MORE_SMOKE = 1: smoke, dust and
+ * debris too. Live (F2, Effects). An emitter with extra ones never has more than FX_MORE_MAX: the game counts the living and
+ * bears no more than 451 less those, so its own always find room. */
+#define FX_MORE_MAX 400u
+static volatile int s_more_q, s_more_smoke;                          /* extra ones a particle, in quarters */
+static int more_apply(const char* v)
+{
+    double f = v && *v ? atof(v) : 1.0;
+    if (!(f >= 1.0)) f = 1.0;
+    if (f > 8.0) f = 8.0;
+    s_more_q = (int)((f - 1.0) * 4.0 + 0.5);
+    return 1;
+}
+/* PS3_PC_FX_MORE_LIGHT = auto (the more there are, the less each gives) or a percentage; PS3_PC_FX_MORE_LIFE = 1 .. 3 */
+static volatile int s_more_light = -1, s_more_life = 100;            /* per cent; -1 = auto */
+static int more_light_apply(const char* v)
+{
+    const int p = v && *v >= '0' && *v <= '9' ? atoi(v) : -1;
+    s_more_light = p > 100 ? 100 : p;
+    return 1;
+}
+static int more_life_apply(const char* v)
+{
+    double f = v && *v ? atof(v) : 1.0;
+    if (!(f >= 1.0)) f = 1.0;
+    if (f > 3.0) f = 3.0;
+    s_more_life = (int)(f * 100.0 + 0.5);
+    return 1;
+}
+static float more_dim(float more)
+{
+    const int p = s_more_light;
+    if (p >= 0) return 1.0f - 0.01f * (float)p;
+    return more > 0.0f ? 1.0f - (powf(1.0f + more, 0.65f) - 1.0f) / more : 0.0f;   /* x2 0.57 each, x3 0.52, x8 0.41 */
+}
+static volatile int s_smoke_real;                                    /* PS3_PC_FX_SMOKE_REAL = 1: FXG_SMOKE */
+static int smoke_real_apply(const char* v) { s_smoke_real = v && *v == '1'; return 1; }
+static volatile int s_hit;                                           /* PS3_PC_FX_HIT = 1: FXG_HIT */
+pc_fx_scene g_pc_fx_scene;
+int pc_fx_hit_on(void) { return s_hit; }
+static volatile int s_impact, s_wake, s_wanted;                      /* PS3_PC_FX_IMPACT, PS3_PC_FX_WAKE (pc_hits.h) */
+int pc_fx_impact_on(void) { return s_impact; }
+int pc_fx_wake_on(void) { return s_wake; }
+int pc_hits_wanted(void)
+{
+    static int start = -1;
+    if (start < 0) { const char *a = getenv("PS3_PC_FX_IMPACT"), *b = getenv("PS3_PC_FX_WAKE"); start = (a && *a == '1') || (b && *b == '1'); }
+    return start || s_impact || s_wake;
+}
+int32_t pc_fx_now(void) { return LOAD(&M.now); }
+static int impact_apply(const char* v) { s_impact = v && *v == '1'; return 1; }
+static int wake_apply(const char* v) { s_wake = v && *v == '1'; return 1; }
+static int hit_apply(const char* v) { s_hit = v && *v == '1'; return 1; }
+static int more_smoke_apply(const char* v) { s_more_smoke = v && *v == '1'; return 1; }
+
 int pc_fx_start(void)
 {
     if (M.started) return M.ok;
@@ -122,6 +179,14 @@ int pc_fx_start(void)
     for (u32 k = 0; k < PC_FX_SLOTS; k++) M.free[k] = (uint16_t)(PC_FX_SLOTS - 1u - k);
     M.free_n = PC_FX_SLOTS;
     M.open = 1; M.pk[1u % RING].serial = 1; M.pk[1u % RING].n_words = PIC_WORDS;
+    more_apply(getenv("PS3_PC_FX_MORE")); more_smoke_apply(getenv("PS3_PC_FX_MORE_SMOKE"));
+    ps3_setting_register("PS3_PC_FX_MORE", more_apply); ps3_setting_register("PS3_PC_FX_MORE_SMOKE", more_smoke_apply);
+    more_light_apply(getenv("PS3_PC_FX_MORE_LIGHT")); more_life_apply(getenv("PS3_PC_FX_MORE_LIFE"));
+    impact_apply(getenv("PS3_PC_FX_IMPACT")); ps3_setting_register("PS3_PC_FX_IMPACT", impact_apply);
+    wake_apply(getenv("PS3_PC_FX_WAKE")); ps3_setting_register("PS3_PC_FX_WAKE", wake_apply);
+    hit_apply(getenv("PS3_PC_FX_HIT")); ps3_setting_register("PS3_PC_FX_HIT", hit_apply);
+    smoke_real_apply(getenv("PS3_PC_FX_SMOKE_REAL")); ps3_setting_register("PS3_PC_FX_SMOKE_REAL", smoke_real_apply);
+    ps3_setting_register("PS3_PC_FX_MORE_LIGHT", more_light_apply); ps3_setting_register("PS3_PC_FX_MORE_LIFE", more_life_apply);
     return M.ok = 1;
 }
 static inline pc_fx_packet* open_packet(void) { return &M.pk[M.open % RING]; }
@@ -227,7 +292,18 @@ int pc_fx_update(int slot, const pc_fx_src* in0, uint32_t shape)
     static u32 t[(FXG_SLOT + 8u) * FXG_BIRTH_WORDS];
     static float co[COLL_MAX * FXG_COLL_WORDS];
     fxg_em e;
+    u32 added = 0;
+    if (s_more_q > 0) {
+        expire(s, M.now);
+        /* half of a packet stays for the game's own: with no room at all an emitter would lose those too */
+        if (s->live < FX_MORE_MAX && pc_fx_room() > PC_FX_WORDS / FXG_BIRTH_WORDS / 2u) {
+            in.more = 0.25f * (float)s_more_q; in.smoke = s_more_smoke; in.max_all = FX_MORE_MAX - s->live; in.added = &added;
+        }
+    }
+    { const float m = 0.25f * (float)s_more_q; in.smoke_more = 2.0f; in.dim = more_dim(m); in.smoke_dim = more_dim(m < 2.0f ? m : 2.0f); }
+    in.real = s_smoke_real; in.life = 0.01f * (float)s_more_life;   /* (the dim counts for those already in flight too) */
     const int n = pc_fx_build(&in, &e, co, t);
+    if (n >= 0) M.st.births_more += added;
     if (n < 0) { M.st.declined++; return -1; }
     if (in.n_old) {                                                  /* from the CPU: all of it or nothing */
         if (s->ran || s->live || (u32)n > pc_fx_room()) { M.st.declined++; return -1; }
@@ -428,7 +504,7 @@ static void take_results(void)
             const u32 i = b[0] & 0xFFFFu, serial = b[11];
             if (i >= PC_FX_SLOTS || !M.slot[i].used || (b[0] >> 16) != M.slot[i].gen) continue;     /* it is another emitter's slot by now */
             fx_slot* s = &M.slot[i];
-            M.st.results++;
+            M.st.results++; M.st.hits += b[10] >> 16;
             u32 keep = 0;
             for (u32 x = 0; x < s->n_born; x++) if ((int32_t)(s->born[x].serial - serial) > 0) s->born[keep++] = s->born[x];
             s->n_born = keep;

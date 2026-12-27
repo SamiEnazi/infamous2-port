@@ -324,7 +324,7 @@ static float txt_spaced(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col
         }
         return x - p.x;
     }
-    if (vk_ov_lang() == VK_OV_ZH) {   /* [lang] letter by letter; a Latin word that stays is spaced as in English */
+    if (vk_ov_lang() == VK_OV_ZH || vk_ov_latin()) {   /* [lang] letter by letter; a Latin word that stays is spaced as in English */
         t = vk_ov_tr(t);
         VkOvNames cut;                /* pieces of a text are not texts */
         ArText c;
@@ -651,9 +651,107 @@ static void quality_preset_set(int l)
     fprintf(stderr, "[overlay] quality preset: %s (%d row(s) changed)%s\n", kQualityVal[picked], changed, pending ? ", some at the next start" : "");
     notice_for(sfmt("Quality: %s%s", kQualityName[picked], pending ? " (some changes apply at the next start)" : "").c_str(), 5.0);
 }
+/* ---- [amd] AMD integrated and Intel graphics (mini PCs, handhelds, laptops) ----------------------------------
+ * Auto and Low treat every integrated graphics alike (720p, everything lowest). This row goes by the chip: its name as the
+ * driver gives it. Dynamic resolution does the rest: it holds the frame rate where a scene is too much. The LARGE column was
+ * measured on a Ryzen 5 6600H (Radeon 660M); the other two are estimates from the chips' speed next to it. */
+enum { AG_NONE = -1, AG_SMALL, AG_MID, AG_LARGE, AG_CARD, AG_N };
+/* Intel: Arc graphics in the processor (Meteor, Lunar, Arrow, Panther Lake), Iris Xe and UHD, and the Arc cards. Estimates from the
+ * chips' speed: none of them was here to measure. */
+static int igpu_class_of(const char* name, int integrated)
+{
+    std::string n = name ? name : "";
+    for (char& c : n) if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+    const auto has = [&n](const char* k) { return n.find(k) != std::string::npos; };
+    if (has("INTEL")) {
+        if (!integrated) {
+            if (!has("ARC")) return AG_NONE;
+            return has("A310") || has("A350") || has("A370") || has("A380") || has("PRO A3") || has("PRO A4") || has("PRO A5") ? AG_LARGE : AG_CARD;
+        }
+        if (has("ARC") || has("LNL") || has("PTL") || has("MTL") || has("ARL")) return AG_LARGE;
+        if (has("IRIS") || has("XE")) return AG_MID;
+        return AG_SMALL;                            /* UHD, HD */
+    }
+    if (!integrated || (!has("AMD") && !has("RADEON") && !has("RADV"))) return AG_NONE;
+    static const char* const small[] = { "RAVEN", "PICASSO", "MENDOCINO", "RAPHAEL", "GRANITE", "610M", "VEGA 3", "STONEY", "CARRIZO" };
+    static const char* const large[] = { "REMBRANDT", "PHOENIX", "HAWK", "STRIX", "KRACKAN", "GFX115", "GFX1103", "660M", "680M", "760M", "780M",
+                                         "840M", "860M", "880M", "890M" };
+    if (has("STRIX_HALO") || has("STRIX HALO") || has("8050S") || has("8060S") || has("GFX1151")) return AG_CARD;
+    for (const char* k : small) if (has(k)) return AG_SMALL;
+    for (const char* k : large) if (has(k)) return AG_LARGE;
+    return AG_MID;                                  /* Renoir, Cezanne, Van Gogh; a name that says nothing */
+}
+static int amd_igpu_class(void) { return igpu_class_of(s_gpu_name, s_le_integrated); }
+static const char* const kAmdSays[AG_N] = {
+    "Small chip: 720p, the lightest effects.",
+    "Medium chip: 720p enlarged with FSR 1, SMAA, the PS3's shadows and AO, twice the sparks.",
+    "Fast chip: 720p enlarged with FSR 1, SMAA, High soft shadows, Full AO, x3 particles with smoke.",
+    "Strong chip: full 1080p, SMAA, High soft shadows, Full AO, x5 particles with smoke.",
+};
+static const struct { int page; const char* id; float v[AG_N]; } kAmd[] = {
+    /*  page  row          small  mid  large card */
+    { 1, "res",       {   0,    1,    1,    1 } },
+    { 1, "drs",       {   1,    1,    1,    1 } },
+    { 1, "drsmin",    {  67,   67,   75,   75 } },
+    { 1, "uptech",    {   1,    1,    1,    1 } },   /* FSR 1 */
+    { 1, "upmode",    {   0,    3,    3,    0 } },   /* Off, Quality, Quality */
+    { 1, "aa",        {   1,    2,    2,    2 } },
+    { 1, "aniso",     {   2,    3,    4,    4 } },
+    { 1, "detail",    {  70,  100,  100,  100 } },
+    { 1, "shlod",     {   1,    1,    0,    0 } },
+    { 1, "crowd",     {   1,    0,    0,    0 } },
+    { 5, "shadowres", {   0,    0,    1,    1 } },   /* (of 57 fps on the 660M: High and softer cost 5.5, AO Full 1.3; FSR 1 for FSR 2 gives 16) */
+    { 5, "soft",      {   0,    0,    2,    2 } },
+    { 5, "ao",        {   0,    0,    1,    1 } },
+    { 6, "fxres",     {   0,    1,    1,    2 } },
+    { 6, "fxmore",    {   0,    2,    3,    4 } },
+    { 6, "fxsmoke",   {   0,    0,    1,    1 } },
+};
+static bool amd_is(const MRow& r, float v) { return r.kind == RK_TOGGLE ? r.on == (v != 0.0f) : qp_is(r, v); }
+static bool amd_done(QpRows& q, int c)
+{
+    for (const auto& p : kAmd) { const MRow* r = qp_find(q, p.page, p.id); if (r && !r->disabled && !amd_is(*r, p.v[c])) return false; }
+    return true;
+}
+static void amd_igpu_set(void)
+{
+    const int c = amd_igpu_class();
+    if (c < 0) return;
+    apply_setting(V_QUALITY, "custom");
+    extra_set("PS3_QUALITY_HAND", "");
+    ps3_setting_setenv("PS3_QUALITY_HAND", "");
+    pc_ls_preset(PC_LS_LOW);                        /* lights and sun shadows: redrawn as seldom as may be */
+    int changed = 0;
+    for (const auto& p : kAmd) {                    /* (rows anew each time: one's value can switch another on) */
+        QpRows q;
+        qp_rows(q);
+        const MRow* r = qp_find(q, p.page, p.id);
+        if (!r || amd_is(*r, p.v[c])) continue;
+        if (r->kind == RK_SLIDER) { if (r->setf) r->setf(p.v[c]); }
+        else if (r->set) r->set((int)p.v[c]);
+        changed++;
+    }
+    s_ui_stale = true;
+    fprintf(stderr, "[overlay] best for this chip: %s -> %s (%d row(s) changed)\n", s_gpu_name, kAmdSays[c], changed);
+    notice_for(sfmt("Set for this PC's graphics (%d changes)", changed).c_str(), 5.0);
+}
+static void row_amd(Rows& R)
+{
+    if (s_qp_eval) return;
+    const int c = s_census ? (int)AG_LARGE : amd_igpu_class();
+    bool done = false;
+    if (!s_census && c >= 0) { QpRows q; qp_rows(q); done = amd_done(q, c); }
+    mrow_action(R, "amdigpu", "Best for AMD / Intel Arc", done ? "In use" : "Apply", [] { amd_igpu_set(); })
+        .d("For mini PCs: finds this PC's AMD Radeon (integrated) or Intel Arc graphics and sets everything for a steady 60 fps on it. "
+           "You can change any of it afterwards.").off(c < 0 || s_lfx.comparing)
+        .st(c < 0 ? s_gpu_name[0] ? std::string("For AMD integrated and Intel graphics: this PC has ") + s_gpu_name + "."
+                                                 : std::string("For AMD integrated and Intel graphics: this PC has another card.")
+                  : std::string("This PC: ") + (s_gpu_name[0] ? s_gpu_name : "AMD") + ". " + kAmdSays[c], c < 0);
+}
 static void quality_preset_script(const char* level)
 {
     for (int l = 0; l <= QP_AUTO; l++) if (!SDL_strcasecmp(level, kQualityVal[l])) s_qp_want = l;
+    if (!SDL_strcasecmp(level, "amd")) s_qp_want = 99;   /* [amd] the row's button */
     set_open(1);
 }
 /* A [P] row the player changes by hand: the preset is Custom from then on. */
@@ -708,6 +806,7 @@ static void row_hdtex(Rows& R);
 static void page_graphics(Rows& R)
 {
     row_preset(R);   /* [preset] */
+    row_amd(R);      /* [amd] */
     { MRow& r = mrow_choice(R, "res", "Internal resolution", vs({ "720p", "1080p", "1440p", "4K" }), s_ui.scale,
                             [](int i) { s_ui.scale = i; apply_setting(V_RENDER_SCALE, kScale[i]); });
       const float rs = vk_postfx_render_scale();
@@ -939,15 +1038,15 @@ static void page_audio(Rows& R)
     }
     if (!s_lang.ntext && !s_census) R.back().st("No language files found on this disc.", true);
     {   /* [lang] this menu's own words (vk_overlay_lang.h) */
-        static const char* const kCode[] = { "auto", "en", "ar", "zh" };
+        static const char* const kCode[] = { "auto", "en", "ar", "zh", "es", "pt" };
         char cur[48];
         lang_choice(V_MENU_LANG, cur, sizeof cur);
-        const int now = vk_ov_lang_parse(cur), sel = now == VK_OV_AR ? 2 : now == VK_OV_ZH ? 3 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
-        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic", "Chinese (simplified)" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
-        if (!s_census && !s_rows_only) { r.opts[2] = vk_ov_arabic_name(); r.opts[3] = vk_ov_chinese_name(true); }
+        const int now = vk_ov_lang_parse(cur), sel = now == VK_OV_AR ? 2 : now == VK_OV_ZH ? 3 : now == VK_OV_ES ? 4 : now == VK_OV_PT ? 5 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
+        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic", "Chinese (simplified)", "Spanish", "Portuguese" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
+        if (!s_census && !s_rows_only) { r.opts[2] = vk_ov_arabic_name(); r.opts[3] = vk_ov_chinese_name(true); r.opts[4] = vk_ov_latin_name(VK_OV_ES); r.opts[5] = vk_ov_latin_name(VK_OV_PT); }
         r.d("The language of this menu and its messages.").c(0).live(V_MENU_LANG);
         if (sel == 3 && !s_census && vk_ov_chinese_missing()) r.st("This PC has no font with Chinese letters, so the menu stays English.", true);
-        else r.st("Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.");
+        else r.st("Automatic: the language of the game's text or of this PC, when the menu has it, else English.");
     }
 }
 
@@ -963,6 +1062,9 @@ static void page_controls(Rows& R)
           .d("Play with a controller, keyboard and mouse, or both.").c(0).var(V_INPUT_MODE)
           .st(s_n_pads ? "Controllers: " + pads : std::string(e && e[0] == '0' ? "Controller input is off for this run (PS3_PAD_SDL=0)."
                                                                              : "No controller connected (one switched on is picked up).")); }
+    mrow_toggle(R, "startsel", "Select + Start opens this menu", g_pad_overlay_start_select != 0, [](bool on) {
+          g_pad_overlay_start_select = on ? 1 : 0; extra_set("PS3_OVERLAY_START_SELECT", on ? "1" : "0"); })
+        .d("Press both together on the controller (Xbox: View + Menu). Off: hold L3 + R3 for a second, or F2.").c(0).ex("PS3_OVERLAY_START_SELECT");
     { static const char* const names[] = { "auto", "playstation", "xbox", "keyboard" };
       const int eff = s_census ? 0 : ps3_button_icons_effective();
       mrow_choice(R, "icons", "Button icons", vs({ "Auto", "PlayStation", "Xbox", "Keyboard" }), s_ui.button_icons,
@@ -1084,7 +1186,7 @@ static void page_lighting(Rows& R)
     /* (GitHub #210, #213) libs/game/inf2_shadowdist.c */
     { const bool have = ps3_setting_applier("PS3_SHADOW_DISTANCE") != NULL;
       mrow_choice(R, "shdist", "Shadow distance", vs(kShadowDistName, 2), shadow_dist_get(), [](int i) { apply_setting(V_SHADOW_DIST, kShadowDistVal[i]); })
-          .d("How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.").c(2).cm(CMP_F3).ex("PS3_SHADOW_DISTANCE").off(cmp || !have).st(cmp ? showing : std::string(), cmp); }
+          .d("How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.").c(2).cm(CMP_F3).var(V_SHADOW_DIST).ex("PS3_SHADOW_DISTANCE").off(cmp || !have).st(cmp ? showing : std::string(), cmp); }
     lrow(mrow_choice(R, "ao", "Ambient occlusion", vs({ "PS3", "Full", "Full, high" }), ps3_lightfx_get(PS3_LFX_SSAO),
                      [](int i) { lfx_choose(PS3_LFX_SSAO, i); }).d("Soft darkening in corners and under objects.").c(2).cm(CMP_F3), PS3_LFX_SSAO, gpu_ssao);
     { const int v = ps3_lightfx_get(PS3_LFX_SSAO_STRENGTH);
@@ -1115,6 +1217,41 @@ static void page_lighting(Rows& R)
 static void page_effects(Rows& R)
 {
     const bool cmp = s_lfx.comparing;
+    { static const char* const kVal[] = { "1", "1.5", "2", "3", "5", "8" };   /* pc_fx.c */
+      const char* e = getenv("PS3_PC_FX_MORE");
+      const double v = e ? atof(e) : 1.0;
+      const int cur = v >= 6.5 ? 5 : v >= 4.0 ? 4 : v >= 2.5 ? 3 : v >= 1.75 ? 2 : v >= 1.25 ? 1 : 0;
+      mrow_choice(R, "fxmore", "More particles", vs({ "As game", "x1.5", "x2", "x3", "x5", "x8" }), cur, [](int i) { fx_set("PS3_PC_FX_MORE", kVal[i]); })
+          .d("More sparks and embers from powers, hits and explosions. Needs a little more of the graphics card.").c(1).ex("PS3_PC_FX_MORE"); }
+    { const char* e = getenv("PS3_PC_FX_MORE_SMOKE");
+      mrow_toggle(R, "fxsmoke", "More smoke and debris too", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_MORE_SMOKE", on ? "1" : "0"); })
+          .d("Smoke, fire, dust and debris as well, at most x3: thick smoke costs the most fps.").c(2).ex("PS3_PC_FX_MORE_SMOKE"); }
+    { const char* e = getenv("PS3_PC_FX_SMOKE_REAL");
+      mrow_toggle(R, "fxreal", "Realistic smoke", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_SMOKE_REAL", on ? "1" : "0"); })
+          .d("Smoke swirls, tears into wisps, takes the light and hangs in the air for longer. Costs about nothing.").c(1).ex("PS3_PC_FX_SMOKE_REAL"); }
+    { const char* e = getenv("PS3_PC_FX_HIT");
+      mrow_toggle(R, "fxhit", "Sparks and smoke hit walls", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_HIT", on ? "1" : "0"); })
+          .d("Sparks bounce off walls, floors and people, and smoke spreads along them. Only what is on the screen counts. Costs up to 1 fps.").c(1).ex("PS3_PC_FX_HIT"); }
+    { const char* e = getenv("PS3_PC_FX_IMPACT");
+      mrow_toggle(R, "fximpact", "Bolts break stone and ripple water", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_IMPACT", on ? "1" : "0"); })
+          .d("Cole's bolts knock chips and dust off walls and floors, leave craters there for half a minute (only drawn), and throw up drops and rings on water. Costs up to 1 fps.").c(1).ex("PS3_PC_FX_IMPACT"); }
+    { const char* e = getenv("PS3_PC_FX_WAKE");
+      mrow_toggle(R, "fxwake", "Smoke moves as you pass", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_WAKE", on ? "1" : "0"); })
+          .d("Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.").c(0).ex("PS3_PC_FX_WAKE"); }
+    { const char* m = getenv("PS3_PC_FX_MORE");
+      const bool none = !s_census && !(m && atof(m) > 1.0);
+      { static const char* const kVal[] = { "auto", "100", "70", "50", "30" };
+        const char* e = getenv("PS3_PC_FX_MORE_LIGHT");
+        const int p = e && *e >= '0' && *e <= '9' ? atoi(e) : -1;
+        const int cur = p < 0 ? 0 : p >= 85 ? 1 : p >= 60 ? 2 : p >= 40 ? 3 : 4;
+        mrow_choice(R, "fxlight", "Extra sparks' brightness", vs({ "Auto", "100%", "70%", "50%", "30%" }), cur, [](int i) { fx_set("PS3_PC_FX_MORE_LIGHT", kVal[i]); })
+            .d("Auto: the more sparks, the less light each extra one gives, so many together do not turn white.").c(0).off(none).ex("PS3_PC_FX_MORE_LIGHT"); }
+      { static const char* const kVal[] = { "1", "1.5", "2", "3" };
+        const char* e = getenv("PS3_PC_FX_MORE_LIFE");
+        const double v = e ? atof(e) : 1.0;
+        const int cur = v >= 2.5 ? 3 : v >= 1.75 ? 2 : v >= 1.25 ? 1 : 0;
+        mrow_choice(R, "fxlife", "Extra sparks last", vs({ "As game", "To x1.5", "To x2", "To x3" }), cur, [](int i) { fx_set("PS3_PC_FX_MORE_LIFE", kVal[i]); })
+            .d("The extra sparks fly on for longer, fall further and bounce more often.").c(1).off(none).ex("PS3_PC_FX_MORE_LIFE"); } }
     { static const char* const kVal[] = { "1", "2", "full" };
       const char* e = getenv("PS3RECOMP_FX_RES");
       int cur = 0;
@@ -1458,7 +1595,11 @@ static void page_about(Rows& R)
     mrow_info(R, "by", "by Sami Enazi");
     /* NVIDIA's DLSS SDK license (7.1 b): attribute the DLSS SDK in the application's about box */
     mrow_info(R, "dlss", "Uses NVIDIA DLSS", "DLSS and DLAA on NVIDIA RTX cards");
+#ifdef _WIN32
     mrow_info(R, "fsr", "Uses AMD FidelityFX FSR", "FSR 3.1 / 4 upscaling on any graphics card");
+#else   /* AMD's upscaler library is there for Windows only (vk_ffxup.cpp) */
+    mrow_info(R, "fsr", "Uses AMD FidelityFX FSR", "FSR 1 and 2.2 (3.1 / 4: Windows only)");
+#endif
     mrow_action(R, "page", "Project page", "Open", [] { about_open_url(ABOUT_PROJECT_URL); })
         .d("Opens in your browser.").st(std::string(ABOUT_PROJECT_URL).substr(8));
     if (!f.support_url.empty()) {
@@ -1577,7 +1718,7 @@ static const PageFn kPageFn[TAB_ABOUT + 1] = { page_display, page_graphics, page
 static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
-    "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
+    "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_PC_FX_MORE", "PS3_PC_FX_MORE_SMOKE", "PS3_PC_FX_MORE_LIGHT", "PS3_PC_FX_MORE_LIFE", "PS3_PC_FX_SMOKE_REAL", "PS3_PC_FX_HIT", "PS3_PC_FX_IMPACT", "PS3_PC_FX_WAKE", "PS3_OVERLAY_START_SELECT", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
     "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
 
 /* [menu-g] A group's rows (kGroups' `rows`, vk_overlay.cpp): page rows by id, the rest of a page ("*"),
@@ -2194,7 +2335,7 @@ static void draw_menu(double now)
     if (s_tab >= s_ntabs) s_tab = 0;
     if (s_tab_want >= 0) { menu_set_tab(s_tab_want); s_tab_want = -1; }
     if (s_sub_want >= 0) { menu_sub(s_sub_want); s_sub_want = -1; }
-    if (s_qp_want >= 0) { const int l = s_qp_want; s_qp_want = -1; op([l] { quality_preset_set(l); }); }   /* [preset] quality=<level> */
+    if (s_qp_want >= 0) { const int l = s_qp_want; s_qp_want = -1; op([l] { if (l == 99) amd_igpu_set(); else quality_preset_set(l); }); }   /* [preset] quality=<level> */
     if (s_sub == SUB_REMAP && tab_page(s_tab) != 3) s_sub = SUB_NONE;
     if (s_sub == SUB_ZIP && tab_page(s_tab) != TAB_MODS) s_sub = SUB_NONE;
     if (s_sub == SUB_NOTES && tab_page(s_tab) != TAB_UPDATE) s_sub = SUB_NONE;
@@ -2298,6 +2439,7 @@ static void draw_menu(double now)
             names += (k ? vk_ov_comma() : "") + std::string(vk_ov_tr(r.label.c_str()));   /* [lang] name by name: some are Arabic already (trophies) */
             k++;
         }
+        vk_ov_done(names);
         cd.desc = names;
         cd.status = "Right or Cross: its settings. Circle: back to the game.";
     } else if (list_page && s_fi >= 0 && s_fi < n) {

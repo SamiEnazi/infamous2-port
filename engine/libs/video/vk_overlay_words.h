@@ -1,7 +1,7 @@
 /* The menu's words in another language: assets/lang/<language>/menu.txt, looked up by the English text. No ImGui.
  *
  * The file (tools/menu_lang.py build makes it):      en: This display: %d Hz.
- *                                                    ar: هذه الشاشة: %d Hz.        (or zh: ...)
+ *                                                    ar: هذه الشاشة: %d Hz.        (or zh: ..., es: ..., pt: ...)
  * UTF-8, one pair of lines each, "\n" in a text is a new line, lines that begin with # are remarks.
  * An English text with places (%d %u %.1f %x %s) stands for every text that is made from it: the finished text is matched
  * against it, and the numbers and names go into the translation by their place (the same order, or numbered: %2$s). A name
@@ -29,7 +29,7 @@ public:
     int load(const char* text, size_t n)          /* how many texts; what was there before is gone */
     {
         exact_.clear(); lower_.clear(); forms_.clear(); told_.clear();
-        chinese_ = false;
+        chinese_ = arabic_ = false;
         std::string en;
         for (size_t i = 0; i < n; ) {
             size_t e = i;
@@ -43,6 +43,7 @@ public:
             if (!l.compare(0, 2, "en")) { en = v; continue; }
             if (en.empty() || v.empty()) continue;
             chinese_ |= !l.compare(0, 2, "zh");
+            arabic_ |= !l.compare(0, 2, "ar");
             Form f;
             if (parse(en, f)) { f.to = v; forms_.push_back(f); }
             else { exact_[en] = v; lower_.emplace(low(en), v); }
@@ -52,7 +53,7 @@ public:
         return (int)(exact_.size() + forms_.size());
     }
     bool empty() const { return exact_.empty() && forms_.empty(); }
-    const char* comma() const { return chinese_ ? "\xE3\x80\x81" : "\xD8\x8C "; }        /* between the names of a list: 、 or the Arabic one */
+    const char* comma() const { return !chinese_ && !arabic_ ? ", " : chinese_ ? "\xE3\x80\x81" : "\xD8\x8C "; }        /* between the names of a list: 、 or the Arabic one */
 
     /* `s` in the other language, or false: it is not there */
     bool find(const std::string& s, std::string& out) const { return s.size() < 2000 && look(s, out, 0); }
@@ -87,6 +88,7 @@ private:
     std::unordered_map<std::string, std::string> exact_, lower_;
     std::vector<Form> forms_;
     std::unordered_set<std::string> told_;
+    bool arabic_ = false;                         /* the file's lines are ar: a list's comma is its own */
     bool chinese_ = false;                        /* the file's lines are zh: no space after a sentence, signs of full width */
 
     static std::string low(std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; }

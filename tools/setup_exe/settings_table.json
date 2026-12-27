@@ -45,6 +45,7 @@
      "heading": null,
      "rows": [
       "preset",
+      "amdigpu",
       "res",
       "drs",
       "drsmin",
@@ -99,6 +100,14 @@
       "shdist",
       "soft",
       "ao",
+      "fxmore",
+      "fxsmoke",
+      "fxreal",
+      "fxhit",
+      "fximpact",
+      "fxwake",
+      "fxlight",
+      "fxlife",
       "glow",
       "dof"
      ]
@@ -130,6 +139,7 @@
      "heading": null,
      "rows": [
       "input",
+      "startsel",
       "icons",
       "rumble",
       "rumbleS",
@@ -633,6 +643,19 @@
      }
     }
    ],
+   "default": null
+  },
+  {
+   "key": "amdigpu",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Best for AMD / Intel Arc",
+   "kind": "action",
+   "hint": "For mini PCs: finds this PC's AMD Radeon (integrated) or Intel Arc graphics and sets everything for a steady 60 fps on it. You can change any of it afterwards.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
    "default": null
   },
   {
@@ -1270,6 +1293,236 @@
    "default": "2"
   },
   {
+   "key": "fxmore",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "More particles",
+   "kind": "choice",
+   "hint": "More sparks and embers from powers, hits and explosions. Needs a little more of the graphics card.",
+   "ini": "PS3_PC_FX_MORE",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "As game",
+     "writes": {
+      "PS3_PC_FX_MORE": "1"
+     }
+    },
+    {
+     "label": "x1.5",
+     "writes": {
+      "PS3_PC_FX_MORE": "1.5"
+     }
+    },
+    {
+     "label": "x2",
+     "writes": {
+      "PS3_PC_FX_MORE": "2"
+     }
+    },
+    {
+     "label": "x3",
+     "writes": {
+      "PS3_PC_FX_MORE": "3"
+     }
+    },
+    {
+     "label": "x5",
+     "writes": {
+      "PS3_PC_FX_MORE": "5"
+     }
+    },
+    {
+     "label": "x8",
+     "writes": {
+      "PS3_PC_FX_MORE": "8"
+     }
+    }
+   ],
+   "default": "1"
+  },
+  {
+   "key": "fxsmoke",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "More smoke and debris too",
+   "kind": "toggle",
+   "hint": "Smoke, fire, dust and debris as well, at most x3: thick smoke costs the most fps.",
+   "ini": "PS3_PC_FX_MORE_SMOKE",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_PC_FX_MORE_SMOKE": "1"
+   },
+   "off": {
+    "PS3_PC_FX_MORE_SMOKE": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "fxreal",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Realistic smoke",
+   "kind": "toggle",
+   "hint": "Smoke swirls, tears into wisps, takes the light and hangs in the air for longer. Costs about nothing.",
+   "ini": "PS3_PC_FX_SMOKE_REAL",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_PC_FX_SMOKE_REAL": "1"
+   },
+   "off": {
+    "PS3_PC_FX_SMOKE_REAL": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "fxhit",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Sparks and smoke hit walls",
+   "kind": "toggle",
+   "hint": "Sparks bounce off walls, floors and people, and smoke spreads along them. Only what is on the screen counts. Costs up to 1 fps.",
+   "ini": "PS3_PC_FX_HIT",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_PC_FX_HIT": "1"
+   },
+   "off": {
+    "PS3_PC_FX_HIT": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "fximpact",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Bolts break stone and ripple water",
+   "kind": "toggle",
+   "hint": "Cole's bolts knock chips and dust off walls and floors, leave craters there for half a minute (only drawn), and throw up drops and rings on water. Costs up to 1 fps.",
+   "ini": "PS3_PC_FX_IMPACT",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_PC_FX_IMPACT": "1"
+   },
+   "off": {
+    "PS3_PC_FX_IMPACT": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "fxwake",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Smoke moves as you pass",
+   "kind": "toggle",
+   "hint": "Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.",
+   "ini": "PS3_PC_FX_WAKE",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_PC_FX_WAKE": "1"
+   },
+   "off": {
+    "PS3_PC_FX_WAKE": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "fxlight",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Extra sparks' brightness",
+   "kind": "choice",
+   "hint": "Auto: the more sparks, the less light each extra one gives, so many together do not turn white.",
+   "ini": "PS3_PC_FX_MORE_LIGHT",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "Auto",
+     "writes": {
+      "PS3_PC_FX_MORE_LIGHT": "auto"
+     }
+    },
+    {
+     "label": "100%",
+     "writes": {
+      "PS3_PC_FX_MORE_LIGHT": "100"
+     }
+    },
+    {
+     "label": "70%",
+     "writes": {
+      "PS3_PC_FX_MORE_LIGHT": "70"
+     }
+    },
+    {
+     "label": "50%",
+     "writes": {
+      "PS3_PC_FX_MORE_LIGHT": "50"
+     }
+    },
+    {
+     "label": "30%",
+     "writes": {
+      "PS3_PC_FX_MORE_LIGHT": "30"
+     }
+    }
+   ],
+   "default": "auto"
+  },
+  {
+   "key": "fxlife",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Extra sparks last",
+   "kind": "choice",
+   "hint": "The extra sparks fly on for longer, fall further and bounce more often.",
+   "ini": "PS3_PC_FX_MORE_LIFE",
+   "game_only": false,
+   "preset": false,
+   "choices": [
+    {
+     "label": "As game",
+     "writes": {
+      "PS3_PC_FX_MORE_LIFE": "1"
+     }
+    },
+    {
+     "label": "To x1.5",
+     "writes": {
+      "PS3_PC_FX_MORE_LIFE": "1.5"
+     }
+    },
+    {
+     "label": "To x2",
+     "writes": {
+      "PS3_PC_FX_MORE_LIFE": "2"
+     }
+    },
+    {
+     "label": "To x3",
+     "writes": {
+      "PS3_PC_FX_MORE_LIFE": "3"
+     }
+    }
+   ],
+   "default": "1"
+  },
+  {
    "key": "glow",
    "page": "Lighting and effects",
    "section": null,
@@ -1592,6 +1845,25 @@
     }
    ],
    "default": "both"
+  },
+  {
+   "key": "startsel",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Select + Start opens this menu",
+   "kind": "toggle",
+   "hint": "Press both together on the controller (Xbox: View + Menu). Off: hold L3 + R3 for a second, or F2.",
+   "ini": "PS3_OVERLAY_START_SELECT",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_OVERLAY_START_SELECT": "1"
+   },
+   "off": {
+    "PS3_OVERLAY_START_SELECT": "0"
+   },
+   "default": "1"
   },
   {
    "key": "icons",
@@ -2022,6 +2294,18 @@
      "label": "Chinese (simplified)",
      "writes": {
       "PS3_MENU_LANG": "zh"
+     }
+    },
+    {
+     "label": "Spanish",
+     "writes": {
+      "PS3_MENU_LANG": "es"
+     }
+    },
+    {
+     "label": "Portuguese",
+     "writes": {
+      "PS3_MENU_LANG": "pt"
      }
     }
    ],

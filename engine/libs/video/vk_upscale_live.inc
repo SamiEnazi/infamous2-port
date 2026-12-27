@@ -392,6 +392,10 @@ static void vk_live_tick(void)
           }
           aa = now; dead = s_aat.dead; tmp = t;
       } }
+    if (__builtin_expect(__atomic_load_n(&s_win_resized, __ATOMIC_ACQUIRE), 0)) {   /* another window size: the sizes made for it */
+        __atomic_store_n(&s_win_resized, 0, __ATOMIC_RELEASE);
+        if (s_live_on && s_up.on) __atomic_store_n(&s_live_req, 1, __ATOMIC_RELEASE);
+    }
     if (__builtin_expect(!__atomic_load_n(&s_live_req, __ATOMIC_ACQUIRE), 1)) return;
     __atomic_store_n(&s_live_req, 0, __ATOMIC_RELEASE);
     if (!s_vk.eng_active || !s_vk.device) return;

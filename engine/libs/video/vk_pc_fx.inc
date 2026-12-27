@@ -6,10 +6,11 @@
  *
  * Included by rsx_vulkan_backend.c, and by tests/test_vk_pc_fx.c (VK_PC_FX_TEST) with its own small device. */
 #include "pc_fx.h"
+#include "../game/pc_hits.h"
 
 #define VK_FX_RING 4u
 #define VK_FX_EM_BYTES ((VkDeviceSize)PC_FX_SLOTS * sizeof(fxg_em))
-#define VK_FX_G_BYTES 1024u                       /* fxg_globals, on a multiple of every device's offset step */
+#define VK_FX_G_BYTES 2048u                       /* fxg_globals, on a multiple of every device's offset step */
 _Static_assert(sizeof(fxg_globals) <= VK_FX_G_BYTES, "the globals' place");
 
 static PFN_vkCreateComputePipelines   s_fx_ccp;
@@ -36,7 +37,7 @@ static struct {
 static struct vk_fx_ind { VkBuffer buf; VkDeviceSize off; u32 n; } s_fxd;
 #endif
 
-typedef struct { VkCommandBuffer cb; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSet set; VkBuffer in, dev; VkDeviceSize bytes; u32 n; } vk_fx_args;
+typedef struct { VkCommandBuffer cb; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSet set; VkBuffer in, dev; VkDeviceSize bytes; u32 n; int z; } vk_fx_args;
 static void vk_fx_run(const u8* p)
 {
     vk_fx_args a;
@@ -44,6 +45,10 @@ static void vk_fx_run(const u8* p)
     const VkPipelineStageFlags use = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
+    if (a.z) {                                    /* the scene's depth so far is read */
+        const VkMemoryBarrier zb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT };
+        (pvkCmdPipelineBarrier)(a.cb, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &zb, 0, NULL, 0, NULL);
+    }
     /* behind the last packet: its moves are read, its vertices, draws and parameters are written over */
     (pvkCmdPipelineBarrier)(a.cb, use, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     const VkBufferCopy c = { VK_FX_G_BYTES, 0, a.bytes };
@@ -55,7 +60,7 @@ static void vk_fx_run(const u8* p)
     s_fx_dispatch(a.cb, a.n, 1, 1);
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_HOST_READ_BIT;
-    (pvkCmdPipelineBarrier)(a.cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, use | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    (pvkCmdPipelineBarrier)(a.cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, use | VK_PIPELINE_STAGE_HOST_BIT | (a.z ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT : 0), 0, 1, &mb, 0, NULL, 0, NULL);
 }
 typedef struct { VkCommandBuffer cb; VkBuffer buf; VkDeviceSize off; u32 n; } vk_fx_dargs;
 static void vk_fx_draw_run(const u8* p)
@@ -75,15 +80,15 @@ static int vk_fx_init(void)
     s_fx_copy = (PFN_vkCmdCopyBuffer)pvkGetDeviceProcAddr(s_vk.device, "vkCmdCopyBuffer");
     if (!s_fx_ccp || !s_fx_dispatch || !s_fx_drawind || !s_fx_copy) return -1;
     const VkDescriptorType ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    VkDescriptorSetLayoutBinding b[7];
-    for (u32 k = 0; k < 7u; k++) b[k] = (VkDescriptorSetLayoutBinding){ k, k ? sb : ub, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL };
-    VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 7, .pBindings = b };
+    VkDescriptorSetLayoutBinding b[8];
+    for (u32 k = 0; k < 8u; k++) b[k] = (VkDescriptorSetLayoutBinding){ k, k == 7u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : k ? sb : ub, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL };   /* 7: the depth */
+    VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 8, .pBindings = b };
     if (pvkCreateDescriptorSetLayout(s_vk.device, &lci, NULL, &s_fx.dsl) != VK_SUCCESS) return -1;
     VkPipelineLayoutCreateInfo pl = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &s_fx.dsl };
     if (pvkCreatePipelineLayout(s_vk.device, &pl, NULL, &s_fx.lay) != VK_SUCCESS) return -1;
     const u32 nset = VK_FIF_MAX * VK_FX_RING;
-    const VkDescriptorPoolSize ps[2] = { { ub, nset }, { sb, nset * 6u } };
-    VkDescriptorPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = nset, .poolSizeCount = 2, .pPoolSizes = ps };
+    const VkDescriptorPoolSize ps[3] = { { ub, nset }, { sb, nset * 6u }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nset } };
+    VkDescriptorPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = nset, .poolSizeCount = 3, .pPoolSizes = ps };
     if (pvkCreateDescriptorPool(s_vk.device, &pci, NULL, &s_fx.pool) != VK_SUCCESS) return -1;
     const VkBufferUsageFlags su = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (vk_create_device_buffer(&s_fx.state, (VkDeviceSize)PC_FX_SLOTS * FXG_SLOT * FXG_STATE_WORDS * 4u, su) ||
@@ -185,6 +190,35 @@ static int vk_fx_fill(vk_fx_slot* s, const pc_fx_packet* p, vk_fx_args* a)
             .descriptorType = k ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &bi[k] };
     pvkUpdateDescriptorSets(s_vk.device, 7, w, 0, NULL);
     *a = (vk_fx_args){ .cb = s_vk.cmd, .pipe = s_fx.pipe, .lay = s_fx.lay, .set = s->set, .in = s->in.buf, .dev = s->dev.buf, .bytes = eb + db, .n = p->n_em };
+#ifndef VK_PC_FX_TEST
+    {   /* (PS3_PC_FX_HIT) the depth of the picture this packet is drawn into, and its camera */
+        const pc_fx_scene* c = &g_pc_fx_scene;
+        const vk_eng_obj* z = c->ok && s_ropt.zdirect ? vk_eng_get(c->depth, VK_ENG_DEPTH) : NULL;
+        const int on = z && z->zv.view;
+        if (on) {
+            u32 zw = vk_res_obj_px_x(z, c->w), zh = vk_res_obj_px(z, c->h);
+            if (zw > z->w) zw = z->w;
+            if (zh > z->h) zh = z->h;
+            float hit[5][4] = { { c->eye[0], c->eye[1], c->eye[2], c->near_ }, { c->right[0], c->right[1], c->right[2], c->tan[0] }, { c->up[0], c->up[1], c->up[2], c->tan[1] },
+                                      { c->ahead[0], c->ahead[1], c->ahead[2], 0.0f }, { (float)zw, (float)zh, 0.0f, 0.0f } };
+            const int32_t fl = p->g.misc[2] | (int32_t)FXG_HIT;
+            memcpy(d + offsetof(fxg_globals, hit), hit, sizeof hit);
+            memcpy(d + offsetof(fxg_globals, misc) + 8u, &fl, 4);
+            vk_drs_touch(c->depth, 0);            /* [drs] */
+        }
+        if (pc_fx_wake_on()) {                    /* (PS3_PC_FX_WAKE) who moves near the smoke */
+            pc_mover m[PC_MOVERS]; const int n = pc_movers_get(m); float row[2 * PC_MOVERS][4]; const float many = (float)n;
+            for (int k = 0; k < n; k++) for (int q = 0; q < 3; q++) { row[2 * k][q] = m[k].at[q]; row[2 * k][3] = m[k].r; row[2 * k + 1][q] = m[k].v[q]; row[2 * k + 1][3] = m[k].half; }
+            memcpy(d + offsetof(fxg_globals, mover), row, (size_t)n * 32u);
+            memcpy(d + offsetof(fxg_globals, hit) + 4u * 16u + 8u, &many, 4);
+        }
+        const VkDescriptorImageInfo ii = { s_vk.sampler, on ? z->zv.view : s_vk.dummy.view, VK_IMAGE_LAYOUT_GENERAL };
+        const VkWriteDescriptorSet wz = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s->set, .dstBinding = 7, .descriptorCount = 1,
+                                          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii };
+        pvkUpdateDescriptorSets(s_vk.device, 1, &wz, 0, NULL);
+        a->z = on;
+    }
+#endif
     s->n_rb = p->n_em;
     memcpy(s_fx.where, p->where, sizeof s_fx.where);
     s_fx.serial = p->serial; s_fx.runs++; s_fx.emitters += p->n_em;

@@ -194,6 +194,13 @@ Quality | status
   %s, %.1f GB (shared) · %.1f of %.1f GB in use
   %s, %.1f GB · %.1f of %.1f GB in use
   %s (custom)
+Quality/amdigpu | status
+  For AMD integrated and Intel graphics: this PC has %s.
+  For AMD integrated and Intel graphics: this PC has another card.
+  Small chip: 720p, the lightest effects.
+  Medium chip: 720p enlarged with FSR 1, SMAA, the PS3's shadows and AO, twice the sparks.
+  Fast chip: 720p enlarged with FSR 1, SMAA, High soft shadows, Full AO, x3 particles with smoke.
+  Strong chip: full 1080p, SMAA, High soft shadows, Full AO, x5 particles with smoke.
 Quality/uptech | status
   Instant.
   Now: %s at 100% (native anti-aliasing).
@@ -703,7 +710,7 @@ def script_rows(have, mine):
                 lost.append("%r of %r" % (w.strip(), k[:70]))
     return rows, lost
 
-LANGS = {"ar": "Arabic", "zh": "simplified Chinese"}
+LANGS = {"ar": "Arabic", "zh": "simplified Chinese", "es": "Spanish (Latin America)", "pt": "Portuguese (Brazil)"}
 
 def lang_file(lang, name):
     return os.path.join(ROOT, "assets", "lang", lang, name)
@@ -781,6 +788,8 @@ def main(a):
             for k in miss if "--missing" in a else []:
                 print("missing: %r" % k)
             wrong |= bad > 0 or (lang != "ar" and len(miss) > 0)
+            if not os.path.isfile(lang_file(lang, "launcher.txt")):
+                print("the launcher: not translated"); continue
             print("the launcher:")
             have = read_menu(lang_file(lang, "launcher.txt"))
             need, gone, _ = launcher_rows(have, lang)

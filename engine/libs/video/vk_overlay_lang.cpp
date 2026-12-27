@@ -23,16 +23,16 @@ static const float kLineStep = 1.25f;                           /* between the l
 static const float kArabicSize = 1.1f;                          /* its small letters are smaller than Latin ones of the same size */
 static const float kChineseSize = 1.06f;                        /* its letters are full of strokes: a little larger */
 static const float kChineseStep = 1.1f;
-static const char* const kLangName[3] = { "English", "Arabic", "Chinese" };
-static const char* const kFolder[3] = { "", "ar", "zh" };
+static const char* const kLangName[VK_OV_LANGS] = { "English", "Arabic", "Chinese", "Spanish", "Portuguese" };
+static const char* const kFolder[VK_OV_LANGS] = { "", "ar", "zh", "es", "pt" };
 static int s_lang = VK_OV_EN;                                   /* what is drawn */
 static int s_want = VK_OV_EN;                                   /* what was set: Chinese comes when its letters are there */
 static bool s_words_only;                                       /* vk_ov_lang_words: s_lang is for the system's windows, nothing is drawn yet */
-static bool s_loaded, s_faces, s_want_faces, s_inside;
+static bool s_loaded[VK_OV_LANGS], s_faces, s_want_faces, s_inside;
 static bool s_game;                                             /* vk_ov_lang_game */
 static int s_names;                                             /* > 0: VkOvNames */
 static int s_as_is;                                             /* > 0: VkOvNames(true) */
-static MenuWords s_words[3];                                    /* by language; Chinese: the reading thread's until s_cn says it is there */
+static MenuWords s_words[VK_OV_LANGS];                                    /* by language; Chinese: the reading thread's until s_cn says it is there */
 static std::unordered_map<std::string, std::string> s_shown;    /* a text -> what is drawn for it (joined, in reading order) */
 static std::string s_fonts;
 static ImFont* s_face[4];                                       /* regular, semibold, bold, regular again */
@@ -58,16 +58,45 @@ static bool host_chinese(void)
     }();
     return is;
 }
-int vk_ov_lang_parse(const char* v) { return ar_named(v) ? VK_OV_AR : cn_named(v) ? VK_OV_ZH : VK_OV_EN; }
+/* Spanish or Portuguese by a setting's value or a system's locale: es, es-419, es_MX, spanish, latino; pt, pt-br, portuguese, brazilian */
+static int latin_named(const char* v)
+{
+    if (!v || !v[0]) return VK_OV_EN;
+    static const struct { const char* n; int lang; } k[] = { { "spanish", VK_OV_ES }, { "latino", VK_OV_ES }, { "portuguese", VK_OV_PT }, { "brazilian", VK_OV_PT } };
+    for (const auto& e : k) if (!SDL_strcasecmp(v, e.n)) return e.lang;
+    if (v[1] && v[2] && v[2] != '-' && v[2] != '_' && v[2] != '.' && v[2] != '@') return VK_OV_EN;
+    return !SDL_strncasecmp(v, "es", 2) ? VK_OV_ES : !SDL_strncasecmp(v, "pt", 2) ? VK_OV_PT : VK_OV_EN;
+}
+static int host_latin(void)
+{
+    static const int is = [] {
+#ifdef _WIN32
+        const char* const e = getenv("PS3_HOST_LANG");
+        if (e && *e) return latin_named(e);
+        const unsigned id = GetUserDefaultUILanguage() & 0x3FFu;
+        return id == 0x0A ? (int)VK_OV_ES : id == 0x16 ? (int)VK_OV_PT : (int)VK_OV_EN;
+#else
+        for (const char* n : { "PS3_HOST_LANG", "LC_ALL", "LC_MESSAGES", "LANG" }) { const char* e = getenv(n); if (e && *e) return latin_named(e); }
+        return (int)VK_OV_EN;
+#endif
+    }();
+    return is;
+}
+int vk_ov_lang_parse(const char* v) { return ar_named(v) ? VK_OV_AR : cn_named(v) ? VK_OV_ZH : latin_named(v); }
 int vk_ov_lang_pick(const char* menu, const char* text)
 {
     if (cn_named(menu)) return VK_OV_ZH;
+    if (const int l = latin_named(menu)) return l;
     if (ar_menu(menu, text)) return VK_OV_AR;
     const bool en = menu && (menu[0] | 32) == 'e' && (menu[1] | 32) == 'n';
-    return !en && (cn_named(text) || host_chinese()) ? VK_OV_ZH : VK_OV_EN;
+    if (en) return VK_OV_EN;
+    if (cn_named(text)) return VK_OV_ZH;
+    if (const int l = latin_named(text)) return l;
+    return host_chinese() ? VK_OV_ZH : host_latin();
 }
 int vk_ov_lang(void) { return s_lang; }
 bool vk_ov_rtl(void) { return s_lang == VK_OV_AR; }
+bool vk_ov_latin(void) { return s_lang == VK_OV_ES || s_lang == VK_OV_PT; }
 const char* vk_ov_comma(void) { return s_lang == VK_OV_EN ? ", " : s_words[s_lang].comma(); }
 
 static bool read_file(const std::string& p, std::string& out)
@@ -83,7 +112,7 @@ static bool read_file(const std::string& p, std::string& out)
 /* A text of the menu without a translation: the first ones in the log, all of them in the file PS3_MENU_LANG_GAPS names. */
 static void gap(const std::string& s)
 {
-    if (s == "Debug") return;                                   /* (the window ImGui makes for itself) */
+    if (s == "Debug" || !s.compare(0, 5, "Espa\xC3") || !s.compare(0, 7, "Portugu")) return;                                   /* (the window ImGui makes for itself) */
     static int n;
     static const char* const file = getenv("PS3_MENU_LANG_GAPS");
     std::string l;
@@ -111,12 +140,13 @@ static int read_words(int lang, std::string& t)
     else fprintf(stderr, "[lang] the menu in %s: no assets/lang/%s found, the words stay English\n", kLangName[lang], file.c_str());
     return n;
 }
-static void load_words(void)
+static void load_words(int lang)
 {
-    if (s_loaded) return;
-    s_loaded = true;
+    if (s_loaded[lang]) return;
+    s_loaded[lang] = true;
     std::string t;
-    read_words(VK_OV_AR, t);
+    read_words(lang, t);
+    if (lang != VK_OV_AR) s_words[lang].careful = true;         /* a trophy "Dazed and Defused" is a name, not "%s and %s" */
 }
 
 /* ---- Chinese: the PC's own fonts and the words, each read by a thread of its own; the frame only looks whether they are there ---- */
@@ -239,7 +269,8 @@ void vk_ov_lang_faces(const char* fonts, ImFont* regular, ImFont* semibold, ImFo
 void vk_ov_lang_inside(int lang, const char* words, size_t n, bool tell)
 {
     s_inside = true;
-    if (lang == VK_OV_AR) s_loaded = s_faces = true;
+    s_loaded[lang] = true;
+    if (lang == VK_OV_AR) s_faces = true;
     MenuWords& w = s_words[lang];
     if (tell) w.gap = gap;
     w.careful = true;                                           /* the scripts' lines are shown there */
@@ -269,6 +300,19 @@ static void load_faces(void)
     if (!n) { fprintf(stderr, "[lang] no Arabic letters: assets/fonts/NotoSansArabic is missing\n"); s_face[0] = NULL; }
 }
 
+/* SETTINGS -> AJUSTES: a text the menu wrote in big letters stays in them (Latin-1's small letters too: C3 A0 - C3 BE) */
+static void big_letters(const std::string& en, std::string& t)
+{
+    int n = 0;
+    for (char c : en) { if (c >= 'a' && c <= 'z') return; n += c >= 'A' && c <= 'Z'; }
+    if (n < 3) return;
+    for (size_t i = 0; i < t.size(); i++) {
+        const unsigned char c = (unsigned char)t[i], p = i ? (unsigned char)t[i - 1] : 0;
+        if (c >= 'a' && c <= 'z') t[i] = (char)(c - 32);
+        else if (p == 0xC3 && c >= 0xA0 && c <= 0xBE && c != 0xB7) t[i] = (char)(c - 32);
+    }
+}
+
 /* ---- ImGui's calls (imgui_internal.h ImTextHook) ---- */
 static void shown(const char** b, const char** e)
 {
@@ -282,8 +326,18 @@ static void shown(const char** b, const char** e)
     if (it == s_shown.end()) {
         std::string t;
         bool have = false;
-        if (!ar) have = s_names ? s_words[s_lang].find(key, t) : s_words[s_lang].find_or_tell(key, t);
+        if (!ar) {
+            MenuWords& w = s_words[s_lang];
+            const bool was = w.careful;
+            if (s_names) w.careful = true;                      /* (a trophy "Dazed and Defused" is a name, not "%s and %s") */
+            have = s_names ? w.find(key, t) : w.find_or_tell(key, t);
+            w.careful = was;
+        }
         if (!have) t = key;
+        else if (vk_ov_latin()) {
+            big_letters(key, t);
+            if (t != key) s_shown.emplace(t, t);                /* what vk_ov_tr gave comes by again when it is drawn: it is done */
+        }
         if (ar_has(t.data(), t.data() + t.size())) t = ar_join(t.data(), t.data() + t.size());
         it = s_shown.emplace(key, t).first;
     }
@@ -325,6 +379,8 @@ const char* vk_ov_tr(const char* t)
     return b;
 }
 
+void vk_ov_done(const std::string& t) { if (vk_ov_latin()) s_shown.emplace(t, t); }
+const char* vk_ov_latin_name(int lang) { return lang == VK_OV_PT ? "Portugu\xC3\xAAs" : "Espa\xC3\xB1ol"; }
 const char* vk_ov_arabic_name(void)
 {
     static const char kName[] = "\xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xA8\xD9\x8A\xD8\xA9";   /* العربية */
@@ -361,7 +417,7 @@ static void lines_game(ImFont* font, float size, const char** b, const char** e,
 static void hooks(void)
 {
     const bool ar = s_lang == VK_OV_AR, zh = s_lang == VK_OV_ZH;
-    GImTextHook.Text = ar || zh ? shown : s_game ? shown_game : NULL;
+    GImTextHook.Text = ar || zh || vk_ov_latin() ? shown : s_game ? shown_game : NULL;
     GImTextHook.Lines = ar ? lines : s_game ? lines_game : NULL;
     GImTextHook.LineStep = ar ? kLineStep : zh ? kChineseStep : 0.0f;
     GImTextHook.Break = zh ? cn_break : NULL;
@@ -392,7 +448,8 @@ static void settle(void)
     if (lang == s_lang) return;
     s_lang = lang;
     s_shown.clear();
-    if (lang == VK_OV_AR) { load_words(); load_faces(); }
+    if (lang == VK_OV_AR) { load_words(lang); load_faces(); }
+    if (vk_ov_latin()) load_words(lang);
     hooks();
     fprintf(stderr, "[lang] the menu's language: %s\n", kLangName[lang]);
 }

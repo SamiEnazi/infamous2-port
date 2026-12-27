@@ -25,8 +25,14 @@ void Lang_Load()
     }
 }
 
-void Lang_Set(const std::string& menu, const std::string& text) { vk_ov_lang_set(vk_ov_lang_pick(menu.c_str(), text.c_str())); }
-void Lang_Words(const std::string& menu, const std::string& text) { vk_ov_lang_words(vk_ov_lang_pick(menu.c_str(), text.c_str())); }
+// (the launcher has no Spanish and Portuguese words of its own yet: it stays English)
+static int Pick(const std::string& menu, const std::string& text)
+{
+    const int l = vk_ov_lang_pick(menu.c_str(), text.c_str());
+    return l == VK_OV_ES || l == VK_OV_PT ? VK_OV_EN : l;
+}
+void Lang_Set(const std::string& menu, const std::string& text) { vk_ov_lang_set(Pick(menu, text)); }
+void Lang_Words(const std::string& menu, const std::string& text) { vk_ov_lang_words(Pick(menu, text)); }
 
 bool Rtl() { return vk_ov_rtl(); }
 

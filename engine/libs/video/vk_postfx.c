@@ -78,6 +78,8 @@ int vk_dlss_ready(void);   /* vk_dlss.cpp: NGX ready (the Auto upscaler picks DL
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>   /* [wide] EnumDisplaySettingsW: the screen's shape for PS3RECOMP_ASPECT=auto */
+#else
+#include <SDL3/SDL.h>
 #endif
 
 #include "../../third_party/smaa/smaa_glsl.h"
@@ -376,7 +378,14 @@ static int pfx_screen_size(unsigned* w, unsigned* h)
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     if (sw > 0 && sh > 0) { *w = (unsigned)sw; *h = (unsigned)sh; return 1; }
 #else
-    (void)w; (void)h;
+    /* SDL's desktop mode, in pixels. Asked before the window is there: video may have to be started for it */
+    const int was = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+    if (!was && !SDL_InitSubSystem(SDL_INIT_VIDEO)) return 0;
+    const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    const int ok = m && m->w > 0 && m->h > 0;
+    if (ok) { *w = (unsigned)(m->w * m->pixel_density + 0.5f); *h = (unsigned)(m->h * m->pixel_density + 0.5f); }
+    if (!was) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    if (ok) return 1;
 #endif
     return 0;
 }

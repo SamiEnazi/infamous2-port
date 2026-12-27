@@ -258,6 +258,8 @@ typedef struct rsx_be_gfx {
     float time;
     float near_;                 /* the near plane of the picture's depth, cm; 0 = the game's 10 */
     const void* marks; u32 n_mark;
+    u32 calm;                           /* 1: the picture's alpha (how much of a point the game's glow takes) stays as it is */
+    u32 grabs; float grab[16][2];       /* bit i: copy the points round grab[i] (0 .. 1 of `out`, y down) into cell i of the small picture first */
 } rsx_be_gfx;
 
 typedef struct rsx_draw_backend {

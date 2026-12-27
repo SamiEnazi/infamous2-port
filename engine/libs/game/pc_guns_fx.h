@@ -48,6 +48,7 @@ typedef struct { float at[3], in, out, col[3]; } pc_gfx_light;
 /* what colour Cole's electricity has (any thread): 0 = as it was made, blue; else 0x01RRGGBB: what is blue in all this takes that colour, with its whites kept.
  * The game's side sets it: the player's lightning colour, else red-orange while he is infamous. Bullets with a colour of their own keep it */
 extern volatile uint32_t g_pc_gfx_tint;
+extern int (*g_pc_gfx_wet)(const float at[3]);     /* (rsx_hits_fx.inc) is that place on water? NULL: nobody knows */
 
 #define PC_GFX_VERTS 12288
 #define PC_GFX_IDX   36864

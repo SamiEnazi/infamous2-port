@@ -324,6 +324,7 @@ static float hit_late(pc_gfx_keep* m, const pc_shot* e, const pc_shot* shot, int
     m->hit[k].id = e->id; m->hit[k].late = late; m->hit[k].born = now;
     return late;
 }
+int (*g_pc_gfx_wet)(const float at[3]);
 static void keep_mark(pc_gfx_keep* m, const pc_shot* e, const float at[3], float size, double born)
 {
     for (uint32_t k = 0; k < KEEP_MARKS; k++) if (m->mark[k].id == e->id) return;
@@ -1114,7 +1115,8 @@ void pc_guns_fx_make(const pc_gfx_view* view, const pc_guns_state* st, const pc_
     }
     g->most = 0.0f;
     for (int i = 0; i < n; i++) if (shot[i].kind == PC_SHOT_MINE && shot_ok(&shot[i])) mine(g, &shot[i], i == waits);
-    for (uint32_t k = 0; k < KEEP_MARKS; k++) if (m->mark[k].id) scorch(g, m->mark[k].at, m->mark[k].n, m->mark[k].size, (float)(st->time - m->mark[k].born), m->mark[k].bullet, m->mark[k].id);
+    for (uint32_t k = 0; k < KEEP_MARKS; k++) if (m->mark[k].id && m->mark[k].size > 0.0f && g_pc_gfx_wet && g_pc_gfx_wet(m->mark[k].at)) m->mark[k].size = 0.0f;      /* no soot on water */
+        else if (m->mark[k].id && m->mark[k].size > 0.0f) scorch(g, m->mark[k].at, m->mark[k].n, m->mark[k].size, (float)(st->time - m->mark[k].born), m->mark[k].bullet, m->mark[k].id);
 
     const int v0 = s->nv, m0 = s->n_mark;
     if (out && m->have_muzzle && !g->scoped) {
