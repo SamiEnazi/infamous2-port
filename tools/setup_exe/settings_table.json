@@ -2023,6 +2023,12 @@
      "writes": {
       "PS3_MENU_LANG": "zh"
      }
+    },
+    {
+     "label": "Brazilian Portuguese",
+     "writes": {
+      "PS3_MENU_LANG": "pt"
+     }
     }
    ],
    "default": "auto"

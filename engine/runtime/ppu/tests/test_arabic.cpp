@@ -36,6 +36,7 @@
 extern "C" const char* ppu_vfs_root = ".";
 extern "C" void ps3_host_restart(const char*) {}
 extern "C" void amp_aim_set_pose_file(const char*) {}
+extern "C" void ps3_sysutil_host_language(char* out, size_t n) { if (n) *out = 0; }
 #include "../ppu_fs_lang.h"
 #include "../ppu_fs_mods.h"
 extern "C" {

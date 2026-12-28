@@ -1,5 +1,5 @@
-/* The F2 menu's language (PS3_MENU_LANG=auto|en|ar|zh; the row "Menu language" beside the game's own languages).
- * auto: Arabic when the game's text is (PS3_TEXT_LANG), simplified Chinese when the system speaks it, else English:
+/* The F2 menu's language (PS3_MENU_LANG=auto|en|ar|zh|pt; the row "Menu language" beside the game's own languages).
+ * auto: Arabic when the game's text is (PS3_TEXT_LANG), simplified Chinese or Portuguese when that text or the system is, else English:
  * vk_ov_lang_pick, the launcher's rule too. It is only about the port's own words: the game's language is PS3_LANG / PS3_TEXT_LANG.
  *
  * The source keeps its English texts. In Arabic every text that ImGui measures or draws is looked up on its way
@@ -13,17 +13,19 @@
  * In Chinese the words are looked up the same way (assets/lang/zh/menu.txt), nothing is mirrored, and a line may end after any
  * character (vk_overlay_cn.h). The letters are the PC's own font (Microsoft YaHei; Noto Sans CJK or WenQuanYi on Linux): none is
  * shipped. Fonts and words are read by a thread of their own, and ImGui makes only the letters that are drawn; until they are
- * there the menu is what it was, and on a PC without such a font it stays English (the log says so). */
+ * there the menu is what it was, and on a PC without such a font it stays English (the log says so).
+ *
+ * In Brazilian Portuguese (assets/lang/pt/menu.txt) only the words change: the menu's own faces have its letters. */
 #ifndef PS3RECOMP_VK_OVERLAY_LANG_H
 #define PS3RECOMP_VK_OVERLAY_LANG_H
 #include "imgui.h"
 #include <string>
 
-enum { VK_OV_EN, VK_OV_AR, VK_OV_ZH };
-int  vk_ov_lang_pick(const char* menu, const char* text);   /* the menu's language: PS3_MENU_LANG's value (en, ar and zh win), and for auto, NULL
+enum { VK_OV_EN, VK_OV_AR, VK_OV_ZH, VK_OV_PT };
+int  vk_ov_lang_pick(const char* menu, const char* text);   /* the menu's language: PS3_MENU_LANG's value (en, ar, zh and pt win), and for auto, NULL
                                                     or anything else PS3_TEXT_LANG's as the game started with it (Arabic with Arabic, Chinese
-                                                    with simplified Chinese), then the system's (simplified Chinese), else English */
-int  vk_ov_lang_parse(const char* v);            /* one value by itself: "ar" = Arabic, "zh" = Chinese, anything else = English */
+                                                    with simplified Chinese, Portuguese with either Portuguese), then the system's (simplified Chinese, Portuguese), else English */
+int  vk_ov_lang_parse(const char* v);            /* one value by itself: "ar" = Arabic, "zh" = Chinese, "pt" = Portuguese, anything else = English */
 int  vk_ov_lang(void);                           /* what the menu is in now (Chinese: once its letters are there) */
 bool vk_ov_rtl(void);                            /* the menu is in a language that is written from right to left */
 const char* vk_ov_tr(const char* t);             /* the text as it is shown; English: `t` itself. Good until the next frame */
@@ -31,6 +33,7 @@ const char* vk_ov_comma(void);                   /* between the names of a list,
 bool vk_ov_chinese(const char* t);               /* the text is Chinese as it is shown */
 const char* vk_ov_arabic_name(void);             /* the language's own name, for a row; "Arabic" until its letters are loaded */
 const char* vk_ov_chinese_name(bool bold);       /* the same, to be drawn in a regular or a bold face; "Chinese (simplified)" until then */
+const char* vk_ov_portuguese_name(void);         /* the same: every face has its letters */
 bool vk_ov_chinese_missing(void);                /* this PC has no font with Chinese letters (known once one was looked for) */
 
 /* The launcher (tools/installer) carries the words (menu.txt and its own) and the Arabic letters inside: `words` instead of a language's

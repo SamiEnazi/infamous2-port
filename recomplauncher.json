@@ -959,7 +959,8 @@
         {"label": "Automatic", "set": {"PS3_MENU_LANG": "auto"}},
         {"label": "English", "set": {"PS3_MENU_LANG": "en"}},
         {"label": "Arabic", "set": {"PS3_MENU_LANG": "ar"}},
-        {"label": "Chinese (simplified)", "set": {"PS3_MENU_LANG": "zh"}}
+        {"label": "Chinese (simplified)", "set": {"PS3_MENU_LANG": "zh"}},
+        {"label": "Brazilian Portuguese", "set": {"PS3_MENU_LANG": "pt"}}
       ],
       "defaults": {"PS3_MENU_LANG": "auto"}
     },

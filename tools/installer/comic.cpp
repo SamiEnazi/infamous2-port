@@ -4,6 +4,7 @@
 #include "lang.h"
 #include "../../engine/libs/video/vk_overlay_ar.h"
 #include "../../engine/libs/video/vk_overlay_lang.h"
+#include "../../engine/libs/video/vk_overlay_words.h"
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -45,8 +46,7 @@ std::string Upper(const std::string& s)
 {
     std::string o = Tr(s);
     if ((Rtl() && HasArabic(o)) || vk_ov_chinese(o.c_str())) return o;
-    for (char& ch : o) if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
-    return o;
+    return latin_upper(o);
 }
 
 ImVec2 TextSize(FontId f, float em, const std::string& s, float wrap)

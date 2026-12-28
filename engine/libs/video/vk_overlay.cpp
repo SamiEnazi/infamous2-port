@@ -197,7 +197,7 @@ enum {
     V_DRS, V_DRS_FLOOR,       /* [drs] dynamic resolution (vk_drs.inc), live */
     V_HUD_SCALE,              /* (GitHub #174) the game's HUD size, percent (rsx_draw_engine.c eng_hs_*), live */
     V_VK_THREADED,            /* Vulkan recording on a second thread (vk_threaded_rec.h), read at start */
-    V_MENU_LANG,              /* [lang] this menu's own language: auto | en | ar | zh, live */
+    V_MENU_LANG,              /* [lang] this menu's own language: auto | en | ar | zh | pt, live */
     V_FP, V_FP_FOV, V_FP_MOVE, V_FP_SPEED,   /* [first person] libs/game/pc_fp.c, live */
     V_SAVE_HISTORY, V_QUICK_SAVE, V_PLAY_TIMER,   /* [saves] vk_overlay_quick.inc, libs/system/savedata_pc.h, live */
     V_SPEAKERS,               /* [surround] libs/audio/audio_surround.h, read at start */
@@ -2580,7 +2580,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     vk_ov_theme_select(vk_ov_theme_parse(getenv(kVar[V_THEME])));   /* [theme] default Hero */
     ps3_setting_register("PS3_OVERLAY_THEME", theme_apply);
     { const char* e = getenv(kVar[V_TEXT_LANG]); snprintf(s_text_lang0, sizeof s_text_lang0, "%s", e ? e : ""); }
-    s_mlang_want = mlang_of(getenv(kVar[V_MENU_LANG]));             /* [lang] default automatic: Arabic with Arabic text, Chinese on a PC in Chinese, else English */
+    s_mlang_want = mlang_of(getenv(kVar[V_MENU_LANG]));             /* [lang] default automatic: Arabic with Arabic text, Portuguese with Portuguese text or on such a PC, Chinese on a PC in Chinese, else English */
     vk_ov_lang_ahead(s_mlang_want);                                 /* its letters are read from now on, beside the start */
     ps3_setting_register("PS3_MENU_LANG", mlang_apply);
     vk_ov_lang_game(ps3_lang_arabic() != 0);                        /* [lang] its questions and names can be read in an English menu too */

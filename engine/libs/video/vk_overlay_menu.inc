@@ -324,7 +324,7 @@ static float txt_spaced(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col
         }
         return x - p.x;
     }
-    if (vk_ov_lang() == VK_OV_ZH) {   /* [lang] letter by letter; a Latin word that stays is spaced as in English */
+    if (vk_ov_lang() != VK_OV_EN) {   /* [lang] letter by letter (one can be more than a byte); a Latin word that stays is spaced as in English */
         t = vk_ov_tr(t);
         VkOvNames cut;                /* pieces of a text are not texts */
         ArText c;
@@ -939,15 +939,15 @@ static void page_audio(Rows& R)
     }
     if (!s_lang.ntext && !s_census) R.back().st("No language files found on this disc.", true);
     {   /* [lang] this menu's own words (vk_overlay_lang.h) */
-        static const char* const kCode[] = { "auto", "en", "ar", "zh" };
+        static const char* const kCode[] = { "auto", "en", "ar", "zh", "pt" };
         char cur[48];
         lang_choice(V_MENU_LANG, cur, sizeof cur);
-        const int now = vk_ov_lang_parse(cur), sel = now == VK_OV_AR ? 2 : now == VK_OV_ZH ? 3 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
-        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic", "Chinese (simplified)" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
-        if (!s_census && !s_rows_only) { r.opts[2] = vk_ov_arabic_name(); r.opts[3] = vk_ov_chinese_name(true); }
+        const int now = vk_ov_lang_parse(cur), sel = now == VK_OV_AR ? 2 : now == VK_OV_ZH ? 3 : now == VK_OV_PT ? 4 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
+        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic", "Chinese (simplified)", "Brazilian Portuguese" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
+        if (!s_census && !s_rows_only) { r.opts[2] = vk_ov_arabic_name(); r.opts[3] = vk_ov_chinese_name(true); r.opts[4] = vk_ov_portuguese_name(); }
         r.d("The language of this menu and its messages.").c(0).live(V_MENU_LANG);
         if (sel == 3 && !s_census && vk_ov_chinese_missing()) r.st("This PC has no font with Chinese letters, so the menu stays English.", true);
-        else r.st("Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.");
+        else r.st("Automatic: Arabic when the game's text is Arabic, Portuguese when the game's text or the PC is, Chinese when the PC is, else English.");
     }
 }
 

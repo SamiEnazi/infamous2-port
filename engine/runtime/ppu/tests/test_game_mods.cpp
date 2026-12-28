@@ -53,6 +53,7 @@
 extern "C" const char* ppu_vfs_root = ".";
 static int g_restarts;
 extern "C" void ps3_host_restart(const char*) { g_restarts++; }
+extern "C" void ps3_sysutil_host_language(char* out, size_t n) { if (n) *out = 0; }
 extern "C" void amp_aim_set_pose_file(const char*) {}     /* (libs/spurs/native_jobs/amp_aim.c in the port) */
 
 #include "../ppu_fs_lang.h"

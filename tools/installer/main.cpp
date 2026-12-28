@@ -421,7 +421,7 @@ static int clickDir = 1;                // a setting: -1 goes back (right click,
 static bool showFocus;                  // the ring: only after a key or a pad button
 static ImVec2 pointer(-1, -1);          // the mouse in the window as it is seen, in design pixels
 
-enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdHd, IdLang, IdReport, IdNewest, IdLang2, IdTab = 100, IdRow = 200 };
+enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdHd, IdLang, IdReport, IdNewest, IdLang2, IdLang3, IdTab = 100, IdRow = 200 };
 
 // registers a control; true when it was pressed since the last frame
 static bool Add(int id, Rect r, bool burst = false, bool row = false)
@@ -535,12 +535,15 @@ static void LanguageLink(float* x)
 {
     VkOvNames own(true);
     const int now = vk_ov_lang();
+    const float right = *x;
     float below = *x;                                           // the other one stands under the first: the line above has the page's own links
     if (now != VK_OV_AR && LinkBefore(IdLang, x, 22, vk_ov_arabic_name())) SetLanguage("ar");
     if (now == VK_OV_AR && LinkBefore(IdLang, x, 22, "English")) SetLanguage("en");
     const char* zh = vk_ov_chinese_name(false);
     if (now == VK_OV_ZH) { if (LinkBefore(IdLang2, &below, 45, "English")) SetLanguage("en"); }
     else if (zh[0] != 'C' && LinkBefore(IdLang2, &below, 45, zh)) SetLanguage("zh");
+    float last = right;                                         // Portuguese under the Chinese one, or in its place where there is none
+    if (LinkBefore(IdLang3, &last, now == VK_OV_ZH || zh[0] != 'C' ? 68.0f : 45.0f, now == VK_OV_PT ? "English" : vk_ov_portuguese_name())) SetLanguage(now == VK_OV_PT ? "en" : "pt");
 }
 
 // ---------------------------------------------------------------- the left side
@@ -875,6 +878,7 @@ static void HomePage()
         std::string v = settings.Value(*r);
         if (r->key == "menulang" && v == "Arabic") v = vk_ov_arabic_name();   // (its own name, in its own letters)
         if (r->key == "menulang" && v == "Chinese (simplified)") v = vk_ov_chinese_name(true);
+        if (r->key == "menulang" && v == "Brazilian Portuguese") v = vk_ov_portuguese_name();
         v = Upper(Shorten(v, FontHead, 14.5f, 220, false));
         float vw = TextSize(FontHead, 14.5f, v).x + 18;
         Rect pill = { PageX + PageW - vw, y + 2, vw, 21 };

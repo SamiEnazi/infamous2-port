@@ -87,6 +87,7 @@ The three bullets, **Zap, Pinball and Tripwire**, work in all of them, and each 
 - **DualSense triggers:** L2 pulses while Cole drains, faster as he fills up, and R2 pushes back when he grabs a car. Turn it on
   in **F2 → Controls** (PS5 controller, by cable or Bluetooth), and tell us how it feels.
 - **简体中文:** the launcher, the F2 menu and the save screen in Simplified Chinese. On a Chinese PC they start in it by themselves.
+- **Português (Brasil):** the launcher, the F2 menu and the save screen in Brazilian Portuguese. On a PC in Portuguese they start in it by themselves.
 - **MSAA:** faces are lit the way they should be, without the little bright triangles.
 - **Calm in the distance:** the doors of far freight cars no longer flicker.
 

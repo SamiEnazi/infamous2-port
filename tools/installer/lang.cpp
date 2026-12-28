@@ -11,7 +11,8 @@ void Lang_Load()
 #else
     const bool tell = false;
 #endif
-    static const struct { int lang; FontId files[2]; } all[] = { { VK_OV_AR, { DataMenuWords, DataWords } }, { VK_OV_ZH, { DataMenuWordsZh, DataWordsZh } } };
+    static const struct { int lang; FontId files[2]; } all[] = { { VK_OV_AR, { DataMenuWords, DataWords } }, { VK_OV_ZH, { DataMenuWordsZh, DataWordsZh } },
+                                                                      { VK_OV_PT, { DataMenuWordsPt, DataWordsPt } } };
     for (const auto& l : all)
     {
         std::string words;
