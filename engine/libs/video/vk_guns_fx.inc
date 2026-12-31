@@ -44,6 +44,7 @@ static int vk_gfx_init(void)
         vk_barrier_image(s_gfxv.cells.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
         if (vk_submit_and_wait()) return -1;
         if (vk_create_host_buffer(&s_gfxv.look, w * h * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT) || !s_gfxv.look.coherent || !s_gfxv.look.ptr) memset(&s_gfxv.look, 0, sizeof s_gfxv.look);      /* (then nobody knows what a wall is made of) */
+        else for (u32 k = 0; k < w * h; k++) ((u32*)s_gfxv.look.ptr)[k] = RSX_BE_GFX_LOOK_NONE;
     }
     { void* none = calloc(VK_GFX_PIC_W * VK_GFX_PIC_H, 4); const int bad = !none || vk_upload_texture(&s_gfxv.pic, none, VK_GFX_PIC_W, VK_GFX_PIC_H); free(none); if (bad) return -1; }
     const VkDescriptorSetLayoutBinding b[4] = {

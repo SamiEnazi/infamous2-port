@@ -59,7 +59,7 @@ static void hits_guns(uint32_t cole)
         pcg_mad(a, q->a, n, 12.0f); pcg_mad(b, q->a, n, burst ? -400.0f : -15.0f);
         if (!ray(0, a, b, 0, &h)) { if (burst) continue; memcpy(h.at, q->a, 12); memcpy(h.n, n, 12); s_met = 0; }
         const int cls = s_met ? class_at(s_met) : 6;
-        if (is_person(cls)) continue;
+        if (is_person(cls) || cls == 127) continue;      /* (127: a blast's wave, no thing) */
         hit_put(h.at, h.n, from, cls, burst ? 3.0f : 0.9f + (q->power > 0.0f ? 0.9f * pcg_clamp(q->power, 0.0f, 1.0f) : 0.0f), 0.02f, 1, 0);      /* (its lightning is pc_guns_fx.c's) */
     }
     last = top;
@@ -82,7 +82,7 @@ static void hits_shots(uint32_t cole)
         }
         if (!aim.hits || !pc_fx_impact_on()) continue;
         const int cls = class_at(s_met);
-        if (is_person(cls)) continue;
+        if (is_person(cls) || cls == 127) continue;      /* (127: a blast's wave, no thing) */
         hit_put(aim.under.at, aim.under.n, c, cls, big, pcg_apart(c, aim.under.at) / (blast ? 3000.0f : 8000.0f), 0, 1);
     }
     s_hq.n = 0;

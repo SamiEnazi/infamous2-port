@@ -251,6 +251,7 @@ typedef struct rsx_be_post_caps {
 /* (guns) one pass with the guns' lightning (rsx_guns_fx.inc, vk_guns_fx.inc; pc_guns_fx.h has the vertex and the mark) */
 #define RSX_BE_GFX_LOOK_W 64u
 #define RSX_BE_GFX_LOOK_H 80u
+#define RSX_BE_GFX_LOOK_NONE 0x5AA57EC3u      /* what stands there until the GPU has written it */
 typedef struct rsx_be_gfx {
     u32 out, out_w, out_h;              /* the picture and its size, engine pixels */
     u32 depth;                          /* the scene's depth target; 0 = `out` is the finished picture (what lies on it knows no depth) */

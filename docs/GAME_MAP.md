@@ -652,9 +652,15 @@ The number at +4 of an object's class record. A class also covers the classes be
 | 52 | a shot |
 | 61 | a breakable thing |
 | 62 | a moving platform |
+| 64, 65 | breakable ice, an ice tower |
+| 66 | a breakable plant |
 | 67 | a gun turret |
 | 68 | a vehicle |
 | 69 | a helicopter |
+| 70, 71 | a piece of a broken thing |
+| 72 | a fence |
+| 76 | a door |
+| 127 | a blast's wave |
 | 148 | a trigger area |
 | 190 | a camera area |
 | 314 | the mission manager |

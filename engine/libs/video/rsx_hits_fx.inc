@@ -3,10 +3,10 @@
  * is not there yet: no flash on it), into a cell of a small picture that the shader reads. Their time is the effects' clock: a pause holds them. */
 #include "../game/pc_hits.h"
 enum { HX_CHIP = 10, HX_DUST = 11, HX_RIPPLE = 12, HX_DROP = 13, HX_CRATER = 14, HX_SPARK = 15, HX_ZAPS = 16, HX_CRATERS = 32, HX_RIPPLES = 24, HX_PICTURE = 16, HX_N = 1400, HX_CELLS = 15, HX_RING = 15 };                      /* cell 15: the wall at the reticle, as it was before the gun lit it */
-/* What a thing is made of. The game knows it (it has a list of eleven materials) but nothing we found says it of a place that was hit; so it is told by what was hit (a car is
- * of metal) and by the colour it has on the picture, with the colour of the light taken out: a guess, a good one for wood, bricks, earth and plants, and stone for all the rest */
-enum { MT_STONE, MT_BRICK, MT_WOOD, MT_METAL, MT_EARTH, MT_PLANT, MT_COUNT };
-static const char* const k_mt_name[MT_COUNT] = { "stone", "brick", "wood", "metal", "earth", "plant" };
+/* What a thing is made of. The game knows it (it has a list of eleven materials) but nothing we found says it of a place that was hit; so it is told by what was hit (a car and a
+ * fence are of metal, there are classes for plants and for ice) and by the colour it has on the picture, with the colour of the light taken out: a guess, a good one for wood, bricks, earth and plants, and stone for all the rest */
+enum { MT_STONE, MT_BRICK, MT_WOOD, MT_METAL, MT_EARTH, MT_PLANT, MT_ICE, MT_GLASS, MT_COUNT };
+static const char* const k_mt_name[MT_COUNT] = { "stone", "brick", "wood", "metal", "earth", "plant", "ice", "glass" };
 static const struct {
     float chips, size, quick;                   /* how many (x the hit's size), how large (cm x), how fast */
     float sx[2], sy, sz;                        /* a piece's length (from, to), width and thickness against its size */
@@ -19,15 +19,16 @@ static const struct {
     [MT_WOOD]  = { 50, 0.62f, 1.15f, { 3.0f, 8.5f }, 0.55f, 0.32f, 0.5f, 900, 0.38f, 1.5f, 0.7f,  8, { 1.35f, 1.12f, 0.80f }, { 1.20f, 1.02f, 0.78f }, 0 },
     [MT_METAL] = { 12, 0.55f, 1.25f, { 1.0f, 2.0f }, 0.80f, 0.14f, 0.2f, 980, 0.45f, 0.5f, 0.6f, 60, { 1.15f, 1.15f, 1.20f }, { 0.90f, 0.90f, 0.95f }, 0 },
     [MT_EARTH] = { 60, 0.95f, 0.85f, { 1.0f, 1.3f }, 0.95f, 0.90f, 0.0f, 980, 0.10f, 5.0f, 1.3f,  5, { 0.80f, 0.66f, 0.52f }, { 0.92f, 0.78f, 0.62f }, 0 },
-    [MT_PLANT] = { 34, 0.85f, 0.75f, { 1.6f, 2.6f }, 0.95f, 0.07f, 3.2f, 420, 0.05f, 0.4f, 0.6f,  5, { 0.95f, 1.15f, 0.80f }, { 0.90f, 1.00f, 0.80f }, 0 } };
-#define HX_NOT_YET 0x5AA57EC3u      /* what stands in a cell's copy until the GPU has written it */
+    [MT_PLANT] = { 34, 0.85f, 0.75f, { 1.6f, 2.6f }, 0.95f, 0.07f, 3.2f, 420, 0.05f, 0.4f, 0.6f,  5, { 0.95f, 1.15f, 0.80f }, { 0.90f, 1.00f, 0.80f }, 0 },
+    [MT_ICE]   = { 48, 0.95f, 1.05f, { 1.1f, 2.4f }, 0.75f, 0.45f, 0.0f, 980, 0.36f, 3.5f, 1.0f,  6, { 1.25f, 1.45f, 1.65f }, { 1.45f, 1.60f, 1.75f }, 0 },
+    [MT_GLASS] = { 64, 0.70f, 1.10f, { 1.0f, 2.2f }, 0.80f, 0.06f, 0.1f, 980, 0.24f, 0.3f, 0.6f, 16, { 1.35f, 1.55f, 1.65f }, { 1.10f, 1.15f, 1.20f }, 0 } };
 typedef struct { float p[3], v[3], ax[3], ang, turn, size, life, shade, sh[6]; const pc_hit* h; int32_t born; uint8_t kind, cell, wet, rest, mt; float sx; } hx_piece;
 static struct {
     hx_piece q[HX_N]; int n;
     pc_hit wait[PC_HITS]; int32_t due[PC_HITS]; uint8_t cell[PC_HITS]; int nw;
     uint32_t got, rnd, cells, made; int32_t now; float grab[HX_CELLS + 1][2]; u32 want, want_pic;       /* want: cells to copy in this picture */
     int has[HX_CELLS + 1];
-    const u32* look; int8_t mt[HX_CELLS + 1]; int32_t asked[HX_CELLS + 1]; float hue[HX_CELLS + 1][3];           /* the cells as the CPU sees them; what each is of: -1 = nobody knows, -2 = it is on its way */
+    const u32* look; int8_t mt[HX_CELLS + 1]; int32_t asked[HX_CELLS + 1]; float hue[HX_CELLS + 1][3]; uint8_t late[HX_CELLS + 1];           /* the cells as the CPU sees them; what each is of: -1 = nobody knows, -2 = it is on its way */
     struct { float at[3], n[3], big; int32_t born; uint32_t seed; int mt, wet; } zap[HX_ZAPS]; int n_zap;          /* current over what a bolt hit */
     struct { float at[3], big, seed; int32_t born; } rip[HX_RIPPLES]; int n_rip;                /* rings on water */
     struct { float at[3], n[3], r, seed; int32_t born; } cra[HX_CRATERS]; int n_cra;       /* craters in stone: only drawn, the wall is whole */
@@ -95,8 +96,7 @@ static u32 hx_look_at(int cell, int x, int y) { return ((u32)(cell >> 2) * 16u +
 static void hx_ask(int cell)
 {
     s_hx.asked[cell] = s_hx.now;
-    if (!s_hx.look) { s_hx.mt[cell] = -1; return; }        /* (its address comes with the first one) */
-    for (int k = 0; k < 4; k++) ((volatile u32*)s_hx.look)[hx_look_at(cell, 5 + 6 * (k & 1), 5 + 6 * (k >> 1))] = HX_NOT_YET;
+    if (s_hx.look) for (int k = 0; k < 4; k++) ((volatile u32*)s_hx.look)[hx_look_at(cell, 5 + 6 * (k & 1), 5 + 6 * (k >> 1))] = RSX_BE_GFX_LOOK_NONE;
     s_hx.mt[cell] = -2;
 }
 /* the mean colour of a cell's middle (8 x 8 of its points); of the whole picture (cell 16): of what is lit, for that is what shows the light's own colour */
@@ -115,7 +115,7 @@ static int hx_colour(const float wall[3], const float all[3], float o[3])
 {
     const float l = 0.3f * all[0] + 0.6f * all[1] + 0.1f * all[2]; float top = 0, low = 1.0e9f;
     for (int k = 0; k < 3; k++) { const float w = l > 0.01f ? 0.4f + 0.6f * all[k] / l : 1.0f; o[k] = wall[k] / (w > 0.3f ? w : 0.3f); if (o[k] > top) top = o[k]; if (o[k] < low) low = o[k]; }
-    if (!(top > 0.035f)) return -1;
+    if (!(top > 0.015f)) return -1;
     const float sat = (top - low) / top, d = top - low;
     if (sat < 0.20f) return MT_STONE;
     if (o[1] >= o[0] * 1.04f && o[1] > o[2] * 1.18f) return MT_PLANT;
@@ -130,8 +130,9 @@ static void hx_look(void)
 {
     for (int c = 0; c <= HX_CELLS; c++) {
         if (s_hx.mt[c] != -2) continue;
-        int there = 1; for (int k = 0; k < 4; k++) if (((const volatile u32*)s_hx.look)[hx_look_at(c, 5 + 6 * (k & 1), 5 + 6 * (k >> 1))] == HX_NOT_YET) there = 0;
-        if (!there) { if (s_hx.now - s_hx.asked[c] > 720 || s_hx.now < s_hx.asked[c]) s_hx.mt[c] = -1; continue; }
+        int there = 1; for (int k = 0; k < 4; k++) if (((const volatile u32*)s_hx.look)[hx_look_at(c, 5 + 6 * (k & 1), 5 + 6 * (k >> 1))] == RSX_BE_GFX_LOOK_NONE) there = 0;
+        if (!there) { if (s_hx.now - s_hx.asked[c] > 720 || s_hx.now < s_hx.asked[c]) { s_hx.mt[c] = -1; s_hx.late[c] = 1; } continue; }
+        s_hx.late[c] = 0;
         float w[3], a[3]; hx_mean(c, w); hx_mean(16, a);
         s_hx.mt[c] = (int8_t)hx_colour(w, a, s_hx.hue[c]);
     }
@@ -139,8 +140,13 @@ static void hx_look(void)
 static int hx_made_of(const pc_hit* h, int cell)
 {
     const int c = h->cls, thing = h->kind == PC_HIT_THING; int m = s_hx.has[cell] ? s_hx.mt[cell] : -1; if (m == -2 && cell == HX_RING) m = s_hx.ring_mt;
-    if (c == 67 || c == 68 || c == 69 || c == 327) return MT_METAL;            /* a turret, a car, a helicopter, a train */
-    if (m < 0) return thing ? c == 61 ? MT_WOOD : MT_METAL : MT_STONE;
+    switch (c) {                                                               /* the game's own classes (docs/GAME_MAP.md) */
+    case 13: case 62: case 67: case 68: case 69: case 72: case 77: case 78: case 79: case 164: case 165: case 166: case 168: case 169: case 327: return MT_METAL;       /* turrets, platforms, cars, a helicopter, fences, guns, traffic lights, trains, power boxes */
+    case 64: case 65: case 81: return MT_ICE;
+    case 66: return MT_PLANT;
+    case 167: case 171: return MT_GLASS;                                       /* a television, a lamp */
+    }
+    if (m < 0) return thing ? c == 61 || c == 76 ? MT_WOOD : MT_METAL : MT_STONE;
     if (thing && (m == MT_STONE || m == MT_BRICK)) return MT_METAL;            /* grey, or painted: bins, lamps, signs */
     if (!thing && m == MT_WOOD && h->n[2] > 0.75f) return MT_EARTH;            /* brown, and one walks on it */
     return m;
@@ -172,7 +178,7 @@ static void hx_burst(const pc_hit* h, int cell)
     const int mt = h->kind == PC_HIT_WATER ? MT_STONE : hx_made_of(h, cell);
     if (h->shock) hx_shock(h, mt);
     {   static int say = -1; if (say < 0) { const char* e = getenv("PS3_PC_FX_HIT_LOG"); say = e && *e == '1'; }
-        if (say && h->kind != PC_HIT_WATER) fprintf(stderr, "[hits] %u: of %s (cell %d: %s; colour %.2f %.2f %.2f)\n", h->id - 1u, k_mt_name[mt], cell, s_hx.mt[cell] < 0 ? "not seen" : k_mt_name[s_hx.mt[cell]], s_hx.hue[cell][0], s_hx.hue[cell][1], s_hx.hue[cell][2]); }
+        if (say && h->kind != PC_HIT_WATER) fprintf(stderr, "[hits] %u: of %s (cell %d: %s; colour %.2f %.2f %.2f)\n", h->id - 1u, k_mt_name[mt], cell, !s_hx.has[cell] ? "not on the picture" : s_hx.mt[cell] == -1 && s_hx.late[cell] ? "its colour never came" : s_hx.mt[cell] < 0 ? "too dark, or too late" : k_mt_name[s_hx.mt[cell]], s_hx.hue[cell][0], s_hx.hue[cell][1], s_hx.hue[cell][2]); }
     float back[3], l = 0; for (int k = 0; k < 3; k++) { back[k] = h->from[k] - h->at[k]; l += back[k] * back[k]; }
     l = sqrtf(l) + 1.0f; for (int k = 0; k < 3; k++) back[k] /= l;
     if (h->kind == PC_HIT_WATER) {
@@ -209,7 +215,9 @@ static int hx_step(const pc_gfx_view* c)
     const uint32_t have = __atomic_load_n(&g_pc_hit_n, __ATOMIC_ACQUIRE);
     const int32_t now = pc_fx_now(); const int32_t dt = now - s_hx.now;
     if (!pc_fx_impact_on()) { s_hx.got = have; s_hx.n = s_hx.nw = s_hx.n_rip = s_hx.n_cra = s_hx.n_zap = 0; s_hx.want = 0; s_hx.now = now; g_pc_gfx_wet = NULL; return 0; }
-    s_hx.now = now; s_hx.want = 0; g_pc_gfx_wet = hx_wet;
+    /* (this comes twice in a picture where the game clears its depth twice: what was asked for and not copied yet still is) */
+    s_hx.want &= (1u << HX_PICTURE) - 1u; for (int c_ = 0; c_ <= HX_CELLS; c_++) if (now < s_hx.asked[c_] || now - s_hx.asked[c_] > 72) s_hx.want &= ~(1u << c_);
+    s_hx.now = now; g_pc_gfx_wet = hx_wet;
     if (dt < 0 || dt > 2880) s_hx.n = s_hx.nw = s_hx.n_rip = s_hx.n_cra = s_hx.n_zap = 0;                                /* another world, a load */
     if (have - s_hx.got > PC_HITS / 2u) s_hx.got = have - PC_HITS / 2u;
     for (; s_hx.got != have && s_hx.nw < (int)PC_HITS; s_hx.got++) {
