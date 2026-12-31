@@ -2625,6 +2625,10 @@ en: Smoke moves as you pass
 pt: A fumaça se move ao passar
 en: Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.
 pt: A fumaça abre caminho para pessoas, carros e objetos que passam por ela, e para as ondas do Cole, e faz redemoinhos atrás. Quase não custa nada.
+en: Smoke flows like a fluid
+pt: A fumaça flui como um fluido
+en: The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke.
+pt: O próprio ar é simulado: explosões empurram a fumaça, ela sobe, rola pelas paredes e se fecha atrás de você, e as faíscas são levadas por ele. Precisa de Fumaça realista.
 en: Extra sparks' brightness
 pt: Brilho das faíscas extras
 en: Auto: the more sparks, the less light each extra one gives, so many together do not turn white.

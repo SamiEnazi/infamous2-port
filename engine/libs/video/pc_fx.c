@@ -143,14 +143,18 @@ static int smoke_real_apply(const char* v) { s_smoke_real = v && *v == '1'; retu
 static volatile int s_hit;                                           /* PS3_PC_FX_HIT = 1: FXG_HIT */
 pc_fx_scene g_pc_fx_scene;
 int pc_fx_hit_on(void) { return s_hit; }
+static volatile int s_fluid;                                         /* PS3_PC_FX_FLUID = 1: FXG_FLUID; only FXG_SMOKE stirs the air */
+int pc_fx_fluid_on(void) { return s_fluid && s_smoke_real; }
+static int fluid_apply(const char* v) { s_fluid = v && *v == '1'; return 1; }
 static volatile int s_impact, s_wake, s_wanted;                      /* PS3_PC_FX_IMPACT, PS3_PC_FX_WAKE (pc_hits.h) */
 int pc_fx_impact_on(void) { return s_impact; }
 int pc_fx_wake_on(void) { return s_wake; }
+int pc_fx_movers_on(void) { return s_wake || pc_fx_fluid_on(); }
 int pc_hits_wanted(void)
 {
     static int start = -1;
-    if (start < 0) { const char *a = getenv("PS3_PC_FX_IMPACT"), *b = getenv("PS3_PC_FX_WAKE"); start = (a && *a == '1') || (b && *b == '1'); }
-    return start || s_impact || s_wake;
+    if (start < 0) { const char *a = getenv("PS3_PC_FX_IMPACT"), *b = getenv("PS3_PC_FX_WAKE"), *c = getenv("PS3_PC_FX_FLUID"); start = (a && *a == '1') || (b && *b == '1') || (c && *c == '1'); }
+    return start || s_impact || s_wake || s_fluid;
 }
 int32_t pc_fx_now(void) { return LOAD(&M.now); }
 static int impact_apply(const char* v) { s_impact = v && *v == '1'; return 1; }
@@ -184,6 +188,7 @@ int pc_fx_start(void)
     more_light_apply(getenv("PS3_PC_FX_MORE_LIGHT")); more_life_apply(getenv("PS3_PC_FX_MORE_LIFE"));
     impact_apply(getenv("PS3_PC_FX_IMPACT")); ps3_setting_register("PS3_PC_FX_IMPACT", impact_apply);
     wake_apply(getenv("PS3_PC_FX_WAKE")); ps3_setting_register("PS3_PC_FX_WAKE", wake_apply);
+    fluid_apply(getenv("PS3_PC_FX_FLUID")); ps3_setting_register("PS3_PC_FX_FLUID", fluid_apply);
     hit_apply(getenv("PS3_PC_FX_HIT")); ps3_setting_register("PS3_PC_FX_HIT", hit_apply);
     smoke_real_apply(getenv("PS3_PC_FX_SMOKE_REAL")); ps3_setting_register("PS3_PC_FX_SMOKE_REAL", smoke_real_apply);
     ps3_setting_register("PS3_PC_FX_MORE_LIGHT", more_light_apply); ps3_setting_register("PS3_PC_FX_MORE_LIFE", more_life_apply);

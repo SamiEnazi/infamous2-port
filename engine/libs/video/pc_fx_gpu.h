@@ -35,6 +35,7 @@
 #define FXG_RAMP   2u            /* the fade by depth */
 #define FXG_HIT    8u            /* (not the PS3's) hit[] and the scene's depth are there: sparks and smoke meet what is on the picture */
 #define FXG_EXACT  4u            /* the PS3's step (tests) */
+#define FXG_FLUID  16u           /* (not the PS3's) fluid[] is there: the air is a fluid (pc_fx_fluid.h), smoke and sparks move it and go with it */
 /* fxg_em.a[2]: type | spin << 4 | flags << 8 */
 #define FXG_WIND   1u            /* drag towards a wind, not a plain factor */
 #define FXG_ONE_PLANE 2u         /* collision planes: 2 = one, 4 = two */
@@ -55,6 +56,7 @@ typedef struct {                 /* one a frame: job 201's globals (S + 0x000..0
     float mover[32][4];          /* hit[4][2] of them, two rows each: an upright capsule's middle, radius; its speed, half its height (pc_hits.h) */
     float hit[5][4];             /* FXG_HIT, filled in by the backend: the eye, the near plane; right, the view's half width at 1; up, half height; ahead, 0;
                                   * the depth picture's size in points, how many movers */
+    float fluid[2][4];           /* FXG_FLUID, by the backend: the first cell of the air's box, a cell's side (cm); the box of the step before, this step in seconds */
 } fxg_globals;
 
 typedef struct {                 /* an emitter; rows are (x, y, z, translation) */
@@ -84,19 +86,24 @@ typedef struct {                 /* an emitter; rows are (x, y, z, translation) 
 #else
 #define FXG_DEPTH_GLSL "#define DEPTH 1\n"
 #endif
+/* the globals in GLSL, the air's shader (pc_fx_fluid.h) has them too */
+#define FXG_G_GLSL \
+"layout(std140, set = 0, binding = 0) uniform G { vec4 eye, look, axis; vec4 plane[4]; vec4 depth; vec4 proj[4]; vec4 pic_off, pic_scale, pic_poly, ramp0, ramp1;\n" \
+"  ivec4 misc; vec4 corner[24]; uvec4 perm[16]; vec4 mv[32]; vec4 hit[5]; vec4 fluid[2]; } g;\n"
+#include "pc_fx_fluid.h"
 static const char kPcFxCS[] =
 "#version 450\n" FXG_DEPTH_GLSL
 "layout(local_size_x = 64) in;\n"
 "struct Em { vec4 lm[3]; vec4 inv[3]; vec4 em[3]; vec4 acc; vec4 spin; vec4 wind; vec4 noise; vec4 org; vec4 size; vec4 grav; vec4 carry; vec4 push; vec4 alpha;\n"
 "  vec4 sp; vec4 pa; vec4 pb; vec4 pc; vec4 fade; vec4 mixb; vec4 cplane[2]; uvec4 a; uvec4 b; uvec4 c; uvec4 keys[8]; vec4 edge[4]; uvec4 mask[4]; };\n"
-"layout(std140, set = 0, binding = 0) uniform G { vec4 eye, look, axis; vec4 plane[4]; vec4 depth; vec4 proj[4]; vec4 pic_off, pic_scale, pic_poly, ramp0, ramp1;\n"
-"  ivec4 misc; vec4 corner[24]; uvec4 perm[16]; vec4 mv[32]; vec4 hit[5]; } g;\n"
+FXG_G_GLSL
 "layout(std430, set = 0, binding = 1) readonly buffer EB { Em em[]; };\n"
 "layout(std430, set = 0, binding = 2) readonly buffer DB { uint data[]; };\n"
 "layout(std430, set = 0, binding = 3) coherent buffer SB { uint st[]; };\n"
 "layout(std430, set = 0, binding = 4) coherent buffer VB { uvec4 vtx[]; };\n"
 "layout(std430, set = 0, binding = 5) writeonly buffer CB { uint cmd[]; };\n"
 "layout(std430, set = 0, binding = 6) writeonly buffer RB { uint rb[]; };\n"
+FXL_GLSL
 "shared uint s_key[512];\n"
 "shared uint s_id[512];\n"
 "shared uint s_drawn, s_alive, s_hits;\n"
@@ -170,7 +177,7 @@ static const char kPcFxCS[] =
 "    if (w.w > 0.0) w.xyz += w.w * curl(vec4(em[E].noise.x * pos + em[E].org.xyz, float(g.misc.x) * em[E].noise.y));\n"
 "    vel += (w.xyz - vel) * min(-h * gk, 1.0); }\n"
 "  if ((fl & 16u) != 0u) { float cell = clamp(em[E].grav.w, 80.0, 400.0);\n"
-"    vel += curl(vec4(pos / cell + float(em[E].c.w & 63u), float(g.misc.x) * (0.3 / 1440.0))) * (min(cell * 1.3, 170.0) * min(t * 4.0, 1.0) * h); }\n"
+"    vel += curl(vec4(pos / cell + float(em[E].c.w & 63u), float(g.misc.x) * (0.3 / 1440.0))) * (min(cell * 1.3, 170.0) * ((g.misc.z & 16) != 0 ? 0.5 : 1.0) * min(t * 4.0, 1.0) * h); }\n"
 "  float k = sat(poly(em[E].carry, t));\n"
 "  pos += (k * pt(em[E].em[0], em[E].em[1], em[E].em[2], pos) + vel) * h;\n"
 "  uint nc = em[E].b.z;\n"
@@ -199,6 +206,28 @@ static const char kPcFxCS[] =
 "    if (l < a.w) w += o * min((a.w - l) * min(h * 10.0, 1.0), sp * h); }\n"
 "  if (any_ == 0.0) return;\n"
 "  vec4 i0 = em[E].inv[0], i1 = em[E].inv[1], i2 = em[E].inv[2]; pos = pt(i0, i1, i2, w); vel = rot(i0, i1, i2, v); }\n"
+/* ---- (not the PS3's) the air: a particle goes with the air where it is, and pushes it (pc_fx_fluid.h does the rest). Smoke is all but weightless and goes
+ * along whole; a spark is heavy: still air leaves it as the game has it, only a strong draught takes it along ---- */
+"vec4 air(vec3 w) {\n"
+"  vec3 q = w / g.fluid[0].w - 0.5; ivec3 b = ivec3(floor(q)); vec3 f = q - vec3(b); vec4 r = vec4(0.0);\n"
+"  for (int i = 0; i < 8; i++) { ivec3 d = ivec3(i & 1, i >> 1 & 1, i >> 2), c = b + d; if (!fl_in(c)) continue;\n"
+"    vec3 k = mix(1.0 - f, f, vec3(d)); r += fl_v(FL_A, fl_ix(c)) * (k.x * k.y * k.z); }\n"
+"  return r; }\n"
+"float air_edge(vec3 w) { vec3 q = w / g.fluid[0].w - g.fluid[0].xyz, m = min(q, vec3(FL_S) - q); return smoothstep(1.0, 5.0, min(m.x, min(m.y, m.z))); }\n"
+"void breathe(vec3 pos, inout vec3 vel, bool smoke, float size, float t, float age, bool dark, float h) {\n"
+"  vec4 l0 = em[E].lm[0], l1 = em[E].lm[1], l2 = em[E].lm[2]; vec3 w = pt(l0, l1, l2, pos), v = rot(l0, l1, l2, vel);\n"
+"  if (!(dot(w, w) < 1e14) || !(dot(v, v) < 1e14)) return;\n"
+"  float e = air_edge(w); if (e <= 0.0) return;\n"
+"  vec3 u = air(w).xyz; float k = smoke ? 3.5 : 1.5 * smoothstep(50.0, 400.0, len0(u));\n"
+"  v += (u - v) * ((1.0 - exp(-k * h)) * e);\n"
+"  vel = rot(em[E].inv[0], em[E].inv[1], em[E].inv[2], v);\n"
+"  float m = (smoke ? clamp(size / 120.0, 0.3, 1.5) * (1.0 - t) : 0.12) * e, hot = smoke && dark ? m * exp(-age * 4.0) : 0.0;\n"
+"  vec3 s = clamp(v, -4000.0, 4000.0), q = w / g.fluid[0].w - 0.5; ivec3 b = ivec3(floor(q)); vec3 f = q - vec3(b);\n"
+"  for (int i = 0; i < 8; i++) { ivec3 d = ivec3(i & 1, i >> 1 & 1, i >> 2), c = b + d; if (!fl_in(c)) continue;\n"
+"    vec3 k3 = mix(1.0 - f, f, vec3(d)); float p = m * k3.x * k3.y * k3.z; if (p < 0.004) continue;\n"
+"    uint o = FL_SP + fl_ix(c) * 5u; ivec3 n = ivec3(round(s * p * 16.0));\n"
+"    atomicAdd(fb_[o], uint(n.x)); atomicAdd(fb_[o + 1u], uint(n.y)); atomicAdd(fb_[o + 2u], uint(n.z));\n"
+"    atomicAdd(fb_[o + 3u], uint(p * 256.0 + 0.5)); atomicAdd(fb_[o + 4u], uint(hot * k3.x * k3.y * k3.z * 256.0)); } }\n"
 "#ifdef DEPTH\n"
 "layout(set = 0, binding = 7) uniform sampler2D t_z;\n"
 "float zat(ivec2 p) { float n = g.hit[0].w, e = 1.0e-6 * n; return n * (1.0 + e) / max(1.0 + e - texelFetch(t_z, clamp(p, ivec2(0), ivec2(g.hit[4].xy) - 1), 0).r, 1.0e-5); }\n"
@@ -261,11 +290,14 @@ static const char kPcFxCS[] =
 "    if (span > 0.0) { int n = clamp(int(ceil(span * 30.0 - 0.02)), 1, 30); float h = span / float(n);\n"
 "      for (int k = 1; k <= n; k++) advance(pos, vel, rl * (age - h * float(n - k)), h, own, fl); }\n"
 "    else span = 0.0; }\n"
-"  if ((fl & 16u) != 0u && span > 0.0) wake(pos, vel, max(min(poly(em[E].size, t), em[E].grav.w), em[E].size.w) * own, span);\n"
+"  bool flows = (g.misc.z & 16) != 0;\n"
+"  if ((fl & 16u) != 0u && span > 0.0 && !flows) wake(pos, vel, max(min(poly(em[E].size, t), em[E].grav.w), em[E].size.w) * own, span);\n"
 "#ifdef DEPTH\n"
 "  if ((g.misc.z & 8) != 0 && span > 0.0 && ((fl & 16u) != 0u || type == 1u || type == 3u || type == 5u))\n"
 "    meet(was, pos, vel, (fl & 16u) != 0u, max(min(poly(em[E].size, t), em[E].grav.w), em[E].size.w) * own);\n"
 "#endif\n"
+"  if (flows && span > 0.0 && ((fl & 16u) != 0u || type == 1u || type == 3u || type == 5u)) { uvec3 dk = uvec3(colour(w3 >> 8 & 255u, t)) >> uvec3(24u, 16u, 8u) & 255u;\n"
+"    breathe(pos, vel, (fl & 16u) != 0u, max(min(poly(em[E].size, t), em[E].grav.w), em[E].size.w) * own, t, age, max(dk.x, max(dk.y, dk.z)) < 130u, min(span, 0.1)); }\n"
 "  if (any(isnan(pos)) || any(isinf(pos)) || any(isnan(vel)) || any(isinf(vel))) { st[s + 8u] = 0u; return; }\n"    /* never seen; gone if so */
 "  st[s] = floatBitsToUint(pos.x); st[s + 1u] = floatBitsToUint(pos.y); st[s + 2u] = floatBitsToUint(pos.z);\n"
 "  st[s + 4u] = floatBitsToUint(vel.x); st[s + 5u] = floatBitsToUint(vel.y); st[s + 6u] = floatBitsToUint(vel.z);\n"
@@ -314,6 +346,7 @@ static const char kPcFxCS[] =
 "  if (ab == 0u || (smoke && ab < 4u)) return;\n"
 "  if (smoke) { vec3 c = vec3(uvec3(col >> 24, col >> 16, col >> 8) & 255u); float lum = max(c.x, max(c.y, c.z));\n"
 "    if (lum < 130.0) c = mix(c, vec3(255.0, 118.0, 42.0), 0.55 * exp(-age * 7.0));\n"           /* the fire it comes out of */
+"    if (flows) { float th = air(lp + vec3(0.0, 0.0, 70.0)).w + air(lp + vec3(0.0, 0.0, 150.0)).w + air(lp + vec3(0.0, 0.0, 260.0)).w; c *= max(exp(-0.12 * th), 0.5); }\n"   /* the smoke above is in the light's way */
 "    uvec3 u = uvec3(clamp(c * mix(0.84, 1.1, own4.w), 0.0, 255.0)); col = u.x << 24 | u.y << 16 | u.z << 8; }\n"
 /* 11. the record */
 "  vec3 la = rot(l0, l1, l2, B), d = lp - g.eye.xyz, cr = dir_or(cross(d, la), vec3(0.0));\n"

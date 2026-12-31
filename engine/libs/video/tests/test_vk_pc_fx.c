@@ -10,6 +10,8 @@
  *   3. extremes: NaN, infinity, huge and zero words in the particles, the emitter and the globals: no bad vertex comes out
  *   5. effects of one particle at a time (a mission's sign): its turns and the frames of differing length, one alive in every frame
  *   4. the cuts: the 17 parts of a draw are the whole, in order, at the right distances
+ *   7. the air as a fluid: what flows into a cell flows out, a mover takes smoke along through the air, nothing goes through a wall, and no bad
+ *      number stays in it (3. runs half of its emitters in it, too)
  *     python -I test_vk_pc_fx_win.py
  */
 #define VK_NO_PROTOTYPES
@@ -31,7 +33,7 @@
     X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkCreateCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) \
     X(vkResetCommandBuffer) X(vkQueueSubmit) X(vkQueueWaitIdle) X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreateDescriptorSetLayout) \
     X(vkCreateDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCreatePipelineLayout) X(vkCmdPipelineBarrier) \
-    X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets)
+    X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants)
 #define D(n) static PFN_##n p##n;
 FNS(D)
 static PFN_vkGetDeviceProcAddr pvkGetDeviceProcAddr;
@@ -74,6 +76,7 @@ static VkShaderModule vk_pass_module(const char* glsl, int stage, const char* wh
     return m;
 }
 void pc_fx_results(const uint32_t* rb, uint32_t n) { (void)rb; (void)n; }
+static int s_test_air;                                             /* 7. the air is a fluid (pc_fx_fluid.h) */
 #include "../vk_pc_fx.inc"
 #include "../pc_fx_build.h"
 
@@ -587,7 +590,10 @@ int main(int argc, char** argv)
             }
             packet(0);
             if (emitter(700 + seed % 50, 0, W.had, 4, (int)r32(S + 0x120) - (int)(seed % 5 ? ri(400) : ri(1u << 30))) == ~0u) { refused++; continue; }
+            s_test_air = seed & 1u; if (s_test_air) P.em[0].a[2] |= FXG_SMOKE << 8;
             go(); ran++;
+            if (s_test_air) { const float* f = (const float*)s_fx.fluid.ptr; for (u32 k = 0; k < 4u * FXL_X * FXL_Y * FXL_Z; k += 1u + (seed & 6u)) if (!(f[k] - f[k] == 0.0f)) { bad++; break; } }
+            s_test_air = 0;
             const u32 m = s_rb[1];
             if (m > 512) { bad++; continue; }
             drawn += m;
@@ -655,6 +661,48 @@ int main(int argc, char** argv)
         const int bad = n[0] < still.n - 0.5 || n[3] < still.n - 0.5 || !(d[0][0] > 104.0 && d[0][0] < 416.0) || !(d[0][0] > 0.8 * len[0]) || !(d[3][0] > 0.0 && d[3][0] > 0.7 * len[3] && d[3][0] < d[0][0]) || !(len[1] < 0.01) || !(len[2] < 0.01); fails += bad;
         printf("%-4s smoke: a big thing at 5 m/s takes the cloud %.0f cm along (%.0f %.0f aside); a person %.0f (%.0f %.0f; the cloud is %.0f cm wide, %.0f before); 50 m away %.3f, nobody %.3f cm; seen %.0f, %.0f %.0f %.0f %.0f\n", bad ? "FAIL" : "ok", d[0][0], d[0][1], d[0][2], d[3][0], d[3][1], d[3][2], wide, still.spread, len[1], len[2], still.n, n[0], n[1], n[2], n[3]);
         s_smoke = 0; s_movers = 0;
+    }
+    /* ---- 7. the air as a fluid ---- */
+    {
+        s_smoke = 1; s_test_air = 1; s_movers = 0; memset(&s_fx.fl, 0, sizeof s_fx.fl); const Cloud still = runs(4242, 0, 48, 24, 0, 0, 0);
+        double dx[2], in = 0, out = 0, fast = 0, leak = 0; u32 cells = 0;
+        for (int k = 0; k < 2; k++) {     /* 5 m/s along x: through the cloud; 50 m away */
+            const float m[2][4] = { { (float)still.mean[0] + (k ? 5000.0f : 0.0f), (float)still.mean[1], (float)still.mean[2], 150.0f }, { 500.0f, 0, 0, 50.0f } };
+            memcpy(s_mover, m, sizeof m); s_movers = 1; s_fx.fl.on = 0;
+            const Cloud c = runs(4242, 0, 48, 24, 0, 0, 0); dx[k] = c.mean[0] - still.mean[0];
+            if (k) continue;
+            const float* const f = (const float*)s_fx.fluid.ptr; const u32 N = FXL_X * FXL_Y * FXL_Z;
+#define AT(b, x, y, z, q) f[(b) * N + 4u * (((u32)(x) & 63u) | ((u32)(y) & 63u) << 6 | ((u32)(z) & 31u) << 12) + (q)]
+            const int* const o = s_fx.fl.org;
+            for (int z = 1; z < FXL_Z - 1; z++) for (int y = 1; y < FXL_Y - 1; y++) for (int x = 1; x < FXL_X - 1; x++) {     /* before the pressure (B, as good as) and after it (A) */
+                const int X = o[0] + x, Y = o[1] + y, Z = o[2] + z;
+                const double b = AT(4, X + 1, Y, Z, 0) - AT(4, X - 1, Y, Z, 0) + AT(4, X, Y + 1, Z, 1) - AT(4, X, Y - 1, Z, 1) + AT(4, X, Y, Z + 1, 2) - AT(4, X, Y, Z - 1, 2);
+                const double a = AT(0, X + 1, Y, Z, 0) - AT(0, X - 1, Y, Z, 0) + AT(0, X, Y + 1, Z, 1) - AT(0, X, Y - 1, Z, 1) + AT(0, X, Y, Z + 1, 2) - AT(0, X, Y, Z - 1, 2);
+                in += b * b; out += a * a; up(&fast, fabs(AT(0, X, Y, Z, 0))); cells++;
+            }
+        }
+        /* a wall across x (the walls stay as they are without a depth picture), the mover before it: the air behind stands almost still */
+        {
+            s_fx.fl.on = 0; float* const f = (float*)s_fx.fluid.ptr; const u32 N = FXL_X * FXL_Y * FXL_Z;
+            const int wx = (int)floor(still.mean[0] / 50.0) + 6; double behind[2] = { 0, 0 };
+            for (int pass = 0; pass < 2; pass++) {
+                s_fx.fl.on = 0;
+                for (int q = 0; q < 40; q++) {
+                    make(0, 0, 0, 20, 0); packet(0); if (emitter(901, 0, 0, 4, 0) == ~0u) die("air: not built");
+                    P.em[0].a[2] |= FXG_SMOKE << 8; P.g.misc[0] = 5000000 + pass * 100000 + q * 24;
+                    memcpy(P.g.mover, s_mover, sizeof s_mover); P.g.mover[0][0] = (float)still.mean[0]; P.g.hit[4][2] = 1.0f;
+                    if (pass) for (int z = 0; z < 32; z++) for (int y = 0; y < 64; y++) f[19u * N + ((u32)wx & 63u) + 64u * (u32)y + 4096u * (u32)z] = 1.0f;
+                    go();
+                }
+                for (int z = 0; z < 32; z++) for (int y = 0; y < 64; y++) for (int x = wx + 1; x < wx + 6; x++) for (int c = 0; c < 3; c++) { const double v = AT(0, x, y, z, c); behind[pass] += v * v; }
+            }
+            leak = sqrt(behind[1] / (behind[0] + 1e-9));
+        }
+        const double rest = sqrt(out / (in + 1e-9));
+        const int bad = still.n < 1 || !(rest < 0.6) || !(dx[0] > 50.0) || !(fabs(dx[1]) < 2.0) || !(leak < 0.05) || !(fast > 100.0 && fast < 1500.0); fails += bad;
+        printf("%-4s air: %u cells; %.0f %% of the outflow is left; a thing at 5 m/s takes the cloud %.0f cm along, 50 m away %.2f; the fastest air %.0f cm/s; behind a wall %.1f %% of the speed\n",
+               bad ? "FAIL" : "ok", cells, 100.0 * rest, dx[0], dx[1], fast, 100.0 * leak);
+        s_smoke = 0; s_test_air = 0; s_movers = 0;
     }
     printf("%s\n", fails ? "FAILED" : "all checks passed");
     return fails != 0;

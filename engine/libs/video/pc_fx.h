@@ -77,6 +77,7 @@ const pc_fx_packet* pc_fx_next(uint32_t handle);  /* the next packet to run for 
 typedef struct { float eye[3], right[3], up[3], ahead[3], tan[2], near_; uint32_t depth, w, h; int ok; } pc_fx_scene;
 extern pc_fx_scene g_pc_fx_scene;
 int      pc_fx_hit_on(void);
+int      pc_fx_fluid_on(void);                    /* (PS3_PC_FX_FLUID, with realistic smoke) the air is a fluid: pc_fx_fluid.h */
 int      pc_fx_current(uint32_t handle);          /* the last packet run is this handle's: its vertices are the ones there */
 
 /* ---- the backend's side (rsx_vulkan_backend.c, vk_pc_fx.inc) ---- */

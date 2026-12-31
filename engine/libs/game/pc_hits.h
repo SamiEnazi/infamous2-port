@@ -19,6 +19,7 @@ typedef struct { float at[3], r, v[3], half; } pc_mover; /* an upright capsule: 
 int  pc_movers_get(pc_mover out[PC_MOVERS]);             /* any thread */
 int  pc_fx_impact_on(void);
 int  pc_fx_wake_on(void);
+int  pc_fx_movers_on(void);                              /* it, or the air as a fluid (PS3_PC_FX_FLUID): who moves is wanted */
 int  pc_hits_wanted(void);                               /* either, at the start or since: the hooks are needed */
 int32_t pc_fx_now(void);                                 /* the effects' clock, 1440 a second; it stands in a pause */
 #ifdef __cplusplus

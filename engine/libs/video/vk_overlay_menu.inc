@@ -1136,6 +1136,9 @@ static void page_effects(Rows& R)
     { const char* e = getenv("PS3_PC_FX_WAKE");
       mrow_toggle(R, "fxwake", "Smoke moves as you pass", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_WAKE", on ? "1" : "0"); })
           .d("Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.").c(0).ex("PS3_PC_FX_WAKE"); }
+    { const char *e = getenv("PS3_PC_FX_FLUID"), *r = getenv("PS3_PC_FX_SMOKE_REAL");
+      mrow_toggle(R, "fxfluid", "Smoke flows like a fluid", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_FLUID", on ? "1" : "0"); })
+          .d("The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke.").c(2).off(!s_census && !(r && *r == '1')).ex("PS3_PC_FX_FLUID"); }
     { const char* m = getenv("PS3_PC_FX_MORE");
       const bool none = !s_census && !(m && atof(m) > 1.0);
       { static const char* const kVal[] = { "auto", "100", "70", "50", "30" };
@@ -1613,7 +1616,7 @@ static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
     "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_PC_FX_MORE", "PS3_PC_FX_MORE_SMOKE", "PS3_PC_FX_MORE_LIGHT", "PS3_PC_FX_MORE_LIFE",
-    "PS3_PC_FX_SMOKE_REAL", "PS3_PC_FX_HIT", "PS3_PC_FX_IMPACT", "PS3_PC_FX_WAKE", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
+    "PS3_PC_FX_SMOKE_REAL", "PS3_PC_FX_HIT", "PS3_PC_FX_IMPACT", "PS3_PC_FX_WAKE", "PS3_PC_FX_FLUID", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
     "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
 
 /* [menu-g] A group's rows (kGroups' `rows`, vk_overlay.cpp): page rows by id, the rest of a page ("*"),

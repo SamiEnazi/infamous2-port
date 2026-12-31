@@ -884,7 +884,7 @@ static const MGroup kGroups[] = {
     { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#First person,0:fpv,0:fpfov,0:fpmove,0:fpspeed,#Advanced,0:capture,1:vkthr" },
     { "Quality",              "quality",   1,            "1:preset,1:res,1:drs,1:drsmin,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,1:bench,#Advanced,1:up,1:thin" },
     { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,#Advanced,1:trim" },
-    { "Lighting and effects", "lighting",  5,            "5:shadowres,5:shdist,5:soft,5:ao,6:fxmore,6:fxsmoke,6:fxreal,6:fxhit,6:fximpact,6:fxwake,6:fxlight,6:fxlife,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
+    { "Lighting and effects", "lighting",  5,            "5:shadowres,5:shdist,5:soft,5:ao,6:fxmore,6:fxsmoke,6:fxreal,6:fxhit,6:fximpact,6:fxwake,6:fxfluid,6:fxlight,6:fxlife,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
     { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:trigger,3:mouse,3:sens,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },

@@ -160,5 +160,5 @@ static void hits_frame(uint32_t cole)                    /* s_ctx, s_cole are se
     if (pc_fx_impact_on()) hits_blasts(cole);
     if (s_hq.n) hits_shots(cole);
     if (pc_guns_on() && pc_fx_impact_on()) hits_guns(cole);
-    if (pc_fx_wake_on()) movers(cole); else if (s_mv[s_mv_at & 3u].n) s_mv[s_mv_at & 3u].n = 0;
+    if (pc_fx_movers_on()) movers(cole); else if (s_mv[s_mv_at & 3u].n) s_mv[s_mv_at & 3u].n = 0;
 }

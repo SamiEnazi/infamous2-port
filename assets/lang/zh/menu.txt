@@ -2633,6 +2633,10 @@ en: Smoke moves as you pass
 zh: 烟雾随你经过而流动
 en: Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.
 zh: 烟雾会给穿过它的人、车辆和物体以及科尔的冲击波让路，并在其后方卷起旋涡。几乎没有性能开销。
+en: Smoke flows like a fluid
+zh: 烟雾如流体般流动
+en: The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke.
+zh: 模拟空气本身：爆炸会推开烟雾，烟雾上升、沿墙面翻滚，并在你身后合拢，火花也会被气流带走。需要开启“逼真烟雾”。
 en: Extra sparks' brightness
 zh: 额外火花的亮度
 en: Auto: the more sparks, the less light each extra one gives, so many together do not turn white.

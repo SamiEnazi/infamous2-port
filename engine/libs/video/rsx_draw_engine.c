@@ -12345,7 +12345,7 @@ static void fx_scene_put(const pc_fx_packet* p)
 {
     pc_fx_scene* const o = &g_pc_fx_scene;
     o->ok = 0;
-    if (!s_fxsc.ok || !pc_fx_hit_on()) return;
+    if (!s_fxsc.ok || !(pc_fx_hit_on() || pc_fx_fluid_on())) return;
     const pc_gfx_view* c = &s_fxsc.cam;
     float d = 0;
     for (int k = 0; k < 3; k++) d += (c->eye[k] - p->g.eye[k]) * (c->eye[k] - p->g.eye[k]);
@@ -12396,7 +12396,7 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
     s_dl_ev++;   /* (rnd1) PS3RECOMP_ENG_DELTA: the next draw goes the whole way */
     if (s_post_on) post_clear(mask);   /* (post) */
     if (__builtin_expect(s_gfx.on, 0)) gfx_clear(mask);   /* (guns) */
-    if ((mask & RSX_CLEAR_DEPTH) && pc_fx_hit_on()) fx_scene_clear();
+    if ((mask & RSX_CLEAR_DEPTH) && (pc_fx_hit_on() || pc_fx_fluid_on())) fx_scene_clear();
     u32 targets[RSX_BE_MAX_COLOR_TARGETS];
     const u32 n_targets = eng_current_target_set(targets);
     if (!n_targets) return;

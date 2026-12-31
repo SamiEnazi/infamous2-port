@@ -105,6 +105,7 @@
       "fxhit",
       "fximpact",
       "fxwake",
+      "fxfluid",
       "fxlight",
       "fxlife",
       "glow",
@@ -1426,6 +1427,25 @@
    },
    "off": {
     "PS3_PC_FX_WAKE": "0"
+   },
+   "default": "0"
+  },
+  {
+   "key": "fxfluid",
+   "page": "Lighting and effects",
+   "section": null,
+   "advanced": false,
+   "label": "Smoke flows like a fluid",
+   "kind": "toggle",
+   "hint": "The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke.",
+   "ini": "PS3_PC_FX_FLUID",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_PC_FX_FLUID": "1"
+   },
+   "off": {
+    "PS3_PC_FX_FLUID": "0"
    },
    "default": "0"
   },

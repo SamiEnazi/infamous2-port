@@ -116,6 +116,7 @@ INI = {
     "fxhit":     dict(ini="PS3_PC_FX_HIT", values=("toggle", "1", "0"), default="0"),
     "fximpact":  dict(ini="PS3_PC_FX_IMPACT", values=("toggle", "1", "0"), default="0"),
     "fxwake":    dict(ini="PS3_PC_FX_WAKE", values=("toggle", "1", "0"), default="0"),
+    "fxfluid":   dict(ini="PS3_PC_FX_FLUID", values=("toggle", "1", "0"), default="0"),
     "fxlight":   dict(ini="PS3_PC_FX_MORE_LIGHT", values=("kval",), default="auto"),
     "fxlife":    dict(ini="PS3_PC_FX_MORE_LIFE", values=("kval",), default="1"),
     "fxmore":    dict(ini="PS3_PC_FX_MORE", values=("kval",), default="1"),
