@@ -1138,7 +1138,7 @@ static void page_effects(Rows& R)
           .d("Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.").c(0).ex("PS3_PC_FX_WAKE"); }
     { const char *e = getenv("PS3_PC_FX_FLUID"), *r = getenv("PS3_PC_FX_SMOKE_REAL");
       mrow_toggle(R, "fxfluid", "Smoke flows like a fluid", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_FLUID", on ? "1" : "0"); })
-          .d("The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke.").c(2).off(!s_census && !(r && *r == '1')).ex("PS3_PC_FX_FLUID"); }
+          .d("The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke. On integrated graphics it takes about an eighth of the fps: better off there.").c(2).off(!s_census && !(r && *r == '1')).ex("PS3_PC_FX_FLUID"); }
     { const char* m = getenv("PS3_PC_FX_MORE");
       const bool none = !s_census && !(m && atof(m) > 1.0);
       { static const char* const kVal[] = { "auto", "100", "70", "50", "30" };

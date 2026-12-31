@@ -634,7 +634,7 @@
       "id": "fxfluid",
       "label": "Smoke flows like a fluid",
       "group": "Lighting and effects",
-      "help": "The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke.",
+      "help": "The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke. On integrated graphics it takes about an eighth of the fps: better off there.",
       "choices": [{"label": "On", "set": {"PS3_PC_FX_FLUID": "1"}}, {"label": "Off", "set": {"PS3_PC_FX_FLUID": "0"}}],
       "defaults": {"PS3_PC_FX_FLUID": "0"}
     },
