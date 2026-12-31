@@ -945,9 +945,10 @@ Contributors: [ANewJanuary](https://github.com/ANewJanuary) (Linux setup, [#64](
 audio output, GPU light; [#137](../../pull/137), [#138](../../pull/138), [#112](../../pull/112),
 [#109](../../pull/109), [#113](../../pull/113), [#111](../../pull/111)); [karellopez](https://github.com/karellopez)
 (Steam Deck performance, [#119](../../pull/119)); [gwennocas](https://github.com/gwennocas) (the Linux controller
-crash, [#130](../../pull/130)); [Xarishark](https://github.com/Xarishark) (RecompLauncher on Linux,
+crash, [#130](../../pull/130), and Brazilian Portuguese, [#231](../../pull/231)); [Xarishark](https://github.com/Xarishark) (RecompLauncher on Linux,
 [#148](../../pull/148)); [3941701](https://github.com/3941701) (inFAMOUS 1 trophies, [#49](../../issues/49));
-[LxLiner](https://github.com/LxLiner) (the AMD black screen fix, [#161](../../pull/161)).
+[LxLiner](https://github.com/LxLiner) (the AMD black screen fix, [#161](../../pull/161));
+[kenbuntux](https://github.com/kenbuntux) (full screen on Linux, [#224](../../pull/224)).
 
 ## How it works
 
