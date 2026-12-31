@@ -576,6 +576,88 @@
       "defaults": {"PS3RECOMP_SSAO": "2"}
     },
     {
+      "id": "fxmore",
+      "label": "More particles",
+      "group": "Lighting and effects",
+      "help": "More sparks and embers from powers, hits and explosions. Needs a little more of the graphics card.",
+      "choices": [
+        {"label": "As game", "set": {"PS3_PC_FX_MORE": "1"}},
+        {"label": "x1.5", "set": {"PS3_PC_FX_MORE": "1.5"}},
+        {"label": "x2", "set": {"PS3_PC_FX_MORE": "2"}},
+        {"label": "x3", "set": {"PS3_PC_FX_MORE": "3"}},
+        {"label": "x5", "set": {"PS3_PC_FX_MORE": "5"}},
+        {"label": "x8", "set": {"PS3_PC_FX_MORE": "8"}}
+      ],
+      "defaults": {"PS3_PC_FX_MORE": "1"}
+    },
+    {
+      "id": "fxsmoke",
+      "label": "More smoke and debris too",
+      "group": "Lighting and effects",
+      "help": "Smoke, fire, dust and debris as well, at most x3: thick smoke costs the most fps.",
+      "choices": [{"label": "On", "set": {"PS3_PC_FX_MORE_SMOKE": "1"}}, {"label": "Off", "set": {"PS3_PC_FX_MORE_SMOKE": "0"}}],
+      "defaults": {"PS3_PC_FX_MORE_SMOKE": "0"}
+    },
+    {
+      "id": "fxreal",
+      "label": "Realistic smoke",
+      "group": "Lighting and effects",
+      "help": "Smoke swirls, tears into wisps, takes the light and hangs in the air for longer. Costs about nothing.",
+      "choices": [{"label": "On", "set": {"PS3_PC_FX_SMOKE_REAL": "1"}}, {"label": "Off", "set": {"PS3_PC_FX_SMOKE_REAL": "0"}}],
+      "defaults": {"PS3_PC_FX_SMOKE_REAL": "0"}
+    },
+    {
+      "id": "fxhit",
+      "label": "Sparks and smoke hit walls",
+      "group": "Lighting and effects",
+      "help": "Sparks bounce off walls, floors and people, and smoke spreads along them. Only what is on the screen counts. Costs up to 1 fps.",
+      "choices": [{"label": "On", "set": {"PS3_PC_FX_HIT": "1"}}, {"label": "Off", "set": {"PS3_PC_FX_HIT": "0"}}],
+      "defaults": {"PS3_PC_FX_HIT": "0"}
+    },
+    {
+      "id": "fximpact",
+      "label": "Bolts break stone and ripple water",
+      "group": "Lighting and effects",
+      "help": "Cole's bolts knock chips and dust off walls and floors, leave craters there for half a minute (only drawn), and throw up drops and rings on water. Costs up to 1 fps.",
+      "choices": [{"label": "On", "set": {"PS3_PC_FX_IMPACT": "1"}}, {"label": "Off", "set": {"PS3_PC_FX_IMPACT": "0"}}],
+      "defaults": {"PS3_PC_FX_IMPACT": "0"}
+    },
+    {
+      "id": "fxwake",
+      "label": "Smoke moves as you pass",
+      "group": "Lighting and effects",
+      "help": "Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.",
+      "choices": [{"label": "On", "set": {"PS3_PC_FX_WAKE": "1"}}, {"label": "Off", "set": {"PS3_PC_FX_WAKE": "0"}}],
+      "defaults": {"PS3_PC_FX_WAKE": "0"}
+    },
+    {
+      "id": "fxlight",
+      "label": "Extra sparks' brightness",
+      "group": "Lighting and effects",
+      "help": "Auto: the more sparks, the less light each extra one gives, so many together do not turn white.",
+      "choices": [
+        {"label": "Auto", "set": {"PS3_PC_FX_MORE_LIGHT": "auto"}},
+        {"label": "100%", "set": {"PS3_PC_FX_MORE_LIGHT": "100"}},
+        {"label": "70%", "set": {"PS3_PC_FX_MORE_LIGHT": "70"}},
+        {"label": "50%", "set": {"PS3_PC_FX_MORE_LIGHT": "50"}},
+        {"label": "30%", "set": {"PS3_PC_FX_MORE_LIGHT": "30"}}
+      ],
+      "defaults": {"PS3_PC_FX_MORE_LIGHT": "auto"}
+    },
+    {
+      "id": "fxlife",
+      "label": "Extra sparks last",
+      "group": "Lighting and effects",
+      "help": "The extra sparks fly on for longer, fall further and bounce more often.",
+      "choices": [
+        {"label": "As game", "set": {"PS3_PC_FX_MORE_LIFE": "1"}},
+        {"label": "To x1.5", "set": {"PS3_PC_FX_MORE_LIFE": "1.5"}},
+        {"label": "To x2", "set": {"PS3_PC_FX_MORE_LIFE": "2"}},
+        {"label": "To x3", "set": {"PS3_PC_FX_MORE_LIFE": "3"}}
+      ],
+      "defaults": {"PS3_PC_FX_MORE_LIFE": "1"}
+    },
+    {
       "id": "glow",
       "label": "Glow and blur",
       "group": "Lighting and effects",

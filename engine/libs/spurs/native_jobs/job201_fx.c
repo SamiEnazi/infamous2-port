@@ -134,13 +134,15 @@ int pc_fx_build(const pc_fx_src* in, fxg_em* e, float* coll, uint32_t* fresh_out
         const float f = WF(0x180) - WF(0x17C), b = WF(0x3AC) - WF(0x3A8);
         e->fade[0] = 1.0f / (f > 1.0f ? f : 1.0f); e->fade[1] = 1.0f / (b > 1.0f ? b : 1.0f); e->fade[2] = WF(0x3AC); e->fade[3] = WF(0x138);
     }
-    e->mixb[0] = WF(0x298); e->mixb[1] = WF(0x29C);
+    e->mixb[0] = WF(0x298); e->mixb[1] = WF(0x29C); { const float d = type == 2 ? in->smoke_dim : in->dim; e->mixb[3] = d > 0.0f ? d < 1.0f ? d : 1.0f : 0.0f; }
     for (uint32_t k = 0; k < npl; k++) {
         double w = WF(0x3CC + 16 * k);
         for (int q = 0; q < 3; q++) { e->cplane[k][q] = WF(0x3C0 + 16 * k + 4 * q); w -= (double)e->cplane[k][q] * in->org[q]; }
         e->cplane[k][3] = (float)w;
     }
     e->a[2] = type | (type == 2 ? spin : 0u) << 4 | ((wind ? FXG_WIND : 0u) | npl << 1) << 8;
+    /* smoke and dust: spinning cards that give no light of their own (fire has 0.6 and more there), not the small bits */
+    if (in->real && type == 2 && e->pa[0] == 0.0f && e->pa[1] == 0.0f && e->pa[2] == 0.0f && e->grav[3] >= 30.0f) e->a[2] |= FXG_SMOKE << 8;
     e->b[2] = ncol;
     memcpy(e->keys, &j->W[0x1F0 >> 2], sizeof e->keys);
     if (!fx_finite(e->em[0], (uint32_t)((offsetof(fxg_em, a) - offsetof(fxg_em, em)) / 4u))) return -1;
@@ -177,12 +179,70 @@ int pc_fx_build(const pc_fx_src* in, fxg_em* e, float* coll, uint32_t* fresh_out
         if (!fx_finite(q, 3)) continue;
         memcpy(w, q, 12);
         for (int c = 3; c < 8; c++) w[c] = R32(p + 4 * c);
+        w[7] &= ~1u;                                        /* (the shader's mark of an extra spark; the byte is not used) */
         if (k < nborn && spread) {                           /* (a trail's particle is born where and when its parent was) */
             const float at = pc_fx_birth(in, (float)(int32_t)(w[3] - j->W[0x120 >> 2]));
             w[3] = j->W[0x120 >> 2] + (uint32_t)(int32_t)(at > -1440.0f ? at < 1440.0f ? at + (at < 0.0f ? -0.5f : 0.5f) : 1440.0f : -1440.0f);
         }
         w[8] = n++;
     }
+    /* ---- (more particles) extra ones: the game's own births() again, with the next random numbers, so each has its own place,
+     * way, speed, size and life. Round r of m stands r / (m + 1) of the way between two of the game's: in time, along the
+     * emitter's way and round its axis. Not for what shows one or two at a time (a mission's sign, a flash). ---- */
+    if (in->added) *in->added = 0;
+    const float most = e->a[2] >> 8 & FXG_SMOKE ? 0.0f : in->smoke_more;
+    const float more = type == 2 && in->smoke_more > 0.0f && in->more > most ? most : in->more;
+    if (more > 0.0f && nborn && got >= nborn && (type == 1 || type == 3 || type == 5 || (type == 2 && in->smoke))
+        && (every < 0.0f ? WF(0x1A0) > -3.0f * every : nborn >= 3u)) {
+        const uint32_t own = n, turns = (uint32_t)ceilf(more);
+        const int whole = own == got;                        /* (then new one k is the game's k) */
+        uint8_t blk[256];
+        for (uint32_t t = 1; t <= turns; t++) {
+            const float part = (float)t / (float)(turns + 1u), left = more - (float)(t - 1u);
+            const uint32_t odds = left >= 1.0f ? 1024u : (uint32_t)(left * 1024.0f);
+            memcpy(blk, in->blk, sizeof blk);
+            for (int c = 0; c < 3; c++) P32(blk + 0xC0 + 4 * c, FB(BF(R32(in->blk + 0xC0 + 4 * c)) + part * BF(R32(in->blk + 0xD0 + 4 * c))));
+            P32(blk + 0xE0, FB(BF(R32(in->blk + 0xE0)) + part * every));
+            P32(blk + 0xF0, FB(BF(R32(in->blk + 0xF0)) + part * BF(R32(in->blk + 0xF4))));
+            if (!births(j, nborn, blk, in->pts, in->tri, j->born)) break;
+            for (uint32_t k = 0; k < nborn && n + in->n_old < in->max_all && n + in->n_old < FXG_SLOT; k++) {
+                if (odds < 1024u && (rnd(j) & 1023u) >= odds) continue;
+                const uint8_t* p = j->born + 32u * k;
+                uint32_t* w = fresh_out + FXG_BIRTH_WORDS * n;
+                float q[3];
+                for (int c = 0; c < 3; c++) q[c] = (float)((double)BF(R32(p + 4 * c)) - in->org[c]);
+                if (!fx_finite(q, 3)) continue;
+                memcpy(w, q, 12);
+                for (int c = 3; c < 8; c++) w[c] = R32(p + 4 * c);
+                w[7] = w[7] | 1u;
+                if (type != 2u && in->life > 1.0f) {         /* a longer life, each its own */
+                    const uint32_t h = w[4] >> 16;
+                    const float was = h & 0x7FFFu ? BF(((h & 0x7FFFu) << 13) + 0x38000000u) : 0.0f;
+                    if (was > 0.0f && was < 4.0f) {
+                        const float f = was * (1.0f + (in->life - 1.0f) * (float)(rnd(j) & 1023u) * (1.0f / 1023.0f));
+                        w[4] = (w[4] & 0xFFFFu) | ((FB(f) - 0x38000000u) >> 13) << 16;
+                    }
+                }
+                if (spread) {
+                    const float at = pc_fx_birth(in, (float)(int32_t)(w[3] - j->W[0x120 >> 2]));
+                    w[3] = j->W[0x120 >> 2] + (uint32_t)(int32_t)(at > -1440.0f ? at < 1440.0f ? at + (at < 0.0f ? -0.5f : 0.5f) : 1440.0f : -1440.0f);
+                }
+                if (whole && !memcmp(w, fresh_out + FXG_BIRTH_WORDS * k, 24)) continue;   /* nothing random in it: it would only be brighter */
+                w[8] = n++;
+            }
+        }
+        if (in->added) *in->added = n - own;
+    }
+    if (e->a[2] >> 8 & FXG_SMOKE)                            /* (realistic smoke) an explosion's was gone within a second: short-lived smoke hangs in the air
+                                                              * two to three times as long, each puff its own time; less so where an emitter has many already */
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t* w = fresh_out + FXG_BIRTH_WORDS * k;
+            const uint32_t h = w[4] >> 16;
+            const float was = h & 0x7FFFu ? BF(((h & 0x7FFFu) << 13) + 0x38000000u) : 0.0f;
+            const float few = in->max_all ? (in->max_all > 100u ? (float)(in->max_all - 100u) * (1.0f / 300.0f) : 0.0f) : 1.0f;
+            const float brief = (was < 1.2f ? 1.0f : was < 3.2f ? (3.2f - was) * 0.5f : 0.0f) * (few < 1.0f ? few : 1.0f);
+            if (was > 0.0f && brief > 0.0f) w[4] = (w[4] & 0xFFFFu) | ((FB(was * (1.0f + brief * (0.8f + 1.4f * (float)((w[3] * 2654435761u + k * 40503u) >> 24) * (1.0f / 255.0f)))) - 0x38000000u) >> 13) << 16;
+        }
     /* ---- the living ones of an emitter that comes from the CPU: the job writes them in the form it gives to new ones ---- */
     for (uint32_t k = 0; k < in->n_old; k++) {
         const uint8_t* p = in->old + 32u * k;
@@ -192,6 +252,7 @@ int pc_fx_build(const pc_fx_src* in, fxg_em* e, float* coll, uint32_t* fresh_out
         if (!fx_finite(q, 3)) continue;
         memcpy(w, q, 12);
         for (int c = 3; c < 8; c++) w[c] = R32(p + 4 * c);
+        w[7] &= ~1u;                                        /* (the shader's mark of an extra spark; the byte is not used) */
         w[8] = n++;
     }
     return (int)n;

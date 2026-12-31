@@ -73,6 +73,10 @@ void     pc_fx_refused(void);                     /* the draw list was not taken
 /* ---- the draw thread ---- */
 const pc_fx_packet* pc_fx_next(uint32_t handle);  /* the next packet to run for a draw of `handle` (0 = the frame is over: only
                                                    * those nobody will ask for), NULL = none */
+/* (PS3_PC_FX_HIT) the picture's camera and depth for the packets to come: the draw thread at the scene's depth clear and before a packet */
+typedef struct { float eye[3], right[3], up[3], ahead[3], tan[2], near_; uint32_t depth, w, h; int ok; } pc_fx_scene;
+extern pc_fx_scene g_pc_fx_scene;
+int      pc_fx_hit_on(void);
 int      pc_fx_current(uint32_t handle);          /* the last packet run is this handle's: its vertices are the ones there */
 
 /* ---- the backend's side (rsx_vulkan_backend.c, vk_pc_fx.inc) ---- */
@@ -86,11 +90,12 @@ enum { PC_FX_RAN, PC_FX_LOST, PC_FX_DREW, PC_FX_MISSED, PC_FX_EARLY, PC_FX_NOTES
 void pc_fx_note(int what);
 
 typedef struct {
-    uint64_t packets, kept_back, emitters, hidden, updates, births, births_lost, declined, crowded, results, results_lost, stale;
+    uint64_t packets, kept_back, emitters, hidden, updates, births, births_more, births_lost, declined, crowded, results, results_lost, stale;
     uint64_t cleaned, bad_view, bad_results;      /* numbers that were no numbers or out of bounds, put right on the way */
     uint64_t checked, check_bad;                  /* PS3_PC_FXGPU_CHECK */
     uint64_t taken, taken_particles;              /* emitters that came from the CPU with living particles, and those */
     uint64_t note[PC_FX_NOTES];
+    uint64_t hits;                                /* PS3_PC_FX_HIT: particles that met something */
 } pc_fx_stats;
 void pc_fx_stats_get(pc_fx_stats* out);
 #ifdef __cplusplus

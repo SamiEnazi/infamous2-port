@@ -5880,6 +5880,43 @@ static void eng_text_lock(int draw)
     }
 }
 static void eng_text_unlock(void) { pthread_mutex_unlock(&s_text_mx); }
+/* (realistic smoke, PS3_PC_FX_SMOKE_REAL) The lit particle programs read one picture a puff, the same for all: wisps are cut into
+ * it by a noise in the world, so each pixel of a cloud has its own thickness and shade, and they change as the smoke drifts. The
+ * vertex program hands the place over in an output it does not use; w = 1 only for the puffs the compute pass marked (their glow
+ * is 1 + 1/1024, pc_fx_gpu.h), all others are drawn as before. 1 = done, 0 = not such a program, -1 = no room / another text */
+static int eng_smoke_text(char* vs, u32 vs_cap, char* ps, u32 ps_cap)
+{
+    static const char out7[] = "Out.t7=o[14];", smp[] = "(rsx_tex[1].Sample(rsx_samp[1], ((input.tc0).xyzw).xy)); h[", tail[] = "].xyzw = _v.xyzw; }", mainp[] = "PSOutput main(";
+    static const char vfix[] =
+        "\n    { float3 _la = input.a8.xyz, _c = cross(input.a0.xyz - vp_c[467].xyz, _la); float _l = dot(_c, _c);\n"
+        "      _c = _l > 0.0 ? _c / sqrt(_l) : (float3)0; float3 _w = input.a9.z * _la + input.a9.w * input.a8.w * _c;\n"
+        "      Out.t7 = float4(input.a0.xyz * 0.4 + _w, input.a10.x > 1.0003 && input.a10.x < 1.0016 ? 1.0 : 0.0); }\n";
+    static const char pfn[] =
+        "float _smk_h(float3 p) { p = frac(p * float3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return frac((p.x + p.y) * p.z); }\n"
+        "float _smk_n(float3 p) { float3 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f); float2 o = float2(0.0, 1.0);\n"
+        "  float4 a = float4(_smk_h(i), _smk_h(i + o.yxx), _smk_h(i + o.xyx), _smk_h(i + o.yyx)), b = float4(_smk_h(i + o.xxy), _smk_h(i + o.yxy), _smk_h(i + o.xyy), _smk_h(i + o.yyy));\n"
+        "  a = lerp(a, b, f.z); a.xy = lerp(a.xz, a.yw, f.x); return lerp(a.x, a.y, f.y); }\n"
+        "float4 _smk(float4 t, float4 w) { [branch] if (w.w < 0.5 || t.w < 0.004) return t;\n"
+        "  float n = _smk_n(w.xyz / 62.0) * 0.6 + _smk_n(w.xyz / 24.0 + 7.3) * 0.4, e = saturate((n - 0.3) * 2.7);\n"
+        "  t.w *= lerp(1.45 * e, 1.0, 0.25 + 0.35 * t.w); t.w = min(t.w, 1.0); t.xyz *= 0.66 + 0.68 * n; return t; }\n";
+    if (!strstr(vs, "a3:ATTR3") || !strstr(vs, "a8:ATTR8") || !strstr(vs, "a9:ATTR9") || !strstr(vs, "a10:ATTR10") || !strstr(vs, "vp_c[467]") || strstr(vs, "o[14].")) return 0;
+    char *a = strstr(ps, smp), *m = strstr(ps, mainp), *v = strstr(vs, out7);
+    if (!a || !m || !v || !strstr(ps, "tc7:TEXCOORD7") || strstr(ps, "input.tc7")) return 0;
+    char num[4]; u32 n = 0;
+    for (char* q = a + sizeof smp - 1; n < 2u && *q >= '0' && *q <= '9'; q++) num[n++] = *q;
+    num[n] = 0;
+    a += sizeof smp - 1 + n;
+    if (!n || strncmp(a, tail, sizeof tail - 1)) return -1;
+    a += sizeof tail - 1;
+    char call[64];
+    const size_t c = (size_t)snprintf(call, sizeof call, "\n    h[%s] = _smk(h[%s], input.tc7);", num, num), lp = strlen(ps), lv = strlen(vs);
+    if (lp + c + sizeof pfn >= ps_cap || lv + sizeof vfix >= vs_cap) return -1;
+    memmove(a + c, a, lp + 1 - (size_t)(a - ps)); memcpy(a, call, c);
+    memmove(m + sizeof pfn - 1, m, lp + c + 1 - (size_t)(m - ps)); memcpy(m, pfn, sizeof pfn - 1);
+    v += sizeof out7 - 1;
+    memmove(v + sizeof vfix - 1, v, lv + 1 - (size_t)(v - vs)); memcpy(v, vfix, sizeof vfix - 1);
+    return 1;
+}
 static void eng_make_text(const eng_xlate* x, const u8* vp_uc, const u8* fp_uc, u32 want_nconst,
                           char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, char* fbf_orig,
                           int no_fbf, int hv, int* out_vi, int* out_fi, u32* out_fbf_applied, int* out_skin_fail,
@@ -6021,6 +6058,11 @@ static void eng_make_text(const eng_xlate* x, const u8* vp_uc, const u8* fp_uc, 
         if (fbf_orig) memcpy(fbf_orig, ps, strlen(ps) + 1);
         if (rsx_fp_apply_fbfetch(ps, ps_cap, x->fbf_cand, x->fbf_att, x->fbf_sel, &fbf_applied) < 0)
             fbf_applied = 0;
+    }
+    if (fi > 0 && vi > 0) {
+        const int r = eng_smoke_text(vs, vs_cap, ps, ps_cap);
+        static u32 said;
+        if (r && !hv && said++ < 8) fprintf(stderr, "[fxgpu] smoke: fp %016llx %s\n", (unsigned long long)in_fp, r > 0 ? "can draw wisps" : "NOT changed (unexpected text)");
     }
     if (fi > 0) eng_aa_lod(ps, ps_cap, hv);   /* [aa] the mip level the thin-cut-out test reads */
     /* PS3RECOMP_ENG_TEXT_DUMP=<fp hex>[,<fp hex>..] (diagnostic): the final text of every pipeline made with one of
@@ -12288,11 +12330,39 @@ static void fx_fetch(const rsx_vertex_layout_plan* layout)
     memset(dc.verts, 0, (size_t)4u * layout->stride);
     dc.n_refs = dc.n_source_refs = dc.n_verts = 4;
 }
+/* (PS3_PC_FX_HIT) the scene's depth is cleared: a picture begins. Its camera (as gfx_camera, rsx_guns_fx.inc) and where its depth is */
+static struct { u32 loc, off; pc_gfx_view cam; int ok; } s_fxsc;
+static void fx_scene_clear(void)
+{
+    rsx_dsp_surface sf;
+    rsx_dsp_get_surface(&g.rsx, &sf);
+    if (sf.clip_w != g.width || sf.clip_h != g.height) return;           /* a shadow map's, a mirror's */
+    s_fxsc.loc = sf.zeta_location; s_fxsc.off = sf.zeta_offset;
+    s_fxsc.ok = gfx_camera_read(&s_fxsc.cam);
+}
+/* the packet p is of this picture: the same eye. Else (a loading screen, a cut) nothing is in its particles' way for a frame */
+static void fx_scene_put(const pc_fx_packet* p)
+{
+    pc_fx_scene* const o = &g_pc_fx_scene;
+    o->ok = 0;
+    if (!s_fxsc.ok || !pc_fx_hit_on()) return;
+    const pc_gfx_view* c = &s_fxsc.cam;
+    float d = 0;
+    for (int k = 0; k < 3; k++) d += (c->eye[k] - p->g.eye[k]) * (c->eye[k] - p->g.eye[k]);
+    const int z = po_zslot(s_fxsc.loc, s_fxsc.off);
+    { static u32 n, bad; n++; bad += !(d < 100.0f) || z < 0; static int say = -1; if (say < 0) { const char* e = getenv("PS3_PC_FX_HIT_LOG"); say = e && *e == '1'; }
+      if (say && n % 300u == 1u) { pc_fx_stats st; pc_fx_stats_get(&st); fprintf(stderr, "[fxhit] %u packets, %u not of this picture; depth %d, near %.1f, eye off by %.2f cm; %llu hits\n", n, bad, z, (double)pc_fp_near(), (double)sqrtf(d), (unsigned long long)st.hits); } }
+    if (!(d < 100.0f) || z < 0) return;
+    memcpy(o->eye, c->eye, 12); memcpy(o->right, c->right, 12); memcpy(o->up, c->up, 12); memcpy(o->ahead, c->ahead, 12);
+    o->tan[0] = c->tan[0]; o->tan[1] = c->tan[1]; o->near_ = pc_fp_near(); if (!(o->near_ > 0.0f)) o->near_ = 10.0f;
+    o->depth = g.zdepths[z].handle; o->w = g.width; o->h = g.height; o->ok = 1;
+}
 /* the packets up to this draw's (0: the frame is over), in order */
 static void eng_fx_packets(u32 handle)
 {
     const pc_fx_packet* p;
     while ((p = pc_fx_next(handle)) != NULL) {
+        fx_scene_put(p);
         if (g.be->fx_run && p->n_em) pcd_be()->fx_run(g.be->user, p);
         for (u32 k = 0; k < p->n_em; k++) s_fxbox[p->em[k].a[0] & (PC_FX_SLOTS - 1u)] = p->box[k];
         pc_fx_packet_done(p->serial);
@@ -12326,6 +12396,7 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
     s_dl_ev++;   /* (rnd1) PS3RECOMP_ENG_DELTA: the next draw goes the whole way */
     if (s_post_on) post_clear(mask);   /* (post) */
     if (__builtin_expect(s_gfx.on, 0)) gfx_clear(mask);   /* (guns) */
+    if ((mask & RSX_CLEAR_DEPTH) && pc_fx_hit_on()) fx_scene_clear();
     u32 targets[RSX_BE_MAX_COLOR_TARGETS];
     const u32 n_targets = eng_current_target_set(targets);
     if (!n_targets) return;

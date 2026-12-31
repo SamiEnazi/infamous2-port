@@ -1117,3 +1117,15 @@ en: downloading %s from Sony failed: %s. Check the internet connection, then pre
 pt: não foi possível baixar da Sony %s: %s. Verifique a conexão com a internet e aperte Tentar de novo (o que já foi baixado fica guardado)
 en: downloading %s from Sony failed: %s, twice. Try again later, or with another internet connection
 pt: não foi possível baixar da Sony %s: %s, duas vezes. Tente de novo mais tarde, ou com outra conexão com a internet
+
+# ---- More effects ----
+en: x1.5
+pt: x1.5
+en: x2
+pt: x2
+en: x3
+pt: x3
+en: x5
+pt: x5
+en: x8
+pt: x8

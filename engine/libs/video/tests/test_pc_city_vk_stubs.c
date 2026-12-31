@@ -17,8 +17,14 @@ void ps3_gfs_totals(u64 o[4]) { o[0] = o[1] = o[2] = o[3] = 0; }
 u64  inf2_rthread_main_wait_ns(void) { return 0; }
 int  pc_bench_active(void) { return 0; }
 void pc_bench_gpu_ms(double ms) { (void)ms; }
+/* what Cole's bolts hit, who walks through smoke (pc_hits.h): nothing, nobody */
+#include "../../game/pc_hits.h"
+pc_hit g_pc_hit[PC_HITS];
+volatile uint32_t g_pc_hit_n;
+int  pc_movers_get(pc_mover out[PC_MOVERS]) { (void)out; return 0; }
 /* Cole's guns (PS3_PC_GUNS): off here */
 #ifndef TEST_HAS_GUNS
+int  (*g_pc_gfx_wet)(const float at[3]);
 ZERO(pc_guns_on) ZERO(pc_guns_fx_test_on) ZERO(pc_guns_fx_build) ZERO(pc_guns_fx_take) ZERO(pc_guns_read) ZERO(pc_guns_muzzle) ZERO(pc_guns_fx_on_him)
 FLT(pc_guns_fx_hand, 1.0f)
 float (*g_pc_fx_hand_hook)(float hand[3]);

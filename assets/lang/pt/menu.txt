@@ -2599,3 +2599,43 @@ en: Flies straight and hits at once.
 pt: Voa reto e acerta na hora.
 en: Its file is missing: update the port.
 pt: O arquivo dela está faltando: atualize o port.
+
+# ---- More effects ----
+en: More particles
+pt: Mais partículas
+en: More sparks and embers from powers, hits and explosions. Needs a little more of the graphics card.
+pt: Mais faíscas e brasas de poderes, golpes e explosões. Exige um pouco mais da placa de vídeo.
+en: More smoke and debris too
+pt: Também mais fumaça e destroços
+en: Smoke, fire, dust and debris as well, at most x3: thick smoke costs the most fps.
+pt: Também fumaça, fogo, poeira e destroços, no máximo x3: a fumaça densa é o que mais custa fps.
+en: Realistic smoke
+pt: Fumaça realista
+en: Smoke swirls, tears into wisps, takes the light and hangs in the air for longer. Costs about nothing.
+pt: A fumaça gira, se desfaz em fiapos, recebe a luz e dura mais no ar. Quase não custa nada.
+en: Sparks and smoke hit walls
+pt: Faíscas e fumaça colidem
+en: Sparks bounce off walls, floors and people, and smoke spreads along them. Only what is on the screen counts. Costs up to 1 fps.
+pt: As faíscas quicam em paredes, no chão e em pessoas, e a fumaça se espalha por eles. Só conta o que aparece na tela. Custa no máximo 1 fps.
+en: Bolts break stone and ripple water
+pt: Raios quebram pedra e fazem ondas
+en: Cole's bolts knock chips and dust off walls and floors, leave craters there for half a minute (only drawn), and throw up drops and rings on water. Costs up to 1 fps.
+pt: Os raios do Cole arrancam lascas e poeira de paredes e do chão, deixam crateras desenhadas por meio minuto e levantam gotas e ondas na água. Custa no máximo 1 fps.
+en: Smoke moves as you pass
+pt: A fumaça se move ao passar
+en: Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.
+pt: A fumaça abre caminho para pessoas, carros e objetos que passam por ela, e para as ondas do Cole, e faz redemoinhos atrás. Quase não custa nada.
+en: Extra sparks' brightness
+pt: Brilho das faíscas extras
+en: Auto: the more sparks, the less light each extra one gives, so many together do not turn white.
+pt: Automático: quanto mais faíscas, menos luz cada extra dá, para que muitas juntas não fiquem brancas.
+en: Extra sparks last
+pt: Duração das faíscas extras
+en: To x1.5
+pt: Até x1.5
+en: To x2
+pt: Até x2
+en: To x3
+pt: Até x3
+en: The extra sparks fly on for longer, fall further and bounce more often.
+pt: As faíscas extras voam por mais tempo, caem mais longe e quicam mais.

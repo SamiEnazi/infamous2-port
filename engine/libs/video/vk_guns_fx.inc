@@ -11,17 +11,21 @@
 #include "vulkan/pc_guns_fx_glsl.h"
 #include "../game/pc_guns_fx.h"
 
-#define VK_GFX_SETS 4u
+#define VK_GFX_SETS 5u
+#define VK_GFX_PIC_W 1280u
+#define VK_GFX_PIC_H 720u
 #define VK_GFX_UBO  (16u * 4u + PC_GFX_MARKS * (u32)sizeof(pc_gfx_mark))
 _Static_assert(sizeof(pc_gfx_mark) == 64, "the shader's Mark");
 _Static_assert(sizeof(pc_gfx_vert) == 48, "the vertex layout below");
 static struct {
     int tried, ok;
-    VkRenderPass rp; VkShaderModule vs, fs; VkDescriptorSetLayout dsl; VkPipelineLayout lay; VkPipeline pipe; VkDescriptorPool pool;
+    VkRenderPass rp; VkShaderModule vs, fs; VkDescriptorSetLayout dsl; VkPipelineLayout lay; VkPipeline pipe, calm; VkDescriptorPool pool;
     VkRenderPass mrp; VkPipeline mpipe;                             /* the same into the upscalers' mask (R8) */
     struct { VkDescriptorSet set; u32 f, gen, ni, i0, w, h; int32_t v0; u64 fl; } last;     /* the last draw into the scene */
     u64 masks;
     struct { VkDescriptorSet set[VK_GFX_SETS]; vk_buffer ubo, vb, ib; u32 n, nv, ni, gen; u64 fl; } r[VK_FIF_MAX];
+    vk_image pic;                                                   /* the lit picture before our own light, for the rings on water (PIC_W x PIC_H) */
+    vk_image cells;                                                 /* 4 x 4 cells of 16 x 16 points: the walls that were hit (rsx_hits_fx.inc) */
     VkDeviceSize step;
     u64 ran, left;
 } s_gfxv;
@@ -35,10 +39,14 @@ static int vk_gfx_init(void)
     if (!(s_gfxv.rp = vk_post_render_pass(0, 1)) ||
         !(s_gfxv.vs = vk_pass_module(kVkGunsFxVS, RSX_SHADER_STAGE_VERTEX, "[guns] effects vertex")) ||
         !(s_gfxv.fs = vk_pass_module(kVkGunsFxFS, RSX_SHADER_STAGE_FRAGMENT, "[guns] effects"))) return -1;
-    const VkDescriptorSetLayoutBinding b[2] = {
+    { static u32 none[64 * 64]; if (vk_upload_texture(&s_gfxv.cells, (const void*)none, 64, 64)) return -1; }
+    { void* none = calloc(VK_GFX_PIC_W * VK_GFX_PIC_H, 4); const int bad = !none || vk_upload_texture(&s_gfxv.pic, none, VK_GFX_PIC_W, VK_GFX_PIC_H); free(none); if (bad) return -1; }
+    const VkDescriptorSetLayoutBinding b[4] = {
+        { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+        { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
         { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
         { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL } };
-    const VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
+    const VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 4, .pBindings = b };
     if (pvkCreateDescriptorSetLayout(d, &lci, NULL, &s_gfxv.dsl) != VK_SUCCESS) return -1;
     const VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &s_gfxv.dsl };
     if (pvkCreatePipelineLayout(d, &plci, NULL, &s_gfxv.lay) != VK_SUCCESS) return -1;
@@ -70,6 +78,9 @@ static int vk_gfx_init(void)
         .pInputAssemblyState = &ia, .pViewportState = &vps, .pRasterizationState = &ras, .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &dy,
         .layout = s_gfxv.lay, .renderPass = s_gfxv.rp };
     if (vk_sc_create_pipeline(&gci, &s_gfxv.pipe, 3) != VK_SUCCESS) { s_gfxv.pipe = VK_NULL_HANDLE; return -1; }
+    {   VkPipelineColorBlendAttachmentState nb = cba; nb.colorWriteMask = 0x7u; VkPipelineColorBlendStateCreateInfo nc = cb; nc.pAttachments = &nb;
+        gci.pColorBlendState = &nc; if (vk_sc_create_pipeline(&gci, &s_gfxv.calm, 3) != VK_SUCCESS) s_gfxv.calm = VK_NULL_HANDLE;
+        gci.pColorBlendState = &cb; }
     {   /* the mask: only where a temporal upscaler could be chosen; without it the guns look a little softer there */
         const VkAttachmentDescription att = { .format = VK_FORMAT_R8_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
             .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, .initialLayout = VK_IMAGE_LAYOUT_GENERAL, .finalLayout = VK_IMAGE_LAYOUT_GENERAL };
@@ -87,7 +98,7 @@ static int vk_gfx_init(void)
     }
 
     const u32 n = VK_GFX_SETS * VK_FIF_MAX;
-    const VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, n } };
+    const VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, n * 3u } };
     const VkDescriptorPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = n, .poolSizeCount = 2, .pPoolSizes = ps };
     if (pvkCreateDescriptorPool(d, &pci, NULL, &s_gfxv.pool) != VK_SUCCESS) return -1;
     VkPhysicalDeviceProperties pp;
@@ -119,7 +130,7 @@ static int vk_eng_gfx_caps(void* user)
 static void vk_eng_gfx_run(void* user, const rsx_be_gfx* p)
 {
     (void)user;
-    if (!s_gfxv.ok || !p->nv || !p->ni) return;
+    if (!s_gfxv.ok || ((!p->nv || !p->ni) && !p->grabs)) return;
     vk_eng_obj* o = vk_eng_get(p->out, VK_ENG_COLOR);
     u32 out = p->out;
     if (o && !p->depth && s_up.on)              /* the finished picture: where the HUD goes from here on */
@@ -134,6 +145,24 @@ static void vk_eng_gfx_run(void* user, const rsx_be_gfx* p)
     if (hidden) vk_drs_touch(p->depth, 0);      /* [drs] */
     vk_drs_touch(out, 0);
     if (vk_begin()) return;
+    if (p->grabs) {                             /* what the wall looks like where a bolt will hit */
+        vk_barrier_all();
+        for (u32 k = 0; k < 16u; k++) if (p->grabs >> k & 1u) {
+            const int32_t e = (int32_t)(h / 90u > 4u ? h / 90u : 4u);     /* 12 points of 1080 to each side */
+            int32_t x = (int32_t)(p->grab[k][0] * (float)w), y = (int32_t)(p->grab[k][1] * (float)h);
+            x = x < e ? e : x > (int32_t)w - e ? (int32_t)w - e : x; y = y < e ? e : y > (int32_t)h - e ? (int32_t)h - e : y;
+            const VkImageBlit bl = { .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .srcOffsets = { { x - e, y - e, 0 }, { x + e, y + e, 1 } },
+                .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = { { (int32_t)(k & 3u) * 16, (int32_t)(k >> 2) * 16, 0 }, { (int32_t)(k & 3u) * 16 + 16, (int32_t)(k >> 2) * 16 + 16, 1 } } };
+            pvkCmdBlitImage(s_vk.cmd, o->im.img, VK_IMAGE_LAYOUT_GENERAL, s_gfxv.cells.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+        }
+        if (p->grabs >> 16 & 1u) {
+            const VkImageBlit bl = { .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .srcOffsets = { { 0, 0, 0 }, { (int32_t)w, (int32_t)h, 1 } },
+                .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = { { 0, 0, 0 }, { (int32_t)VK_GFX_PIC_W, (int32_t)VK_GFX_PIC_H, 1 } } };
+            pvkCmdBlitImage(s_vk.cmd, o->im.img, VK_IMAGE_LAYOUT_GENERAL, s_gfxv.pic.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+        }
+        vk_barrier_all();
+        if (!p->nv || !p->ni) { if (!s_batch.recording) vk_submit_and_wait(); return; }
+    }
     const u32 f = s_fif_cur;
     if (s_gfxv.r[f].gen != s_hz_gen || s_gfxv.r[f].fl != (u64)s_batch.flushes || !s_batch.recording) {
         s_gfxv.r[f].gen = s_hz_gen; s_gfxv.r[f].fl = (u64)s_batch.flushes; s_gfxv.r[f].n = s_gfxv.r[f].nv = s_gfxv.r[f].ni = 0;
@@ -152,16 +181,20 @@ static void vk_eng_gfx_run(void* user, const rsx_be_gfx* p)
     const VkDescriptorSet set = s_gfxv.r[f].set[at];
     const VkDescriptorBufferInfo bi = { s_gfxv.r[f].ubo.buf, s_gfxv.step * at, VK_GFX_UBO };
     const VkDescriptorImageInfo ii = { s_vk.sampler, hidden ? z->zv.view : s_vk.dummy.view, VK_IMAGE_LAYOUT_GENERAL };
-    const VkWriteDescriptorSet wr[2] = {
+    const VkDescriptorImageInfo ci = { s_vk.sampler, s_gfxv.cells.view, VK_IMAGE_LAYOUT_GENERAL };
+    const VkDescriptorImageInfo pi = { s_vk.sampler, s_gfxv.pic.view, VK_IMAGE_LAYOUT_GENERAL };
+    const VkWriteDescriptorSet wr[4] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pi },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ci },
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &bi },
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii } };
-    pvkUpdateDescriptorSets(s_vk.device, 2, wr, 0, NULL);
+    pvkUpdateDescriptorSets(s_vk.device, 4, wr, 0, NULL);
     vk_barrier_all();
     const VkRect2D sc = { { 0, 0 }, { w, h } };
     const VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = s_gfxv.rp, .framebuffer = fb, .renderArea = sc };
     vk_gprof_stamp(GP_BGAP, w, h);
     pvkCmdBeginRenderPass(s_vk.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-    pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_gfxv.pipe);
+    pvkCmdBindPipeline(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->calm && s_gfxv.calm ? s_gfxv.calm : s_gfxv.pipe);
     const VkViewport vp = { 0.0f, 0.0f, (float)w, (float)h, 0.0f, 1.0f };
     pvkCmdSetViewport(s_vk.cmd, 0, 1, &vp);
     pvkCmdSetScissor(s_vk.cmd, 0, 1, &sc);
@@ -208,6 +241,7 @@ static void vk_gfx_shutdown(void)
     if (d) {
         for (u32 f = 0; f < VK_FIF_MAX; f++) { vk_destroy_buffer(&s_gfxv.r[f].ubo); vk_destroy_buffer(&s_gfxv.r[f].vb); vk_destroy_buffer(&s_gfxv.r[f].ib); }
         if (s_gfxv.pipe) pvkDestroyPipeline(d, s_gfxv.pipe, NULL);
+        if (s_gfxv.calm) pvkDestroyPipeline(d, s_gfxv.calm, NULL);
         if (s_gfxv.mpipe) pvkDestroyPipeline(d, s_gfxv.mpipe, NULL);
         if (s_gfxv.mrp) pvkDestroyRenderPass(d, s_gfxv.mrp, NULL);
         if (s_gfxv.vs) pvkDestroyShaderModule(d, s_gfxv.vs, NULL);

@@ -307,6 +307,7 @@ std::atomic<int> s_pw_kick{0}, s_pw_slots{0};
 std::atomic<int> s_pw_owned{-1}, s_pw_given{0};
 
 void hooks_update();
+extern "C" int pc_hits_wanted(void);   /* pc_hits.h */
 void crowd_first();                   /* [crowd] below */
 static void mods_dark(int on)
 {
@@ -4200,7 +4201,7 @@ void hook_raise_event(struct ppu_context* ctx, ppu_hook_body body)   /* 0x0030A0
             fprintf(stderr, "%s (t=%.2f thread %08X)\n", b, now_s(), (uint32_t)(ctx->gpr[13]));
         }
     }
-    if (pc_guns_on()) pc_guns_game_event(ctx, ev, arg(0), arg(1));   /* [guns] */
+    if (pc_guns_on() || pc_hits_wanted()) pc_guns_game_event(ctx, ev, arg(0), arg(1));   /* [guns] */
     if (ev >= 80 && ev <= 82) pc_fp_power(ev, arg(0));               /* [first person] what his hands do for it */
     if (ev == 29) pc_fp_hit(arg(0));                                 /* and the side a hit comes from */
     switch (ev) {
@@ -4293,7 +4294,7 @@ void hooks_update()
     ppu_hook_set(kFnThrustSpeed, g_tfast ? hook_thrust_speed : nullptr);
     ppu_hook_set(kFnThrustFloor, g_tfly ? hook_thrust_floor : nullptr);
     const uint32_t sm = g_inf2_script_mask;          /* [script] the events some mod's script listens to (0 = none on) */
-    bus_hook_update(s_sc_probe || (sm & kBusEvents) || pc_guns_on() || pc_fp_on());
+    bus_hook_update(s_sc_probe || (sm & kBusEvents) || pc_guns_on() || pc_fp_on() || pc_hits_wanted());
     world_hook_update();
     ppu_hook_set(kFnSetHealth, (g_god || s_bench || (sm & (INF2_EVM(INF2_EV_DAMAGED) | INF2_EVM(INF2_EV_HEALED) | INF2_EVM(INF2_EV_DIED)))) ? hook_set_health : nullptr);
     ppu_hook_set(kFnTakeDamage, (g_onehit || s_probe || s_guns_probe || (sm & INF2_EVM(INF2_EV_HIT))) ? hook_take_damage : nullptr);

@@ -55,6 +55,12 @@ int      pc_gfx_drawn_is(void* c) { (void)c; return 0; }
 void     pc_gfx_drawn_none(void) { }
 int      inf2_movie_playing(void) { return 0; }
 float  (*g_pc_fx_hand_hook)(float hand[3]);
+/* what Cole's bolts hit, who walks through smoke (pc_hits.h): nothing, nobody */
+#include "../../game/pc_hits.h"
+pc_hit   g_pc_hit[PC_HITS];
+volatile uint32_t g_pc_hit_n;
+int      pc_movers_get(pc_mover out[PC_MOVERS]) { (void)out; return 0; }
+int    (*g_pc_gfx_wet)(const float at[3]);
 const void* pc_city_ahead_next(void) { return 0; }
 void     pc_city_ahead_done(void) { }
 #ifndef PC_TEST_REAL_BACKEND

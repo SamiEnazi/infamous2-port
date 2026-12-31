@@ -1170,3 +1170,15 @@ en: How far from Cole the sun's shadows stay sharp. Far costs some speed in crow
 ar: إلى أي بُعد عن كول تبقى ظلال الشمس واضحة. خيار «بعيدة» يُبطئ اللعبة قليلًا في الزحام.
 en: Far
 ar: بعيدة
+
+# ---- More effects ----
+en: x1.5
+ar: x1.5
+en: x2
+ar: x2
+en: x3
+ar: x3
+en: x5
+ar: x5
+en: x8
+ar: x8
