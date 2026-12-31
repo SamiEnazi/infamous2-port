@@ -413,6 +413,26 @@ static void vk_up_finish(void)
                                     VK_IMAGE_ASPECT_COLOR_BIT)) vk_destroy_image(&fx_out);
                 else vk_barrier_image(fx_out.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
             }
+#ifndef _WIN32
+            /* The Linux Vulkan FSR 4 providers (fsr4-vk / fsr4up-vk) read an exposure input; the game's
+             * composite is LDR and tonemapped already, so a 1x1 R32F image holding 1.0 is enough. */
+            static vk_image fx_exp; static int fx_exp_tried;
+            if (!fx_exp_tried) {
+                fx_exp_tried = 1;
+                if (vk_create_image(&fx_exp, VK_FORMAT_R32_SFLOAT, 1, 1,
+                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                    VK_IMAGE_ASPECT_COLOR_BIT)) {
+                    vk_destroy_image(&fx_exp);
+                    VK_LOG("[up] FSR: the 1x1 exposure image could not be made; Linux FSR falls back to FSR 2.2\n");
+                } else {
+                    vk_barrier_image(fx_exp.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
+                    VkClearColorValue one; memset(&one, 0, sizeof one); one.float32[0] = 1.0f;
+                    const VkImageSubresourceRange rr = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                    pvkCmdClearColorImage(s_vk.cmd, fx_exp.img, VK_IMAGE_LAYOUT_GENERAL, &one, 1, &rr);
+                    vk_barrier_all();
+                }
+            }
+#endif
             if (fx_out.img) {
                 const vk_dlss_image ci = { s_up.lo.img, s_up.lo.view, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
                                            VK_IMAGE_ASPECT_COLOR_BIT, s->w, s->h };
@@ -424,12 +444,22 @@ static void vk_up_finish(void)
                                            VK_IMAGE_ASPECT_COLOR_BIT, s->w, s->h };
                 const vk_dlss_image oi = { fx_out.img, fx_out.view, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
                                            VK_IMAGE_ASPECT_COLOR_BIT, d->w, d->h };
+#ifndef _WIN32
+                const vk_dlss_image ei = { fx_exp.img, fx_exp.view, VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT,
+                                           VK_IMAGE_ASPECT_COLOR_BIT, 1, 1 };
+#endif
                 static double fx_last;
                 const double now = (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
                 const float ms = fx_last > 0.0 ? (float)(now - fx_last) : 16.7f;
                 fx_last = now;
                 vk_barrier_all();
-                chain = vk_ffxup_evaluate(s_vk.cmd, &ci, &zi, &mi, rimg ? &ri : NULL, &oi, cam[4], cam[5],
+                chain = vk_ffxup_evaluate(s_vk.cmd, &ci, &zi, &mi, rimg ? &ri : NULL,
+#ifdef _WIN32
+                                          NULL,
+#else
+                                          fx_exp.img ? &ei : NULL,
+#endif
+                                          &oi, cam[4], cam[5],
                                           s_cam.cur[26] > 0.5f || s_up_reset, ms,
                                           s_cam.cur[27], s_cam.cur[28], 2.0f * atanf(s_cam.cur[30]));
                 vk_bb_forget();

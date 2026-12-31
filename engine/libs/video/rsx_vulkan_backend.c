@@ -15403,6 +15403,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         if (has16 && hf16.shaderFloat16 && ndext < 40u) {
             dev_exts[ndext++] = VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME; n_ffx++;
             ffx_f16.shaderFloat16 = VK_TRUE;
+            ffx_f16.shaderInt8 = hf16.shaderInt8 ? VK_TRUE : VK_FALSE;
             ffx_head = &ffx_f16; ffx_tail = &ffx_f16.pNext;
         }
         if (hasss && hssc.subgroupSizeControl && ndext < 40u) {
@@ -15412,8 +15413,9 @@ static int vk_init_all(u32 width, u32 height, const char* title)
             if (ffx_tail) *ffx_tail = &ffx_ssc; else ffx_head = &ffx_ssc;
             ffx_tail = &ffx_ssc.pNext;
         }
-        VK_LOG("[fsr3] device features for AMD's FSR shaders: fp16 %s, subgroup size control %s\n",
-               ffx_f16.shaderFloat16 ? "on" : "no", ffx_ssc.subgroupSizeControl ? "on" : "no");
+        VK_LOG("[fsr3] device features for AMD's FSR shaders: fp16 %s, int8 %s, subgroup size control %s\n",
+               ffx_f16.shaderFloat16 ? "on" : "no", ffx_f16.shaderInt8 ? "on" : "no",
+               ffx_ssc.subgroupSizeControl ? "on" : "no");
     }
     /* (input064) PS3_INPUT_PROBE only: present ids + present wait (when a frame is shown).
      * Here, not last: the fallbacks below drop the last extension. */
