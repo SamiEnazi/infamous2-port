@@ -249,6 +249,9 @@ typedef struct rsx_be_post_caps {
     const float *scale, *scale_x;       /* image pixels per engine pixel of a screen target, live (they follow the load) */
 } rsx_be_post_caps;
 /* (guns) one pass with the guns' lightning (rsx_guns_fx.inc, vk_guns_fx.inc; pc_guns_fx.h has the vertex and the mark) */
+#define RSX_BE_GFX_LOOK_W 64u
+#define RSX_BE_GFX_LOOK_H 80u
+#define RSX_BE_GFX_LOOK_NONE 0x5AA57EC3u      /* what stands there until the GPU has written it */
 typedef struct rsx_be_gfx {
     u32 out, out_w, out_h;              /* the picture and its size, engine pixels */
     u32 depth;                          /* the scene's depth target; 0 = `out` is the finished picture (what lies on it knows no depth) */
@@ -258,6 +261,10 @@ typedef struct rsx_be_gfx {
     float time;
     float near_;                 /* the near plane of the picture's depth, cm; 0 = the game's 10 */
     const void* marks; u32 n_mark;
+    u32 calm;                           /* 1: the picture's alpha (how much of a point the game's glow takes) stays as it is */
+    u32 grabs; float grab[16][2];       /* bit i: copy the points round grab[i] (0 .. 1 of `out`, y down) into cell i of the small picture first */
+    const u32** look;                   /* where to put the address of the small picture's copy (RSX_BE_GFX_LOOK_W x _H, 64 x 80 points, RGBA8; cells of 16 x 16, four a row, the fifth
+                                         * row's first one is the whole picture): the GPU writes a cell there some pictures after its grab. NULL: nobody asks */
 } rsx_be_gfx;
 
 typedef struct rsx_draw_backend {

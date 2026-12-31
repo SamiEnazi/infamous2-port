@@ -2612,3 +2612,47 @@ en: How far from Cole the sun's shadows stay sharp. Far costs some speed in crow
 ar: إلى أي بُعد عن كول تبقى ظلال الشمس واضحة. خيار «بعيدة» يُبطئ اللعبة قليلًا في الزحام.
 en: Far
 ar: بعيدة
+
+# ---- More effects ----
+en: More particles
+ar: مزيد من الجسيمات
+en: More sparks and embers from powers, hits and explosions. Needs a little more of the graphics card.
+ar: مزيد من الشرر والجمر من القوى والضربات والانفجارات. يحتاج إلى قدر أكبر قليلًا من بطاقة الرسوميات.
+en: More smoke and debris too
+ar: مزيد من الدخان والحطام أيضًا
+en: Smoke, fire, dust and debris as well, at most x3: thick smoke costs the most fps.
+ar: يشمل أيضًا الدخان والنار والغبار والحطام، حتى x3 كحد أقصى: الدخان الكثيف هو أكثر ما يخفض fps.
+en: Realistic smoke
+ar: دخان واقعي
+en: Smoke swirls, tears into wisps, takes the light and hangs in the air for longer. Costs about nothing.
+ar: يدور الدخان ويتمزّق إلى خيوط ويتأثر بالضوء ويبقى في الهواء مدة أطول. لا يكاد يكلّف شيئًا.
+en: Sparks and smoke hit walls
+ar: الشرر والدخان يصطدمان بالجدران
+en: Sparks bounce off walls, floors and people, and smoke spreads along them. Only what is on the screen counts. Costs up to 1 fps.
+ar: يرتد الشرر عن الجدران والأرضيات والناس، وينتشر الدخان على امتدادها. لا يُحسب إلا ما يظهر على الشاشة. يكلّف حتى 1 fps.
+en: Bolts break stone and ripple water
+ar: الصواعق تكسر الحجر وتموّج الماء
+en: Cole's bolts knock chips and dust off walls and floors, leave craters there for half a minute (only drawn), and throw up drops and rings on water. Costs up to 1 fps.
+ar: تنتزع صواعق كول شظايا وغبارًا من الجدران والأرضيات، وتترك فيها حفرًا لنصف دقيقة (رسمًا فقط)، وتثير قطرات وحلقات على الماء. يكلّف حتى 1 fps.
+en: Smoke moves as you pass
+ar: يتحرك الدخان عند مرورك
+en: Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.
+ar: يفسح الدخان الطريق للناس والسيارات والأشياء التي تتحرك خلاله، ولانفجارات كول، ويدور خلفها. لا يكاد يكلّف شيئًا.
+en: Smoke flows like a fluid
+ar: الدخان ينساب كالسوائل
+en: The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke. On integrated graphics it takes about an eighth of the fps: better off there.
+ar: تتم محاكاة الهواء نفسه: تدفع الانفجارات الدخان بعيدًا، فيرتفع ويزحف على الجدران ويلتئم خلفك، وتنجرف الشرارات معه. يحتاج إلى «دخان واقعي». على بطاقات الرسوميات المدمجة يستهلك نحو ثُمن الإطارات في الثانية: من الأفضل إيقافه هناك.
+en: Extra sparks' brightness
+ar: سطوع الشرر الإضافي
+en: Auto: the more sparks, the less light each extra one gives, so many together do not turn white.
+ar: تلقائي: كلما زاد الشرر قلّ ضوء كل شرارة إضافية، كي لا يصير الكثير منه معًا أبيض.
+en: Extra sparks last
+ar: مدة الشرر الإضافي
+en: To x1.5
+ar: حتى x1.5
+en: To x2
+ar: حتى x2
+en: To x3
+ar: حتى x3
+en: The extra sparks fly on for longer, fall further and bounce more often.
+ar: يطير الشرر الإضافي مدة أطول ويسقط إلى مسافة أبعد ويرتد مرات أكثر.

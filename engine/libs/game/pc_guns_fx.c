@@ -324,6 +324,7 @@ static float hit_late(pc_gfx_keep* m, const pc_shot* e, const pc_shot* shot, int
     m->hit[k].id = e->id; m->hit[k].late = late; m->hit[k].born = now;
     return late;
 }
+int (*g_pc_gfx_wet)(const float at[3]);
 static void keep_mark(pc_gfx_keep* m, const pc_shot* e, const float at[3], float size, double born)
 {
     for (uint32_t k = 0; k < KEEP_MARKS; k++) if (m->mark[k].id == e->id) return;
@@ -1114,7 +1115,8 @@ void pc_guns_fx_make(const pc_gfx_view* view, const pc_guns_state* st, const pc_
     }
     g->most = 0.0f;
     for (int i = 0; i < n; i++) if (shot[i].kind == PC_SHOT_MINE && shot_ok(&shot[i])) mine(g, &shot[i], i == waits);
-    for (uint32_t k = 0; k < KEEP_MARKS; k++) if (m->mark[k].id) scorch(g, m->mark[k].at, m->mark[k].n, m->mark[k].size, (float)(st->time - m->mark[k].born), m->mark[k].bullet, m->mark[k].id);
+    for (uint32_t k = 0; k < KEEP_MARKS; k++) if (m->mark[k].id && m->mark[k].size > 0.0f && g_pc_gfx_wet && g_pc_gfx_wet(m->mark[k].at)) m->mark[k].size = 0.0f;      /* no soot on water */
+        else if (m->mark[k].id && m->mark[k].size > 0.0f) scorch(g, m->mark[k].at, m->mark[k].n, m->mark[k].size, (float)(st->time - m->mark[k].born), m->mark[k].bullet, m->mark[k].id);
 
     const int v0 = s->nv, m0 = s->n_mark;
     if (out && m->have_muzzle && !g->scoped) {
@@ -1408,6 +1410,24 @@ static void tint_all(pc_gfx_scene* s)
     for (int i = 0; i < s->nv; i++) if (s->v[i].kind != (float)PC_GFX_FLAT) tinted(&s->v[i].r, t);
     for (int i = 0; i < s->n_mark; i++) tinted(s->mark[i].col, t);
     for (int i = 0; i < s->n_light; i++) tinted(s->light[i].col, t);
+}
+void pc_guns_fx_arcs(const pc_gfx_view* view, pc_gfx_scene* s, const float at[3], const float n[3], uint32_t seed, int count, int leaps, float reach, float i, double now)
+{
+    static const float blue[3] = { 0.42f, 0.68f, 1.30f };
+    if (!view_ok(view) || !pcg_fine(at) || !pcg_fine(n) || !(i > 0.01f)) return;
+    pen P, *g = &P; memset(g, 0, sizeof *g);
+    g->s = s; g->w = view; g->now = now; g->nearer = 1.0f; g->room = 1.0f; g->cm = 0.5f * view->px / view->tan[1];
+    { const float down[3] = { 0, 0, -1 }; see_dir(g, down, g->down); }
+    float p[3], d[3]; see(g, at, p); see_dir(g, n, d);
+    if (p[2] < NEAR_CM || p[2] > 9000.0f) return;
+    const int v0 = s->nv;
+    crackle(g, seed, p, d, count, reach, 0.0f, 0.55f, i, blue, now, 19.0f);
+    crackle(g, seed + 977u, p, d, leaps, reach * 0.45f, 1.0f, 0.40f, i * 0.8f, blue, now, 27.0f);
+    {   /* the place it comes from: small, and it trembles */
+        uint32_t hit; const float b = beat(now, 23.0f, 0.3f, &hit); glow(g, p, reach * (0.16f + 0.10f * h01(seed, hit)), blue, i * 0.7f * b, 2.6f, 2.0f);
+    }
+    const uint32_t v = g_pc_gfx_tint;
+    if (v) { const float t[3] = { (float)(v >> 16 & 255u) / 255.0f, (float)(v >> 8 & 255u) / 255.0f, (float)(v & 255u) / 255.0f }; for (int k = v0; k < s->nv; k++) tinted(&s->v[k].r, t); }
 }
 void pc_guns_fx_build(const pc_gfx_view* view, pc_gfx_scene* s)
 {

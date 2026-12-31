@@ -16,17 +16,19 @@ static const char kVkGunsFxVS[] = GFX_GLSL_BLOCK
 "void main()\n"
 "{\n"
 "    o_uv = i_uv; o_c = i_c; o_k = i_k; o_p = i_k.y;\n"
-"    if ((i_k.x > 4.5 && i_k.x < 5.5) || i_k.x > 8.5) gl_Position = vec4(i_p.x, -i_p.y, 0.5, 1.0);\n"
+"    if ((i_k.x > 4.5 && i_k.x < 5.5) || (i_k.x > 8.5 && i_k.x < 9.5)) gl_Position = vec4(i_p.x, -i_p.y, 0.5, 1.0);\n"
 "    else gl_Position = vec4(i_p.x * u.view.x + u.view.z * i_p.z, -(i_p.y * u.view.y + u.view.w * i_p.z), 0.5 * i_p.z, i_p.z);\n"
 "}\n";
 
 #define FPX_SRC(...) #__VA_ARGS__ "\n"      /* (# keeps the names from being expanded: windows.h has a min and a max) */
 static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 #include "../pc_fp_fx_eval.h"
-"layout(set = 0, binding = 1) uniform sampler2D t_z;\n"
+"layout(set = 0, binding = 1) uniform sampler2D t_z;\nlayout(set = 0, binding = 2) uniform sampler2D t_c;\nlayout(set = 0, binding = 3) uniform sampler2D t_p;\n"
 "layout(location = 0) in vec2 uv; layout(location = 1) in vec4 c; layout(location = 2) flat in vec3 k; layout(location = 3) in float share;\n"
 "layout(location = 0) out vec4 o;\n"
 "layout(constant_id = 0) const int MASK = 0;\n"          /* 1: into the temporal upscalers' mask: how much of a point is ours and new in every picture */
+/* the wall that was hit (cell k.y of 4 x 4), a little beside its middle; not seen: grey */
+"vec3 wall(vec2 j) { if (k.y < -0.5) return vec3(0.28); vec2 i = vec2(mod(floor(k.y + 0.5), 4.0), floor((k.y + 0.5) / 4.0)); return textureLod(t_c, (i + 0.5 + 0.8 * clamp(j, -0.5, 0.5)) * vec2(0.25, 0.2), 0.0).rgb; }\n"
 "float h1(float x) { return fract(sin(x * 91.3458) * 47453.5453); }\n"
 "float h2(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
 "float n2(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);\n"
@@ -34,6 +36,8 @@ static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 /* a wreath of n values around the circle, straight between them */
 "float wreath(float a, float n, float s) { float x = (a / 6.2831853 + 0.5) * n, i = floor(x), f = x - i;\n"
 "    return mix(h1(mod(i, n) + s * 7.31), h1(mod(i + 1.0, n) + s * 7.31), f); }\n"
+/* how deep a crater of radius R is at p (0 .. 1): a ragged edge, a rough floor */
+"float crater(vec2 p, float R) { vec2 q = p / R; float r = length(q) + 0.30 * (n2(q * 2.1 + k.z) - 0.5) + 0.13 * (n2(q * 6.0 - k.z) - 0.5); return (1.0 - smoothstep(0.20, 0.66, r)) * (0.80 + 0.26 * n2(q * 4.0 + k.z * 1.7) + 0.10 * n2(q * 11.0 - k.z)); }\n"
 "float scene_z(vec2 at) { if (u.misc.x < 0.5) return 1.0e6; float d = texelFetch(t_z, ivec2(at), 0).r; float n = u.misc.z, e = 1.0e-6 * n; return n * (1.0 + e) / max(1.0 + e - d, 1.0e-5); }\n"
 "vec3 heat(float h, vec3 tint) { return mix(tint * tint, tint, clamp(h * 1.7, 0.0, 1.0)) * h * 1.25 + vec3(0.75 * h * h); }\n"      /* deep at the edge, white where it is hot */
 "void main()\n"
@@ -73,6 +77,44 @@ static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 "        o = vec4(clamp(add, 0.0, 1.0), clamp(a, 0.0, 1.0)); return;\n"
 "    }\n"
 "    float sz = scene_z(gl_FragCoord.xy), z = 1.0 / gl_FragCoord.w;\n"
+"    if (kind == 12) {\n"                                   /* rings on water: they bend what is seen in it; a slope away from us has more of the sky, one towards us less */
+"        float r = length(uv), t = c.r, px = max(fwidth(r), 0.01); if (r >= share || r < 0.5) discard;\n"
+"        vec2 w = uv / r; float wob = 0.75 + 0.5 * n2(uv * 0.018 + k.z), amp = 1.4 * sqrt(c.g) * wob * exp(-0.5 * t) * smoothstep(0.0, 0.08, t) / sqrt(1.0 + r / 140.0) * smoothstep(share, 0.8 * share, r);\n"
+"        float k1 = 0.150 / (1.0 + 0.25 * t), k2 = 0.27 / (1.0 + 0.25 * t), x1 = r - 175.0 * t, x2 = r - 95.0 * t, w1 = 30.0 + 26.0 * t, w2 = 24.0 + 18.0 * t;\n"
+"        float e1 = exp(-x1 * x1 / (w1 * w1)) / (1.0 + 0.4 * k1 * k1 * px * px), e2 = 0.6 * exp(-x2 * x2 / (w2 * w2)) / (1.0 + 0.4 * k2 * k2 * px * px);\n"
+"        vec2 g = w * amp * (e1 * sin(k1 * x1) + e2 * sin(k2 * x2));\n"
+"        float al = clamp(amp * (e1 + e2) * 7.0, 0.0, 1.0) * step(z, sz + 6.0 + 0.01 * z); if (!(al > 0.004)) discard;\n"
+"        vec2 at = gl_FragCoord.xy * u.size.zw + vec2(g.x, -g.y) * 0.055 * clamp(700.0 / z, 0.2, 1.3);\n"
+"        vec3 b = textureLod(t_p, clamp(at, 0.002, 0.998), 0.0).rgb; float l = dot(b, vec3(0.3, 0.6, 0.1)), q = g.x * 0.45 - g.y * 0.9;\n"
+"        b = b * (1.0 + 1.3 * clamp(q, -0.6, 0.8)) + vec3(0.85, 0.95, 1.0) * max(q, 0.0) * (0.10 + 0.55 * l);\n"
+"        o = MASK == 1 ? vec4(al * 0.6) : vec4(clamp(b, 0.0, 1.0) * al, al); return;\n"
+"    }\n"
+"    if (kind == 14) {\n"                                   /* a crater: the eye goes down into it (8 steps), so its far side shows; light from above, cracks around */
+"        vec3 V = normalize(c.rgb); if (V.z < 0.08) discard;\n"
+"        vec2 sl = V.xy / max(V.z, 0.25), q = uv; float R = share, dm = 0.30 * R, h = 0.0;\n"
+"        for (int i = 0; i < 10; i++) { float d = crater(q, R) * dm; if (h >= d) break; h += max((d - h) * 0.6, dm * 0.02); q = uv - sl * h; }\n"
+"        float d0 = crater(q, R), e = max(R * 0.07, 0.8); vec3 N = normalize(vec3((crater(q + vec2(e, 0.0), R) - d0) * dm / e, (crater(q + vec2(0.0, e), R) - d0) * dm / e, 1.0));\n"
+"        float r = length(q) / R, an = atan(q.y, q.x), hole = smoothstep(0.02, 0.16, d0);\n"
+"        float line = abs(n2(q / R * 3.6 + k.z * 3.1) - 0.5) + 0.35 * abs(n2(q / R * 8.0 - k.z) - 0.5), reach = 0.85 + 0.75 * wreath(an, 9.0, k.z);\n"
+"        float crack = (1.0 - smoothstep(0.02, 0.075, line)) * (1.0 - smoothstep(0.55 * reach, reach, r)) * smoothstep(0.3, 0.6, r);\n"
+"        float shade = clamp(dot(N, normalize(vec3(0.35, 0.75, 0.75))) * 1.55, 0.34, 1.8) * mix(1.0, 0.74, d0) * (0.78 + 0.44 * n2(q * 0.55 + k.z));\n"
+"        vec2 at = gl_FragCoord.xy * u.size.zw; vec3 b = textureLod(t_p, at, 0.0).rgb; float l = dot(b, vec3(0.3, 0.6, 0.1));\n"
+"        vec2 wide = vec2(u.view.x, u.view.y) * 0.5 * R * 0.42 / z; vec3 m = b;\n"                                   /* the light here without the wall's own lines */
+"        for (int i = 0; i < 8; i++) { float w = float(i) * 2.399963; m += textureLod(t_p, clamp(at + vec2(cos(w), sin(w)) * wide * sqrt((float(i) + 0.5) / 8.0), 0.002, 0.998), 0.0).rgb; } m /= 9.0; l = dot(m, vec3(0.3, 0.6, 0.1));\n"
+"        vec3 stone = mix(m, vec3(l) * vec3(1.05, 1.0, 0.94), 0.55) * 1.45 + 0.02;\n"                        /* broken: no paint, no dirt on it */
+"        vec3 col = mix(b, stone * shade, hole) * (1.0 - 0.7 * crack);\n"
+"        float al = max(hole, crack) * c.a * (1.0 - smoothstep(6.0 + 0.004 * z, 14.0 + 0.008 * z, abs(sz - z) * V.z)); if (!(al > 0.004)) discard;\n"
+"        o = MASK == 1 ? vec4(0.0) : vec4(clamp(col, 0.0, 1.0) * al, al); return;\n"
+"    }\n"
+"    if (kind >= 10) {\n"                                   /* (rsx_hits_fx.inc) a chip of the wall, its dust, a drop: covered by their colour, no light of their own */
+"        float r2 = dot(uv, uv), al = c.a; vec3 col;\n"
+"        if (kind == 10) { vec3 b = wall(uv); float l = dot(b, vec3(0.3, 0.6, 0.1)); col = (mix(b, vec3(l), 0.35) * 1.75 + 0.045) * c.rgb; al *= step(z, sz + 2.0); }\n"
+"        else if (kind == 11) { float n = 0.55 * n2(uv * 2.3 + k.z) + 0.3 * n2(uv * 5.1 - k.z) + 0.15 * n2(uv * 11.0 + k.z); al *= max(1.0 - r2, 0.0) * smoothstep(0.22, 0.75, n + 0.35 * (1.0 - r2)) * smoothstep(0.0, 30.0, sz - z);\n"
+"            col = wall(vec2(0.0)); col = (mix(vec3(dot(col, vec3(0.3, 0.6, 0.1))), col, 0.6) * 1.35 + 0.05) * c.rgb; }\n"
+"        else { al *= (1.0 - smoothstep(0.45, 1.0, r2)) * step(z, sz + 2.0); vec3 b = wall(uv * 0.5); float l = dot(b, vec3(0.3, 0.6, 0.1)); col = (mix(b, vec3(l), 0.5) * 1.5 + 0.13 + (0.25 + 0.7 * l) * max(0.0, 1.0 - 3.0 * dot(uv - vec2(-0.2, 0.3), uv - vec2(-0.2, 0.3)))) * c.r; }\n"
+"        if (!(al > 0.004)) discard;\n"
+"        al = min(al, 1.0); o = MASK == 1 ? vec4(al) : vec4(clamp(col, 0.0, 1.0) * al, al); return;\n"
+"    }\n"
 "    if (kind == 4) {\n"                                     /* on a surface */
 "        Mark m = u.m[int(share + 0.5)];\n"
 "        vec2 nd = gl_FragCoord.xy * u.size.zw * 2.0 - 1.0;\n"

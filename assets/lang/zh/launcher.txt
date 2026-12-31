@@ -1143,3 +1143,15 @@ en: How far from Cole the sun's shadows stay sharp. Far costs some speed in crow
 zh: 阳光的阴影在离科尔多远的范围内保持清晰。选“远”时，人群密集处会稍慢一些。
 en: Far
 zh: 远
+
+# ---- More effects ----
+en: x1.5
+zh: x1.5
+en: x2
+zh: x2
+en: x3
+zh: x3
+en: x5
+zh: x5
+en: x8
+zh: x8

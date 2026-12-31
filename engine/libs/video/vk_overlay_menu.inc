@@ -1115,6 +1115,44 @@ static void page_lighting(Rows& R)
 static void page_effects(Rows& R)
 {
     const bool cmp = s_lfx.comparing;
+    { static const char* const kVal[] = { "1", "1.5", "2", "3", "5", "8" };   /* pc_fx.c */
+      const char* e = getenv("PS3_PC_FX_MORE");
+      const double v = e ? atof(e) : 1.0;
+      const int cur = v >= 6.5 ? 5 : v >= 4.0 ? 4 : v >= 2.5 ? 3 : v >= 1.75 ? 2 : v >= 1.25 ? 1 : 0;
+      mrow_choice(R, "fxmore", "More particles", vs({ "As game", "x1.5", "x2", "x3", "x5", "x8" }), cur, [](int i) { fx_set("PS3_PC_FX_MORE", kVal[i]); })
+          .d("More sparks and embers from powers, hits and explosions. Needs a little more of the graphics card.").c(1).ex("PS3_PC_FX_MORE"); }
+    { const char* e = getenv("PS3_PC_FX_MORE_SMOKE");
+      mrow_toggle(R, "fxsmoke", "More smoke and debris too", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_MORE_SMOKE", on ? "1" : "0"); })
+          .d("Smoke, fire, dust and debris as well, at most x3: thick smoke costs the most fps.").c(2).ex("PS3_PC_FX_MORE_SMOKE"); }
+    { const char* e = getenv("PS3_PC_FX_SMOKE_REAL");
+      mrow_toggle(R, "fxreal", "Realistic smoke", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_SMOKE_REAL", on ? "1" : "0"); })
+          .d("Smoke swirls, tears into wisps, takes the light and hangs in the air for longer. Costs about nothing.").c(1).ex("PS3_PC_FX_SMOKE_REAL"); }
+    { const char* e = getenv("PS3_PC_FX_HIT");
+      mrow_toggle(R, "fxhit", "Sparks and smoke hit walls", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_HIT", on ? "1" : "0"); })
+          .d("Sparks bounce off walls, floors and people, and smoke spreads along them. Only what is on the screen counts. Costs up to 1 fps.").c(1).ex("PS3_PC_FX_HIT"); }
+    { const char* e = getenv("PS3_PC_FX_IMPACT");
+      mrow_toggle(R, "fximpact", "Bolts break stone and ripple water", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_IMPACT", on ? "1" : "0"); })
+          .d("Cole's bolts knock chips and dust off walls and floors, leave craters there for half a minute (only drawn), and throw up drops and rings on water. Costs up to 1 fps.").c(1).ex("PS3_PC_FX_IMPACT"); }
+    { const char* e = getenv("PS3_PC_FX_WAKE");
+      mrow_toggle(R, "fxwake", "Smoke moves as you pass", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_WAKE", on ? "1" : "0"); })
+          .d("Smoke gives way to people, cars and things that move through it, and to Cole's blasts, and swirls behind them. Costs about nothing.").c(0).ex("PS3_PC_FX_WAKE"); }
+    { const char *e = getenv("PS3_PC_FX_FLUID"), *r = getenv("PS3_PC_FX_SMOKE_REAL");
+      mrow_toggle(R, "fxfluid", "Smoke flows like a fluid", e && *e == '1', [](bool on) { fx_set("PS3_PC_FX_FLUID", on ? "1" : "0"); })
+          .d("The air itself is simulated: explosions push smoke away, it rises, rolls along walls and closes behind you, and sparks are caught in it. Needs Realistic smoke. On integrated graphics it takes about an eighth of the fps: better off there.").c(2).off(!s_census && !(r && *r == '1')).ex("PS3_PC_FX_FLUID"); }
+    { const char* m = getenv("PS3_PC_FX_MORE");
+      const bool none = !s_census && !(m && atof(m) > 1.0);
+      { static const char* const kVal[] = { "auto", "100", "70", "50", "30" };
+        const char* e = getenv("PS3_PC_FX_MORE_LIGHT");
+        const int p = e && *e >= '0' && *e <= '9' ? atoi(e) : -1;
+        const int cur = p < 0 ? 0 : p >= 85 ? 1 : p >= 60 ? 2 : p >= 40 ? 3 : 4;
+        mrow_choice(R, "fxlight", "Extra sparks' brightness", vs({ "Auto", "100%", "70%", "50%", "30%" }), cur, [](int i) { fx_set("PS3_PC_FX_MORE_LIGHT", kVal[i]); })
+            .d("Auto: the more sparks, the less light each extra one gives, so many together do not turn white.").c(0).off(none).ex("PS3_PC_FX_MORE_LIGHT"); }
+      { static const char* const kVal[] = { "1", "1.5", "2", "3" };
+        const char* e = getenv("PS3_PC_FX_MORE_LIFE");
+        const double v = e ? atof(e) : 1.0;
+        const int cur = v >= 2.5 ? 3 : v >= 1.75 ? 2 : v >= 1.25 ? 1 : 0;
+        mrow_choice(R, "fxlife", "Extra sparks last", vs({ "As game", "To x1.5", "To x2", "To x3" }), cur, [](int i) { fx_set("PS3_PC_FX_MORE_LIFE", kVal[i]); })
+            .d("The extra sparks fly on for longer, fall further and bounce more often.").c(1).off(none).ex("PS3_PC_FX_MORE_LIFE"); } }
     { static const char* const kVal[] = { "1", "2", "full" };
       const char* e = getenv("PS3RECOMP_FX_RES");
       int cur = 0;
@@ -1577,7 +1615,8 @@ static const PageFn kPageFn[TAB_ABOUT + 1] = { page_display, page_graphics, page
 static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
-    "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
+    "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_PC_FX_MORE", "PS3_PC_FX_MORE_SMOKE", "PS3_PC_FX_MORE_LIGHT", "PS3_PC_FX_MORE_LIFE",
+    "PS3_PC_FX_SMOKE_REAL", "PS3_PC_FX_HIT", "PS3_PC_FX_IMPACT", "PS3_PC_FX_WAKE", "PS3_PC_FX_FLUID", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
     "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
 
 /* [menu-g] A group's rows (kGroups' `rows`, vk_overlay.cpp): page rows by id, the rest of a page ("*"),

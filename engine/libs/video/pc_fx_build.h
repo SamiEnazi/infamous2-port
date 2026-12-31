@@ -26,6 +26,18 @@ typedef struct pc_fx_src {
     /* An emitter that comes from the CPU: its living particles as job 201 left them (guest memory, 32 bytes each), standing at
      * tick old_at. They come behind the new ones in births[], where and as fast as they are. */
     const uint8_t* old; uint32_t n_old; int32_t old_at;
+    /* (more particles) more: so many extra ones for each the game has born (0 = the game's own number, 0.5, 1, 2 .. 7), of the kinds
+     * that fly along their speed (sparks, embers, drops); smoke: the spinning cards too (smoke, dust, debris). max_all: extra
+     * ones are only added while a step's particles are fewer than this. added: how many it were (or NULL) */
+    float more; int smoke; uint32_t max_all; uint32_t* added;
+    /* dim = how much of the extra ones' light is taken away (0 .. 1), smoke_dim: the spinning cards'; smoke_more: the most extra
+     * cards a card (they fill the screen: fire turns white, and the fps go there). life: each extra spark (not smoke) lives
+     * 1 .. so many times as long (0 or 1 = the game's time), so it falls further and bounces more often */
+    float dim, smoke_dim, smoke_more, life;
+    /* split: with the air as a fluid, so many extra ones for each card of smoke; all of them are small then (the mark 2 in word 7) */
+    float split;
+    int real;                      /* 1 = smoke and dust move and shade as FXG_SMOKE says (pc_fx_gpu.h). It gets no extra cards: its puffs
+                                    * have wisps of their own and stay longer, and three times the cards cost 9 of 57 fps on a Radeon 660M */
 } pc_fx_src;
 
 void pc_fx_build_globals(const uint8_t* S, fxg_globals* g);

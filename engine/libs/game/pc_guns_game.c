@@ -116,7 +116,7 @@ enum { MIDDLE = 95, SHOULDER = 145, EYES = 165, HEAD = 150, TOP = 215 };      /*
 static uint32_t s_cole;
 static uint32_t s_n_ray, s_part, s_part_of;             /* the last person a ray met, and where on his body */
 static uint32_t s_shape, s_shape_of;                    /* the last thing a ray met, and its shape */
-static uint32_t s_met, s_met_shape;                     /* the probe's: what the last ray met, whatever it is */
+static uint32_t s_met, s_met_shape, s_met_tri;                     /* the probe's: what the last ray met, whatever it is */
 /* the object of a shape (0x176904 reads it so), 0 = the shape is not a whole one */
 static uint32_t object_of(uint32_t s) { if (!ok(s, 0xCu) || !ok(R32(s), 0x44u)) return 0; const uint32_t b = R32(s + 8u); return ok(b, 0x28u) ? R32(b + 0x24u) : 0; }
 static int ray(void* u, const float a[3], const float b[3], uint32_t skip, pcg_hit* h)
@@ -145,7 +145,7 @@ static int ray(void* u, const float a[3], const float b[3], uint32_t skip, pcg_h
     if (pcg_dot(h->n, d) > 0.0f) for (int k = 0; k < 3; k++) h->n[k] = -h->n[k];
     const uint32_t s = R32(shape), o = owner_of(R32(R32(s + 8u) + 0x24u));
     const int cls = class_at(o);
-    s_met = o; s_met_shape = s;
+    s_met = o; s_met_shape = s; s_met_tri = R32(part) >> 16;
     if (cls >= 5 && o != s_cole) h->object = o;
     if (cls == CLS_NPC || cls == CLS_BEAST) {
         h->enemy = 1;
@@ -851,8 +851,19 @@ static void new_world(void)
     fprintf(stderr, "[guns] a new world: %d shots, %d balls, %d ends, %d fences, %d blows and %d waiting shots of the old one are gone\n", s_sim.n_shot, balls, mines, fences, s_sim.n_late, s_due.n);
     pcg_sim_reset(&s_sim); pcg_trigger_reset(&s_trigger); s_part_of = 0; s_due.n = 0; memset(&s_come, 0, sizeof s_come); s_load.on = 0; s_scope = 0;
 }
+#include "pc_hits_game.inc"
+static void hits_tick(struct ppu_context* ctx, uint32_t cole)
+{
+    if (__builtin_expect(!pc_hits_wanted(), 1)) { s_hq.n = 0; return; }
+    if (s_ctx || !ok(cole, 0x2600u) || R32(cole) != VT_COLE) return;
+    const uint32_t was = s_cole, met = s_met, met_shape = s_met_shape;
+    s_ctx = ctx; s_cole = cole;
+    hits_frame(cole);
+    s_ctx = 0; s_cole = was; s_met = met; s_met_shape = met_shape;
+}
 void pc_guns_game_frame(struct ppu_context* ctx, uint32_t cole)
 {
+    hits_tick(ctx, cole);
     if (__builtin_expect(!pc_guns_on(), 1)) return;
     if (s_ctx || !ok(cole, 0x2600u) || R32(cole) != VT_COLE) return;       /* (never inside itself) */
     if (!s_cole) pc_guns_clock(clock_stands);
@@ -898,6 +909,7 @@ static void thing_probe(uint32_t victim, uint32_t d)
 void pc_guns_game_event(struct ppu_context* ctx, uint32_t event, uint32_t a0, uint32_t a1)
 {
     (void)ctx;
+    hits_event(event, a0);
     if (!pc_guns_on()) return;
     if (event == 88) pc_guns_game_new_world();
     if (event == 11) { if (s_thing && a0 == s_thing) s_thing_counts++; if (probe()) thing_probe(a0, a1); }

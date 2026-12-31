@@ -48,6 +48,7 @@ typedef struct { float at[3], in, out, col[3]; } pc_gfx_light;
 /* what colour Cole's electricity has (any thread): 0 = as it was made, blue; else 0x01RRGGBB: what is blue in all this takes that colour, with its whites kept.
  * The game's side sets it: the player's lightning colour, else red-orange while he is infamous. Bullets with a colour of their own keep it */
 extern volatile uint32_t g_pc_gfx_tint;
+extern int (*g_pc_gfx_wet)(const float at[3]);     /* (rsx_hits_fx.inc) is that place on water? NULL: nobody knows */
 
 #define PC_GFX_VERTS 12288
 #define PC_GFX_IDX   36864
@@ -67,6 +68,9 @@ typedef struct {
 int pc_guns_fx_take(double wall);      /* wall: seconds of any clock that never stands */
 /* picks the frame this picture shows (its camera), then the lights and shapes. s->v and s->ix are given */
 void pc_guns_fx_build(const pc_gfx_view* view, pc_gfx_scene* s);
+/* (rsx_hits_fx.inc) current that runs over what was hit: `count` crooked arcs from `at` along the surface with the normal n, `leaps` of them through the air. They are put behind
+ * what is in s already. i: how bright, now: seconds, `seed`: which hit */
+void pc_guns_fx_arcs(const pc_gfx_view* view, pc_gfx_scene* s, const float at[3], const float n[3], uint32_t seed, int count, int leaps, float reach, float i, double now);
 /* the same out of values that are handed in (the tests): `keep` is the marks' memory, all zero at first */
 typedef struct pc_gfx_keep pc_gfx_keep;
 /* how much of the game's own glow at his gun hand is to be drawn (1 = all of it, no gun is out), and where that hand is; any thread */

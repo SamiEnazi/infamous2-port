@@ -23,24 +23,26 @@ static struct {
     pc_gfx_scene s;
     pc_gfx_vert* v[GFX_RING]; u16* ix[GFX_RING]; pc_gfx_mark mark[GFX_RING][PC_GFX_MARKS];
     u64 ns, n, verts, no_cam, ns_most; u32 most;
+    int hits;                           /* rsx_hits_fx.inc has something in this picture */
     int rush; pc_fp_rush r;             /* (first person) he rushes in this picture, and how */
 } s_gfx;
 
 static u32 gfx_be(u32 ea) { const u8* p = vm_base + ea; return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
 static float gfx_f(u32 ea) { const u32 w = gfx_be(ea); float f; memcpy(&f, &w, 4); return f; }
 /* the camera of the picture that begins now: eng_camera_send has where it stands and why the other slot */
-static int gfx_camera(void)
+static int gfx_camera_read(pc_gfx_view* c)
 {
     static u32 at = ~0u;
     if (at == ~0u) { const char* e = getenv("PS3_UP_CAMERA"); at = e && *e ? (u32)strtoul(e, NULL, 16) : 0x00A94600u; }
     if (!at || !vm_base) return 0;
     const u32 slot = at + 0x2B0u + 96u * (1u - (gfx_be(at + 0x290u) & 1u));
-    pc_gfx_view* c = &s_gfx.cam;
     c->tan[0] = gfx_f(slot + 8u); c->tan[1] = gfx_f(slot + 12u);
     for (u32 k = 0; k < 3u; k++) { c->ahead[k] = gfx_f(slot + 32u + 4u * k); c->right[k] = -gfx_f(slot + 48u + 4u * k); c->up[k] = gfx_f(slot + 64u + 4u * k); c->eye[k] = gfx_f(slot + 80u + 4u * k); }
     const float l = c->ahead[0] * c->ahead[0] + c->ahead[1] * c->ahead[1] + c->ahead[2] * c->ahead[2];
     return c->tan[0] > 0.02f && c->tan[0] < 20.0f && c->tan[1] > 0.02f && c->tan[1] < 20.0f && l > 0.98f && l < 1.02f;
 }
+static int gfx_camera(void) { return gfx_camera_read(&s_gfx.cam); }
+#include "rsx_hits_fx.inc"
 static void gfx_clear(u32 mask)
 {
     if (!(mask & RSX_CLEAR_DEPTH)) return;
@@ -53,9 +55,11 @@ static void gfx_clear(u32 mask)
     s_gfx.phase = 0; s_gfx.built = 0; s_gfx.s.nv = s_gfx.s.ni = s_gfx.s.tick_n = 0;
     s_gfx.live = pc_guns_fx_take((double)ps3_ft_now() * 1e-9);
     s_gfx.rush = pc_fp_on() && s_po.have && pc_fp_rushes(&s_gfx.r) && s_gfx.r.fast > 0.03f;
-    if (!s_gfx.live && s_gfx.warm && !s_gfx.rush) return;
+    s_gfx.hits = pc_fx_impact_on();
+    if (!s_gfx.live && s_gfx.warm && !s_gfx.rush && !s_gfx.hits) return;
     s_gfx.cam_ok = gfx_camera();
-    if (!s_gfx.cam_ok) { s_gfx.no_cam++; return; }
+    if (!s_gfx.cam_ok) { s_gfx.no_cam++; s_gfx.hits = 0; return; }
+    if (s_gfx.hits && !(s_gfx.hits = hx_step(&s_gfx.cam)) && !s_gfx.live && s_gfx.warm && !s_gfx.rush) return;
     s_gfx.phase = 1;
 }
 /* PS3_PC_GUNS_FX_SHOTS=<start of a file name>: a picture of the game while something is to be seen, at most one every 45 ms, and up to
@@ -172,16 +176,21 @@ static void gfx_lights_put(rsx_gpu_light_params* p)
     }
     p->count = (float)n;
 }
+static u32 s_gfx_calm;
+static int s_gfx_own;               /* gfx_send: the hits' triangles, from this corner on (0: the guns') */
 static void gfx_send(u32 slot, u32 depth, int first, int n)
 {
     const u32 q = g.surfaces[slot].kq > 4u ? g.surfaces[slot].kq : 4u;
     rsx_be_gfx p;
     memset(&p, 0, sizeof p);
-    p.out = g.surfaces[slot].handle; p.depth = depth;
+    p.out = g.surfaces[slot].handle; p.depth = depth; p.calm = s_gfx_calm;
     p.out_w = eng_fxres_px(g.surfaces[slot].w, q); p.out_h = eng_fxres_px(g.surfaces[slot].h, q);
     const u16* ix = s_gfx.s.ix + first;
     p.ix = ix; p.ni = (u32)n;
-    if (depth) { p.v = s_gfx.s.v; p.nv = (u32)s_gfx.s.nv; p.base = 0; }
+    if (s_gfx_own) {
+        p.base = (u32)s_gfx_own - 1u; p.v = s_gfx.s.v + p.base; p.nv = (u32)s_gfx.s.nv - p.base; p.grabs = s_hx.want;
+        memcpy(p.grab, s_hx.grab, sizeof p.grab); p.look = &s_hx.look;
+    } else if (depth) { p.v = s_gfx.s.v; p.nv = (u32)s_gfx.s.nv; p.base = 0; }
     else { p.base = ix[0]; p.v = s_gfx.s.v + p.base; p.nv = (u32)s_gfx.s.nv - p.base; }
     p.view[0] = 1.0f / s_gfx.cam.tan[0]; p.view[1] = 1.0f / s_gfx.cam.tan[1];
     if (depth && s_up_gate_tmp && g.be->get_jitter) { p.view[2] = s_jit_last[0]; p.view[3] = s_jit_last[1]; }      /* [up] as the scene's own draws */
@@ -251,7 +260,21 @@ static void gfx_draw(void)
                 fprintf(stderr, "[guns] own effects: into 0x%08X, depth 0x%08X\n", g.surfaces[in].offset, s_gfx.zoff);
             }
         }
+        if (s_gfx.hits && s_hx.want && z >= 0) { s_gfx_own = s_gfx.s.nv + 1; gfx_send((u32)in, g.zdepths[z].handle, 0, 0); s_gfx_own = 0; s_hx.want = 0; }      /* the walls, before our own light is on them */
         if (n > 0 && z >= 0) gfx_send((u32)in, g.zdepths[z].handle, 0, n);
+        if (s_gfx.hits && z >= 0) {
+            int i0 = s_gfx.s.ni; s_gfx_own = s_gfx.s.nv + 1;
+            hx_rings(&s_gfx.cam, &s_gfx.s);
+            if (s_gfx.s.ni > i0) { s_gfx_calm = 1; gfx_send((u32)in, g.zdepths[z].handle, i0, s_gfx.s.ni - i0); s_gfx_calm = 0; i0 = s_gfx.s.ni; s_gfx_own = s_gfx.s.nv + 1; }
+            const u64 t0 = ps3_ft_now();
+            hx_live(&s_gfx.cam, &s_gfx.s);
+            hx_build(&s_gfx.cam, &s_gfx.s);
+            { static u64 ns; static u32 pics, most; static int say = -1; if (say < 0) { const char* e = getenv("PS3_PC_FX_HIT_LOG"); say = e && *e == '1'; }
+              ns += ps3_ft_now() - t0; if ((u32)s_hx.n > most) most = (u32)s_hx.n;
+              if (say && ++pics % 120u == 0) { fprintf(stderr, "[hits] %u pictures, %.0f us each, %u hits shown, at most %u pieces\n", pics, (double)ns / 1000.0 / pics, s_hx.made, most); } }
+            if (s_gfx.s.ni > i0) gfx_send((u32)in, g.zdepths[z].handle, i0, s_gfx.s.ni - i0);
+            s_gfx_own = 0; s_gfx.hits = 0;
+        }
         s_gfx.phase = s_gfx.s.tick_n ? 2 : 0;
     }
     if (s_gfx.phase == 2) { if (comp) s_gfx.phase = 3; return; }
@@ -283,7 +306,7 @@ static void gfx_present(void)
 static void gfx_install(void)
 {
     memset(&s_gfx, 0, sizeof s_gfx);
-    if (!(pc_guns_on() || pc_fp_on() || pc_guns_fx_test_on()) || !g.be->gfx_caps || !g.be->gfx_run) return;
+    if (!(pc_guns_on() || pc_fp_on() || pc_guns_fx_test_on() || pc_hits_wanted()) || !g.be->gfx_caps || !g.be->gfx_run) return;
     { const char* e = getenv("PS3_PC_GUNS_FX"); if (e && e[0] == '0') { fprintf(stderr, "[guns] PS3_PC_GUNS_FX=0: no effects\n"); return; } }
     if (!g.be->gfx_caps(g.be->user)) return;
     for (u32 k = 0; k < GFX_RING; k++) {
