@@ -146,7 +146,7 @@ int pc_fx_hit_on(void) { return s_hit; }
 static volatile int s_fluid;                                         /* PS3_PC_FX_FLUID = 1: FXG_FLUID; only FXG_SMOKE stirs the air */
 int pc_fx_fluid_on(void) { return s_fluid && s_smoke_real; }
 static int fluid_apply(const char* v) { s_fluid = v && *v == '1'; return 1; }
-static volatile int s_impact, s_wake, s_wanted;                      /* PS3_PC_FX_IMPACT, PS3_PC_FX_WAKE (pc_hits.h) */
+static volatile int s_impact, s_wake;                                /* PS3_PC_FX_IMPACT, PS3_PC_FX_WAKE (pc_hits.h) */
 int pc_fx_impact_on(void) { return s_impact; }
 int pc_fx_wake_on(void) { return s_wake; }
 int pc_fx_movers_on(void) { return s_wake || pc_fx_fluid_on(); }

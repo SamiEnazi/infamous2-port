@@ -127,6 +127,12 @@ static int hx_colour(const float wall[3], const float all[3], float o[3])
     if (hue > 48.0f || (top > 0.62f && sat < 0.38f)) return MT_STONE;          /* light, a little yellow: plaster */
     return MT_WOOD;
 }
+/* red-brown: brick or its paint, where a house's front has it */
+static int hx_ruddy(const float q[3])
+{
+    const float low = q[2] < q[1] ? q[2] : q[1];
+    return q[0] > low && q[0] >= q[1] && q[0] - low > 0.28f * q[0] && 60.0f * (q[1] - q[2]) < 24.0f * (q[0] - low);
+}
 /* A bolt's own light is on the wall it comes to, and the dust of the one before hangs there: one and the same place would be stone now
  * and wood then. So a place that is hit again within three seconds stays what it was, and what is seen in such light (blue, or much
  * brighter than the wall beside it, within two seconds of a shot) is what the nearest place of the same wall is that was seen in peace.
@@ -140,13 +146,16 @@ static void hx_settle(int c)
     for (u32 i = 0; i < have; i++) {
         const float d[3] = { at[0] - s_hx.spot[i].at[0], at[1] - s_hx.spot[i].at[1], at[2] - s_hx.spot[i].at[2] }, *m = s_hx.spot[i].n;
         const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], off = d[0] * m[0] + d[1] * m[1] + d[2] * m[2];
-        if (s_hx.spot[i].cls != s_hx.of[c].cls || n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < 0.95f || off > 40.0f || off < -40.0f) continue;
+        if (s_hx.spot[i].cls != s_hx.of[c].cls || n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < 0.95f || off > 10.0f || off < -10.0f) continue;      /* (a window's frame stands 20 cm out, and is stone) */
         if (dd < ds && now - s_hx.spot[i].hit < 4320) { ds = dd; same = (int)i; }
-        if (dd < db && s_hx.spot[i].calm && fabsf(d[2]) < 400.0f) {      /* (a front may have another foot) */ db = dd; best = (int)i; }
+        const int little = s_hx.spot[i].mt != MT_STONE && s_hx.spot[i].mt != MT_BRICK && !hx_ruddy(s_hx.spot[i].hue);      /* a door, a post, a creeper: not the whole front */
+        if (dd < db && s_hx.spot[i].calm && fabsf(d[2]) < 400.0f && (!little || dd < 200.0f * 200.0f)) {      /* (a front may have another foot) */ db = dd; best = (int)i; }
     }
     if (seen && best >= 0 && (hue[0] < s_hx.spot[best].hue[0] * 0.75f || hue[1] < s_hx.spot[best].hue[1] * 0.75f)) best = -1;      /* darker than that: not the same with light on it */
     const int warm = hue[0] > hue[2] * 1.35f;                                   /* no blue light makes this */
-    const int lit = busy && !warm && (hue[2] > hue[0] * 1.06f || (best >= 0 && hue[2] > s_hx.spot[best].hue[2] * 1.5f)), calm = seen && !lit && (!busy || warm || best >= 0);
+    int more = best >= 0;                                                       /* the wall beside it, and light on top: at least as much of each colour, and of blue the most */
+    if (more) { const float *b = s_hx.spot[best].hue, dr = hue[0] - b[0], dg = hue[1] - b[1], db_ = hue[2] - b[2]; more = hue[2] > b[2] * 1.5f || (hue[2] > b[2] * 1.2f && dr > -0.05f * b[0] && dg > -0.05f * b[1] && db_ >= dr); }
+    const int lit = busy && !warm && (hue[2] > hue[0] * 1.06f || more), calm = seen && !lit && (!busy || warm || best >= 0);
     int use = same;
     if (same >= 0) {
         s_hx.spot[same].hit = now;
@@ -192,7 +201,7 @@ static int hx_made_of(const pc_hit* h, int cell)
     if (!thing) {                                                              /* the city itself; by pictures of places that were hit */
         const float *q = s_hx.hue[cell], top = q[0] > q[1] ? q[0] : q[1], low = q[2] < q[1] ? q[2] : q[1], sat = top > 0.0f ? (top - low) / top : 0.0f, hue = q[0] > low ? 60.0f * (q[1] - q[2]) / (q[0] - low) : 0.0f;
         if (h->n[2] > 0.70f) return m == MT_WOOD || (m == MT_STONE && q[0] >= q[1] && q[1] >= q[2] && sat > 0.12f && hue > 15.0f) ? MT_EARTH : m;      /* brown, and one walks on it; pavement is grey or blue */
-        if (m == MT_WOOD && sat > 0.28f && hue < 24.0f && fabsf(h->n[2]) < 0.5f) return MT_BRICK;                                                   /* red-brown and upright: a house's front */
+        if (m == MT_WOOD && hx_ruddy(q) && fabsf(h->n[2]) < 0.5f) return MT_BRICK;                                                   /* red-brown and upright: a house's front */
     }
     return m;
 }
