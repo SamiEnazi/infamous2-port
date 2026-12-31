@@ -469,7 +469,7 @@ std::string Settings::Value(const SettingRow& r) const
 std::string Settings::Help(const SettingRow& r) const
 {
     if (r.kind == SettingRow::InGame) return r.hint + " Only while the game runs: press F2 there.";
-    if (r.key == "menulang") return Tr(r.hint) + Gap() + Tr("Automatic: Arabic when the game's text is Arabic, Portuguese when the game's text or the PC is, Chinese when the PC is, else English.");
+    if (r.key == "menulang") return Tr(r.hint) + Gap() + Tr("Automatic: Arabic when the game's text is Arabic, Portuguese or Spanish when the game's text or the PC is, Chinese when the PC is, else English.");
     if (r.kind != SettingRow::Choice || r.ini.size() != 1 || r.ini[0] != presetIni || levels.empty()) return r.hint;
     int l = Level();
     std::string lv = levels[l >= 0 ? (size_t)l : std::min<size_t>(2, levels.size() - 1)], s;

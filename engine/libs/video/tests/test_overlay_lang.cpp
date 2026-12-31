@@ -1,7 +1,7 @@
-/* The menu in Arabic, in Chinese and in Portuguese without a game: ImGui, the real fonts, the real menu.txt and vk_overlay_lang.cpp, drawn by the processor.
+/* The menu in Arabic, in Chinese, in Portuguese and in Spanish without a game: ImGui, the real fonts, the real menu.txt and vk_overlay_lang.cpp, drawn by the processor.
  *   g++ -std=c++17 -O1 -Iengine/third_party/imgui -I<SDL3>/include engine/libs/video/tests/test_overlay_lang.cpp \
  *       engine/libs/video/vk_overlay_lang.cpp engine/third_party/imgui/imgui{,_draw,_tables,_widgets}.cpp <SDL3 library> -o work/tmp/test_overlay_lang
- *   PS3_LANG_DIR=assets/lang work/tmp/test_overlay_lang assets/fonts [out]     out: out_en.ppm, out_ar.ppm, out_pt.ppm and out_zh.ppm, one page in each
+ *   PS3_HOST_LANG=en PS3_LANG_DIR=assets/lang work/tmp/test_overlay_lang assets/fonts [out]     out: out_en.ppm, out_ar.ppm, out_pt.ppm and out_zh.ppm, one page in each
  * Checks: every glyph is upright and inside its line, a Latin run reads from left to right, clip rectangles, pictures and the
  * mouse follow the mirror, VkOvLtr's parts stay where they were, English draws what it drew. Chinese (with the PC's own font; none,
  * or PS3_MENU_CN_FONT=none: the menu stays English): every letter of its files is in every face, lines end where they may. */
@@ -231,6 +231,8 @@ int main(int argc, char** argv)
     CHECK(vk_ov_lang_pick("zh", "arabic") == VK_OV_ZH && vk_ov_lang_pick("ar", "chinese_s") == VK_OV_AR);
     CHECK(vk_ov_lang_pick("pt", "arabic") == VK_OV_PT && vk_ov_lang_pick("pt-BR", "") == VK_OV_PT && vk_ov_lang_pick("en", "brazilian") == VK_OV_EN);
     CHECK(vk_ov_lang_pick("auto", "brazilian") == VK_OV_PT && vk_ov_lang_pick("auto", "portuguese") == VK_OV_PT && vk_ov_lang_pick("ar", "brazilian") == VK_OV_AR);
+    CHECK(vk_ov_lang_pick("es", "arabic") == VK_OV_ES && vk_ov_lang_pick("es-MX", "") == VK_OV_ES && vk_ov_lang_pick("en", "latino") == VK_OV_EN);
+    CHECK(vk_ov_lang_pick("auto", "latino") == VK_OV_ES && vk_ov_lang_pick("auto", "spanish") == VK_OV_ES && vk_ov_lang_pick("pt", "latino") == VK_OV_PT);
     CHECK(cn_named("zh-CN") && cn_named("zh_SG") && cn_named("zh-Hans") && !cn_named("zh-TW") && !cn_named("zh-hant") && !cn_named("zu") && !cn_named("") && !cn_named(NULL));
 
     for (int i = 0; i < 3; i++) frame(VK_OV_AR, -10, -10);
@@ -264,13 +266,16 @@ int main(int argc, char** argv)
       CHECK(d < 300); }
     CHECK(vk_ov_arabic_name() != std::string("Arabic"));
 
-    /* Portuguese: at once, the page as in English with other words */
+    /* Spanish and Portuguese: at once, the page as in English with other words */
     std::vector<float> p;
+    for (int i = 0; i < 3; i++) frame(VK_OV_ES, -10, -10);
+    CHECK(vk_ov_lang() == VK_OV_ES && !vk_ov_rtl() && vk_ov_tr("Quality") == std::string("Calidad") && vk_ov_comma() == std::string(", "));
+    CHECK(all_upright(list(ImGui::GetDrawData(), "##page")));
     for (int i = 0; i < 3; i++) frame(VK_OV_PT, -10, -10);
     raster(ImGui::GetDrawData(), p);
     CHECK(vk_ov_lang() == VK_OV_PT && !vk_ov_rtl() && vk_ov_tr("Quality") == std::string("Qualidade") && vk_ov_comma() == std::string(", "));
     CHECK(all_upright(list(ImGui::GetDrawData(), "##page")));
-    if (const char* dir = getenv("PS3_LANG_DIR")) for (const char* f : { "/pt/menu.txt", "/pt/launcher.txt" }) {      /* every letter is in every face */
+    if (const char* dir = getenv("PS3_LANG_DIR")) for (const char* f : { "/pt/menu.txt", "/pt/launcher.txt", "/es/menu.txt", "/es/launcher.txt" }) {      /* every letter is in every face */
         const std::string t = slurp(std::string(dir) + f);
         const char* s = t.data();
         const char* const e = s + t.size();

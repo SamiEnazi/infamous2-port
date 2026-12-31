@@ -1,7 +1,7 @@
-// lang.h -- the launcher in Arabic, from right to left, in Chinese and in Brazilian Portuguese, the way the in-game F2 menu does it and with the same setting
-// (settings.ini's PS3_MENU_LANG: en, ar, zh, pt, or auto: Arabic when the game's text is, Chinese or Portuguese when that or Windows is). The code is the
+// lang.h -- the launcher in Arabic, from right to left, in Chinese, in Brazilian Portuguese and in Spanish, the way the in-game F2 menu does it and with the same setting
+// (settings.ini's PS3_MENU_LANG: en, ar, zh, pt, es, or auto: Arabic when the game's text is, Chinese, Portuguese or Spanish when that or Windows is). The code is the
 // menu's: engine/libs/video/vk_overlay_lang.h.
-// The source keeps its English texts: ImGui looks each up as it draws it, in assets/lang/<ar|zh|pt>/launcher.txt (this program's own
+// The source keeps its English texts: ImGui looks each up as it draws it, in assets/lang/<ar|zh|pt|es>/launcher.txt (this program's own
 // texts and the scripts') and menu.txt (the settings). In Arabic the finished picture is mirrored, letters and pictures upright;
 // in Chinese the letters are Windows's own font.
 #pragma once

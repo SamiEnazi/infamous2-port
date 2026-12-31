@@ -35,12 +35,14 @@ FONT(data_menu_words_zh, "../../assets/lang/zh/menu.txt")
 FONT(data_words_zh, "../../assets/lang/zh/launcher.txt")
 FONT(data_menu_words_pt, "../../assets/lang/pt/menu.txt")
 FONT(data_words_pt, "../../assets/lang/pt/launcher.txt")
+FONT(data_menu_words_es, "../../assets/lang/es/menu.txt")
+FONT(data_words_es, "../../assets/lang/es/launcher.txt")
 static Blob Get(int id)
 {
     const unsigned char* a[] = { font_body, font_bold, font_head, font_arabic, font_arabic_bold, data_settings, data_menu_words, data_words, data_menu_words_zh, data_words_zh,
-                                 data_menu_words_pt, data_words_pt };
+                                 data_menu_words_pt, data_words_pt, data_menu_words_es, data_words_es };
     const unsigned char* z[] = { font_body_end, font_bold_end, font_head_end, font_arabic_end, font_arabic_bold_end, data_settings_end, data_menu_words_end, data_words_end,
-                                 data_menu_words_zh_end, data_words_zh_end, data_menu_words_pt_end, data_words_pt_end };
+                                 data_menu_words_zh_end, data_words_zh_end, data_menu_words_pt_end, data_words_pt_end, data_menu_words_es_end, data_words_es_end };
     Blob b = { a[id], (int)(z[id] - a[id]) };
     return b;
 }

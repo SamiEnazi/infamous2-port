@@ -2596,7 +2596,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     vk_ov_theme_select(vk_ov_theme_parse(getenv(kVar[V_THEME])));   /* [theme] default Hero */
     ps3_setting_register("PS3_OVERLAY_THEME", theme_apply);
     { const char* e = getenv(kVar[V_TEXT_LANG]); snprintf(s_text_lang0, sizeof s_text_lang0, "%s", e ? e : ""); }
-    s_mlang_want = mlang_of(getenv(kVar[V_MENU_LANG]));             /* [lang] default automatic: Arabic with Arabic text, Portuguese with Portuguese text or on such a PC, Chinese on a PC in Chinese, else English */
+    s_mlang_want = mlang_of(getenv(kVar[V_MENU_LANG]));             /* [lang] default automatic: Arabic with Arabic text, Portuguese and Spanish with such a text or on such a PC, Chinese on a PC in Chinese, else English */
     vk_ov_lang_ahead(s_mlang_want);                                 /* its letters are read from now on, beside the start */
     ps3_setting_register("PS3_MENU_LANG", mlang_apply);
     vk_ov_lang_game(ps3_lang_arabic() != 0);                        /* [lang] its questions and names can be read in an English menu too */
