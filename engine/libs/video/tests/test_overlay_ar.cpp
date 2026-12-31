@@ -183,6 +183,22 @@ int main(int argc, char** argv)
         CHECK(cn_break(0x4E00, 0x4E01) && !cn_break(0x4E00, 0xFF0C) && !cn_break(0xFF08, 0x4E00) && !cn_break('a', 'b') && !cn_break(0x4E00, '%') && cn_break(0x3002, 'A'));
         CHECK(cn_has("a中", "a中" + 4) && !cn_has("abc", "abc" + 3) && !cn_has("…“”", "…“”" + 9) && !cn_has("العربية", "العربية" + 14));
     }
+    {                                                                      /* and in Portuguese: big letters for big letters, the English signs */
+        const char* pt = "en: Settings saved.\npt: Ajustes salvos.\nen: The game goes on.\npt: O jogo continua.\nen: Audio and language\npt: Áudio e idioma\nen: High\npt: Alto\n"
+                         "en: Quality\npt: Qualidade\nen: SAVE\npt: Salvo\nen: Reset options\npt: Redefinir opções ÷ não\nen: %s is already on %s\npt: %s já está em %s\nen: Jump\npt: Pular\n";
+        MenuWords v;
+        CHECK(v.load(pt, strlen(pt)) == 9);
+        CHECK(v.find("Settings saved. The game goes on.", o)); SAME(o, "Ajustes salvos. O jogo continua.");
+        CHECK(v.find("Quality: High", o)); SAME(o, "Qualidade: Alto");
+        CHECK(v.find("Quality, High, L1", o)); SAME(o, "Qualidade, Alto, L1");
+        CHECK(v.find("Quality, Jump, High", o) && !strcmp(v.comma(), ", ")); SAME(o, "Qualidade, Pular, Alto");
+        CHECK(v.find("AUDIO AND LANGUAGE", o)); SAME(o, "ÁUDIO E IDIOMA");
+        CHECK(v.find("audio and Language", o)); SAME(o, "Áudio e idioma");
+        CHECK(v.find("RESET OPTIONS", o)); SAME(o, "REDEFINIR OPÇÕES ÷ NÃO");
+        CHECK(v.find("SAVE", o)); SAME(o, "Salvo");
+        CHECK(v.find("F5 is already on Jump", o)); SAME(o, "F5 já está em Pular");
+        CHECK(pt_named("pt") && pt_named("pt-BR") && pt_named("pt_BR") && pt_named("pt-PT") && pt_named("brazilian") && pt_named("Portuguese") && !pt_named("pl") && !pt_named("p") && !pt_named("") && !pt_named(NULL));
+    }
     CHECK(!w.find_or_tell("Not there 12 times", o) && !w.find_or_tell("Not there 13 times", o));
     CHECK(told.size() == 1 && told[0] == "Not there 12 times");
     CHECK(!w.find_or_tell("DLSS", o) && !w.find_or_tell("C:\\games\\port", o) && told.size() == 1);

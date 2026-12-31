@@ -6,11 +6,11 @@
       kind: label | choice | help | status | dialog | format. A "format" has places for numbers and names
       (%d, %.1f, %s ...): the translation has each of them once, in the same order (or numbered: %2$s).
       --launcher: the same for the installer / launcher (tools/installer), text only.
-  python tools/menu_lang.py launcher <translations.jsonl>... [--lang ar|zh] [--out assets/lang/<lang>/launcher.txt]
+  python tools/menu_lang.py launcher <translations.jsonl>... [--lang ar|zh|pt] [--out assets/lang/<lang>/launcher.txt]
       the launcher's own file: its texts, and the lines the scripts write into its log. What menu.txt says already is left out.
-  python tools/menu_lang.py build <translations.jsonl>... [--lang ar|zh] [--out assets/lang/<lang>/menu.txt]
-      {"key", "ar"} (or "zh") lines -> the file the menu reads. Stops on a wrong translation (see check).
-  python tools/menu_lang.py check [--lang ar|zh] [menu.txt] [--missing]
+  python tools/menu_lang.py build <translations.jsonl>... [--lang ar|zh|pt] [--out assets/lang/<lang>/menu.txt]
+      {"key", "ar"} (or "zh", "pt") lines -> the file the menu reads. Stops on a wrong translation (see check).
+  python tools/menu_lang.py check [--lang ar|zh|pt] [menu.txt] [--missing]
       both files of every language (or of one) against the source: unknown keys, lost %-places, lines, words and letters that are
       not used, how much is missing.
 
@@ -603,6 +603,8 @@ def faults(en, ar, lang="ar"):
         out.append("the lines are not the same number")
     if lang == "zh":
         return out + faults_zh(en, ar)
+    if lang == "pt":
+        return out + faults_pt(en, ar)
     bare = SIGNS.sub("", ar)
     for r in NEVER:
         m = re.search(r, bare)
@@ -637,6 +639,19 @@ def faults_zh(en, zh):
     lost = sorted(set(m.group(0) for m in KEEP.finditer(en)) - set(m.group(0) for m in KEEP.finditer(re.sub("([\u2E80-\uFFEF])", r" \1 ", zh))))
     if lost:
         out.append("names that have to stay as they are: " + ", ".join(lost))
+    return out
+
+# Brazilian Portuguese: the letters it has (each is in the port's three fonts), and the same names that stay.
+def faults_pt(en, pt):
+    out = []
+    odd = sorted(c for c in set(pt) if ord(c) > 126 and c not in en and c not in "áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇºª")
+    if odd:
+        out.append("letters Portuguese does not have: " + " ".join("%s U+%04X" % (c, ord(c)) for c in odd))
+    lost = sorted(set(m.group(0) for m in KEEP.finditer(en)) - set(m.group(0) for m in KEEP.finditer(pt)))
+    if lost:
+        out.append("names that have to stay as they are: " + ", ".join(lost))
+    if pt != pt.strip():
+        out.append("a space at its start or end")
     return out
 
 # The page is mirrored in Arabic: these English texts name a side of it, and the translation has to name the other one.
@@ -703,7 +718,7 @@ def script_rows(have, mine):
                 lost.append("%r of %r" % (w.strip(), k[:70]))
     return rows, lost
 
-LANGS = {"ar": "Arabic", "zh": "simplified Chinese"}
+LANGS = {"ar": "Arabic", "zh": "simplified Chinese", "pt": "Brazilian Portuguese"}
 
 def lang_file(lang, name):
     return os.path.join(ROOT, "assets", "lang", lang, name)

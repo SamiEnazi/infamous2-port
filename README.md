@@ -23,6 +23,17 @@ No emulator. Native resolution up to 4K, DLSS, FSR, mods, cheats and any control
 
 </div>
 
+## New in v0.7.8: steadier on Linux, lighter MSAA
+
+- **Linux: two crashes fixed.** The game could close by itself after you had used first person once, and on AMD cards with an older Mesa driver.
+  Full screen fills the screen on Wayland now, too.
+- **MSAA costs much less.** With MSAA on, the city was drawn the old, heavy way. Now it takes the same fast way as without it, and the picture
+  is the same. The quality level **Ultra** uses Temporal SMAA now: smooth edges for far less work.
+- **Nobody gets stuck at a kerb any more.** At high frame rates people could stop at an edge for ever. This should also free the Beast in the
+  last evil mission.
+- **One press counts once.** Steam's desktop layout or DS4Windows no longer press a second button behind your controller's back.
+- **Brazilian Portuguese** for the launcher and the F2 menu, and **Ultra Performance** for DLSS and FSR.
+
 ## New in v0.7.7: sprint as smooth as your screen
 
 - **Sprinting is smooth now.** When Cole runs, the camera sways a little with him. That sway used to move in small jumps, however high your
@@ -87,6 +98,7 @@ The three bullets, **Zap, Pinball and Tripwire**, work in all of them, and each 
 - **DualSense triggers:** L2 pulses while Cole drains, faster as he fills up, and R2 pushes back when he grabs a car. Turn it on
   in **F2 → Controls** (PS5 controller, by cable or Bluetooth), and tell us how it feels.
 - **简体中文:** the launcher, the F2 menu and the save screen in Simplified Chinese. On a Chinese PC they start in it by themselves.
+- **Português (Brasil):** the launcher, the F2 menu and the save screen in Brazilian Portuguese. On a PC in Portuguese they start in it by themselves.
 - **MSAA:** faces are lit the way they should be, without the little bright triangles.
 - **Calm in the distance:** the doors of far freight cars no longer flicker.
 

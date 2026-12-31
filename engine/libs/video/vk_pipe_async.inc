@@ -1430,9 +1430,9 @@ static void vk_hv_one(u32 i, char* buf, u32* spv, char* log, u32 log_size)
          * (the same text without that pass) */
         int fbf_in = 0;
         fsrc = ps;
-        if (strstr(ps, "SubpassInput<")) {
+        if (strstr(ps, "SubpassInput")) {
             u32 mask = 0; u8 att[16];
-            fbf_in = s_ropt.fbf_in != 0;
+            fbf_in = strstr(ps, "SubpassInputMS<") ? 2 : s_ropt.fbf_in == 1;
             fbf = fbf_in ? vk_res_fbf_bind(ps) : vk_res_fbf_rewrite(ps, &mask, att);
             if (fbf) fsrc = fbf;
             else if (!no_fbf) continue;
@@ -1457,7 +1457,7 @@ static void vk_hv_one(u32 i, char* buf, u32* spv, char* log, u32 log_size)
     /* (a setting that changed meanwhile: whose text it is cannot be said) */
     if (keep && rsx_eng_text_key(j->blob, s_hv.bsz, tk2) && tk2[0] == tk[0] && tk2[1] == tk[1]) j->ta = vk_ta_add(tk, vs, ps, info, sbl, twin ? vk_hv_form() : -1, kv, kf, kn);
     j->kv = kv; j->kf = kf; j->kn = kn; j->sbl = sbl;     /* (shader-once) vk_tw_merge, vk_tw_twin */
-    j->fbf = strstr(ps, "SubpassInput<") != NULL; j->skin = strstr(vs, "sk_pal") != NULL;
+    j->fbf = strstr(ps, "SubpassInputMS<") ? 2u : strstr(ps, "SubpassInput<") ? 1u : 0u; j->skin = strstr(vs, "sk_pal") != NULL;
     if (twin) memcpy(j->form, form, sizeof j->form);
     __atomic_store_n(&j->st, 1, __ATOMIC_RELEASE);
     __atomic_add_fetch(&s_hv.made, 1ull, __ATOMIC_RELAXED);

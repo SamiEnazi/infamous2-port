@@ -1158,6 +1158,14 @@ static int vk_find_graphics_queue(VkPhysicalDevice pd, u32* family)
     return -1;
 }
 
+/* Takes one name out of the list of extensions to ask for, wherever it stands in it. */
+static void vk_ext_name_drop(const char** list, u32* n, const char* name)
+{
+    u32 k = 0;
+    for (u32 i = 0; i < *n; i++) if (strcmp(list[i], name)) list[k++] = list[i];
+    *n = k;
+}
+
 static int vk_has_device_extension(VkPhysicalDevice pd, const char* name)
 {
     u32 n = 0;
@@ -4950,6 +4958,17 @@ static void vk_window_borderless(int on)
     }
 }
 
+/* PS3RECOMP_VK_CAPTURE_FRIENDLY's window of its own size and place is for Windows: on Wayland a program cannot place its window
+ * (a panel would cover or shrink it), and capture there takes a full-screen window as well. */
+static int vk_capture_borderless(void)
+{
+#ifdef _WIN32
+    return vk_env_on("PS3RECOMP_VK_CAPTURE_FRIENDLY");
+#else
+    return 0;
+#endif
+}
+
 static void vk_window_open(const char* title)
 {
     if (!vk_env_on("PS3RECOMP_VK_WINDOW")) return;
@@ -4960,7 +4979,7 @@ static void vk_window_open(const char* title)
     /* RESIZABLE: a window that can be dragged to any size (GitHub #51: stuck at the guest's size); the
      * swapchain follows (vk_swapchain_lost on out-of-date), the picture is fitted by its own shape. */
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;   /* (SDL3: shown unless SDL_WINDOW_HIDDEN) */
-    const int cap_full = vk_env_on("PS3RECOMP_VK_FULLSCREEN") && vk_env_on("PS3RECOMP_VK_CAPTURE_FRIENDLY");
+    const int cap_full = vk_env_on("PS3RECOMP_VK_FULLSCREEN") && vk_capture_borderless();
     /* SDL3's fullscreen with no display mode chosen is the desktop's (SDL2's FULLSCREEN_DESKTOP) */
     if (vk_env_on("PS3RECOMP_VK_FULLSCREEN") && !cap_full) flags |= SDL_WINDOW_FULLSCREEN;
     /* [wide] PS3RECOMP_VK_WINDOW_SIZE=<w>x<h>: the window's size (unset: the
@@ -4968,6 +4987,11 @@ static void vk_window_open(const char* title)
      * shape at the guest's height, shrunk to fit the screen */
     int win_w = (int)s_vk.width, win_h = (int)s_vk.height;
     const SDL_DisplayMode* dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+#ifndef _WIN32
+    /* A desktop scaled to 125 or 150 %: without this flag Wayland gives the window that many fewer pixels and blurs them up. A 4K
+     * screen keeps the desktop's own size, as before: four times the pixels is more than most cards behind one can draw. */
+    if (dm && dm->pixel_density > 1.01f && dm->h * dm->pixel_density < 1450.0f) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     { const char* ws = getenv("PS3RECOMP_VK_WINDOW_SIZE");
       unsigned a = 0, b = 0;
       char* e = NULL;
@@ -4999,8 +5023,20 @@ static void vk_window_open(const char* title)
       SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title && title[0] ? title : "ps3recomp");
       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED);
       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
-      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, win_w);
-      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, win_h);
+#ifndef _WIN32
+      /* the size asked for is in pixels, SDL's in the scaled desktop's units */
+      if (dm && (flags & SDL_WINDOW_HIGH_PIXEL_DENSITY)) {
+          win_w = (int)(win_w / dm->pixel_density + 0.5f); win_h = (int)(win_h / dm->pixel_density + 0.5f);
+      }
+#endif
+      int mk_w = win_w, mk_h = win_h;
+#ifndef _WIN32
+      /* full screen: made with the screen's size. Some compositors (Sway) say it only once the first picture is there, after all
+       * sizes were chosen from the window's. (Back to a window: vk_set_fullscreen gives it win_w x win_h.) */
+      if ((flags & SDL_WINDOW_FULLSCREEN) && dm && dm->w > 0 && dm->h > 0) { mk_w = dm->w; mk_h = dm->h; }
+#endif
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, mk_w);
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, mk_h);
       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
       s_vk.window = props ? SDL_CreateWindowWithProperties(props) : NULL;
       SDL_DestroyProperties(props); }
@@ -5011,6 +5047,23 @@ static void vk_window_open(const char* title)
         vk_window_drop(why);
         return;
     }
+#ifndef _WIN32
+    /* Wayland: a window made full screen may first be told the size a plain one could have (KDE: the screen less its panel,
+     * 1920x1022), the screen's a moment later. The picture's sizes are chosen once, from the window: wait for the real one. */
+    if (flags & SDL_WINDOW_FULLSCREEN) {
+        int w = 0, h = 0, tries = 0;
+        SDL_SyncWindow(s_vk.window);
+        for (; tries < 50; tries++) {
+            const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(s_vk.window));
+            SDL_GetWindowSizeInPixels(s_vk.window, &w, &h);
+            const float d = m && (flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) ? m->pixel_density : 1.0f;
+            if (!m || (abs(w - (int)(m->w * d + 0.5f)) <= 2 && abs(h - (int)(m->h * d + 0.5f)) <= 2)) break;   /* (2: a scaled size is rounded) */
+            SDL_PumpEvents();
+            SDL_Delay(10);
+        }
+        VK_LOG("window: full screen, %dx%d%s\n", w, h, tries ? tries < 50 ? " (after a wait)" : " (still not the screen's size)" : "");
+    }
+#endif
     s_cap_win_w = win_w; s_cap_win_h = win_h;
     if (cap_full) vk_window_borderless(1);   /* PS3RECOMP_VK_CAPTURE_FRIENDLY: see vk_window_borderless */
 #ifdef _WIN32
@@ -5871,6 +5924,26 @@ static void vk_swapchain_suboptimal(void)
     vk_swapchain_lost();
     tw = s_vk.sc_extent.width; th = s_vk.sc_extent.height; n = 0;
 }
+/* Wayland again: no driver ever says "out of date" there, the program itself has to see that its window has another size. Asked
+ * at a present: 1 = the window has had another size than the swapchain for ten presents (a drag is over). One try a size. */
+static int s_win_resized;                   /* (the picture's own sizes follow: vk_upscale_live.inc) */
+static int vk_window_resized(void)
+{
+#ifdef _WIN32
+    return 0;
+#else
+    static int lw, lh, n, tw, th;
+    int w = 0, h = 0;
+    if (!s_vk.window || !SDL_GetWindowSizeInPixels(s_vk.window, &w, &h) || w <= 0 || h <= 0) return 0;
+    if ((u32)w == s_vk.sc_extent.width && (u32)h == s_vk.sc_extent.height) { n = 0; tw = th = 0; return 0; }
+    if (w != lw || h != lh) { lw = w; lh = h; n = 0; return 0; }
+    if (++n < 10 || (w == tw && h == th)) return 0;
+    tw = w; th = h; n = 0;
+    VK_LOG("window: %dx%d now, the swapchain %ux%u: made anew\n", w, h, s_vk.sc_extent.width, s_vk.sc_extent.height);
+    __atomic_store_n(&s_win_resized, 1, __ATOMIC_RELEASE);
+    return 1;
+#endif
+}
 /* 1 when a frame can go to the window: windowed, a swapchain, and -- after a
  * minimize -- the window back with an area (the swapchain rebuilt here).
  * (2026-12-23) The same after a swapchain the driver could not make (video memory full, another program full screen):
@@ -5908,13 +5981,19 @@ static int vk_set_fullscreen(const char* v)
 {
     if (!s_vk.window) return 0;
     const int on = v && v[0] && v[0] != '0';
-    if (vk_env_on("PS3RECOMP_VK_CAPTURE_FRIENDLY")) {      /* a composed borderless window (GitHub #51) */
+    if (vk_capture_borderless()) {      /* a composed borderless window (GitHub #51) */
         if (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN) SDL_SetWindowFullscreen(s_vk.window, false);
         vk_window_borderless(on);
     } else {
         if (s_borderless_full) vk_window_borderless(0);    /* the mode was switched off while borderless */
         /* (no display mode set on the window: SDL3's fullscreen is the desktop's, SDL2's FULLSCREEN_DESKTOP) */
+#ifndef _WIN32
+        const int was = (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN) != 0;
+#endif
         if (!SDL_SetWindowFullscreen(s_vk.window, on != 0)) return 0;
+#ifndef _WIN32
+        if (was && !on && s_cap_win_w > 0 && s_cap_win_h > 0) SDL_SetWindowSize(s_vk.window, s_cap_win_w, s_cap_win_h);
+#endif
     }
     s_present_dirty = 1;
     return 1;
@@ -5925,6 +6004,9 @@ static int vk_set_capture_friendly(const char* v)
     if (!s_vk.window) return 0;
     const int cap = v && v[0] && v[0] != '0';
     const int full = s_borderless_full || (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN);
+#ifndef _WIN32
+    if (!s_borderless_full) return 1;                      /* the same window either way */
+#endif
     if (full) {
         if (cap) { SDL_SetWindowFullscreen(s_vk.window, false); vk_window_borderless(1); }
         else { vk_window_borderless(0); SDL_SetWindowFullscreen(s_vk.window, true); }
@@ -6388,7 +6470,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
 {
     int sc = s_vk.windowed && s_vk.swapchain && !s_sc_minimized;
     if (hold) sc = 0;                           /* (freeze) submitted, not shown: the last picture stays */
-    if (sc && s_present_dirty) {                /* [overlay] present mode / fullscreen changed live */
+    if (sc && (vk_window_resized() || s_present_dirty)) {                /* [overlay] present mode / fullscreen changed live */
         s_present_dirty = 0;
         vk_swapchain_lost();
         sc = s_vk.windowed && s_vk.swapchain && !s_sc_minimized;
@@ -6704,7 +6786,7 @@ static void vk_present_window(void)
 static void vk_present_window_body(void)
 {
     if (!s_vk.windowed || !s_vk.swapchain || s_sc_minimized) return;
-    if (s_present_dirty) {                  /* [overlay] present mode / fullscreen changed live */
+    if (vk_window_resized() || s_present_dirty) {                  /* [overlay] present mode / fullscreen changed live */
         s_present_dirty = 0;
         vk_swapchain_lost();
         if (!s_vk.windowed || !s_vk.swapchain || s_sc_minimized) return;
@@ -7056,6 +7138,10 @@ static struct {
     u64      t_print;
 } s_ms = { .want = 1u, .n = 1u, .bits = VK_SAMPLE_COUNT_1_BIT };
 static void vk_ms_obj_release(vk_eng_obj* o);
+static int vk_ms_twin(vk_eng_obj* o);
+static void vk_fbfin_views(int twins);
+static int vk_ms_target(u32 handle);
+static void vk_ms_fbf_lost(void);
 static void vk_ms_clear_color(vk_eng_obj* o, const VkClearColorValue* v);
 static void vk_ms_clear_depth(vk_eng_obj* o, VkImageAspectFlags a, const VkClearDepthStencilValue* d);
 static void vk_ms_drop_framebuffers(void);
@@ -7230,10 +7316,16 @@ static int vk_lfx_apply_clarity(const char* v)  { ps3_lightfx_set(PS3_LFX_CLARIT
  *   (vk_ms_unresolve_depth), and the game's later layers of the same skin and
  *   clothes (LEQUAL, the very same triangles) then fail on every triangle
  *   that is not turned to the camera: darker people with single light
- *   triangles. Reading copies, those draws are multisampled like the rest. */
+ *   triangles. Reading copies, those draws are multisampled like the rest.
+ *   (2026-12-31) But every such draw then ended the pass (all its targets
+ *   resolved) and copied a whole target: draws x screen. inputms, the default
+ *   with MSAA now: the pass has its multisampled targets as input attachments
+ *   and the program reads the mean of its pixel's samples (g_rsx_fbf_ms), the
+ *   value the resolve gives: no copy, no end of the pass, still multisampled.
+ *   A target that is not multisampled keeps the copies. */
 #define VK_FBFIN_SETS 256u
 static struct {
-    int  init, zdirect, fbf_in;
+    int  init, zdirect, fbf_in;         /* fbf_in 1: the targets, 2: their multisampled twins */
     VkDescriptorSetLayout lay;          /* set 1: input attachments 0..3 (bindings k and 16 + k) */
     VkPipelineLayout      pl;           /* { the guest set layout, lay } */
     VkDescriptorPool      pool;
@@ -7253,8 +7345,8 @@ static void vk_ropt_init(void)
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) s_ropt.zdirect = 0;
     }
     const char* f = getenv("PS3RECOMP_VK_FBF");
-    const int fbf_copy = f && *f ? !strcmp(f, "copy") : s_ms.n > 1u;   /* (#187) unset: copies with MSAA */
-    s_ropt.fbf_in = !fbf_copy && s_g.on && s_g.set_layout;
+    const int fbf_copy = f && !strcmp(f, "copy"), fbf_ms = s_ms.n > 1u && !(f && !strcmp(f, "input"));   /* (#187) */
+    s_ropt.fbf_in = (!fbf_copy && s_g.on && s_g.set_layout) ? (fbf_ms ? 2 : 1) : 0;
     if (s_ropt.fbf_in) {
         /* glslang adds the texture register shift (RSX_SPIRV_TEXTURE_BINDING) to
          * a subpass input's explicit [[vk::binding]] (iomapper: a subpass input is
@@ -7290,7 +7382,8 @@ static void vk_ropt_init(void)
         }
     }
     VK_LOG("engine: depth read in place %s (PS3RECOMP_VK_ZDIRECT), framebuffer fetch through %s (PS3RECOMP_VK_FBF)\n",
-           s_ropt.zdirect ? "on" : "off", s_ropt.fbf_in ? "input attachments" : "copies");
+           s_ropt.zdirect ? "on" : "off", s_ropt.fbf_in == 2 ? "input attachments, multisampled" : s_ropt.fbf_in ? "input attachments" : "copies");
+    g_rsx_fbf_ms = s_ropt.fbf_in == 2 ? s_ms.n : 0u; g_rsx_fbf_ms_target = vk_ms_target; vk_fbfin_views(s_ropt.fbf_in == 2);
     vk_loop_init();
 }
 
@@ -7418,6 +7511,11 @@ static void vk_ropt_shutdown(void)
  * rewritten; a slot reused by a newer target has another serial, so it gets a
  * new set. A full pool: everything that may name its sets is waited for, then
  * it starts over. Called outside a render pass (it may flush). */
+/* [aa] fbf_in 2: the view of the twin (whose making gives the target a new serial). By offset and not by a branch: this one
+ * is inlined into the draw, which would lose its speed profile. */
+static size_t s_fbfin_view_at = offsetof(vk_eng_obj, im.view);
+static inline VkImageView vk_fbfin_view(u32 h) { VkImageView v; memcpy(&v, (const char*)&s_eobj[h] + s_fbfin_view_at, sizeof v); return v; }
+static void vk_fbfin_views(int twins) { s_fbfin_view_at = twins ? offsetof(vk_eng_obj, ms.view) : offsetof(vk_eng_obj, im.view); }
 static VkDescriptorSet vk_fbfin_set(const u32* rt, u32 n)
 {
     if (!s_ropt.pool || !n || n > RSX_BE_MAX_COLOR_TARGETS) return VK_NULL_HANDLE;
@@ -7442,7 +7540,7 @@ static VkDescriptorSet vk_fbfin_set(const u32* rt, u32 n)
     VkDescriptorImageInfo ii[RSX_BE_MAX_COLOR_TARGETS];
     VkWriteDescriptorSet w[2 * RSX_BE_MAX_COLOR_TARGETS];
     for (u32 k = 0; k < n; k++) {
-        ii[k] = (VkDescriptorImageInfo){ VK_NULL_HANDLE, s_eobj[rt[k]].im.view, VK_IMAGE_LAYOUT_GENERAL };
+        ii[k] = (VkDescriptorImageInfo){ VK_NULL_HANDLE, vk_fbfin_view(rt[k]), VK_IMAGE_LAYOUT_GENERAL };
         for (u32 j = 0; j < 2; j++)
             w[2 * k + j] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
                                                    .dstBinding = j ? RSX_SPIRV_TEXTURE_BINDING + k : k,
@@ -7753,7 +7851,7 @@ static u32 vk_eng_color_target_make(void* user, rsx_be_format fmt, u32 gw, u32 g
     vk_eng_obj* o = &s_eobj[hd];
     const VkImageUsageFlags us = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                 (s_ropt.fbf_in ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0u);   /* [res] */
+                                 (s_ropt.fbf_in == 1 ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0u);   /* [res] */
     o->gw = gw; o->gh = gh; o->scaled = (u8)scaled;
     const int ready = vk_drs_obj_ready(hd, 0, vf, us);   /* (hitch20) */
     if (!ready && vk_create_image(&o->im, vf, w, h, us, VK_IMAGE_ASPECT_COLOR_BIT)) {
@@ -9190,7 +9288,7 @@ static VkRenderPass vk_eng_render_pass(u32 n)
         .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT,
         .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT };
-    if (s_ropt.fbf_in) {
+    if (s_ropt.fbf_in & 1) {   /* (not 2: the multisampled pass has them. As & : a comparison here costs the speed profile) */
         for (u32 i = 0; i < n; i++) iref[i] = (VkAttachmentReference){ i, VK_IMAGE_LAYOUT_GENERAL };
         sub.inputAttachmentCount = n; sub.pInputAttachments = iref;
         rci.dependencyCount = 1; rci.pDependencies = &self;
@@ -9589,6 +9687,12 @@ static char* vk_res_fbf_bind(const char* hlsl)
                  k, k, k);
         s = vk_res_replace(s, from, to, &n);
         total += n;
+        if (!s || n) continue;
+        snprintf(from, sizeof from, "[[vk::input_attachment_index(%u)]] SubpassInputMS<float4> _rsx_att%u;", k, k);   /* [aa] */
+        snprintf(to, sizeof to, "[[vk::input_attachment_index(%u)]] [[vk::binding(%u, 1)]] SubpassInputMS<float4> _rsx_att%u;",
+                 k, k, k);
+        s = vk_res_replace(s, from, to, &n);
+        total += n;
     }
     if (s && !total) { free(s); return NULL; }
     return s;
@@ -9966,7 +10070,9 @@ static u32 vk_eng_pipeline_create(void* user, const char* vs_hlsl, const char* p
     int fbf_in = 0;
     if (s_ta.cur && (vs_hlsl != s_ta.t[s_ta.cur->vs - 1u].s || ps_hlsl != s_ta.t[s_ta.cur->ps - 1u].s)) s_ta.cur = NULL;   /* (hitch20) */
     memset(fbf_att, 0, sizeof fbf_att);
-    if (ps_hlsl && strstr(ps_hlsl, "SubpassInput<") && s_ropt.fbf_in) {
+    const int fbf_msp = ps_hlsl && strstr(ps_hlsl, "SubpassInputMS<") != NULL;   /* [aa] its targets are the multisampled twins */
+    if (fbf_msp && s_ropt.fbf_in != 2) return 0;
+    if (fbf_msp || (ps_hlsl && strstr(ps_hlsl, "SubpassInput<") && s_ropt.fbf_in == 1)) {
         /* [res] input attachments: no copies, the program as the engine wrote it */
         if (!(fbf = vk_res_fbf_bind(ps_hlsl))) {
             static int said;
@@ -9974,7 +10080,7 @@ static u32 vk_eng_pipeline_create(void* user, const char* vs_hlsl, const char* p
             return 0;
         }
         ps_hlsl = fbf;
-        fbf_in = 1;
+        fbf_in = fbf_msp ? 2 : 1;
     } else if (ps_hlsl && strstr(ps_hlsl, "SubpassInput<")) {
         if (!(fbf = vk_res_fbf_rewrite(ps_hlsl, &fbf_mask, fbf_att))) {
             static int said;   /* 0: the engine takes its copies instead */
@@ -10086,8 +10192,8 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
     /* [aa] vk_idx bit 2: the MSAA pass's variant (its render pass, s_ms.n samples) */
     const int msv = (vk_idx & 4u) != 0;
     if (msv && s_ms.n < 2u) return VK_ERROR_INITIALIZATION_FAILED;   /* a recipe of another MSAA setting */
-    /* (#187) a recipe of a session with input attachments: no layout or render pass here has them (MSAA passes never do) */
-    if (in->fbf_in && (msv || !s_ropt.fbf_in)) return VK_ERROR_INITIALIZATION_FAILED;
+    /* (#187) a recipe of a session with other input attachments: no layout or render pass here has them */
+    if (in->fbf_in && ((int)in->fbf_in != s_ropt.fbf_in || msv != (in->fbf_in == 2u))) return VK_ERROR_INITIALIZATION_FAILED;
     if (!bg) rp = msv ? (vk_eng_render_pass(in->rt_count) ? vk_ms_render_pass(in->rt_count) : VK_NULL_HANDLE)
                       : vk_eng_render_pass(in->rt_count);
     else if (in->rt_count >= 1 && in->rt_count <= RSX_BE_MAX_COLOR_TARGETS)
@@ -12326,6 +12432,16 @@ static void vk_fx_draw_record(void);
 static struct { int on, fail; const rsx_be_raw_attr* a; u32 n, bytes; } s_rawd;
 static u32 vk_eng_color_snapshot(void* user, u32 surface);
 static VkDescriptorSet s_fbfin_cur;   /* [res] the input-attachment set of the draw being recorded */
+/* How many bound targets the input-attachment set names. [aa] fbf_in 2: their multisampled twins, made here, before the set
+ * (0: there is one without, no set). (A function of its own: another branch in the caller and it loses its speed profile.) */
+static __attribute__((noinline)) u32 vk_fbfin_twins(const vk_eng_pipe* P)
+{
+    for (u32 i = 0; P->fbf_in == 2 && i < s_eng_bound.nrt; i++) {
+        vk_eng_obj* const o = vk_eng_get(s_eng_bound.rt[i], VK_ENG_COLOR);
+        if (!o || !o->ms_elig || (!o->ms.img && vk_ms_twin(o))) { vk_ms_fbf_lost(); return 0; }
+    }
+    return s_eng_bound.nrt;
+}
 /* [res] a pipeline whose units read their own target (vk_res_fbf_rewrite):
  * each gets a copy of its attachment, taken before this draw, for the draw. */
 static void vk_eng_draw_ex_inner(rsx_topology topology, const void* vertices, VkBuffer pvb, VkDeviceSize pvo,
@@ -12337,7 +12453,7 @@ static void vk_eng_draw_ex_inner(rsx_topology topology, const void* vertices, Vk
         /* [res] input attachments: the set naming the bound targets, found
          * (or made) here, outside any render pass; the body binds it and puts
          * the by-region barrier in front of the draw */
-        s_fbfin_cur = vk_fbfin_set(s_eng_bound.rt, s_eng_bound.nrt);
+        s_fbfin_cur = vk_fbfin_set(s_eng_bound.rt, vk_fbfin_twins(P));
         if (s_fbfin_cur)
             vk_eng_draw_ex_body(topology, vertices, pvb, pvo, vertex_count, stride, indices, pib, pio, index_count);
         else if (!(s_res.warned & 8u)) { s_res.warned |= 8u; VK_LOG("engine: no input-attachment set for a draw: skipped\n"); }
@@ -12425,6 +12541,7 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
     /* [aa] PS3RECOMP_MSAA: this pass into the targets' multisampled twins
      * (msn samples, resolved at its end) or 1x into the targets, as before */
     const u32 msn = s_ms.n > 1u ? vk_ms_pass(P->fbf_in, n, zfit, w, h) : 1u;
+    if (__builtin_expect(P->fbf_in == 2 && msn < 2u, 0)) { vk_ms_fbf_lost(); return; }
     VkImageView dview = VK_NULL_HANDLE;
     u32 dkey = 0xFFFFFFFFu;
     if (msn == 1u) {
@@ -15594,6 +15711,12 @@ static int vk_init_all(u32 width, u32 height, const char* title)
           dif_f.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
           want.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
           dif = &dif_f;
+          /* Vulkan 1.2 has these features without the extension's name, but a driver may go by the name: RADV (AMD on Linux) up to Mesa 24.3
+           * keeps one list of all memory for a device with this extension (25.0 looks at the features). Without it, it adds the memory of
+           * every row at every bind of a set, 16384 here, those of destroyed pictures too: a use after free, seen as a crash in the driver or
+           * a refused submit, mostly seconds after a change of the window's size. */
+          if (s_vk.inst_api >= VK_API_VERSION_1_1 && vk_has_device_extension(s_vk.phys, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME))
+              dev_exts[ndext++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
       }
       VK_LOG("[bindless] %s\n", why ? why : "descriptor indexing on (PS3_VK_BINDLESS)"); }
     s_vk.bc_ok = have.textureCompressionBC ? 1 : 0;
@@ -15663,13 +15786,15 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     }
     if (dr_ != VK_SUCCESS && s_vram.budget_ok) {   /* (lowend) never fail over the budget extension */
         s_vram.budget_ok = 0;
-        dci.enabledExtensionCount = --ndext;
+        vk_ext_name_drop(dev_exts, &ndext, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        dci.enabledExtensionCount = ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
         dr_ = vk_create_device_with2(&dci, sbl, dif);
     }
     if (dr_ != VK_SUCCESS && (nanp || denorm)) {   /* (amdnan) nor over float controls */
         nanp = denorm = 0;
-        dci.enabledExtensionCount = --ndext;
+        vk_ext_name_drop(dev_exts, &ndext, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
+        dci.enabledExtensionCount = ndext;
         dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
         dr_ = vk_create_device_with2(&dci, sbl, dif);
     }
@@ -15677,6 +15802,9 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         VK_LOG("[bindless] the device would not take descriptor indexing (%d): off\n", (int)dr_);
         vk_chain_drop(&dci, dif); dif = NULL;
         want.shaderSampledImageArrayDynamicIndexing = VK_FALSE;
+        vk_ext_name_drop(dev_exts, &ndext, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+        dci.enabledExtensionCount = ndext;
+        dci.ppEnabledExtensionNames = ndext ? dev_exts : NULL;
         dr_ = vk_create_device_with2(&dci, sbl, NULL);
     }
     if (dr_ != VK_SUCCESS && sbl) {               /* (#151) nor over scalar block layout (first in the chain) */

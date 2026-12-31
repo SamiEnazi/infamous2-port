@@ -740,6 +740,7 @@ int  rsx_eng_harvest_canon(const rsx_eng_harvest* hv, void* blob, u32 blob_size)
  * its framebuffer-fetch form. */
 typedef struct { const char* vs; const char* ps; u32 nconst, fbf; } rsx_eng_ready_text;
 int  rsx_eng_text_key(const void* blob, u32 blob_size, u64 key[2]);
+extern int (*g_rsx_fbf_ms_target)(u32 handle);   /* [aa] the backend: is this target drawn multisampled? */
 int  rsx_eng_harvest_text_info(const rsx_eng_harvest* hv, const void* blob, u32 blob_size, int no_fbf,
                                char* vs, u32 vs_cap, char* ps, u32 ps_cap, char* tmp, rsx_be_render_state* out_rs, u32 info[2]);
 /* the backend's store of the title's texts; the draw thread asks before it makes one. NULL: none */

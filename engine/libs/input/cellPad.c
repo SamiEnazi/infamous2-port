@@ -27,6 +27,7 @@
 #include "pad_input_map.h"                  /* PS3_INPUT_MAP: keyboard/mouse/controller bindings */
 #include "pad_stick.h"                      /* dead zones, anti-dead zone, saturation, squircle */
 #include "../../include/ps3emu/pc_bench.h"   /* the benchmark holds the pad */
+#include "pad_twin.h"                       /* (#36) the same press from the controller and as a key */
 #include "pad_mouse_direct.h"               /* [mouse] direct mode's claim, PS3_MOUSE_SCRIPT */
 #include "../../include/ps3emu/ps3_pad_icons.h"   /* the last device used, for the prompt glyphs */
 #include "../game/pc_guns_game.h"           /* Cole's guns: their trigger */
@@ -1238,6 +1239,7 @@ int cellPad_host_controller_names(char (*out)[128], int max)
     return n;
 }
 
+static PadTwin s_twin;                     /* (#36) keys and clicks a program makes from the controller's own presses */
 static void pad_poll_sdl(void)
 {
     if (pad_sdl_off()) {
@@ -1256,6 +1258,8 @@ static void pad_poll_sdl(void)
     pad_raw_unlock();
 
     uint32_t raw_all = 0;
+    static uint32_t s_twin_down[PAD_MAX_HOST_PORTS];
+    unsigned presses = 0; int in_use = 0;                    /* (#36) */
     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
         const PadSdlRaw* rw = &raw[i];
         if (!rw->connected) {
@@ -1286,6 +1290,12 @@ static void pad_poll_sdl(void)
             if (ax[a] >  16384) in |= 1u << (PIM_PAD_AXIS_FIRST + a * 2 + 1);
         }
         raw_all |= in;
+        { uint32_t bound = 0xFFu << PIM_PAD_AXIS_FIRST;      /* (#36) the bound buttons and the sticks' directions */
+          for (int c = 0; c < PIM_N_CONTROLS; c++) bound |= bind[c];
+          presses += (unsigned)__builtin_popcount(in & bound & ~s_twin_down[i]);
+          s_twin_down[i] = in;
+          for (int a = 0; a < 4; a++) in_use |= ax[a] < -8192 || ax[a] > 8192;
+          in_use |= in != 0; }
         /* The prompt glyphs follow the device last used: a button, a trigger
          * or a stick pushed well past its dead zone (the half-axis bits). */
         if (in)
@@ -1345,6 +1355,9 @@ static void pad_poll_sdl(void)
         s_host_state[i].press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
     }
     g_pad_overlay_raw = raw_all;
+    if (pt_step(&s_twin, pad_now_us(), presses, in_use))
+        fprintf(stderr, "[cellPad] a program on this PC (Steam's desktop layout, DS4Windows, ...) makes keys or clicks from the "
+                        "controller's own presses: they do not count while the controller is in use\n");
 }
 
 /* SDL hints the pad depends on, set in code before SDL's joystick subsystem
@@ -1800,6 +1813,12 @@ int cellPad_amp_aim_held(void)
  * up = D-pad up (Precision Mode); [mouse_buttons] rebinds them. */
 volatile int32_t  g_pad_mouse_dx, g_pad_mouse_dy, g_pad_mouse_wheel;
 volatile uint32_t g_pad_mouse_buttons;
+static volatile uint32_t s_made_buttons;   /* (#36) the ones a program pressed: pad_twin.h */
+static uint32_t pad_mouse_buttons_now(void)
+{
+    const uint32_t m = __atomic_load_n(&s_made_buttons, __ATOMIC_RELAXED);
+    return g_pad_mouse_buttons | (m && pt_counts(&s_twin, pad_now_us()) ? m : 0u);
+}
 /* [map] the title's World Map ("Alternate Mouse & Keyboard Map Panning", the menu's Controls page): while the
  * title holds the claim (cellPad_host_map_claim, renewed at least every 0.5 s) the mouse's motion and wheel are
  * the map's (cellPad_host_map_take) instead of the right stick and the wheel's buttons; the mouse buttons stay.
@@ -2093,13 +2112,13 @@ static void pad_poll_mouse(uint32_t* ctl, int* mrx, int* mry)
         const int32_t my = __atomic_exchange_n(&g_pad_mouse_dy, 0, __ATOMIC_RELAXED);
         map_lock(); s_map_dx += mx; s_map_dy += my; s_map_wheel += w; map_unlock();
         wheel_acc = 0; sx = sy = 0.0f; last = now_us;
-        const uint32_t mb = g_pad_mouse_buttons;
+        const uint32_t mb = pad_mouse_buttons_now();
         if (mb)
             for (int c = 0; c < PIM_N_CONTROLS; c++)
                 if (map->mouse[c] & mb) *ctl |= 1u << c;
         return;
     }
-    uint32_t b = g_pad_mouse_buttons;
+    uint32_t b = pad_mouse_buttons_now();
     { const int32_t w = __atomic_exchange_n(&g_pad_mouse_wheel, 0, __ATOMIC_RELAXED);
       if ((w > 0 && wheel_acc < 0) || (w < 0 && wheel_acc > 0)) wheel_acc = 0;   /* turned back */
       wheel_acc += w;
@@ -2338,6 +2357,7 @@ static const unsigned char kWinVkMac[][2] = {
  * ms). Only while a window of this process has the focus and no menu is
  * open; only the keys some control uses are asked for. */
 static volatile uint32_t s_rk_scan[16], s_rk_vk[8];   /* (input064) C3, PS3_PAD_RAW_KEYS: below */
+static volatile uint32_t s_rkm_scan[16], s_rkm_vk[8]; /* (#36) the same for the keys a program presses (pad_twin.h) */
 static volatile int s_rk_failed, s_rk_ready;           /* (#171) ready: the host thread registered the keyboard */
 static int pad_raw_keys_on(void);
 static int pad_rk_vk(unsigned vk);
@@ -2412,9 +2432,22 @@ static HANDLE s_host_thread, s_host_ready;
 static DWORD  s_host_tid;
 static int    s_abs_have, s_abs_x, s_abs_y;
 
-static void pad_host_raw_mouse(const RAWMOUSE* m)
+static const USHORT kRawDown[5] = { RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_BUTTON_2_DOWN, RI_MOUSE_BUTTON_3_DOWN,
+                                    RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN };
+static const USHORT kRawUp[5]   = { RI_MOUSE_BUTTON_1_UP, RI_MOUSE_BUTTON_2_UP, RI_MOUSE_BUTTON_3_UP,
+                                    RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_UP };
+/* (#36) the clicks a program makes (raw input without a device) are kept apart: pad_twin.h says whether they count */
+static void pad_host_made_buttons(USHORT f)
+{
+    for (int k = 0; k < 5; k++) {
+        if (f & kRawDown[k]) { __atomic_or_fetch(&s_made_buttons, 1u << k, __ATOMIC_RELAXED); pt_made(&s_twin, pad_now_us()); }
+        if (f & kRawUp[k])   __atomic_and_fetch(&s_made_buttons, ~(1u << k), __ATOMIC_RELAXED);
+    }
+}
+static void pad_host_raw_mouse(const RAWMOUSE* m, int made)
 {
     if (!__atomic_load_n(&g_pad_mouse_captured, __ATOMIC_ACQUIRE) && !pad_kbm_test()) { s_abs_have = 0; return; }
+    if (made && !pt_counts(&s_twin, pad_now_us())) return pad_host_made_buttons(m->usButtonFlags);   /* (#36) no motion, no wheel */
     if (m->lLastX || m->lLastY || m->usButtonFlags) ilp_host_event(pad_now_us());   /* (input064) the probe */
     if (m->usFlags & MOUSE_MOVE_ABSOLUTE) {
         /* tablets, remote desktop: absolute 0..65535 -> pixel deltas */
@@ -2433,13 +2466,10 @@ static void pad_host_raw_mouse(const RAWMOUSE* m)
     }
     const USHORT f = m->usButtonFlags;
     if (!f) return;
-    static const USHORT down[5] = { RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_BUTTON_2_DOWN, RI_MOUSE_BUTTON_3_DOWN,
-                                    RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN };
-    static const USHORT up[5]   = { RI_MOUSE_BUTTON_1_UP, RI_MOUSE_BUTTON_2_UP, RI_MOUSE_BUTTON_3_UP,
-                                    RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_UP };
-    for (int k = 0; k < 5; k++) {   /* 1 left, 2 right, 4 middle, 8 button 4, 16 button 5 */
-        if (f & down[k]) __atomic_or_fetch(&g_pad_mouse_buttons, 1u << k, __ATOMIC_RELAXED);
-        if (f & up[k])   __atomic_and_fetch(&g_pad_mouse_buttons, ~(1u << k), __ATOMIC_RELAXED);
+    if (made) pad_host_made_buttons(f);
+    else for (int k = 0; k < 5; k++) {   /* 1 left, 2 right, 4 middle, 8 button 4, 16 button 5 */
+        if (f & kRawDown[k]) __atomic_or_fetch(&g_pad_mouse_buttons, 1u << k, __ATOMIC_RELAXED);
+        if (f & kRawUp[k])   __atomic_and_fetch(&g_pad_mouse_buttons, ~(1u << k), __ATOMIC_RELAXED);
     }
     if (f & RI_MOUSE_WHEEL)
         __atomic_add_fetch(&g_pad_mouse_wheel, (int32_t)(short)m->usButtonData * 16 / WHEEL_DELTA, __ATOMIC_RELAXED);
@@ -2518,7 +2548,7 @@ static void pad_rk_watch(int focus_back)
                 have ? "another window's now" : "gone");
     }
 }
-static void pad_host_raw_key(const RAWKEYBOARD* k)
+static void pad_host_raw_key(const RAWKEYBOARD* k, int made)
 {
     unsigned mk = k->MakeCode;
     int e0 = (k->Flags & RI_KEY_E0) != 0;
@@ -2529,17 +2559,27 @@ static void pad_host_raw_key(const RAWKEYBOARD* k)
     if (mk == 0 || mk > 0x7F) return;   /* fake keys (e.g. 0xFF: the Pause sequence's part) */
     const int down = !(k->Flags & RI_KEY_BREAK);
     const unsigned scan = mk | (e0 ? 0x80u : 0u);
-    pad_rk_set(s_rk_scan, scan, down);
+    /* (#36) what a program presses is kept apart (pad_twin.h); its release ends both (pad_rk_seed cannot tell them) */
+    if (made && down && !(s_rkm_scan[scan >> 5] >> (scan & 31) & 1u)) pt_made(&s_twin, pad_now_us());
+    if (made || !down) pad_rk_set(s_rkm_scan, scan, down);
+    if (!made || !down) pad_rk_set(s_rk_scan, scan, down);
     unsigned vk = k->VKey;
     /* the generic modifiers as the sided ones GetAsyncKeyState reports */
     if (vk == VK_SHIFT)   vk = mk == 0x36 ? VK_RSHIFT : VK_LSHIFT;
     if (vk == VK_CONTROL) vk = e0 ? VK_RCONTROL : VK_LCONTROL;
     if (vk == VK_MENU)    vk = e0 ? VK_RMENU : VK_LMENU;
-    if (vk < 256) pad_rk_set(s_rk_vk, vk, down);
+    if (vk < 256 && (made || !down)) pad_rk_set(s_rkm_vk, vk, down);
+    if (vk < 256 && (!made || !down)) pad_rk_set(s_rk_vk, vk, down);
     ilp_host_event(pad_now_us());   /* (input064) the probe */
 }
-static int pad_rk_vk(unsigned vk) { return vk < 256 && (s_rk_vk[vk >> 5] >> (vk & 31) & 1u); }
-static int pad_rk_scan(unsigned sc) { return sc < 256 && (s_rk_scan[sc >> 5] >> (sc & 31) & 1u); }
+static int pad_rk_vk(unsigned vk)
+{
+    return vk < 256 && ((s_rk_vk[vk >> 5] >> (vk & 31) & 1u) || ((s_rkm_vk[vk >> 5] >> (vk & 31) & 1u) && pt_counts(&s_twin, pad_now_us())));
+}
+static int pad_rk_scan(unsigned sc)
+{
+    return sc < 256 && ((s_rk_scan[sc >> 5] >> (sc & 31) & 1u) || ((s_rkm_scan[sc >> 5] >> (sc & 31) & 1u) && pt_counts(&s_twin, pad_now_us())));
+}
 
 static LRESULT CALLBACK pad_host_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -2547,8 +2587,9 @@ static LRESULT CALLBACK pad_host_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         RAWINPUT ri;
         UINT sz = sizeof ri;
         if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1) {
-            if (ri.header.dwType == RIM_TYPEMOUSE) pad_host_raw_mouse(&ri.data.mouse);
-            else if (ri.header.dwType == RIM_TYPEKEYBOARD) pad_host_raw_key(&ri.data.keyboard);
+            const int made = ri.header.hDevice == NULL;      /* (#36) no device: a program made it */
+            if (ri.header.dwType == RIM_TYPEMOUSE) pad_host_raw_mouse(&ri.data.mouse, made);
+            else if (ri.header.dwType == RIM_TYPEKEYBOARD) pad_host_raw_key(&ri.data.keyboard, made);
         }
     }
     return DefWindowProcW(h, msg, wp, lp);

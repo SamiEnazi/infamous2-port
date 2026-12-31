@@ -137,7 +137,7 @@ typedef struct { uint32_t root, link, seg, nseg; } Poly;   /* a mesh polygon: it
 typedef struct { float zlo, zhi; uint32_t r; } Shape;       /* the person's height range and radius class (person + 68) */
 
 /* One person of this job: g = his record in guest memory (big-endian), o = the result block (record + 1712 ..) in host order */
-typedef struct { uint32_t o[36] __attribute__((aligned(16))); const uint8_t* g; V3 pos; float posw; uint32_t flags; } Man;
+typedef struct { uint32_t o[36] __attribute__((aligned(16))); const uint8_t* g; V3 pos; float posw; uint32_t flags, ea; } Man;
 #define OF(m, off) (((float*)(void*)(m)->o)[((off) - 1712) / 4])
 #define OU(m, off) ((m)->o[((off) - 1712) / 4])
 #define OQ(m, off) (((__m128*)(void*)(m)->o)[((off) - 1712) / 16])
@@ -827,8 +827,9 @@ static int nearest_edge(J* j, int32_t tile, const uint8_t* man, const Shape* s, 
     return 0;
 }
 
-/* 0xF198: the velocity that keeps him on the mesh and out of the objects this step */
-static __m128 nav_move(J* j, const Man* m, __m128 vel, float dt)
+/* 0xF198: the velocity that keeps him on the mesh and out of the objects this step (always_inline: with a second caller, short_step, it would no
+ * longer be a part of step(), and that would lose its speed profile) */
+static __attribute__((always_inline)) inline __m128 nav_move(J* j, const Man* m, __m128 vel, float dt)
 {
     Q4 v; v.v = vel;
     if (9.99999975e-05f > maxf(maxf(fabsf(v.f[0]), fabsf(v.f[1])), fabsf(v.f[2]))) return vel;
@@ -1367,6 +1368,41 @@ static inline float part(float v, float lim)            /* v as a part of its li
     return maxf(minf(r, 1e15f), -1e15f);
 }
 /* 0x5428 */
+/* [walk, GitHub #233] Does he walk at all? The game starts somebody, and lets him go on, only while his answer is longer than a least speed of
+ * his own (settings + 0x24; half of it while he walks). But an answer may differ from the velocity he has by push * step at most, and the
+ * mesh cuts away what points out of it. At 30 frames a second that is still above the least speed when he leans on a border at a slant; at 144
+ * it is not: he stands, is at rest again in the next frame, and for ever (the Beast at a kerb).
+ * So for a short step: were the answer of a PS3 frame long enough, then this one is just long enough too (the PS3 frame's way, never faster).
+ * No branch in step() itself: it would lose its speed profile. In a recording the settings are not there to read: nothing changes. */
+static __attribute__((noinline)) void short_step(J* j, Man* m, __m128 asked, __m128 out)
+{
+    static int s_on = -1;
+    const uint8_t* g = m->g;
+    const float ps3 = 1.0f / 30.0f, now = dot3v(out, out), all = dot3v(asked, asked);
+    if (!(j->dt > 1e-5f && j->dt < 0.0299f) || !(m->flags & 64) || !(now < all * 0.998f) || j->fb) return;    /* (nothing held him back) */
+    if (s_on < 0) { const char* e = getenv("PS3_PC_WORLDRATE_OFF"); s_on = !(e && strstr(e, "walk")); }
+    if (!s_on) return;
+    const uint8_t* q = j->nj->read(j->nj, m->ea + 1860, 12);
+    const uint8_t* own = q && R32(q) ? j->nj->read(j->nj, R32(q) + 0x24, 4) : NULL;
+    if (!own) return;
+    const float least = RF(own) * (R32(q + 8) == 2 ? 0.5f : 1.0f);
+    if (!(least > 0.0f && least < 1000.0f) || now > least * least) return;
+    Q4 b, d; b.v = RQ(g + 16); d.v = _mm_sub_ps(asked, b.v); d.f[2] = 0.0f;
+    const float lim = ps3 * RF(g + 1104), l = dot3v(d.v, d.v);
+    if (l > lim * lim) d.v = _mm_mul_ps(_mm_set1_ps(lim / sqrt0(l)), d.v);
+    d.v = _mm_add_ps(b.v, d.v); d.f[2] = 0.0f;
+    if (m->flags & 128) d.v = nav_move(j, m, d.v, ps3);
+    const float then = sqrt0(dot3v(d.v, d.v));
+    if (!j->fb && then > least && then < 1e6f) {
+        static volatile uint32_t s_n;                   /* (several jobs at once: a count more or less does not matter) */
+        const uint32_t n = ++s_n;
+        OQ(m, 1808) = _mm_mul_ps(_mm_set1_ps(minf(1.0f, least * 1.01f / then)), d.v);
+        if (n == 1 || n == 100 || n == 1000 || n % 10000 == 0)
+            fprintf(stderr, "[walk] helped over the least speed %u times; now one at %.0f %.0f %.0f: %.2f cm/s of %.1f in a step of %.4f s, %.1f in a PS3 frame, push %.0f\n",
+                    n, (double)m->pos.x, (double)m->pos.y, (double)m->pos.z, (double)sqrt0(now), (double)least, (double)j->dt, (double)then, (double)RF(g + 1104));
+    }
+    j->fb = 0;                                          /* (a question more: it never makes the job decline) */
+}
 static void step(J* j, Man* m, __m128 want)
 {
     const uint8_t* g = m->g;
@@ -1392,6 +1428,7 @@ static void step(J* j, Man* m, __m128 want)
             v.v = _mm_setr_ps(c * lx - s * ly, s * lx + c * ly, 0.0f, 0.0f);
         }
     }
+    const __m128 asked = v.v;
     if (fl & 64) {                                      /* not away from the velocity the game gave by more than this */
         Q4 b, d; b.v = RQ(g + 16); d.v = _mm_sub_ps(v.v, b.v); d.f[2] = 0.0f;
         const float lim = j->dt * RF(g + 1104), l = dot3v(d.v, d.v);
@@ -1407,6 +1444,7 @@ static void step(J* j, Man* m, __m128 want)
         out = nav_move(j, m, v.v, j->dt);
     }
     OQ(m, 1808) = out;
+    short_step(j, m, asked, out);
     const __m128 vg = OQ(m, 1728);
     float turn = head;
     if (fl & 512) {                                     /* he turns to the way he wants, so much a step */
@@ -1470,6 +1508,7 @@ static int body200(J* j, wws_njob* nj)
     for (uint32_t i = 0; i < count; i++) {
         Man* m = &t_m[i];
         const uint8_t* g = m->g = j->gm[first + i];
+        m->ea = j->ea[first + i];
         for (int k = 0; k < 6; k++) _mm_store_ps((float*)(void*)(m->o + 4 * k), RQ(g + 1712 + 16 * k));
         memset(m->o + 24, 0, 48);
         m->pos = RV3(g); m->posw = RF(g + 12); m->flags = R32(g + 1088);

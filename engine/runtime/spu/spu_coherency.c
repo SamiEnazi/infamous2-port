@@ -422,6 +422,22 @@ unsigned char* const g_spu_coh_bitmap = s_coh_bitmap;
  * re-check). All zero until the fill, so before it every store is careful. */
 PS3_MV_DEF(__attribute__((aligned(64))) unsigned char, g_ppu_st_pmap, [1u << 20], )   /* (slim split) the game module's copy once bound: ps3_module_vars.h */
 
+/* Pages nobody may touch (the closed page under every thread's stack): 0 in the map, before and after its fill. The game side asks the map whether
+ * an address leads to memory (ok() in libs/game), and a 1 there sent it into such a page: the end of the game on Linux, where no handler opens it
+ * (issue 237). A store there takes the careful path and faults as before. Called under the thread table's lock; past the list's end a page keeps
+ * its 1, as all did. */
+enum { CLOSED_MOST = 1024 };
+static uint32_t s_closed[CLOSED_MOST];
+static uint32_t s_nclosed;
+void spu_coh_pmap_closed(uint32_t ea, uint32_t len)
+{
+    for (uint32_t p = ea >> 12; p < (uint32_t)(((uint64_t)ea + len + 4095u) >> 12); p++) {
+        const uint32_t n = __atomic_load_n(&s_nclosed, __ATOMIC_RELAXED);
+        if (n < CLOSED_MOST) { s_closed[n] = p; __atomic_store_n(&s_nclosed, n + 1u, __ATOMIC_SEQ_CST); }
+        __atomic_store_n(&g_ppu_st_pmap[p], (unsigned char)0, __ATOMIC_SEQ_CST);
+    }
+}
+
 void spu_coh_pmap_init(uint32_t lo, uint32_t hi, uint32_t wlo, uint32_t whi)
 {
     /* fast: pages wholly at or above lo whose last byte + 7 is still below hi (no fast
@@ -439,6 +455,8 @@ void spu_coh_pmap_init(uint32_t lo, uint32_t hi, uint32_t wlo, uint32_t whi)
         else
             nresv++;                       /* a reservation got there first: stays careful */
     }
+    const uint32_t nclosed = __atomic_load_n(&s_nclosed, __ATOMIC_SEQ_CST);
+    for (uint32_t i = 0; i < nclosed; i++) __atomic_store_n(&g_ppu_st_pmap[s_closed[i]], (unsigned char)0, __ATOMIC_SEQ_CST);
     fprintf(stderr, "[ppu-mem] store page map: %u fast pages (0x%08X..0x%08X), %u watched, %u reserved first\n",
             nfast, p0 << 12, p1 << 12, nwatch, nresv);
 }

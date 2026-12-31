@@ -378,8 +378,8 @@ en: Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Ful
 ar: متوسطة: دقة 1080p، وتنعيم SMAA، وتصفية 8x، وتفاصيل 100%، ومارة 75%، وظلال عالية، وAO كاملة، ومؤثرات عالية.
 en: High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).
 ar: عالية: دقة 1080p، وتنعيم SMAA، وتصفية 16x، وتفاصيل ومارة 100%، وظلال عالية، وAO كاملة بجودة عالية، ومؤثرات كاملة (الإعداد الافتراضي).
-en: Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.
-ar: فائقة: دقة 1440p، وتنعيم SMAA + MSAA 2x، وتصفية 16x، وتفاصيل 150%، وظلال فائقة، وAO كاملة بجودة عالية، ومؤثرات كاملة. للأجهزة القوية.
+en: Ultra: 1440p, Temporal SMAA, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.
+ar: فائقة: دقة 1440p، وتنعيم Temporal SMAA، وتصفية 16x، وتفاصيل 150%، وظلال فائقة، وAO كاملة بجودة عالية، ومؤثرات كاملة. للأجهزة القوية.
 en: Custom: your own mix. Pick a level to set them all.
 ar: مخصّصة: مزيج من اختيارك. اختر مستوى ليضبطها كلها.
 en: Auto: the level for this PC, from its graphics memory, graphics type, processor cores and screen. A setting you change stays yours.
@@ -426,8 +426,10 @@ en: Balanced
 ar: متوازن
 en: Performance
 ar: الأداء
-en: Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.
-ar: تُرسم اللعبة أصغر من النافذة ثم تُرفع دقتها، وتبقى واجهة اللعب واضحة. يخفف العمل عن بطاقة الرسوميات فقط. «جودة فائقة» = 77% من النافذة، و«الجودة» 67%، و«متوازن» 59%، و«الأداء» 50%. أما «DLAA / أصلية (100%)» فترسمها بحجم النافذة، وتستعمل «تقنية رفع الدقة» أدناه لتنعيم الحواف فقط (وهي DLAA مع DLSS)، فيزيد العمل على البطاقة قليلًا. «إيقاف» = الدقة الداخلية.
+en: Ultra Performance
+ar: أداء فائق
+en: Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33% (for 4K screens). DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.
+ar: تُرسم اللعبة أصغر من النافذة ثم تُرفع دقتها، وتبقى واجهة اللعب واضحة. يخفف العمل عن بطاقة الرسوميات فقط. «جودة فائقة» = 77% من النافذة، و«الجودة» 67%، و«متوازن» 59%، و«الأداء» 50%، و«أداء فائق» 33% (لشاشات 4K). أما «DLAA / أصلية (100%)» فترسمها بحجم النافذة، وتستعمل «تقنية رفع الدقة» أدناه لتنعيم الحواف فقط (وهي DLAA مع DLSS)، فيزيد العمل على البطاقة قليلًا. «إيقاف» = الدقة الداخلية.
 en: Instant (a short reload).
 ar: فوري (بعد تحميل قصير).
 en: On: the game and the HUD at %u x %u, anti-aliased by the Upscaler below.
@@ -610,8 +612,8 @@ en: The language of this menu and its messages.
 ar: لغة هذه القائمة ورسائلها.
 en: This PC has no font with Chinese letters, so the menu stays English.
 ar: لا يوجد في هذا الجهاز خط يحتوي على الحروف الصينية، لذلك تبقى القائمة بالإنجليزية.
-en: Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.
-ar: تلقائي: العربية عندما تكون نصوص اللعبة بالعربية، والصينية إذا كان الجهاز بالصينية، وإلا فالإنجليزية.
+en: Automatic: Arabic when the game's text is Arabic, Portuguese when the game's text or the PC is, Chinese when the PC is, else English.
+ar: تلقائي: العربية عندما تكون نصوص اللعبة بالعربية، والبرتغالية إذا كانت نصوص اللعبة أو الجهاز بالبرتغالية، والصينية إذا كان الجهاز بالصينية، وإلا فالإنجليزية.
 
 # ---- Controls ----
 en: Input

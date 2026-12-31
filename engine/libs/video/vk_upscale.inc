@@ -7,9 +7,9 @@
  * map: work\maps\upscale.md (the split point, the evidence, what is left).
  *
  *   off (the default)  PS3RECOMP_RENDER_SCALE as before; nothing here runs.
- *   ultra / quality / balanced / performance = 77 / 67 / 59 / 50 % of the
+ *   ultra / quality / balanced / performance / ultraperf = 77 / 67 / 59 / 50 / 33 % of the
  *                      height of the window's 16:9 rectangle (or a percent
- *                      50..100; native / dlaa = 100: FSR 2 or DLSS as
+ *                      33..100; native / dlaa = 100: FSR 2 or DLSS as
  *                      anti-aliasing only), read once at the engine's init. That gives
  *                      the [res] scale (twelfths of 720p: 1080p at 67 % =
  *                      720p, at 50 % = 540p; 1440p at 67 % = 960p).

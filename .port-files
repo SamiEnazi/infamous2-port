@@ -485,6 +485,7 @@ engine/libs/game/tests/test_pc_fp_arm.c
 engine/libs/game/tests/test_pc_fp_beside.c
 engine/libs/game/tests/test_pc_fp_held.c
 engine/libs/game/tests/test_pc_fp_play.c
+engine/libs/game/tests/test_pc_fp_scan.c
 engine/libs/game/tests/test_pc_fpslab.c
 engine/libs/game/tests/test_pc_fx_emitters.c
 engine/libs/game/tests/test_pc_fx_emitters.py
@@ -518,6 +519,7 @@ engine/libs/input/pad_remap.h
 engine/libs/input/pad_stick.h
 engine/libs/input/pad_triggers.h
 engine/libs/input/pad_triggers_sdl.h
+engine/libs/input/pad_twin.h
 engine/libs/input/tests/test_pad_hotplug.c
 engine/libs/input/tests/test_pad_input_map.c
 engine/libs/input/tests/test_pad_keymap.c
@@ -527,6 +529,7 @@ engine/libs/input/tests/test_pad_rumble.c
 engine/libs/input/tests/test_pad_stick.c
 engine/libs/input/tests/test_pad_thread.c
 engine/libs/input/tests/test_pad_triggers.c
+engine/libs/input/tests/test_pad_twin.c
 engine/libs/input/tests/test_stick_hold.c
 engine/libs/misc/cellAvconfExt.c
 engine/libs/misc/cellAvconfExt.h
@@ -883,6 +886,7 @@ engine/libs/video/tests/test_alpha_aa.c
 engine/libs/video/tests/test_alpha_aa_win.py
 engine/libs/video/tests/test_button_icons.c
 engine/libs/video/tests/test_color_input_metal.m
+engine/libs/video/tests/test_fbf_ms_win.py
 engine/libs/video/tests/test_fp_decompiler.c
 engine/libs/video/tests/test_gcm_flip_wrap.c
 engine/libs/video/tests/test_gcm_user_command.c
@@ -1113,6 +1117,7 @@ engine/runtime/module/ps3_module_layout.h
 engine/runtime/module/ps3_module_layout_engine.c
 engine/runtime/module/ps3_module_libc.c
 engine/runtime/module/ps3_module_vars.h
+engine/runtime/platform/crash_note.h
 engine/runtime/platform/darwin_compat.h
 engine/runtime/platform/host_exit.cpp
 engine/runtime/platform/host_place.c

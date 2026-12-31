@@ -1750,6 +1750,10 @@ BOOL IsBadCodePtr(LPCVOID p)
  * Registrations are serialised by their own lock, never s_lock, so a fault on
  * a thread inside a wait cannot deadlock against a registration.
  * -----------------------------------------------------------------------*/
+#include "crash_note.h"
+#if defined(__linux__)
+extern uint8_t* vm_base __attribute__((weak));       /* the guest window, where the program has one */
+#endif
 #define VEH_MAX      64
 #define PS3_SIG_MAX  32     /* the four signals taken over all sit well below this */
 
@@ -1955,6 +1959,9 @@ static void veh_signal_handler(int sig, siginfo_t* si, void* uctx)
         return;
     }
 
+#if defined(__linux__)
+    crash_note(sig, si, (uint64_t)ctx.Pc, uc && fault_is_write(uc), &vm_base ? (uint64_t)(uintptr_t)vm_base : 0u);
+#endif
     veh_chain_previous(sig, si, uctx);
 }
 
@@ -1963,6 +1970,9 @@ static void veh_install_locked(void)
 {
     if (s_sig_installed) return;
     s_sig_installed = 1;
+#if defined(__linux__)
+    crash_note_ready();
+#endif
 
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);

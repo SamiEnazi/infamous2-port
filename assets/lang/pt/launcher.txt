@@ -1,0 +1,1119 @@
+# The launcher (tools/installer) in Brazilian Portuguese. Made by tools/menu_lang.py launcher --lang pt; how it is read: engine/libs/video/vk_overlay_words.h
+
+# ---- the launcher ----
+en: Builds the game from your own copy. Your copy is not changed, and nothing is installed in Windows.
+pt: Cria o jogo a partir da sua própria cópia. A sua cópia não é alterada, e nada é instalado no Windows.
+en: Meanwhile, on your PC... New Marais, built from your own game, is ready.
+pt: Enquanto isso, no seu PC... New Marais, criada a partir do seu próprio jogo, está pronta.
+en: Check your game and this PC
+pt: Verificar o jogo e este PC
+en: Unpack the port's tools
+pt: Extrair as ferramentas do port
+en: Get Sony's update and system files
+pt: Obter a atualização e os arquivos de sistema da Sony
+en: Unlock the game's files
+pt: Desbloquear os arquivos do jogo
+en: Build the game (the long part)
+pt: Compilar o jogo (a parte demorada)
+en: Finish up
+pt: Finalizar
+en: Ready: inFAMOUS 2
+pt: Pronto: inFAMOUS 2
+en: This can't be opened.
+pt: Não é possível abrir isto.
+en: No PS3 game here. Choose the folder that holds PS3_GAME.
+pt: Não há jogo de PS3 aqui. Escolha a pasta que contém PS3_GAME.
+en: A disc image. It is checked when you press Install.
+pt: Uma imagem de disco. Ela é verificada quando você aperta Instalar.
+en: A PSN package. It is checked when you press Install.
+pt: Um pacote da PSN. Ele é verificado quando você aperta Instalar.
+en: Choose the game's folder, its .iso or its .pkg file.
+pt: Escolha a pasta do jogo, o arquivo .iso ou o arquivo .pkg.
+en: Setup was stopped before it was done. Press Install: it goes on from there.
+pt: O Setup foi interrompido antes de terminar. Aperte Instalar: ele continua de onde parou.
+en: First choose your game, on the right.
+pt: Primeiro escolha o seu jogo, à direita.
+en: This one can't be used. Choose your inFAMOUS 2.
+pt: Este não pode ser usado. Escolha o seu inFAMOUS 2.
+en: The HD textures could not be added: tools\\add_hdtex.ps1 did not start.
+pt: Não foi possível adicionar as texturas HD: tools\\add_hdtex.ps1 não iniciou.
+en: Your game is ready. Only its shaders are still being prepared. Stop that?\n\nThe game makes the rest at its first title screen.
+pt: Seu jogo está pronto. Só os shaders ainda estão sendo preparados. Parar?\n\nO jogo faz o resto na primeira tela de título.
+en: It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.
+pt: Ainda está trabalhando. Parar?\n\nO que já foi feito fica guardado; inicie de novo para continuar.
+en: Stop it
+pt: Parar
+en: Keep going
+pt: Continuar
+en: Your game is ready. Press Play!
+pt: Seu jogo está pronto. Aperte Jogar!
+en: Stopped. Press Update to go on.
+pt: Parado. Aperte Atualizar para continuar.
+en: Stopped. Press Install to go on.
+pt: Parado. Aperte Instalar para continuar.
+en: The game is already open.
+pt: O jogo já está aberto.
+en: Here we go! Starting the game...
+pt: Lá vamos nós! Iniciando o jogo...
+en: The HD textures are in and turned on.
+pt: As texturas HD foram adicionadas e estão ligadas.
+en: The HD textures could not be added. Drop the zip on this window again.
+pt: Não foi possível adicionar as texturas HD. Solte o zip nesta janela de novo.
+en: The report could not be made. Please add the file work\\setup.log yourself.
+pt: Não foi possível criar o relatório. Adicione você mesmo o arquivo work\\setup.log.
+en: Your browser opens with the report. Read it, press Ctrl+V to add the details, then press Submit there.
+pt: Seu navegador abre com o relatório. Leia, aperte Ctrl+V para adicionar os detalhes e depois aperte Submit na página.
+en: The game did not start. Press Play to try again. Its log is in work\\logs.
+pt: O jogo não iniciou. Aperte Jogar para tentar de novo. O log dele está em work\\logs.
+en: Up to date. Press Play!
+pt: Tudo atualizado. Aperte Jogar!
+en: Done! Your game is ready. Press Play!
+pt: Pronto! Seu jogo está pronto. Aperte Jogar!
+en: The game was built, but its files are gone from work\\port\\build again. Most likely your antivirus removed them: a program built on your own PC is new to it. Look in its history for what it took and why. If you decide to allow it, press Try again.
+pt: O jogo foi compilado, mas os arquivos dele sumiram de work\\port\\build. É bem provável que o seu antivírus os tenha removido: um programa compilado no seu próprio PC é novidade para ele. Veja no histórico dele o que foi removido e por quê. Se decidir permitir, aperte Tentar de novo.
+en: PC PORT
+pt: PORT PARA PC
+en: Getting ready
+pt: Preparando
+en: Preparing the game's shaders
+pt: Preparando os shaders do jogo
+en: Your game is ready. Its shaders are made now, so you don't wait for them in the game. Skip this, and the game makes them at its first title screen.
+pt: Seu jogo está pronto. Os shaders são criados agora, para você não esperar por eles no jogo. Se pular, o jogo os cria na primeira tela de título.
+en: Your saves, settings and mods stay.
+pt: Seus saves, ajustes e mods ficam.
+en: You can use your PC meanwhile. Your own copy of the game is not changed.
+pt: Você pode usar o PC enquanto isso. A sua cópia do jogo não é alterada.
+en: The port can't write in this folder.
+pt: O port não consegue gravar nesta pasta.
+en: This program needs the rest of the zip.
+pt: Este programa precisa do resto do zip.
+en: It stopped. The reason is on the right. What is done so far is kept.
+pt: Parou. O motivo está à direita. O que já foi feito fica guardado.
+en: Point at a setting to see what it does.
+pt: Aponte para um ajuste para ver o que ele faz.
+en: Install again
+pt: Instalar de novo
+en: Your saves, settings, controls and mods stay. A copy of your saves is made first.
+pt: Seus saves, ajustes, controles e mods ficam. Antes, é feita uma cópia dos seus saves.
+en: Builds the game again from the copy in this folder. Your saves and settings stay.
+pt: Compila o jogo de novo a partir da cópia nesta pasta. Seus saves e ajustes ficam.
+en: PLAY!
+pt: JOGAR!
+en: UPDATE!
+pt: ATUALIZAR!
+en: CLOSE
+pt: FECHAR
+en: TRY\nAGAIN!
+pt: TENTAR\nDE NOVO!
+en: INSTALL!
+pt: INSTALAR!
+en: Disc key or license
+pt: Chave do disco ou licença
+en: Disc image or PSN package
+pt: Imagem de disco ou pacote da PSN
+en: All files
+pt: Todos os arquivos
+en: Looking at your game...
+pt: Olhando o seu jogo...
+en: YOUR GAME
+pt: SEU JOGO
+en: Drop its folder, its .iso or its .pkg file on this window, or choose it:
+pt: Solte a pasta, o .iso ou o .pkg dele nesta janela, ou escolha:
+en: CHOOSE THE FILE
+pt: ESCOLHER O ARQUIVO
+en: CHOOSE A FOLDER
+pt: ESCOLHER UMA PASTA
+en: CHOOSE AN .ISO OR .PKG
+pt: ESCOLHER .ISO OU .PKG
+en: HD textures: unpacking
+pt: Texturas HD: extraindo
+en: HD textures: they go in when the game is built
+pt: Texturas HD: entram quando o jogo for compilado
+en: HD textures: drop the downloaded zip on this window
+pt: Texturas HD: solte o zip baixado nesta janela
+en: HD textures (opens their download page, about 900 MB)
+pt: Texturas HD (abre a página de download, ~900 MB)
+en: Built from your own game
+pt: Criado a partir do seu próprio jogo
+en: Time
+pt: Tempo
+en: Downloads
+pt: Downloads
+en: WHAT WILL HAPPEN
+pt: O QUE VAI ACONTECER
+en: OPTIONS
+pt: OPÇÕES
+en: Show what I'm playing on Discord
+pt: Mostrar no Discord o que estou jogando
+en: Check GitHub for updates when I play
+pt: Procurar atualizações no GitHub quando eu jogar
+en: To remove it all later: delete this folder and the desktop shortcut.
+pt: Para remover tudo depois: apague esta pasta e o atalho.
+en: Updating
+pt: Atualizando
+en: Building your game
+pt: Compilando o seu jogo
+en: THE STEPS
+pt: AS ETAPAS
+en: Get the new version, keep a copy of your saves
+pt: Obter a nova versão, guardar uma cópia dos seus saves
+en: WHAT THE SCRIPT SAYS
+pt: O QUE O SCRIPT DIZ
+en: Skip this step
+pt: Pular esta etapa
+en: Stop
+pt: Parar
+en: The update stopped
+pt: A atualização parou
+en: The install stopped
+pt: A instalação parou
+en: This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied.
+pt: Esta imagem de disco está criptografada, e a chave dela não foi encontrada dentro nem ao lado dela. Escolha o arquivo da chave: .dkey ou .ird. Ele foi criado quando o disco foi copiado.
+en: WHAT HAPPENED
+pt: O QUE ACONTECEU
+en: ONE MOMENT...
+pt: UM MOMENTO...
+en: REPORT THE PROBLEM
+pt: RELATAR O PROBLEMA
+en: OPEN THE LOG
+pt: ABRIR O LOG
+en: Choose another game
+pt: Escolher outro jogo
+en: Back. The game you had still works.
+pt: Voltar. O jogo que você tinha ainda funciona.
+en: Get the newest version of this installer, then try again
+pt: Baixe a versão mais recente deste instalador e tente de novo
+en: The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.
+pt: O relatório abre na página do port no GitHub, já preenchido, sem o seu nome nem as suas pastas. Nada é enviado antes de você apertar Submit lá.
+en: Stuck? Ask on the port's GitHub page and add the file work\\setup.log.
+pt: Travou aqui? Pergunte na página do port no GitHub e adicione o arquivo work\\setup.log.
+en: WHAT IT DOES
+pt: O QUE ELE FAZ
+en: Gets the newest version of the port from its GitHub page (about 150 MB), checks it, and builds the game again from the copy in this folder. This takes a few minutes. If it doesn't work out, the game you have now stays.
+pt: Baixa a versão mais recente do port da página dele no GitHub (cerca de 150 MB), verifica e compila o jogo de novo a partir da cópia nesta pasta. Leva alguns minutos. Se não der certo, o jogo que você tem agora continua.
+en: Move it to another folder
+pt: Mova para outra pasta
+en: Windows doesn't let the port write in this folder:
+pt: O Windows não deixa o port gravar nesta pasta:
+en: Close this window and move the whole folder to one of your own, for example C:\\Games\\inFAMOUS2. Don't use Program Files. Then start this program again from there.
+pt: Feche esta janela e mova a pasta inteira para uma pasta sua, por exemplo C:\\Games\\inFAMOUS2. Não use Program Files. Depois abra este programa de novo a partir de lá.
+en: WHAT TO DO
+pt: O QUE FAZER
+en: Unpack the whole zip first
+pt: Extraia o zip inteiro primeiro
+en: The folder "tools" is not next to this program. Right-click the zip you downloaded, choose "Extract All", and start this program from the new folder.\n\nUse a folder of its own, for example C:\\Games\\inFAMOUS2.
+pt: A pasta "tools" não está ao lado deste programa. Clique com o botão direito no zip que você baixou, escolha "Extrair Tudo" e abra este programa na pasta nova.\n\nUse uma pasta só para ele, por exemplo C:\\Games\\inFAMOUS2.
+en: Saved. The game uses it when it starts.
+pt: Salvo. O jogo usa isso quando iniciar.
+en: settings.ini can't be written. Is this folder read-only?
+pt: Não foi possível gravar settings.ini. Esta pasta é somente leitura?
+en: Click: next value.  Right click: back.
+pt: Clique: próximo valor.  Clique direito: voltar.
+en: SURE? PRESS AGAIN
+pt: TEM CERTEZA? APERTE DE NOVO
+en: RESET THIS PAGE
+pt: REDEFINIR ESTA PÁGINA
+en: This page is back to its defaults.
+pt: Esta página voltou ao padrão.
+en: The HD textures are still being unpacked. Stop it?\n\nDrop the zip on this window again to go on.
+pt: As texturas HD ainda estão sendo extraídas. Parar?\n\nSolte o zip nesta janela de novo para continuar.
+en: The window can't be opened.
+pt: Não foi possível abrir a janela.
+en: The window can't be drawn.
+pt: Não foi possível desenhar a janela.
+en: A font is missing from this program.
+pt: Falta uma fonte neste programa.
+en: Unpack the whole zip first: right-click it and choose "Extract All". Then start "inFAMOUS 2" from the new folder.\n\n(SDL3.dll is not next to this program.)
+pt: Extraia o zip inteiro primeiro: clique nele com o botão direito e escolha "Extrair Tudo". Depois abra "inFAMOUS 2" na pasta nova.\n\n(SDL3.dll não está ao lado deste programa.)
+en: This is %s, not inFAMOUS 2.
+pt: Este é %s, não inFAMOUS 2.
+en: Step %d of %d  (%d%)
+pt: Etapa %d de %d  (%d%)
+en: %s  (%d%)
+pt: %s  (%d%)
+en: It takes %s. You can use your PC meanwhile. If you close this, it goes on from there the next time.
+pt: Leva %s. Você pode usar o PC enquanto isso. Se fechar esta janela, da próxima vez continua de onde parou.
+en: At the same time: copy your game in (%s)
+pt: Ao mesmo tempo: copiar o seu jogo para cá (%s)
+en: Prepare the shaders for your graphics card (%s)
+pt: Preparar os shaders para a sua placa de vídeo (%s)
+en: It was at step %d of %d:
+pt: Estava na etapa %d de %d:
+en: The digital (PSN) version is unlocked with your own license for it. Choose your .rap file, the one your PS3 or RPCS3 uses for this game.
+pt: A versão digital (PSN) é desbloqueada com a sua própria licença. Escolha o seu arquivo .rap, o que o seu PS3 ou RPCS3 usa para este jogo.
+en: Nothing: it is all in this folder.
+pt: Nada: está tudo nesta pasta.
+en: on this PC (%d core)
+pt: neste PC (%d núcleo)
+en: on this PC (%d cores)
+pt: neste PC (%d núcleos)
+en: 2 to %d minutes%s: only what changed is made again.
+pt: De 2 a %d minutos%s: só o que mudou é feito de novo.
+en: About %d to %d minutes%s, once; a few more from a hard disk or with a slow internet connection.
+pt: Cerca de %d a %d minutos%s, uma única vez; um pouco mais com HD ou internet lenta.
+en: About %d GB while it works, and %d GB are free here.
+pt: Cerca de %d GB enquanto trabalha, e há %d GB livres aqui.
+en: About %d GB while it works.
+pt: Cerca de %d GB enquanto trabalha.
+en: Free some space first, or move this folder to another drive.
+pt: Libere espaço primeiro, ou mova esta pasta para outra unidade.
+en: %d MB from Sony (the game's update, the PS3's system files)
+pt: %d MB da Sony (a atualização do jogo, os arquivos de sistema do PS3)
+en: One small script from GitHub
+pt: Um pequeno script do GitHub
+en: %s, one small script from GitHub
+pt: %s, um pequeno script do GitHub
+en: The port's tools from GitHub (%d MB)
+pt: As ferramentas do port, do GitHub (%d MB)
+en: %s, the port's tools from GitHub (%d MB)
+pt: %s, as ferramentas do port, do GitHub (%d MB)
+en: %s.
+pt: %s.
+en: On Linux use "Install inFAMOUS 2" (setup.sh).
+pt: No Linux, use "Install inFAMOUS 2" (setup.sh).
+en: this step stood still, so it was started again by itself
+pt: esta etapa ficou parada, então foi reiniciada sozinha
+en: Windows PowerShell did not run the install script (tools\\run_steps.ps1). On a PC of a school or a company its rules may forbid scripts. Otherwise unpack the zip again into a new folder and press Try again there.
+pt: O Windows PowerShell não executou o script de instalação (tools\\run_steps.ps1). Em um PC de escola ou empresa, as regras podem proibir scripts. Se não for o caso, extraia o zip de novo em uma pasta nova e aperte Tentar de novo lá.
+en: The script was closed before it was done. Press Try again: it goes on from there.
+pt: O script foi fechado antes de terminar. Aperte Tentar de novo: ele continua de onde parou.
+en: On Linux start the game with "Play inFAMOUS 2".
+pt: No Linux, abra o jogo com "Play inFAMOUS 2".
+en: Windows PowerShell could not be started (error %d).
+pt: Não foi possível iniciar o Windows PowerShell (erro %d).
+en: Now:
+pt: Agora:
+en: High sets:
+pt: O nível Alto usa:
+en: Only while the game runs: press F2 there.
+pt: Só com o jogo rodando: aperte F2 lá.
+en: In game (F2)
+pt: No jogo (F2)
+
+# ---- the scripts ----
+en: Windows PowerShell could not be started (error
+pt: Não foi possível iniciar o Windows PowerShell (erro
+en: The reason is on the right.
+pt: O motivo está à direita.
+en: %d MB from Sony (the game's update, the PS3's system files).
+pt: %d MB da Sony (a atualização do jogo, os arquivos de sistema do PS3).
+en: Prepare the shaders for your graphics card
+pt: Preparar os shaders para a sua placa de vídeo
+en: At the same time: copy your game in
+pt: Ao mesmo tempo: copiar o seu jogo para cá
+en: It takes about %d to %d minutes on this PC (%s). You can use your PC meanwhile. If you close this, it goes on from there the next time.
+pt: Leva cerca de %d a %d minutos neste PC (%s). Você pode usar o PC enquanto isso. Se fechar esta janela, da próxima vez continua de onde parou.
+en: It takes 2 to %d minutes on this PC (%s): only what changed is made again. You can use your PC meanwhile. If you close this, it goes on from there the next time.
+pt: Leva de 2 a %d minutos neste PC (%s): só o que mudou é feito de novo. Você pode usar o PC enquanto isso. Se fechar esta janela, da próxima vez continua de onde parou.
+en: %d cores, a hard disk
+pt: %d núcleos, HD
+en: %d cores, an SSD
+pt: %d núcleos, SSD
+en: %d core, a hard disk
+pt: %d núcleo, HD
+en: %d core, an SSD
+pt: %d núcleo, SSD
+en: %d cores
+pt: %d núcleos
+en: %d core
+pt: %d núcleo
+en: checking
+pt: verificando
+en: the port's tools: the prebuilt engine, clang + lld and Python (about 110 MB, nothing is installed)
+pt: as ferramentas do port: o motor já compilado, clang + lld e Python (cerca de 110 MB, nada é instalado)
+en: the port's tools
+pt: as ferramentas do port
+en: the game's update and the PS3 firmware files (from RPCS3 when it has them, else from Sony's servers)
+pt: a atualização do jogo e os arquivos de firmware do PS3 (do RPCS3 quando ele os tem, senão dos servidores da Sony)
+en: the game's update and the PS3 firmware files
+pt: a atualização do jogo e os arquivos de firmware do PS3
+en: decrypting the game's 1.04 EBOOT (tools\\ps3tool.py, else RPCS3, or your own decryptor: tools\\decrypt.ps1)
+pt: descriptografando o EBOOT 1.04 do jogo (tools\\ps3tool.py, senão o RPCS3, ou o seu próprio programa: tools\\decrypt.ps1)
+en: decrypting the game's 1.04 EBOOT
+pt: descriptografando o EBOOT 1.04 do jogo
+en: the build's Python
+pt: o Python da compilação
+en: SDL3, Vulkan headers and glslang
+pt: SDL3, cabeçalhos do Vulkan e glslang
+en: the shortcut's icon
+pt: o ícone do atalho
+en: translating the game and compiling it (the long part)
+pt: traduzindo o código do jogo e compilando (a parte demorada)
+en: translating the game and compiling it
+pt: traduzindo o código do jogo e compilando
+en: translating the game
+pt: traduzindo o código do jogo
+en: compiling the game
+pt: compilando o jogo
+en: compiling the game, optimised for this PC
+pt: compilando o jogo, otimizado para este PC
+en: the rest of your game's files, and the desktop shortcut
+pt: o resto dos arquivos do seu jogo e o atalho na área de trabalho
+en: cleaning up, then the game's shaders
+pt: limpando, depois os shaders do jogo
+en: cleaning up
+pt: limpando
+en: looking for the newest version on GitHub
+pt: procurando a versão mais recente no GitHub
+en: unpacking the new version
+pt: extraindo a nova versão
+en: keeping a copy of your saves and settings
+pt: guardando uma cópia dos seus saves e ajustes
+en: putting the new version in place
+pt: colocando a nova versão no lugar
+en: == [%d/%d] %s   (%d min so far)
+pt: == [%d/%d] %s   (%d min até agora)
+en: == [%d/%d] %s
+pt: == [%d/%d] %s
+en: progress: %d% %s
+pt: progresso: %d% %s
+en: copy: %d% %s
+pt: cópia: %d% %s
+en: shaders: %d% %s
+pt: shaders: %d% %s
+en: %s: %d of %d files, %s so far
+pt: %s: %d de %d arquivos, %s até agora
+en: %s: %d of %d files of translated code written, %s so far
+pt: %s: %d de %d arquivos de código traduzido gravados, %s até agora
+en: %s: %d of %d functions, %s so far
+pt: %s: %d de %d funções, %s até agora
+en: %s: all %d functions translated, now joining them up, %s so far
+pt: %s: todas as %d funções traduzidas, agora juntando tudo, %s até agora
+en: %s: finding the functions in it, %s so far
+pt: %s: encontrando as funções, %s até agora
+en: %s, %s so far
+pt: %s, %s até agora
+en: Checking the game's files
+pt: Verificando os arquivos do jogo
+en: Preparing the port's files
+pt: Preparando os arquivos do port
+en: Translating the PS3 system modules
+pt: Traduzindo os módulos de sistema do PS3
+en: Translating the game's code
+pt: Traduzindo o código do jogo
+en: Translating the game's helper programs
+pt: Traduzindo os programas auxiliares do jogo
+en: Translating the game's job programs
+pt: Traduzindo os programas de tarefas do jogo
+en: Compiling the game for your PC
+pt: Compilando o jogo para o seu PC
+en: Compiling the engine
+pt: Compilando o motor
+en: copying your game (%s of %s)
+pt: copiando o seu jogo (%s de %s)
+en: extracting your disc image (%s of %s)
+pt: extraindo a sua imagem de disco (%s de %s)
+en: decrypting your disc image (%s of %s)
+pt: descriptografando a sua imagem de disco (%s de %s)
+en: unpacking your PSN package (%s of %s)
+pt: extraindo o seu pacote da PSN (%s de %s)
+en: your game's files
+pt: os arquivos do seu jogo
+en: your game is in the port's folder
+pt: o seu jogo está na pasta do port
+en: downloading the port's tools (%s)
+pt: baixando as ferramentas do port (%s)
+en: the port's tools (%s)
+pt: as ferramentas do port (%s)
+en: the port's tools are ready
+pt: as ferramentas do port estão prontas
+en: the new version (%s of %s MB)
+pt: a nova versão (%s de %s MB)
+en: downloading the game's update %s from Sony (%s of %s)
+pt: baixando da Sony a atualização %s do jogo (%s de %s)
+en: downloading the PS3 system software 4.93 from Sony (%s of %s)
+pt: baixando da Sony o software de sistema 4.93 do PS3 (%s de %s)
+en: downloading the PS3 system software from Sony (%s of %s)
+pt: baixando da Sony o software de sistema do PS3 (%s de %s)
+en: the game's update and the firmware files are ready
+pt: a atualização do jogo e os arquivos de firmware estão prontos
+en: preparing the game's shaders, about %d min left
+pt: preparando os shaders do jogo, faltam cerca de %d min
+en: preparing the game's shaders, less than a minute left
+pt: preparando os shaders do jogo, falta menos de um minuto
+en: the game's shaders are ready
+pt: os shaders do jogo estão prontos
+en: %d of %d, about %d min left
+pt: %d de %d, faltam cerca de %d min
+en: %d of %d, less than a minute left
+pt: %d de %d, falta menos de um minuto
+en: %d of %d files
+pt: %d de %d arquivos
+en: step: %s (%s)
+pt: etapa: %s (%s)
+en: a few seconds
+pt: alguns segundos
+en: about half a minute
+pt: cerca de meio minuto
+en: about a minute
+pt: cerca de um minuto
+en: about %d minutes
+pt: cerca de %d minutos
+en: done in %ds
+pt: pronto em %ds
+en: unchanged since the last build: kept (%d output(s))
+pt: sem mudanças desde a última compilação: mantido (%d arquivo(s) gerado(s))
+en: copying your game into the port's folder (%s): from then on the port needs nothing outside its folder
+pt: copiando o seu jogo para a pasta do port (%s): a partir daí o port não precisa de nada fora da pasta dele
+en: your game: %s are here already from the last time, the rest follows
+pt: seu jogo: %s já estão aqui da última vez, o resto vem a seguir
+en: the game's HDD install (%s): the game makes it itself at its first start
+pt: a instalação do jogo no HD (%s): o próprio jogo a faz na primeira vez que iniciar
+en: from Sony's servers: %s (RPCS3 is not used)
+pt: dos servidores da Sony: %s (o RPCS3 não é usado)
+en: from Sony's servers: %s (RPCS3 does not have them)
+pt: dos servidores da Sony: %s (o RPCS3 não os tem)
+en: from Sony's servers: the update and the system software (%s)
+pt: dos servidores da Sony: a atualização e o software de sistema (%s)
+en: from Sony's servers: the update (%s)
+pt: dos servidores da Sony: a atualização (%s)
+en: from Sony's servers: the system software (%s)
+pt: dos servidores da Sony: o software de sistema (%s)
+en: the update %s: unpacked (%d s)
+pt: a atualização %s: extraída (%d s)
+en: the system software: unpacked (%d s)
+pt: o software de sistema: extraído (%d s)
+en: the firmware modules: %s
+pt: os módulos do firmware: %s
+en: Sony's files: %s in %d s
+pt: arquivos da Sony: %s em %d s
+en: the 1.04 update: %s
+pt: a atualização 1.04: %s
+en: the 1.04 update: already in %s
+pt: a atualização 1.04: já está em %s
+en: the PS3 firmware files: already in %s
+pt: os arquivos de firmware do PS3: já estão em %s
+en: the port's tools: %d file(s), %s MB, all here already: nothing to download
+pt: as ferramentas do port: %d arquivo(s), %s MB, já estão todas aqui: nada para baixar
+en: %s: %s MB, SHA-256 checked
+pt: %s: %s MB, SHA-256 verificado
+en: after-update: nothing left over from an earlier version
+pt: pós-atualização: não sobrou nada de uma versão anterior
+en: ready: %s (the embeddable Python, from step 2)
+pt: pronto: %s (o Python embutível, da etapa 2)
+en: not needed: the engine comes prebuilt (%s)
+pt: não é preciso: o motor vem já compilado (%s)
+en: later: from your copy's ICON0.PNG, when your game's files are all here
+pt: depois: do ICON0.PNG da sua cópia, quando todos os arquivos do seu jogo estiverem aqui
+en: prebuilt engine: %s
+pt: motor já compilado: %s
+en: compile log: %s
+pt: log da compilação: %s
+en: the game: %s and its game module are there
+pt: o jogo: %s e o módulo de jogo dele estão lá
+en: DLC: none found (optional: install it in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)
+pt: DLC: nenhum encontrado (opcional: instale no RPCS3 e rode o Setup de novo, ou ponha os arquivos de desbloqueio, *.edat, na pasta dlc do port)
+en: cleaning up: logs and leftovers; the port's tools and the build files stay for quick updates
+pt: limpando: logs e sobras; as ferramentas do port e os arquivos de compilação ficam para atualizações rápidas
+en: freed: %s; kept for quick updates: %s of tools and build files (tools\\setup_cleanup.ps1 deletes them); the game folder uses %s
+pt: liberado: %s; mantido para atualizações rápidas: %s de ferramentas e arquivos de compilação (tools\\setup_cleanup.ps1 os apaga); a pasta do jogo usa %s
+en: preparing the game's shaders for this PC's graphics card, so you don't wait for them in the game (skip it, and the game makes the rest at its first title screen)
+pt: preparando os shaders do jogo para a placa de vídeo deste PC, para você não esperar por eles no jogo (se pular, o jogo faz o resto na primeira tela de título)
+en: preparing the game's shaders
+pt: preparando os shaders do jogo
+en: shaders: done
+pt: shaders: pronto
+en: newest version: %s, %s, %d MB
+pt: versão mais recente: %s, %s, %d MB
+en: %s: size and SHA-256 checked
+pt: %s: tamanho e SHA-256 verificados
+en: %d files in %s
+pt: %d arquivos em %s
+en: this folder has these files already (%s): checking them
+pt: esta pasta já tem estes arquivos (%s): verificando
+en: %d files new or changed, %d unchanged, %d old ones removed, %d left alone
+pt: %d arquivos novos ou alterados, %d sem mudanças, %d antigos removidos, %d deixados como estão
+en: your saves and settings: all there; a copy is in %s
+pt: seus saves e ajustes: todos lá; há uma cópia em %s
+en: == looking for the newest version on GitHub
+pt: == procurando a versão mais recente no GitHub
+en: == unpacking the new version
+pt: == extraindo a nova versão
+en: == keeping a copy of your saves and settings
+pt: == guardando uma cópia dos seus saves e ajustes
+en: == putting the new version in place
+pt: == colocando a nova versão no lugar
+en: engine: ok
+pt: motor: ok
+en: base: ok
+pt: base: ok
+en: your game: %s (%s)
+pt: seu jogo: %s (%s)
+en: your game: in game/disc (%s)
+pt: seu jogo: em game/disc (%s)
+en: your game: already in game/disc (%s)
+pt: seu jogo: já está em game/disc (%s)
+en: time: %s
+pt: tempo: %s
+en: ok    Time: %s
+pt: ok    Tempo: %s
+en: ok    %s: %s
+pt: ok    %s: %s
+en: note  %s: %s
+pt: nota  %s: %s
+en: MISS  %s: %s
+pt: FALTA %s: %s
+en: about %d to %d minutes on this PC (%s)
+pt: cerca de %d a %d minutos neste PC (%s)
+en: 2 to %d minutes on this PC (%s): only what changed is made again
+pt: de 2 a %d minutos neste PC (%s): só o que mudou é feito de novo
+en: 64-bit Windows
+pt: Windows de 64 bits
+en: Microsoft Windows NT %s
+pt: Microsoft Windows NT %s
+en: Processor
+pt: Processador
+en: AVX2: yes
+pt: AVX2: sim
+en: no AVX2: Setup builds the version for older processors (slower, but it plays)
+pt: sem AVX2: o Setup compila a versão para processadores mais antigos (mais lenta, mas dá para jogar)
+en: Memory
+pt: Memória
+en: %d GB (16 GB or more recommended: the build is large)
+pt: %d GB (16 GB ou mais recomendados: a compilação é grande)
+en: Free disk space on %s:
+pt: Espaço livre em %s:
+en: %d GB (about %d GB needed: your game's files, about 9 GB, are copied into the port's folder; the build needs about 5 GB, and keeps about 3 GB for quick updates)
+pt: %d GB (cerca de %d GB necessários: os arquivos do seu jogo, cerca de 9 GB, são copiados para a pasta do port; a compilação precisa de cerca de 5 GB e mantém cerca de 3 GB para atualizações rápidas)
+en: %d GB (about %d GB needed: the build needs about 5 GB, and keeps about 3 GB for quick updates)
+pt: %d GB (cerca de %d GB necessários: a compilação precisa de cerca de 5 GB e mantém cerca de 3 GB para atualizações rápidas)
+en: Port folder's drive
+pt: Unidade da pasta do port
+en: a local drive
+pt: uma unidade local
+en: Vulkan graphics driver
+pt: Driver de vídeo Vulkan
+en: found
+pt: encontrado
+en: update your graphics driver (NVIDIA, AMD or Intel)
+pt: atualize o seu driver de vídeo (NVIDIA, AMD ou Intel)
+en: tools-cache\\slim (the engine, clang + lld, Python)
+pt: tools-cache\\slim (o motor, clang + lld, Python)
+en: in this folder already (setup-files): the prebuilt engine, clang + lld and Python (%d MB, nothing to download, nothing is installed)
+pt: já nesta pasta (setup-files): o motor já compilado, clang + lld e Python (%d MB, nada para baixar, nada é instalado)
+en: Game folder
+pt: Pasta do jogo
+en: %s (tested)
+pt: %s (testada)
+en: Game files
+pt: Arquivos do jogo
+en: the game's archives are there and readable
+pt: os arquivos principais do jogo estão lá e podem ser lidos
+en: not used (not needed: the game's update and the PS3 firmware files come from Sony's servers)
+pt: não usado (não é preciso: a atualização do jogo e os arquivos de firmware do PS3 vêm dos servidores da Sony)
+en: PS3 firmware files
+pt: Arquivos de firmware do PS3
+en: Game update 1.04
+pt: Atualização 1.04 do jogo
+en: in game\\dev_flash
+pt: em game\\dev_flash
+en: in game\\dev_hdd0\\game\\%s
+pt: em game\\dev_hdd0\\game\\%s
+en: downloaded from Sony's servers during the build: the system software 4.93 (197 MB), of which the 3 modules the build translates are kept
+pt: baixado dos servidores da Sony durante a compilação: o software de sistema 4.93 (197 MB), do qual ficam os 3 módulos que a compilação traduz
+en: downloaded from Sony's servers during the build: the updates 1.01, 1.03 and 1.04 (236 MB)
+pt: baixadas dos servidores da Sony durante a compilação: as atualizações 1.01, 1.03 e 1.04 (236 MB)
+en: none (optional: install your DLC in RPCS3 and run Setup again, or put its unlock files, *.edat, in the port's dlc folder)
+pt: nenhum (opcional: instale o seu DLC no RPCS3 e rode o Setup de novo, ou ponha os arquivos de desbloqueio, *.edat, na pasta dlc do port)
+en: downloaded from GitHub during the build (tools\\ps3tool.py: unpacks and decrypts your game's files)
+pt: baixado do GitHub durante a compilação (tools\\ps3tool.py: extrai e descriptografa os arquivos do seu jogo)
+en: tools\\ps3tool.py (unpacks and decrypts your game's files)
+pt: tools\\ps3tool.py (extrai e descriptografa os arquivos do seu jogo)
+en: ps3tool: tools/ps3tool.py from GitHub (%s)
+pt: ps3tool: tools/ps3tool.py do GitHub (%s)
+en: %s: ready (%s)
+pt: %s: pronto (%s)
+en: == done in %d min: play with the desktop shortcut or 'Play inFAMOUS 2.cmd'. Everything the game needs is in this folder (copy or move it anywhere).
+pt: == pronto em %d min: jogue pelo atalho da área de trabalho ou pelo 'Play inFAMOUS 2.cmd'. Tudo de que o jogo precisa está nesta pasta (copie ou mova para onde quiser).
+en: Press Try again: what is done so far is kept, and it goes on from there.
+pt: Aperte Tentar de novo: o que já foi feito fica guardado, e continua de onde parou.
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+pt: Se parar aqui de novo, reinicie o PC e tente mais uma vez, ou pergunte na página do port no GitHub e adicione o log, work\\setup.log.
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add work\\setup.log.
+pt: Se parar aqui de novo, reinicie o PC e tente mais uma vez, ou pergunte na página do port no GitHub e adicione work\\setup.log.
+en: If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add work\\setup.log and the newest file in work\\logs.
+pt: Se parar aqui de novo, reinicie o PC e tente mais uma vez, ou pergunte na página do port no GitHub e adicione work\\setup.log e o arquivo mais recente de work\\logs.
+en: It stopped in step %d of %d (%s).
+pt: Parou na etapa %d de %d (%s).
+en: It stopped while %s.
+pt: Parou nesta tarefa: %s.
+en: It stopped before it started.
+pt: Parou antes de começar.
+en: The drive with the port's folder is full.
+pt: A unidade com a pasta do port está cheia.
+en: Free some space on it (about 16 GB are needed in all), or move the port's folder to another drive.
+pt: Libere espaço nela (são necessários cerca de 16 GB no total), ou mova a pasta do port para outra unidade.
+en: Windows ran out of memory.
+pt: O Windows ficou sem memória.
+en: Close other programs (a browser, games).
+pt: Feche outros programas (navegador, jogos).
+en: A part of the port's tools is missing (tools-cache\\slim).
+pt: Falta uma parte das ferramentas do port (tools-cache\\slim).
+en: If an antivirus program is on this PC, look in its history for what it took and why.
+pt: Se há um antivírus neste PC, veja no histórico dele o que foi removido e por quê.
+en: Another program holds a file of the port open.
+pt: Outro programa está usando um arquivo do port.
+en: Another program holds a file of the port open (%s).
+pt: Outro programa está usando um arquivo do port (%s).
+en: Close the game and any program that looks into the port's folder.
+pt: Feche o jogo e qualquer programa que esteja vendo a pasta do port.
+en: Windows did not let Setup write a file of the port.
+pt: O Windows não deixou o Setup gravar um arquivo do port.
+en: Windows did not let Setup write in the port's folder (%s).
+pt: O Windows não deixou o Setup gravar na pasta do port (%s).
+en: Is the folder one of your own (not Program Files), and is the game closed?.
+pt: A pasta é sua (não Program Files), e o jogo está fechado?
+en: Windows reports a fault of the drive: a file could not be read or written.
+pt: O Windows informa uma falha na unidade: um arquivo não pôde ser lido ou gravado.
+en: The compiler crashed.
+pt: O compilador travou.
+en: If it crashes again at another place, the PC may not be stable (an overclocked processor or memory).
+pt: Se travar de novo em outro ponto, o PC pode não estar estável (processador ou memória com overclock).
+en: A download did not work (%s).
+pt: Um download não funcionou (%s).
+en: Check your internet connection.
+pt: Verifique a sua conexão com a internet.
+en: Check the internet connection and try again.
+pt: Verifique a conexão com a internet e tente de novo.
+en: Check the internet connection, then press Try again.
+pt: Verifique a conexão com a internet e aperte Tentar de novo.
+en: An unexpected error: %s. It stopped in step %d of %d (%s). Press Try again: what is done so far is kept, and it goes on from there. If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+pt: Um erro inesperado: %s. Parou na etapa %d de %d (%s). Aperte Tentar de novo: o que já foi feito fica guardado, e continua de onde parou. Se parar aqui de novo, reinicie o PC e tente mais uma vez, ou pergunte na página do port no GitHub e adicione o log, work\\setup.log.
+en: An unexpected error: %s. It stopped while %s. Press Try again: what is done so far is kept, and it goes on from there. If it stops here again, restart the PC and try once more, or ask on the port's GitHub page and add the log, work\\setup.log.
+pt: Um erro inesperado: %s. Parou nesta tarefa: %s. Aperte Tentar de novo: o que já foi feito fica guardado, e continua de onde parou. Se parar aqui de novo, reinicie o PC e tente mais uma vez, ou pergunte na página do port no GitHub e adicione o log, work\\setup.log.
+en: Translating or compiling the game did not work.
+pt: A tradução ou a compilação do código do jogo não funcionou.
+en: Translating or compiling the game did not work (%s).
+pt: A tradução ou a compilação do código do jogo não funcionou (%s).
+en: GitHub could not be reached (%s).
+pt: Não foi possível acessar o GitHub (%s).
+en: Only %s GB free on this drive: the update needs about 3 GB.
+pt: Só %s GB livres nesta unidade: a atualização precisa de cerca de 3 GB.
+en: The game is still open from this folder: close it, then press Try again.
+pt: O jogo desta pasta ainda está aberto: feche e aperte Tentar de novo.
+en: The game is still open from this folder (Infamous2Recomp.exe): close it, then press Try again.
+pt: O jogo desta pasta ainda está aberto (Infamous2Recomp.exe): feche e aperte Tentar de novo.
+en: Not enough free space: your game's files need %s and the build about %s more, the drive has %s free.
+pt: Espaço livre insuficiente: os arquivos do seu jogo precisam de %s e a compilação de mais %s, mais ou menos; a unidade tem %s livres.
+en: Free some space, or put the port's folder on another drive.
+pt: Libere espaço, ou ponha a pasta do port em outra unidade.
+en: Getting the game's %s from Sony's servers failed: %s. Check your internet connection and run Setup again: it goes on where it stopped. (Only if Sony's servers can't be reached from your network at all: an RPCS3 on this PC that has the game's 1.04 update and firmware 4.93 installed works too, Setup copies them from it.).
+pt: Não foi possível obter dos servidores da Sony (%s do jogo): %s. Verifique a sua conexão com a internet e rode o Setup de novo: ele continua de onde parou. (Só se a sua rede não consegue acessar os servidores da Sony de jeito nenhum: um RPCS3 neste PC com a atualização 1.04 do jogo e o firmware 4.93 instalados também serve, o Setup copia de lá.)
+en: Getting the game's %s from Sony's servers failed: %s. Check your internet connection and run Setup again: it goes on where it stopped. (Only if Sony's servers can't be reached from your network at all: an RPCS3 on this PC that has the game's 1.04 update and firmware 4.93 installed works too, Setup copies them from it.)
+pt: Não foi possível obter dos servidores da Sony (%s do jogo): %s. Verifique a sua conexão com a internet e rode o Setup de novo: ele continua de onde parou. (Só se a sua rede não consegue acessar os servidores da Sony de jeito nenhum: um RPCS3 neste PC com a atualização 1.04 do jogo e o firmware 4.93 instalados também serve, o Setup copia de lá.)
+en: update and firmware
+pt: atualização e firmware
+en: firmware
+pt: firmware
+en: the game's update %s
+pt: a atualização %s do jogo
+en: the PS3 system software 4.93
+pt: o software de sistema 4.93 do PS3
+en: the PS3 system software
+pt: o software de sistema do PS3
+en: The port's game engine was unpacked, but it is gone again (%s).
+pt: O motor do port foi extraído, mas sumiu de novo (%s).
+en: The compiler was unpacked, but it is gone again (%s).
+pt: O compilador foi extraído, mas sumiu de novo (%s).
+en: The port's Python was unpacked, but it is gone again (%s).
+pt: O Python do port foi extraído, mas sumiu de novo (%s).
+en: An antivirus program on this PC?
+pt: Há um antivírus neste PC?
+en: Look in its history for what it took and why.
+pt: Veja no histórico dele o que foi removido e por quê.
+en: If you decide to allow it, press Try again.
+pt: Se decidir permitir, aperte Tentar de novo.
+en: The game was built, but %s is gone from work\\port\\build: most likely your antivirus removed it. Add the port's folder (%s) as an exclusion in Windows Security (Virus & threat protection > Manage settings > Exclusions), restore it from Protection history if it is there, then run Setup again.
+pt: O jogo foi compilado, mas %s sumiu de work\\port\\build: é bem provável que o seu antivírus o tenha removido. Adicione a pasta do port (%s) como exclusão na Segurança do Windows (Proteção contra vírus e ameaças > Gerenciar configurações > Exclusões), restaure o arquivo no Histórico de proteção se ele estiver lá e rode o Setup de novo.
+en: The game was built, but %s are gone from work\\port\\build: most likely your antivirus removed it. Add the port's folder (%s) as an exclusion in Windows Security (Virus & threat protection > Manage settings > Exclusions), restore it from Protection history if it is there, then run Setup again.
+pt: O jogo foi compilado, mas %s sumiram de work\\port\\build: é bem provável que o seu antivírus os tenha removido. Adicione a pasta do port (%s) como exclusão na Segurança do Windows (Proteção contra vírus e ameaças > Gerenciar configurações > Exclusões), restaure os arquivos no Histórico de proteção se eles estiverem lá e rode o Setup de novo.
+en: Setup's script ended before it could say why.
+pt: O script do Setup terminou antes de dizer o motivo.
+en: Setup's script ended before it could say why (its last line: %s).
+pt: O script do Setup terminou antes de dizer o motivo (a última linha dele: %s).
+en: Press Try again: what is done so far is kept.
+pt: Aperte Tentar de novo: o que já foi feito fica guardado.
+en: If it stops again, ask on the port's GitHub page and add the log, work\\setup.log.
+pt: Se parar de novo, pergunte na página do port no GitHub e adicione o log, work\\setup.log.
+en: The copy of your game in the port's folder is not whole: Setup was stopped before it was done, and the game you chose then is not where it was.
+pt: A cópia do seu jogo na pasta do port não está completa: o Setup foi interrompido antes de terminar, e o jogo que você escolheu então não está mais onde estava.
+en: Choose your game again (its folder, .iso or .pkg).
+pt: Escolha o seu jogo de novo (a pasta, o .iso ou o .pkg).
+en: What was copied already is kept.
+pt: O que já foi copiado fica guardado.
+en: Close RPCS3 first (it decrypts one file per start).
+pt: Feche o RPCS3 primeiro (ele descriptografa um arquivo a cada vez que é aberto).
+en: This disc image is encrypted (a raw copy of the disc), and the ps3tool in this folder is an older one that can't decrypt disc images.
+pt: Esta imagem de disco está criptografada (uma cópia bruta do disco), e o ps3tool desta pasta é antigo e não consegue descriptografar imagens de disco.
+en: Run Setup again to get the newest port, or choose your game's decrypted folder (the one that holds PS3_GAME) or a decrypted .iso instead.
+pt: Rode o Setup de novo para obter o port mais recente, ou escolha a pasta descriptografada do seu jogo (a que contém PS3_GAME) ou um .iso descriptografado.
+en: Fix the MISS items first: %s.
+pt: Resolva primeiro os itens marcados com FALTA: %s.
+en: Vulkan graphics driver: update your graphics driver (NVIDIA, AMD or Intel)
+pt: Driver de vídeo Vulkan: atualize o seu driver de vídeo (NVIDIA, AMD ou Intel)
+en: Port folder's drive: the port's folder is on a network drive. Put it in a folder on a drive in this PC, for example C:\\Games\\inFAMOUS2, and run Setup again
+pt: Unidade da pasta do port: a pasta do port está em uma unidade de rede. Ponha em uma pasta de uma unidade deste PC, por exemplo C:\\Games\\inFAMOUS2, e rode o Setup de novo
+en: One small file is missing: tools\\ps3tool.py, which unpacks and decrypts your game's files.
+pt: Falta um arquivo pequeno: tools\\ps3tool.py, que extrai e descriptografa os arquivos do seu jogo.
+en: The game's decrypted program was damaged or of another version.
+pt: O programa descriptografado do jogo estava danificado ou era de outra versão.
+en: Ready: inFAMOUS 2, %s (%s)
+pt: Pronto: inFAMOUS 2, %s (%s)
+en: Ready: inFAMOUS 2, %s
+pt: Pronto: inFAMOUS 2, %s
+en: Europe
+pt: Europa
+en: USA
+pt: EUA
+en: Turkey
+pt: Turquia
+en: Asia
+pt: Ásia
+en: HD textures: unpacking...
+pt: Texturas HD: extraindo...
+en: HD textures: unpacking (%d%)
+pt: Texturas HD: extraindo (%d%)
+en: If the game is running, close it and start it again.
+pt: Se o jogo estiver aberto, feche e abra de novo.
+en: The HD textures are in.
+pt: As texturas HD foram adicionadas.
+en: Turn them on in the game: F2 > Quality > HD texture pack.
+pt: Ligue no jogo: F2 > Qualidade > Pacote de texturas HD.
+en: No file was chosen.
+pt: Nenhum arquivo foi escolhido.
+en: Choose the HD texture pack's zip, the one from the link in the README (about 894 MB).
+pt: Escolha o zip do pacote de texturas HD, o do link no README (cerca de 894 MB).
+en: Download it again from the link in the README, wait until the browser says it is finished, and choose the new file.
+pt: Baixe de novo pelo link no README, espere o navegador dizer que terminou e escolha o arquivo novo.
+en: The file is not there: %s.
+pt: O arquivo não está lá: %s.
+en: %s is empty: the download did not finish.
+pt: %s está vazio: o download não terminou.
+en: %s is a web page, not the pack: Google Drive did not send the file.
+pt: %s é uma página da web, não o pacote: o Google Drive não enviou o arquivo.
+en: %s is not a zip file.
+pt: %s não é um arquivo zip.
+en: %s is not a zip file, or the download is broken.
+pt: %s não é um arquivo zip, ou o download está corrompido.
+en: The zip is broken or only partly downloaded.
+pt: O zip está corrompido ou foi baixado só em parte.
+en: %s holds a file that would land outside the port's folder, so nothing was unpacked.
+pt: %s contém um arquivo que cairia fora da pasta do port, então nada foi extraído.
+en: %s is not the HD texture pack: it has no hdtex folder with textures in it.
+pt: %s não é o pacote de texturas HD: não tem uma pasta hdtex com texturas.
+en: Not enough free space on %s: the textures need %.1f GB and %.1f GB is free.
+pt: Espaço livre insuficiente em %s: as texturas precisam de %.1f GB e há %.1f GB livres.
+en: Free some space, then add the pack again.
+pt: Libere espaço e adicione o pacote de novo.
+en: The textures are unpacked, but settings.ini could not be written.
+pt: As texturas foram extraídas, mas não foi possível gravar settings.ini.
+en: Another program holds a file open.
+pt: Outro programa está usando um arquivo.
+en: Close the game, wait until the download is finished, then add the pack again.
+pt: Feche o jogo, espere o download terminar e adicione o pacote de novo.
+en: Windows did not let us write in the port's folder.
+pt: O Windows não nos deixou gravar na pasta do port.
+en: Close the game, check that the folder is one of your own (not Program Files), then add the pack again.
+pt: Feche o jogo, confira se a pasta é sua (não Program Files) e adicione o pacote de novo.
+en: The textures could not be unpacked: %s Add the pack again: it goes on where it stopped.
+pt: Não foi possível extrair as texturas: %s Adicione o pacote de novo: ele continua de onde parou.
+en: Few players have tried this edition so far.
+pt: Poucos jogadores testaram esta edição até agora.
+en: Please tell us on the port's GitHub page how it goes.
+pt: Conte para a gente na página do port no GitHub como foi.
+en: These editions work: %s.
+pt: Estas edições funcionam: %s.
+en: Whether this key fits your disc is checked first thing after you press Install.
+pt: Se esta chave serve para o seu disco é a primeira coisa verificada depois que você aperta Instalar.
+en: %s is too short to be a disc key.
+pt: %s é curto demais para ser uma chave de disco.
+en: Choose this disc's key file: .dkey or .ird.
+pt: Escolha o arquivo da chave deste disco: .dkey ou .ird.
+en: %s is not a license file (one has 16 bytes).
+pt: %s não é um arquivo de licença (eles têm 16 bytes).
+en: Choose the .rap file your PS3 or RPCS3 uses for this game.
+pt: Escolha o arquivo .rap que o seu PS3 ou RPCS3 usa para este jogo.
+en: The digital (PSN) version is unlocked with your own license for it.
+pt: A versão digital (PSN) é desbloqueada com a sua própria licença.
+en: Choose your %s.rap file, the one your PS3 or RPCS3 uses for this game.
+pt: Escolha o seu arquivo %s.rap, o que o seu PS3 ou RPCS3 usa para este jogo.
+en: This disc image is not complete: %s of it are missing.
+pt: Esta imagem de disco não está completa: faltam %s.
+en: This disc image is not complete: parts of it are still empty.
+pt: Esta imagem de disco não está completa: partes dela ainda estão vazias.
+en: Wait until its download or copy is done, or copy it again.
+pt: Espere o download ou a cópia terminar, ou copie de novo.
+en: This disc image is not a PS3 game disc.
+pt: Esta imagem de disco não é de um jogo de PS3.
+en: This disc image is missing some of the game's files (%s).
+pt: Faltam alguns arquivos do jogo nesta imagem de disco (%s).
+en: This disc image is damaged (%s can't be read).
+pt: Esta imagem de disco está danificada (não é possível ler %s).
+en: Copy the disc again.
+pt: Copie o disco de novo.
+en: This is not a PS3 package.
+pt: Este não é um pacote de PS3.
+en: This package (%s) is not one of the inFAMOUS 2 packages the port knows.
+pt: Este pacote (%s) não é um dos pacotes de inFAMOUS 2 que o port conhece.
+en: Choose the package of the game itself.
+pt: Escolha o pacote do jogo em si.
+en: This package is an update or DLC for the disc version, not the game.
+pt: Este pacote é uma atualização ou DLC da versão em disco, não o jogo.
+en: Choose your game's folder or its .iso: the port gets the updates by itself.
+pt: Escolha a pasta do seu jogo ou o .iso: o port obtém as atualizações sozinho.
+en: This package is not complete: %s of it are missing.
+pt: Este pacote não está completo: faltam %s.
+en: Wait until its download is done, or download it again from your PlayStation account.
+pt: Espere o download terminar, ou baixe de novo pela sua conta PlayStation.
+en: This package is only an update or DLC for the PSN version (%s), not the game.
+pt: Este pacote é só uma atualização ou DLC da versão da PSN (%s), não o jogo.
+en: The port needs version 01.03 of the PSN game.
+pt: O port precisa da versão 01.03 do jogo da PSN.
+en: Which version is in the package shows only when it is unpacked.
+pt: Só dá para saber qual versão está no pacote depois de extrair.
+en: This file is not finished yet (%s).
+pt: Este arquivo ainda não está completo (%s).
+en: Wait until its download or copy is done, then choose the finished file.
+pt: Espere o download ou a cópia terminar e escolha o arquivo pronto.
+en: This file is still being downloaded.
+pt: Este arquivo ainda está sendo baixado.
+en: Wait until that is done, then choose it again.
+pt: Espere terminar e escolha de novo.
+en: This file is empty (0 bytes).
+pt: Este arquivo está vazio (0 bytes).
+en: Download or copy it again.
+pt: Baixe ou copie de novo.
+en: This is a packed file (zip, rar or 7z).
+pt: Este é um arquivo compactado (zip, rar ou 7z).
+en: Unpack it first, then choose the folder or the .iso that comes out.
+pt: Extraia primeiro e escolha a pasta ou o .iso que sair.
+en: This is a key file, not the game.
+pt: Este é um arquivo de chave, não o jogo.
+en: Choose the game first: its folder, its .iso or its .pkg file.
+pt: Escolha o jogo primeiro: a pasta, o .iso ou o .pkg.
+en: This is only one file of the game.
+pt: Este é só um dos arquivos do jogo.
+en: Choose the whole folder instead: %s
+pt: Escolha a pasta inteira: %s
+en: This is not a PS3 game.
+pt: Este não é um jogo de PS3.
+en: This file can't be read as a disc image.
+pt: Este arquivo não pode ser lido como imagem de disco.
+en: Copy the disc again, as an .iso file.
+pt: Copie o disco de novo, como arquivo .iso.
+en: This folder is empty.
+pt: Esta pasta está vazia.
+en: Choose the folder that holds PS3_GAME, or the game's .iso or .pkg file.
+pt: Escolha a pasta que contém PS3_GAME, ou o arquivo .iso ou .pkg do jogo.
+en: Choose the folder that holds PS3_GAME, or the game's .iso.
+pt: Escolha a pasta que contém PS3_GAME, ou o .iso do jogo.
+en: The game is in this folder as a file.
+pt: O jogo está nesta pasta como um arquivo.
+en: Choose the file itself: %s
+pt: Escolha o próprio arquivo: %s
+en: This is only a part of the game.
+pt: Esta é só uma parte do jogo.
+en: The game is deeper inside this folder.
+pt: O jogo está mais para dentro desta pasta.
+en: Choose this instead: %s
+pt: Escolha esta no lugar: %s
+en: This is about the file %s in this folder.
+pt: Isto é sobre o arquivo %s nesta pasta.
+en: This copy is damaged or not complete (its PARAM.SFO can't be read).
+pt: Esta cópia está danificada ou incompleta (não é possível ler o PARAM.SFO dela).
+en: This copy is not complete (PS3_GAME\\PARAM.SFO is missing).
+pt: Esta cópia não está completa (falta PS3_GAME\\PARAM.SFO).
+en: Copy the whole game again.
+pt: Copie o jogo inteiro de novo.
+en: This PSN copy is not complete (USRDIR\\EBOOT.BIN is missing).
+pt: Esta cópia da PSN não está completa (falta USRDIR\\EBOOT.BIN).
+en: Copy the whole %s folder again.
+pt: Copie a pasta %s inteira de novo.
+en: Choose the %s folder itself.
+pt: Escolha a própria pasta %s.
+en: These are the files of the game's PS3_GAME folder.
+pt: Estes são os arquivos da pasta PS3_GAME do jogo.
+en: Name this folder PS3_GAME again, then choose it.
+pt: Renomeie esta pasta para PS3_GAME e escolha de novo.
+en: This is only the game's update, as RPCS3 keeps it, not the game.
+pt: Esta é só a atualização do jogo, como o RPCS3 a guarda, não o jogo.
+en: There is only an unfinished file in this folder (%s).
+pt: Só há um arquivo inacabado nesta pasta (%s).
+en: Wait until its download or copy is done.
+pt: Espere o download ou a cópia terminar.
+en: There is only a packed file in this folder (%s).
+pt: Só há um arquivo compactado nesta pasta (%s).
+en: The PSN version's folder is named NPUA80638 or NPEA00318.
+pt: A pasta da versão da PSN se chama NPUA80638 ou NPEA00318.
+en: An .iso or a .pkg file works too.
+pt: Um arquivo .iso ou .pkg também serve.
+en: The game was found in %s.
+pt: O jogo foi encontrado em %s.
+en: This PSN copy is version %s, and the port needs 01.03.
+pt: Esta cópia da PSN é da versão %s, e o port precisa da 01.03.
+en: Install the game's update in RPCS3 or on your PS3, then choose the %s folder again.
+pt: Instale a atualização do jogo no RPCS3 ou no seu PS3 e escolha a pasta %s de novo.
+en: The game's files in this folder are still encrypted or damaged.
+pt: Os arquivos do jogo nesta pasta ainda estão criptografados ou danificados.
+en: The port needs a decrypted copy, the same kind RPCS3 uses.
+pt: O port precisa de uma cópia descriptografada, do mesmo tipo que o RPCS3 usa.
+en: This copy is missing some of the game's files.
+pt: Faltam alguns arquivos do jogo nesta cópia.
+en: This copy is missing some of the game's files (%s).
+pt: Faltam alguns arquivos do jogo nesta cópia (%s).
+en: No game is chosen yet.
+pt: Nenhum jogo foi escolhido ainda.
+en: Setup was stopped before it was done.
+pt: O Setup foi interrompido antes de terminar.
+en: It goes on with the game you chose then: %s
+pt: Ele continua com o jogo que você tinha escolhido: %s
+en: The copy of your game in the port's folder is not whole, because Setup was stopped.
+pt: A cópia do seu jogo na pasta do port não está completa, porque o Setup foi interrompido.
+en: Choose your game again: its folder, .iso or .pkg.
+pt: Escolha o seu jogo de novo: a pasta, o .iso ou o .pkg.
+en: The path of %s is too long for Windows.
+pt: O caminho de %s é longo demais para o Windows.
+en: Move your game to a folder with a short path, for example C:\\Games, and choose it there.
+pt: Mova o seu jogo para uma pasta de caminho curto, por exemplo C:\\Games, e escolha lá.
+en: %s is not there any more.
+pt: %s não está mais lá.
+en: Is its drive still connected?
+pt: A unidade dele ainda está conectada?
+en: Your game is on a network drive: copying it into the port's folder can take longer.
+pt: Seu jogo está em uma unidade de rede: copiá-lo para a pasta do port pode demorar mais.
+en: This game could not be checked now (%s).
+pt: Não foi possível verificar este jogo agora (%s).
+en: It is checked when you press Install.
+pt: Ele é verificado quando você aperta Instalar.
+en: This edition of inFAMOUS 2 (%s) is not known to the port yet.
+pt: O port ainda não conhece esta edição de inFAMOUS 2 (%s).
+en: Please tell us about it on the port's GitHub page.
+pt: Conte para a gente sobre ela na página do port no GitHub.
+en: This is the first inFAMOUS, not inFAMOUS 2.
+pt: Este é o primeiro inFAMOUS, não o inFAMOUS 2.
+en: This copy doesn't say which game it is.
+pt: Esta cópia não diz de qual jogo é.
+en: Copy your game again.
+pt: Copie o seu jogo de novo.
+en: Windows doesn't let the port read %s.
+pt: O Windows não deixa o port ler %s.
+en: Copy your game to a folder of your own, and choose it there.
+pt: Copie o seu jogo para uma pasta sua e escolha lá.
+en: Another program has %s open.
+pt: Outro programa está usando %s.
+en: Close it, or wait until its download or copy is done, then choose the file again.
+pt: Feche-o, ou espere o download ou a cópia terminar, e escolha o arquivo de novo.
+en: %s can't be read: %s.
+pt: Não é possível ler %s: %s.
+en: Copy your game to another drive, and choose it there.
+pt: Copie o seu jogo para outra unidade e escolha lá.
+en: There is a key file with another name next to it: %s.
+pt: Há um arquivo de chave com outro nome ao lado: %s.
+en: Choose it if it belongs to this disc.
+pt: Escolha esse arquivo se ele for deste disco.
+en: Your RPCS3 has it: choose %s.
+pt: O seu RPCS3 tem: escolha %s.
+en: There is a license with another name next to it: %s.
+pt: Há uma licença com outro nome ao lado: %s.
+en: Choose it if it belongs to this game.
+pt: Escolha essa licença se ela for deste jogo.
+en: This disc image can't be read.
+pt: Esta imagem de disco não pode ser lida.
+en: Copy it to another drive, or copy the disc again.
+pt: Copie para outra unidade, ou copie o disco de novo.
+en: For DLC, put its *.edat files into the port's folder dlc, or install the package in RPCS3.
+pt: Para DLC, ponha os arquivos *.edat na pasta dlc do port, ou instale o pacote no RPCS3.
+en: There is an unfinished file in this folder (%s), but no game yet.
+pt: Há um arquivo inacabado nesta pasta (%s), mas ainda nenhum jogo.
+en: There is a packed file in this folder (%s), but no game.
+pt: Há um arquivo compactado nesta pasta (%s), mas nenhum jogo.
+en: If you have the disc's .iso and its key file (.dkey or .ird), choose the .iso: the port decrypts it for you.
+pt: Se você tem o .iso do disco e o arquivo da chave (.dkey ou .ird), escolha o .iso: o port o descriptografa para você.
+en: the new version
+pt: a nova versão
+en: the list of versions
+pt: a lista de versões
+en: no internet connection, trying again (%d)
+pt: sem conexão com a internet, tentando de novo (%d)
+en: %s has a problem (%d), trying again (%d)
+pt: %s está com um problema (%d), tentando de novo (%d)
+en: %s can't be continued, trying again (%d)
+pt: não dá para continuar %s, tentando de novo (%d)
+en: the drive is full: there is no room for %s.
+pt: a unidade está cheia: não há espaço para %s.
+en: Free some space on it, then press Try again: what is done so far is kept.
+pt: Libere espaço nela e aperte Tentar de novo: o que já foi feito fica guardado.
+en: Windows could not make a safe connection for %s.
+pt: O Windows não conseguiu fazer uma conexão segura para %s.
+en: Are the PC's date and time right?
+pt: A data e a hora do PC estão certas?
+en: If they are, try another internet connection, then press Try again.
+pt: Se estiverem, tente outra conexão com a internet e aperte Tentar de novo.
+en: GitHub has answered too many questions from this internet connection.
+pt: O GitHub já respondeu consultas demais desta conexão com a internet.
+en: Try again in %d minutes.
+pt: Tente de novo em %d minutos.
+en: %s is not on %s any more (%d).
+pt: %s não está mais em %s (%d).
+en: Get the newest version of the port from %s.
+pt: Obtenha a versão mais recente do port em %s.
+en: %s does not give out %s (%d).
+pt: %s não libera %s (%d).
+en: If this is a school's or company's internet connection, try another one, then press Try again.
+pt: Se esta for a internet de uma escola ou empresa, tente outra e aperte Tentar de novo.
+en: %s could not be written (%s).
+pt: Não foi possível gravar %s (%s).
+en: Is the port's folder one of your own (not Program Files), and is there room on the drive?
+pt: A pasta do port é sua (não Program Files), e há espaço na unidade?
+en: Then press Try again.
+pt: Depois aperte Tentar de novo.
+en: %s has a problem (%d), so %s could not be downloaded.
+pt: %s está com um problema (%d), então não foi possível baixar %s.
+en: %s has a problem (%d).
+pt: %s está com um problema (%d).
+en: Wait a while, then press Try again: what is done so far is kept.
+pt: Espere um pouco e aperte Tentar de novo: o que já foi feito fica guardado.
+en: Wait a while, then press Try again.
+pt: Espere um pouco e aperte Tentar de novo.
+en: no internet connection for %d minutes while downloading %s, after %d MB of it.
+pt: sem conexão com a internet por %d minutos ao baixar %s, depois de %d MB.
+en: no internet connection for %d minutes while downloading %s.
+pt: sem conexão com a internet por %d minutos ao baixar %s.
+en: Check the connection, then press Try again: what is done so far is kept.
+pt: Verifique a conexão e aperte Tentar de novo: o que já foi feito fica guardado.
+en: %s arrived damaged twice, so it is not used.
+pt: %s chegou danificado duas vezes, então não é usado.
+en: Something on the way changes it.
+pt: Alguma coisa no caminho altera o arquivo.
+en: Try again later, or with another internet connection.
+pt: Tente de novo mais tarde, ou com outra conexão com a internet.
+en: %s could not be reached: there is no internet connection.
+pt: Não foi possível acessar %s: não há conexão com a internet.
+en: Check it, then press Try again.
+pt: Verifique e aperte Tentar de novo.
+en: Setup stood still for %d minutes at "%s", so it was started again by itself.
+pt: O Setup ficou parado por %d minutos em "%s", então foi reiniciado sozinho.
+en: Setup stood still for %d minutes at its start, so it was started again by itself.
+pt: O Setup ficou parado por %d minutos no começo, então foi reiniciado sozinho.
+en: What is done so far is kept.
+pt: O que já foi feito fica guardado.
+en: Setup stood still %d times, the last time at "%s".
+pt: O Setup ficou parado %d vezes, a última em "%s".
+en: Setup stood still %d times, the last time at its start.
+pt: O Setup ficou parado %d vezes, a última no começo.
+en: Setup stood still at "%s", and Windows could not end it.
+pt: O Setup ficou parado em "%s", e o Windows não conseguiu encerrá-lo.
+en: Restart the PC, then start this again: what is done so far is kept.
+pt: Reinicie o PC e abra isto de novo: o que já foi feito fica guardado.
+en: The drive is full: there is no room for %s.
+pt: A unidade está cheia: não há espaço para %s.
+en: No internet connection for %d minutes while downloading %s, after %d MB of it.
+pt: Sem conexão com a internet por %d minutos ao baixar %s, depois de %d MB.
+en: No internet connection for %d minutes while downloading %s.
+pt: Sem conexão com a internet por %d minutos ao baixar %s.
+en: If it stops again, ask on the port's GitHub page and add the log, work\\setup.log
+pt: Se parar de novo, pergunte na página do port no GitHub e adicione o log, work\\setup.log
+en: downloading %s from Sony failed: %s. Check the internet connection, then press Try again (what was downloaded so far is kept)
+pt: não foi possível baixar da Sony %s: %s. Verifique a conexão com a internet e aperte Tentar de novo (o que já foi baixado fica guardado)
+en: downloading %s from Sony failed: %s, twice. Try again later, or with another internet connection
+pt: não foi possível baixar da Sony %s: %s, duas vezes. Tente de novo mais tarde, ou com outra conexão com a internet

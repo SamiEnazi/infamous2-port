@@ -14,12 +14,13 @@ static struct {
     VkRenderPass rp; VkFramebuffer fb;
     u32 n, depth, ms; VkViewport vp; VkRect2D sc;       /* ms: into the targets' multisampled twins (vk_msaa.inc) */
 } s_ct;
-/* PS3_PC_CITY_MSAA (default 0 = with MSAA the old path draws everything, as before; 1 = the city draws into the multisampled
- * twins too, with pipelines of that sample count). Off until the pictures of the game's places are compared (2026-12-23). */
+/* PS3_PC_CITY_MSAA (default 1 = with MSAA too the city draws by itself, into the multisampled twins, with pipelines of that
+ * sample count; 0 = the old path draws everything then). On since the pictures of the game's 24 places were compared
+ * (2026-12-31, MSAA 2x: only lamps, fire and smoke differ; a third of the draws a frame). */
 static int vk_city_ms_ok(void)
 {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("PS3_PC_CITY_MSAA"); on = e && e[0] == '1'; }
+    if (on < 0) { const char* e = getenv("PS3_PC_CITY_MSAA"); on = !(e && e[0] == '0'); }
     return s_ms.n < 2u || on;
 }
 /* does the bound pass draw into multisampled twins? (what vk_ms_pass asks for, nothing done yet) */

@@ -326,8 +326,8 @@
             "PS3_PC_DRS": "0",
             "PS3RECOMP_UPSCALER": "auto",
             "PS3RECOMP_UPSCALE_MODE": "off",
-            "PS3RECOMP_AA": "smaa",
-            "PS3RECOMP_MSAA": "2",
+            "PS3RECOMP_AA": "smaat",
+            "PS3RECOMP_MSAA": "off",
             "PS3RECOMP_ANISO": "16",
             "PS3RECOMP_DETAIL_DISTANCE": "1.50",
             "PS3RECOMP_SHADOW_LOD": "1",
@@ -406,14 +406,15 @@
       "id": "upmode",
       "label": "Upscaler quality",
       "group": "Quality",
-      "help": "Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.",
+      "help": "Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33% (for 4K screens). DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.",
       "choices": [
         {"label": "Off", "set": {"PS3RECOMP_UPSCALE_MODE": "off"}},
         {"label": "DLAA / native (100%)", "set": {"PS3RECOMP_UPSCALE_MODE": "100"}},
         {"label": "Ultra Quality", "set": {"PS3RECOMP_UPSCALE_MODE": "ultra"}},
         {"label": "Quality", "set": {"PS3RECOMP_UPSCALE_MODE": "quality"}},
         {"label": "Balanced", "set": {"PS3RECOMP_UPSCALE_MODE": "balanced"}},
-        {"label": "Performance", "set": {"PS3RECOMP_UPSCALE_MODE": "performance"}}
+        {"label": "Performance", "set": {"PS3RECOMP_UPSCALE_MODE": "performance"}},
+        {"label": "Ultra Performance", "set": {"PS3RECOMP_UPSCALE_MODE": "ultraperf"}}
       ],
       "defaults": {"PS3RECOMP_UPSCALE_MODE": "off"}
     },
@@ -959,7 +960,8 @@
         {"label": "Automatic", "set": {"PS3_MENU_LANG": "auto"}},
         {"label": "English", "set": {"PS3_MENU_LANG": "en"}},
         {"label": "Arabic", "set": {"PS3_MENU_LANG": "ar"}},
-        {"label": "Chinese (simplified)", "set": {"PS3_MENU_LANG": "zh"}}
+        {"label": "Chinese (simplified)", "set": {"PS3_MENU_LANG": "zh"}},
+        {"label": "Brazilian Portuguese", "set": {"PS3_MENU_LANG": "pt"}}
       ],
       "defaults": {"PS3_MENU_LANG": "auto"}
     },

@@ -34,6 +34,7 @@ on:
       - assets/fonts/**
       - assets/lang/ar/**
       - assets/lang/zh/**
+      - assets/lang/pt/**
       - engine/third_party/imgui/**
       - engine/libs/video/vk_overlay_lang.*
       - engine/libs/video/vk_overlay_ar.h
@@ -52,6 +53,7 @@ on:
       - assets/fonts/**
       - assets/lang/ar/**
       - assets/lang/zh/**
+      - assets/lang/pt/**
       - engine/third_party/imgui/**
       - engine/libs/video/vk_overlay_lang.*
       - engine/libs/video/vk_overlay_ar.h

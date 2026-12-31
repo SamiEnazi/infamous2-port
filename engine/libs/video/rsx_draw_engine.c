@@ -387,6 +387,7 @@ static void eng_fbf_init(void)
     if (e && *e) eng_fbf_apply(e);
     ps3_setting_register("PS3RECOMP_ENG_FBFETCH", eng_fbf_apply);
 }
+int (*g_rsx_fbf_ms_target)(u32 handle);   /* [aa] the backend: is this target drawn multisampled? */
 static struct {
     u32 cand;                    /* units that sample one of the draw's own targets */
     u8  att[16];                 /* ... which colour attachment */
@@ -6130,7 +6131,7 @@ int rsx_eng_text_key(const void* blob, u32 blob_size, u64 key[2])
         x.rs.sf_rgb = r.sf_rgb; x.rs.df_rgb = r.df_rgb; x.rs.eq_rgb = r.eq_rgb;
         x.rs.sf_a = r.sf_a; x.rs.df_a = r.df_a; x.rs.eq_a = r.eq_a;
     }
-    const u64 s = rsx_fp_text_settings() ^ (u64)(rsx_vp_precise() != 0);
+    const u64 s = rsx_fp_text_settings() ^ (u64)(rsx_vp_precise() != 0) ^ ((u64)g_rsx_fbf_ms * (u64)!!x.fbf_cand << 56);
     key[0] = eng_khash(&x, (u32)sizeof x, s);
     key[1] = eng_fnv1a(&x, (u32)sizeof x, 0xBB67AE8584CAA73Bull ^ s);
     return 1;
@@ -9210,9 +9211,10 @@ static int eng_fbf_1x(void)
         const int sw = rsx_tc(TC_FBF1X);
         /* [next] MSAA (PS3RECOMP_MSAA=2|4|8) draws a pass that reads its targets as input
          * attachments 1x (vk_msaa.inc MSW_FBF_IN): at 1.0 the merged FBF passes would take most of
-         * the scene out of MSAA. Unset with MSAA on: off (an explicit PS3_RSX_FBF1X=1 still wins). */
+         * the scene out of MSAA. Unset with MSAA on: off (an explicit PS3_RSX_FBF1X=1 still wins).
+         * (2026-12-31) Not where those passes are multisampled themselves (g_rsx_fbf_ms). */
         const char* ms = getenv("PS3RECOMP_MSAA");
-        const int ms_on = ms && *ms && strcmp(ms, "off") && strcmp(ms, "0") && atol(ms) >= 2;
+        const int ms_on = ms && *ms && strcmp(ms, "off") && strcmp(ms, "0") && atol(ms) >= 2 && !g_rsx_fbf_ms;
         if (sw >= 0) v = sw;
         else if (ms_on) {
             v = 0;
@@ -9239,6 +9241,11 @@ static int eng_fbf_candidate(u32 u, const rsx_dsp_texture* t, const u32* target_
     if (k >= n_targets || k > 3) return 0;
     s_fbf.cand |= 1u << u;
     s_fbf.att[u] = (u8)k;
+    if (g_rsx_fbf_ms && g_rsx_fbf_ms_target) {   /* [aa] read in the multisampled targets, if all of them are */
+        u32 j = 0;
+        while (j < n_targets && g_rsx_fbf_ms_target(g.surfaces[target_slots[j]].handle)) j++;
+        if (j < n_targets) s_fbf.att[u] |= RSX_FBF_1X;
+    }
     rsx_texture_component_remap(t->remap & 0xFFFFu, t->format & 0x9Fu, s_fbf.sel[u]);
     s_fbf.slot[u] = own_slot; s_fbf.remap[u] = t->remap & 0xFFFFu; s_fbf.fmt[u] = t->format;
     return 1;

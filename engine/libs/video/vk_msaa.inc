@@ -147,8 +147,9 @@ static VkResolveModeFlagBits vk_ms_zresolve(void)
 
 /* The MSAA twin of vk_eng_render_pass(n): n colours + depth at s_ms.n
  * samples, LOAD/STORE in GENERAL as everywhere here, resolved into the
- * targets' own images (attachments n+1 .. 2n+1). No input attachments: a
- * draw reading its targets that way is drawn 1x. */
+ * targets' own images (attachments n+1 .. 2n+1). The colours are its input
+ * attachments 0 .. n-1 too (PS3RECOMP_VK_FBF, s_ropt.fbf_in == 2), as
+ * vk_eng_render_pass has the targets. */
 static VkRenderPass vk_ms_render_pass(u32 n)
 {
     if (s_ms.n < 2u || n < 1 || n > RSX_BE_MAX_COLOR_TARGETS) return VK_NULL_HANDLE;
@@ -185,14 +186,28 @@ static VkRenderPass vk_ms_render_pass(u32 n)
         .depthResolveMode = vk_ms_zresolve(),
         .stencilResolveMode = st ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_NONE,
         .pDepthStencilResolveAttachment = &drref };
+    VkAttachmentReference2 iref[RSX_BE_MAX_COLOR_TARGETS];
+    for (u32 i = 0; i < n; i++)
+        iref[i] = (VkAttachmentReference2){ .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, .attachment = i,
+                                            .layout = VK_IMAGE_LAYOUT_GENERAL, .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
+    const int in = s_ropt.fbf_in == 2;
+    const VkSubpassDependency2 self = {
+        .sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, .srcSubpass = 0, .dstSubpass = 0,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT,
+        .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT };
     const VkSubpassDescription2 sub = {
         .sType = VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2, .pNext = &dsr,
         .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+        .inputAttachmentCount = in ? n : 0u, .pInputAttachments = in ? iref : NULL,
         .colorAttachmentCount = n, .pColorAttachments = cref, .pResolveAttachments = rref,
         .pDepthStencilAttachment = &dref };
     const VkRenderPassCreateInfo2 rci = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2,
-        .attachmentCount = 2u * n + 2u, .pAttachments = att, .subpassCount = 1, .pSubpasses = &sub };
+        .attachmentCount = 2u * n + 2u, .pAttachments = att, .subpassCount = 1, .pSubpasses = &sub,
+        .dependencyCount = in ? 1u : 0u, .pDependencies = in ? &self : NULL };
     if (s_ms.crp2(s_vk.device, &rci, NULL, &s_ms.rp[n]) != VK_SUCCESS) {
         s_ms.rp[n] = VK_NULL_HANDLE;
         static int said;
@@ -252,7 +267,8 @@ static int vk_ms_twin(vk_eng_obj* o)
     const int z = o->kind == VK_ENG_DEPTH;
     if (vk_ms_create_image(&o->ms, o->fmt, o->w, o->h,
                            z ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
-                             : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT),
+                             : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                (s_ropt.fbf_in == 2 ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0u)),
                            z ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT)) {
         o->ms_elig = 0;                          /* not again: this target stays 1x */
         static int said;
@@ -273,11 +289,29 @@ static int vk_ms_twin(vk_eng_obj* o)
     }
     if (!s_batch.recording && vk_submit_and_wait()) return -1;
     o->ms_ok = 0;
+    if (!z) o->serial = ++s_ropt.serial;          /* vk_fbfin_set's key: it names the twin's view */
     o->ms_dw = (u16)o->w; o->ms_dh = (u16)o->h;   /* all of it */
     s_ms.made++;
     if (s_ms.made == 1)
         VK_LOG("[aa] first multisampled target: %ux%u %s, %ux\n", o->w, o->h, z ? "depth" : "colour", s_ms.n);
     return 0;
+}
+
+/* The engine's question (g_rsx_fbf_ms_target) before it writes a program that reads its own targets: will a pass
+ * into this one be multisampled? */
+static int s_ms_fbf_off;
+static int vk_ms_target(u32 handle)
+{
+    const vk_eng_obj* const o = vk_eng_get(handle, VK_ENG_COLOR);
+    return o && o->ms_elig && !s_ms_fbf_off;
+}
+/* ... and then it was not (no memory for a twin, a depth target of another kind): that draw is lost, the programs from
+ * now on read copies, as before 2026-12-31. */
+static void vk_ms_fbf_lost(void)
+{
+    if (s_ms_fbf_off) return;
+    s_ms_fbf_off = 1;
+    VK_LOG("[aa] WARNING: a draw that reads its own targets met a pass without multisampling: copies from now on\n");
 }
 
 static void vk_ms_obj_release(vk_eng_obj* o)
@@ -701,7 +735,7 @@ static u32 vk_ms_pass(int fbf_in, u32 n, vk_eng_obj* zo, u32 w, u32 h)
         if (why < 0 && (!o->ms_elig || o->w != w || o->h != h)) why = MSW_TARGET;
     }
     if (!any) return 1u;                         /* shadow maps, effects, glow: never multisampled, not counted */
-    if (why < 0 && fbf_in) why = MSW_FBF_IN;
+    if (why < 0 && fbf_in == 1) why = MSW_FBF_IN;
     if (why < 0 && zo && !zo->ms_elig) why = MSW_DEPTH;
     if (why < 0 && zo && !zo->ms.img && vk_ms_twin(zo)) why = MSW_TWIN;
     if (why < 0 && zo && zo->ms_ok != vk_ms_full(zo) && vk_ms_unresolve_depth(zo)) why = MSW_DEPTH_STALE;

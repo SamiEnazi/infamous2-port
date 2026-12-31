@@ -1,7 +1,7 @@
 /* The menu's words in another language: assets/lang/<language>/menu.txt, looked up by the English text. No ImGui.
  *
  * The file (tools/menu_lang.py build makes it):      en: This display: %d Hz.
- *                                                    ar: هذه الشاشة: %d Hz.        (or zh: ...)
+ *                                                    ar: هذه الشاشة: %d Hz.        (or zh: ..., pt: ...)
  * UTF-8, one pair of lines each, "\n" in a text is a new line, lines that begin with # are remarks.
  * An English text with places (%d %u %.1f %x %s) stands for every text that is made from it: the finished text is matched
  * against it, and the numbers and names go into the translation by their place (the same order, or numbered: %2$s). A name
@@ -21,6 +21,29 @@
 #include <vector>
 #include "vk_overlay_cn.h"
 
+/* A setting's value that names Portuguese: pt, pt-br, pt_BR, pt-pt, and the game's names for its two, brazilian and portuguese, in any case.
+ * The menu has one Portuguese, the Brazilian one. */
+static inline bool pt_named(const char* v)
+{
+    static const char* const k[] = { "pt", "pt-br", "pt-pt", "brazilian", "portuguese" };
+    for (const char* n : k) {
+        size_t i = 0;
+        for (; v && v[i] && n[i]; i++) if ((v[i] == '_' ? '-' : tolower((unsigned char)v[i])) != n[i]) break;
+        if (v && !v[i] && !n[i]) return true;
+    }
+    return false;
+}
+/* big letters: a-z and, in UTF-8, the Latin ones with an accent (U+00E0 to U+00FE: C3 A0 to C3 BE, but not the division sign) */
+static inline std::string latin_upper(std::string s)
+{
+    for (size_t i = 0; i < s.size(); i++) {
+        const unsigned char c = (unsigned char)s[i], d = i + 1 < s.size() ? (unsigned char)s[i + 1] : 0;
+        if (c >= 'a' && c <= 'z') s[i] = (char)(c - 32);
+        else if (c == 0xC3 && d >= 0xA0 && d <= 0xBE && d != 0xB7) s[++i] = (char)(d - 32);
+    }
+    return s;
+}
+
 class MenuWords {
 public:
     std::function<void(const std::string&)> gap;
@@ -29,7 +52,7 @@ public:
     int load(const char* text, size_t n)          /* how many texts; what was there before is gone */
     {
         exact_.clear(); lower_.clear(); forms_.clear(); told_.clear();
-        chinese_ = false;
+        chinese_ = latin_ = false;
         std::string en;
         for (size_t i = 0; i < n; ) {
             size_t e = i;
@@ -43,6 +66,7 @@ public:
             if (!l.compare(0, 2, "en")) { en = v; continue; }
             if (en.empty() || v.empty()) continue;
             chinese_ |= !l.compare(0, 2, "zh");
+            latin_ |= !l.compare(0, 2, "pt");
             Form f;
             if (parse(en, f)) { f.to = v; forms_.push_back(f); }
             else { exact_[en] = v; lower_.emplace(low(en), v); }
@@ -52,7 +76,7 @@ public:
         return (int)(exact_.size() + forms_.size());
     }
     bool empty() const { return exact_.empty() && forms_.empty(); }
-    const char* comma() const { return chinese_ ? "\xE3\x80\x81" : "\xD8\x8C "; }        /* between the names of a list: 、 or the Arabic one */
+    const char* comma() const { return latin_ ? ", " : chinese_ ? "\xE3\x80\x81" : "\xD8\x8C "; }        /* between the names of a list: 、 or the Arabic one */
 
     /* `s` in the other language, or false: it is not there */
     bool find(const std::string& s, std::string& out) const { return s.size() < 2000 && look(s, out, 0); }
@@ -88,6 +112,7 @@ private:
     std::vector<Form> forms_;
     std::unordered_set<std::string> told_;
     bool chinese_ = false;                        /* the file's lines are zh: no space after a sentence, signs of full width */
+    bool latin_ = false;                          /* the file's lines are pt: it has big letters, and the English signs */
 
     static std::string low(std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; }
     static std::string unescape(const std::string& s)
@@ -185,7 +210,7 @@ private:
         auto it = exact_.find(s);
         if (it != exact_.end()) { out = it->second; return true; }
         it = lower_.find(low(s));                 /* (the header's big letters) */
-        if (it != lower_.end()) { out = it->second; return true; }
+        if (it != lower_.end()) { out = latin_ && low(s) != s && latin_upper(s) == s ? latin_upper(it->second) : it->second; return true; }
         if (depth > 5) return false;
         std::string x, y;
         size_t p = s.find('\n');

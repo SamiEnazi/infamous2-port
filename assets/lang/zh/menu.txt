@@ -395,8 +395,8 @@ en: Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Ful
 zh: 中：1080p、SMAA、8x 过滤、100% 细节、75% 人群、高阴影、完整环境光遮蔽、高特效。
 en: High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).
 zh: 高：1080p、SMAA、16x 过滤、100% 细节和人群、高阴影、完整高质量环境光遮蔽、完整特效（移植版的默认设置）。
-en: Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.
-zh: 极高：1440p、SMAA + MSAA 2x、16x 过滤、150% 细节、极高阴影、完整高质量环境光遮蔽、完整特效。适合高性能电脑。
+en: Ultra: 1440p, Temporal SMAA, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.
+zh: 极高：1440p、Temporal SMAA、16x 过滤、150% 细节、极高阴影、完整高质量环境光遮蔽、完整特效。适合高性能电脑。
 en: Custom: your own mix. Pick a level to set them all.
 zh: 自定义：你自己的组合。选择一个档位即可全部重设。
 en: Auto: the level for this PC, from its graphics memory, graphics type, processor cores and screen. A setting you change stays yours.
@@ -443,8 +443,10 @@ en: Balanced
 zh: 平衡
 en: Performance
 zh: 性能
-en: Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.
-zh: 用小于窗口的尺寸渲染游戏，再放大显示。HUD 保持清晰。只减轻显卡负担。超高画质 = 窗口的 77%，画质 67%，平衡 59%，性能 50%。DLAA / 原生（100%）按窗口尺寸渲染，下面的超分辨率技术只用来平滑锯齿（DLSS 即为 DLAA）；这样反而会多占用一些显卡时间。关 = 使用渲染分辨率。
+en: Ultra Performance
+zh: 超级性能
+en: Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33% (for 4K screens). DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.
+zh: 用小于窗口的尺寸渲染游戏，再放大显示。HUD 保持清晰。只减轻显卡负担。超高画质 = 窗口的 77%，画质 67%，平衡 59%，性能 50%，超级性能 33%（适合 4K 屏幕）。DLAA / 原生（100%）按窗口尺寸渲染，下面的超分辨率技术只用来平滑锯齿（DLSS 即为 DLAA）；这样反而会多占用一些显卡时间。关 = 使用渲染分辨率。
 en: Instant (a short reload).
 zh: 立即生效（短暂重新载入）。
 en: On: the game and the HUD at %u x %u, anti-aliased by the Upscaler below.
@@ -627,8 +629,8 @@ en: The language of this menu and its messages.
 zh: 本菜单及其提示信息的语言。
 en: This PC has no font with Chinese letters, so the menu stays English.
 zh: 这台电脑没有包含中文的字体，因此菜单仍为英语。
-en: Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.
-zh: 自动：游戏文本为阿拉伯语时用阿拉伯语，电脑为中文时用中文，其他情况用英语。
+en: Automatic: Arabic when the game's text is Arabic, Portuguese when the game's text or the PC is, Chinese when the PC is, else English.
+zh: 自动：游戏文本为阿拉伯语时用阿拉伯语，游戏文本或电脑为葡萄牙语时用葡萄牙语，电脑为中文时用中文，其他情况用英语。
 
 # ---- Controls ----
 en: Input

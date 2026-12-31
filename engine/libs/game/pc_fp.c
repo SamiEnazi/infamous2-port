@@ -106,7 +106,12 @@ float pc_fp_near(void) { return s_near_now; }
 int pc_fp_inside(void) { return s_inside; }
 static int s_sideways, s_ends;                           /* he walks with his front to the view (patches.txt slot 43 is on); the view was cut away: the last poses from his eyes are only for the pictures on their way */
 static volatile int s_noway;                             /* pictures in a row without a pose of his to draw from his eyes (a body we do not know, no room for it): then the view stays outside */
-void pc_fp_set(int want) { first(); s_want = want == 2 ? !(s_want > 0) : want > 0; s_noway = 0; }
+void pc_fp_set(int want)
+{
+    first(); const int was = s_want > 0;
+    s_want = want == 2 ? !(s_want > 0) : want > 0; s_noway = 0;
+    if (was != (s_want > 0)) fprintf(stderr, "[fp] first person %s\n", was ? "off" : "on");      /* (a player's log should say it was used) */
+}
 /* he plays: not a menu, a map, a scene */
 static int plays(void) { return vm_base && ps3_title_view_gameplay(ps3_ms_now()) != 0 && RF(CLOCK + 8u) > 0.0f; }
 #define PAD_L3 0x0002u
@@ -224,11 +229,15 @@ void pc_fp_turn(uint32_t cam, int aim, int after)
  * out of it */
 enum { G_MOVE_CAM = 0x7C0, M_YAW = 0x30, M_GOAL = 0x50, FN_MOVE_CAM = 0x97A08 };
 static uint32_t s_gun;
+/* A table of the game's own program. Any number may stand where one is looked for, and ok() can't tell whether it leads to memory: the page map
+ * it asks is the store path's, 1 for every page up to 0xDFFFF000, the closed pages under the threads' stacks too (issue 237: a read there ended
+ * the game on Linux). The program's own pages are always there. */
+static inline int in_image(uint32_t ea, uint32_t len) { return ea >= 0x10000u && ea < IMAGE_END - len && !(ea & 3u); }
 static int is_move_cam(uint32_t m)
 {
-    if (!ok(m, 0x60u)) return 0;
-    const uint32_t vt = R32(m); if (!ok(vt, 12u)) return 0;
-    const uint32_t fn = R32(vt + 8u); return ok(fn, 4u) && R32(fn) == FN_MOVE_CAM;
+    if ((m & 3u) || !ok(m, 0x60u)) return 0;
+    const uint32_t vt = R32(m); if (!in_image(vt, 12u)) return 0;
+    const uint32_t fn = R32(vt + 8u); return in_image(fn, 4u) && R32(fn) == FN_MOVE_CAM;
 }
 static uint32_t move_cam(void)
 {
@@ -247,7 +256,7 @@ void pc_fp_free_frame(uint32_t cam, int after)
     if (!pc_fp_on() || !ok(cam, 0x280u)) return;
     const uint32_t cole = R32(COLE_AT);
     if (!ok(cole, 0x2600u) || R32(cole) != VT_COLE) return;
-    const uint32_t m = move_cam();
+    const uint32_t m = move_cam();                       /* (0 in third person: s_gun is only kept while the view is his, pc_fp_frame) */
     if (!after) {
         at_rest(cam);
         ran = s_since;
@@ -616,6 +625,7 @@ void pc_fp_frame(struct ppu_context* ctx, uint32_t cole)
 {
     if (!pc_fp_wanted() && !(s_b.in > 0.0f)) {
         act_left();
+        s_gun = 0;                                       /* the game may free it now: nobody looks at it any more (issue 237) */
         s_drop.on = 0; s_dives = 0; s_hang.on = 0; s_hang.w = 0.0f; s_state = -1; s_state_for = 0.0f;      /* he may be anywhere when it is switched on again */
         if (s_sideways) { s_sideways = 0; ppu_patch_set(SLOT_SIDEWAYS, 0); }
         if (s_log > 1 && ok(cole, 0x2600u) && R32(cole) == VT_COLE) {        /* a test's log: what the game does by itself, to compare with */
@@ -625,7 +635,7 @@ void pc_fp_frame(struct ppu_context* ctx, uint32_t cole)
         }
         return;
     }
-    if (!ok(cole, 0x2600u) || R32(cole) != VT_COLE) return;
+    if (!ok(cole, 0x2600u) || R32(cole) != VT_COLE) { s_gun = 0; return; }
     const float dt = clamp(RF(CLOCK), 0.0f, 0.1f);
     const uint32_t gun = call(ctx, FN_SKILL, R32(cole + C_SKILLS), 406u, 0.0f);
     const int state = ok(gun, 0x1180u) ? (int32_t)R32(gun + G_STATE) : -1;

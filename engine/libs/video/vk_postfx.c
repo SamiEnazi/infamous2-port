@@ -78,6 +78,8 @@ int vk_dlss_ready(void);   /* vk_dlss.cpp: NGX ready (the Auto upscaler picks DL
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>   /* [wide] EnumDisplaySettingsW: the screen's shape for PS3RECOMP_ASPECT=auto */
+#else
+#include <SDL3/SDL.h>
 #endif
 
 #include "../../third_party/smaa/smaa_glsl.h"
@@ -193,10 +195,11 @@ static int pfx_set_one(const char* name, const char* value, int from_env)
         else if (!strcmp(value, "quality")) pct = 67;
         else if (!strcmp(value, "balanced")) pct = 59;
         else if (!strcmp(value, "performance")) pct = 50;
+        else if (!strcmp(value, "ultraperf")) pct = 33;   /* GitHub #234: DLSS Ultra Performance, for 4K windows */
         else if (!strcmp(value, "native") || !strcmp(value, "dlaa")) pct = 100;   /* [dlaa] anti-aliasing only */
         else if (!pfx_parse_num(value, &d)) {
             if (d > 0.0 && d <= 1.0) d *= 100.0;          /* 0.67 = 67 % */
-            if (d >= 50.0 && d <= 100.0) pct = (int)(d + 0.5);
+            if (d >= 33.0 && d <= 100.0) pct = (int)(d + 0.5);
         }
         if (pct < 0) goto bad;
         vk_postfx_set_upscale_mode(pct);
@@ -293,7 +296,7 @@ void vk_postfx_render_scale_active(float s)
 void vk_postfx_set_upscale_mode(int pct)
 {
     pfx_env();
-    PFX_STORE(s_set_mode, pct <= 0 ? 0 : pct < 50 ? 50 : pct > 100 ? 100 : pct);
+    PFX_STORE(s_set_mode, pct <= 0 ? 0 : pct < 33 ? 33 : pct > 100 ? 100 : pct);
 }
 int vk_postfx_upscale_mode(void) { pfx_env(); return PFX_LOAD(s_set_mode); }
 /* [up] PS3RECOMP_UPSCALER=auto|fsr1|fsr3|dlss (the F2 menu's "Upscaler"; fsr2 = fsr3): which upscaler runs at the
@@ -376,7 +379,14 @@ static int pfx_screen_size(unsigned* w, unsigned* h)
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     if (sw > 0 && sh > 0) { *w = (unsigned)sw; *h = (unsigned)sh; return 1; }
 #else
-    (void)w; (void)h;
+    /* SDL's desktop mode, in pixels. Asked before the window is there: video may have to be started for it */
+    const int was = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+    if (!was && !SDL_InitSubSystem(SDL_INIT_VIDEO)) return 0;
+    const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    const int ok = m && m->w > 0 && m->h > 0;
+    if (ok) { *w = (unsigned)(m->w * m->pixel_density + 0.5f); *h = (unsigned)(m->h * m->pixel_density + 0.5f); }
+    if (!was) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    if (ok) return 1;
 #endif
     return 0;
 }

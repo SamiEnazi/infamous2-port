@@ -136,13 +136,22 @@ static uint32_t stack_pool_get_locked(uint32_t size)
     return 0;
 }
 
+/* A new stack; the closed page under it is told to the page map (spu_coherency.c). */
+void spu_coh_pmap_closed(uint32_t ea, uint32_t len);
+static uint32_t stack_new_locked(uint32_t size)
+{
+    const uint32_t base = vm_stack_allocate(&g_vm_stack_alloc, size), pg = vm_host_page_size();
+    if (base) spu_coh_pmap_closed(base - pg, pg);
+    return base;
+}
+
 /* A guest stack for a host thread that runs guest code outside any guest
  * thread (callbacks into guest code: ppu_guest_call). Returns the usable top,
  * or 0. Taken from the same region as thread stacks, under the same lock. */
 uint32_t sys_ppu_thread_alloc_stack(uint32_t size)
 {
     table_lock();
-    uint32_t base = vm_stack_allocate(&g_vm_stack_alloc, size);
+    uint32_t base = stack_new_locked(size);
     if (!base) ps3_lim_full(&s_lim_stack_kb, "callback stack of 0x%X", size);
     stack_note_locked();
     table_unlock();
@@ -532,7 +541,7 @@ int64_t sys_ppu_thread_create(ppu_context* ctx)
 
     /* Allocate guest stack (a finished thread's of the same size first) */
     uint32_t stack_addr = stack_pool_get_locked(stack_size);
-    if (!stack_addr) stack_addr = vm_stack_allocate(&g_vm_stack_alloc, stack_size);
+    if (!stack_addr) stack_addr = stack_new_locked(stack_size);
     if (stack_addr == 0) {
         ps3_lim_full(&s_lim_stack_kb, "sys_ppu_thread_create stack 0x%X -> ENOMEM", stack_size);
         table_unlock();

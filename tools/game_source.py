@@ -295,9 +295,17 @@ def npd_content_id(eboot):
 
 # ------------------------------------------------------------------------------------------------ info
 
-def tree_bytes(top, parts=False):
+def disc_only(top, names):
+    """of what lies beside PS3_GAME, the disc's own: PS3_GAME, PS3_DISC.SFB, PS3_UPDATE ... The folder a player picks may hold anything
+    else (all their games, their downloads, the port itself): nothing of that is the game, and none of it is counted or copied"""
+    return [n for n in names if n.upper().startswith("PS3_")]
+
+
+def tree_bytes(top, parts=False, disc=False):
     n = 0
-    for dp, _dn, fn in os.walk(top):
+    for dp, dn, fn in os.walk(top):
+        if disc and dp == top:
+            dn[:], fn = disc_only(top, dn), disc_only(top, fn)
         for f in fn:
             if f in (MARK, MARK + ".part") or f.endswith(".part") and not parts:
                 continue
@@ -369,7 +377,7 @@ def info(path):
             # title folder's part is that PS3_GAME folder itself. Copying the folder above it made game/disc/PS3_GAME/
             # ps3_game/... and the game found neither PARAM.SFO nor its archives (GitHub #77)
             out["source"] = root
-        out["bytes"] = tree_bytes(out["source"])
+        out["bytes"] = tree_bytes(out["source"], disc=out["layout"] == "disc")
         if lay == "disc":
             hdr = b""
             try:
@@ -562,9 +570,14 @@ def remove_tree(d):
     shutil.rmtree(d, onerror=writable)
 
 
-def copy_tree(src, dst, prog, resume=False):
+def copy_tree(src, dst, prog, resume=False, disc=False):
+    """disc: src is a disc's folder, only the disc's own part of it is taken. What is being written is never read: a port that stands
+    inside the game's folder copied its own copy into itself until the paths got too long (issue 229)"""
+    own = os.path.normcase(os.path.abspath(dst))
     for dp, dn, fn in os.walk(src):
-        dn[:] = [d for d in dn if not os.path.islink(os.path.join(dp, d))]
+        if disc and dp == src:
+            dn[:], fn = disc_only(src, dn), disc_only(src, fn)
+        dn[:] = [d for d in dn if not os.path.islink(os.path.join(dp, d)) and os.path.normcase(os.path.abspath(os.path.join(dp, d))) != own]
         rel = os.path.relpath(dp, src)
         out = dst if rel == "." else os.path.join(dst, rel)
         os.makedirs(out, exist_ok=True)
@@ -572,6 +585,23 @@ def copy_tree(src, dst, prog, resume=False):
             if f in (MARK, MARK + ".part"):
                 continue
             copy_file(os.path.join(dp, f), os.path.join(out, f), prog, resume)
+
+
+def drop_strangers(src, disc):
+    """a copy by v0.7.7 or older took all that lay beside PS3_GAME along: those second copies go, the player's own stay. Only what
+    stands under the same name in the picked folder still"""
+    for n in os.listdir(disc):
+        d = os.path.join(disc, n)
+        if disc_only(disc, [n]) or n in (MARK, MARK + ".part") or not os.path.exists(os.path.join(src, n)) or os.path.islink(d):
+            continue
+        try:
+            if os.path.isdir(d):
+                remove_tree(d)
+            else:
+                os.remove(d)
+            say(f"  {n}: not a part of the game, its copy in game/disc is gone again (yours is where it was)")
+        except OSError as e:
+            say(f"  note: {n} in game/disc is not a part of the game and could not be removed: {e}")
 
 
 def same_bytes(a, b, prog):
@@ -817,6 +847,7 @@ def do_import(a):
     # (what is copied right into game/disc; an image or a package that ps3tool unpacks comes there whole, in one move)
     straight = src["kind"] == "folder" or src["kind"] == "iso" and not src["encrypted"]
     resume = mark_is(disc, src, False)
+    begun = read_mark(disc).get("complete") is False
     if resume:
         say(f"  your game: {gb(have)} are here already from the last time, the rest follows")
     if straight:
@@ -825,7 +856,9 @@ def do_import(a):
         say(f"  copying your game into the port's folder ({gb(src['bytes'])}): from then on the port needs nothing outside its folder")
         prog = Progress(src["bytes"], "copying your game")
         if src["layout"] == "disc":
-            copy_tree(src["source"], disc, prog, resume)
+            if begun:
+                drop_strangers(src["source"], disc)
+            copy_tree(src["source"], disc, prog, resume, disc=True)
         else:
             copy_tree(src["source"], os.path.join(disc, "PS3_GAME"), prog, resume)
     elif src["kind"] == "iso":

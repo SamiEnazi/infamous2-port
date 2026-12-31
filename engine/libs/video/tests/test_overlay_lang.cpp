@@ -1,7 +1,7 @@
-/* The menu in Arabic and in Chinese without a game: ImGui, the real fonts, the real menu.txt and vk_overlay_lang.cpp, drawn by the processor.
+/* The menu in Arabic, in Chinese and in Portuguese without a game: ImGui, the real fonts, the real menu.txt and vk_overlay_lang.cpp, drawn by the processor.
  *   g++ -std=c++17 -O1 -Iengine/third_party/imgui -I<SDL3>/include engine/libs/video/tests/test_overlay_lang.cpp \
  *       engine/libs/video/vk_overlay_lang.cpp engine/third_party/imgui/imgui{,_draw,_tables,_widgets}.cpp <SDL3 library> -o work/tmp/test_overlay_lang
- *   PS3_LANG_DIR=assets/lang work/tmp/test_overlay_lang assets/fonts [out]     out: out_en.ppm, out_ar.ppm and out_zh.ppm, one page in each
+ *   PS3_LANG_DIR=assets/lang work/tmp/test_overlay_lang assets/fonts [out]     out: out_en.ppm, out_ar.ppm, out_pt.ppm and out_zh.ppm, one page in each
  * Checks: every glyph is upright and inside its line, a Latin run reads from left to right, clip rectangles, pictures and the
  * mouse follow the mirror, VkOvLtr's parts stay where they were, English draws what it drew. Chinese (with the PC's own font; none,
  * or PS3_MENU_CN_FONT=none: the menu stays English): every letter of its files is in every face, lines end where they may. */
@@ -229,6 +229,8 @@ int main(int argc, char** argv)
     CHECK(vk_ov_lang_pick("auto", "chinese_s") == VK_OV_ZH && vk_ov_lang_pick(NULL, "chinese_s") == VK_OV_ZH);
     CHECK(vk_ov_lang_pick("auto", "chinese") == VK_OV_EN && vk_ov_lang_pick("en", "chinese_s") == VK_OV_EN);
     CHECK(vk_ov_lang_pick("zh", "arabic") == VK_OV_ZH && vk_ov_lang_pick("ar", "chinese_s") == VK_OV_AR);
+    CHECK(vk_ov_lang_pick("pt", "arabic") == VK_OV_PT && vk_ov_lang_pick("pt-BR", "") == VK_OV_PT && vk_ov_lang_pick("en", "brazilian") == VK_OV_EN);
+    CHECK(vk_ov_lang_pick("auto", "brazilian") == VK_OV_PT && vk_ov_lang_pick("auto", "portuguese") == VK_OV_PT && vk_ov_lang_pick("ar", "brazilian") == VK_OV_AR);
     CHECK(cn_named("zh-CN") && cn_named("zh_SG") && cn_named("zh-Hans") && !cn_named("zh-TW") && !cn_named("zh-hant") && !cn_named("zu") && !cn_named("") && !cn_named(NULL));
 
     for (int i = 0; i < 3; i++) frame(VK_OV_AR, -10, -10);
@@ -261,6 +263,26 @@ int main(int argc, char** argv)
       for (size_t i = 0; i < a.size(); i++) d += fabsf(a[i] - c[i]) > 0.02f;
       CHECK(d < 300); }
     CHECK(vk_ov_arabic_name() != std::string("Arabic"));
+
+    /* Portuguese: at once, the page as in English with other words */
+    std::vector<float> p;
+    for (int i = 0; i < 3; i++) frame(VK_OV_PT, -10, -10);
+    raster(ImGui::GetDrawData(), p);
+    CHECK(vk_ov_lang() == VK_OV_PT && !vk_ov_rtl() && vk_ov_tr("Quality") == std::string("Qualidade") && vk_ov_comma() == std::string(", "));
+    CHECK(all_upright(list(ImGui::GetDrawData(), "##page")));
+    if (const char* dir = getenv("PS3_LANG_DIR")) for (const char* f : { "/pt/menu.txt", "/pt/launcher.txt" }) {      /* every letter is in every face */
+        const std::string t = slurp(std::string(dir) + f);
+        const char* s = t.data();
+        const char* const e = s + t.size();
+        int missing = 0;
+        while (s < e) {
+            unsigned int ch = 0;
+            s += ImTextCharFromUtf8(&ch, s, e);
+            if (ch > ' ') for (ImFont* face : { reg, semi, bold }) missing += !face->IsGlyphInFont((ImWchar)ch);
+        }
+        CHECK(!t.empty() && !missing);
+    }
+    for (int i = 0; i < 3; i++) frame(VK_OV_EN, -10, -10);
 
     /* Chinese: the frames go on in English while its files are read, then it is there */
     const double mb0 = atlas_mb();
@@ -298,7 +320,7 @@ int main(int argc, char** argv)
     } else CHECK(vk_ov_lang() == VK_OV_EN && vk_ov_chinese_name(false) == std::string("Chinese (simplified)"));
     for (int i = 0; i < 3; i++) frame(VK_OV_EN, -10, -10);
     { const std::vector<ImVec2> now = points(); CHECK(now.size() == first.size() && !now.empty() && !memcmp(now.data(), first.data(), now.size() * sizeof(ImVec2))); }
-    if (argc > 2) { save(std::string(argv[2]) + "_en.ppm", a); save(std::string(argv[2]) + "_ar.ppm", b); if (!z.empty()) save(std::string(argv[2]) + "_zh.ppm", z); }
+    if (argc > 2) { save(std::string(argv[2]) + "_en.ppm", a); save(std::string(argv[2]) + "_ar.ppm", b); save(std::string(argv[2]) + "_pt.ppm", p); if (!z.empty()) save(std::string(argv[2]) + "_zh.ppm", z); }
     printf("%d checks, %d failed\n", g_n, g_bad);
     return g_bad;
 }

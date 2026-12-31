@@ -108,6 +108,11 @@ float rsx_fp_alpha_ref(u32 raw, u32 surface_color_format);
  * ((input.tcN * _rsx_inv_w(input.position)).xy, the screen position the
  * game's decals and blends use); the units converted come back in
  * *applied. Returns 0, or -1 if the buffer would overflow (text unchanged). */
+/* g_rsx_fbf_ms (Vulkan with PS3RECOMP_MSAA: the samples per pixel, else 0): the attachments are multisampled, the program
+ * reads the mean of its pixel's samples, which is what the pass's resolve would have written there. att[u] | RSX_FBF_1X:
+ * not this one (a target that is never drawn multisampled). */
+#define RSX_FBF_1X 8u
+extern u32 g_rsx_fbf_ms;
 int rsx_fp_apply_fbfetch(char* hlsl, u32 hlsl_size, u32 unit_mask,
                          const u8 att[16], const u8 sel[16][4], u32* applied);
 

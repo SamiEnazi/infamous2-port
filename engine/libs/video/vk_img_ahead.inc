@@ -315,7 +315,7 @@ static void vk_ia_settings(vk_ia_set* c)
         if (c->dn) { c->q = c->xn = c->dq[0]; c->xd = 12u; }     /* the ladder's top, whatever step is in use */
     }
     c->depth = s_vk.depth_format; c->stencil = (VK_DS_ASPECT & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
-    c->zdirect = s_ropt.zdirect != 0; c->fbf_in = s_ropt.fbf_in != 0; c->loop = s_loop.on != 0;
+    c->zdirect = s_ropt.zdirect != 0; c->fbf_in = s_ropt.fbf_in == 1; c->loop = s_loop.on != 0;
     c->samples = s_ms.n;
     rsx_draw_engine_target_facts(&c->e);
     c->ssao = c->e.ssao ? ps3_lightfx_get(PS3_LFX_SSAO) : 0; c->half = c->ssao >= 1 && rsx_post_knob(RSX_PK_SSAO_HALF) != 0;

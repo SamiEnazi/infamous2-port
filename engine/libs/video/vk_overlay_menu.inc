@@ -324,7 +324,7 @@ static float txt_spaced(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 col
         }
         return x - p.x;
     }
-    if (vk_ov_lang() == VK_OV_ZH) {   /* [lang] letter by letter; a Latin word that stays is spaced as in English */
+    if (vk_ov_lang() != VK_OV_EN) {   /* [lang] letter by letter (one can be more than a byte); a Latin word that stays is spaced as in English */
         t = vk_ov_tr(t);
         VkOvNames cut;                /* pieces of a text are not texts */
         ArText c;
@@ -551,10 +551,10 @@ static const char* const kQualityVal[QP_AUTO + 1]  = { "low", "medium", "high", 
 static const struct { int page; const char* id; float v[QP_LEVELS]; } kPreset[] = {
     /*  page  row          Low   Medium High  Ultra */
     { 1, "res",       {   0,    1,    1,    2 } },   /* 720p, 1080p, 1080p, 1440p */
-    { 1, "drs",       {   1,    1,    1,    0 } },   /* Dynamic resolution: on; Ultra off (MSAA: it cannot run) */
+    { 1, "drs",       {   1,    1,    1,    0 } },   /* Dynamic resolution: on; Ultra off (the picture comes first) */
     { 1, "uptech",    {   0,    0,    0,    0 } },   /* Auto */
     { 1, "upmode",    {   0,    0,    0,    0 } },   /* Off: drawn at the internal resolution (upscalers add no fps when the CPU is the limit) */
-    { 1, "aa",        {   1,    2,    2,    4 } },   /* FXAA, SMAA, SMAA, SMAA + MSAA 2x */
+    { 1, "aa",        {   1,    2,    2,    3 } },   /* FXAA, SMAA, SMAA, Temporal SMAA (MSAA 2x until v0.7.7: far too dear) */
     { 1, "aniso",     {   2,    3,    4,    4 } },   /* 4x, 8x, 16x, 16x */
     { 1, "detail",    {  70,  100,  100,  150 } },   /* Detail distance, percent */
     { 1, "shlod",     {   1,    0,    0,    0 } },   /* Far shadow detail: Reduced, Full, Full, Full */
@@ -568,7 +568,7 @@ static const char* const kQualitySays[QP_AUTO + 1] = {
     "Low: 720p, FXAA, 4x filtering, 70% detail, 50% crowd, reduced far shadows, the PS3's shadows, AO and effects. For 4-core PCs and GTX 1050-class cards.",
     "Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Full AO, High effects.",
     "High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).",
-    "Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.",
+    "Ultra: 1440p, Temporal SMAA, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.",
     "Custom: your own mix. Pick a level to set them all.",
     "Auto: the level for this PC, from its graphics memory, graphics type, processor cores and screen. A setting you change stays yours.",
 };
@@ -728,12 +728,12 @@ static void page_graphics(Rows& R)
                   [](float v) { char b[16]; snprintf(b, sizeof b, "%d", (int)(v + 0.5f)); apply_setting(V_DRS_FLOOR, b); })
           .d("How far dynamic resolution may go down, as a share of the internal resolution.").c(0).live(V_DRS_FLOOR).off(!on); }
     /* [up] PS3RECOMP_UPSCALE_MODE (vk_upscale.inc) */
-    { MRow& r = mrow_choice(R, "upmode", "Upscaler quality", vs({ "Off", "DLAA / native (100%)", "Ultra Quality", "Quality", "Balanced", "Performance" }), s_ui.upmode,
+    { MRow& r = mrow_choice(R, "upmode", "Upscaler quality", vs({ "Off", "DLAA / native (100%)", "Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance" }), s_ui.upmode,
                             [](int i) { s_ui.upmode = i; apply_setting(V_UPSCALE_MODE, kUpMode[i]); });
       const float rs = vk_postfx_render_scale();
       const bool full = vk_postfx_upscale_mode() >= 100;   /* [dlaa] GitHub #147 */
       r.d("Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. "
-          "Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the "
+          "Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33% (for 4K screens). DLAA / native (100%) draws it at the "
           "window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card "
           "time instead. Off = Internal resolution.").c(3).live(V_UPSCALE_MODE)
        .st(std::string(ps3_setting_applier(kVar[V_UPSCALE_MODE]) ? "Instant (a short reload). " : "")
@@ -939,15 +939,15 @@ static void page_audio(Rows& R)
     }
     if (!s_lang.ntext && !s_census) R.back().st("No language files found on this disc.", true);
     {   /* [lang] this menu's own words (vk_overlay_lang.h) */
-        static const char* const kCode[] = { "auto", "en", "ar", "zh" };
+        static const char* const kCode[] = { "auto", "en", "ar", "zh", "pt" };
         char cur[48];
         lang_choice(V_MENU_LANG, cur, sizeof cur);
-        const int now = vk_ov_lang_parse(cur), sel = now == VK_OV_AR ? 2 : now == VK_OV_ZH ? 3 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
-        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic", "Chinese (simplified)" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
-        if (!s_census && !s_rows_only) { r.opts[2] = vk_ov_arabic_name(); r.opts[3] = vk_ov_chinese_name(true); }
+        const int now = vk_ov_lang_parse(cur), sel = now == VK_OV_AR ? 2 : now == VK_OV_ZH ? 3 : now == VK_OV_PT ? 4 : !SDL_strcasecmp(cur, "en") ? 1 : 0;
+        MRow& r = mrow_choice(R, "menulang", "Menu language", vs({ "Automatic", "English", "Arabic", "Chinese (simplified)", "Brazilian Portuguese" }), sel, [](int i) { apply_setting(V_MENU_LANG, kCode[i]); });
+        if (!s_census && !s_rows_only) { r.opts[2] = vk_ov_arabic_name(); r.opts[3] = vk_ov_chinese_name(true); r.opts[4] = vk_ov_portuguese_name(); }
         r.d("The language of this menu and its messages.").c(0).live(V_MENU_LANG);
         if (sel == 3 && !s_census && vk_ov_chinese_missing()) r.st("This PC has no font with Chinese letters, so the menu stays English.", true);
-        else r.st("Automatic: Arabic when the game's text is Arabic, Chinese when the PC is, else English.");
+        else r.st("Automatic: Arabic when the game's text is Arabic, Portuguese when the game's text or the PC is, Chinese when the PC is, else English.");
     }
 }
 
@@ -1084,7 +1084,7 @@ static void page_lighting(Rows& R)
     /* (GitHub #210, #213) libs/game/inf2_shadowdist.c */
     { const bool have = ps3_setting_applier("PS3_SHADOW_DISTANCE") != NULL;
       mrow_choice(R, "shdist", "Shadow distance", vs(kShadowDistName, 2), shadow_dist_get(), [](int i) { apply_setting(V_SHADOW_DIST, kShadowDistVal[i]); })
-          .d("How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.").c(2).cm(CMP_F3).ex("PS3_SHADOW_DISTANCE").off(cmp || !have).st(cmp ? showing : std::string(), cmp); }
+          .d("How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.").c(2).cm(CMP_F3).live(V_SHADOW_DIST).off(cmp || !have).st(cmp ? showing : std::string(), cmp); }
     lrow(mrow_choice(R, "ao", "Ambient occlusion", vs({ "PS3", "Full", "Full, high" }), ps3_lightfx_get(PS3_LFX_SSAO),
                      [](int i) { lfx_choose(PS3_LFX_SSAO, i); }).d("Soft darkening in corners and under objects.").c(2).cm(CMP_F3), PS3_LFX_SSAO, gpu_ssao);
     { const int v = ps3_lightfx_get(PS3_LFX_SSAO_STRENGTH);

@@ -34,7 +34,9 @@
  * ru, ja, de, ko, en-gb, pt-br, tr... all with english, though the copy has
  * them). So when PS3_LANG names one language unambiguously (ru -> russian,
  * en-gb -> british, pt-br -> brazilian, pt-pt -> portuguese, es-es -> spanish,
- * ...), that is the default for both halves. pt and es are regional ("the
+ * ...), that is the default for both halves. PS3_LANG=auto (or unset) is the
+ * host's language, as for the title (libs/system/cellSysutil.c): on a PC in
+ * Brazilian Portuguese it is pt-br, so brazilian. pt and es are regional ("the
  * game's own Portuguese/Spanish": brazilian and latino here) and en is the
  * game's English, so those leave the choice to the game.
  *
@@ -89,6 +91,7 @@
 /* stb_image's zlib (libs/codec/cellPngDec.c owns the implementation): the
  * PSARC name list is a zlib stream. */
 extern "C" int stbi_zlib_decode_buffer(char* obuffer, int olen, const char* ibuffer, int ilen);
+extern "C" void ps3_sysutil_host_language(char* out, size_t n);   /* libs/system/cellSysutil.c */
 
 #define LANG_FD_MAX 256          /* == FS_MAX in ppu_fs.cpp (static_assert there) */
 #define LANG_NAME_MAX 24
@@ -208,6 +211,11 @@ static void lang_init(void)
 {
     std::call_once(g_lang.once, [] {
         const char* sys = getenv("PS3_LANG");
+        char host[8] = "";                               /* automatic: the language cellSysutil.c tells the title */
+        if (!sys || !*sys || (strlen(sys) == 4 && lang_ieq_n(sys, "auto", 4)) || (strlen(sys) == 6 && lang_ieq_n(sys, "system", 6))) {
+            ps3_sysutil_host_language(host, sizeof host);
+            sys = host;
+        }
         const char* implied = lang_implied(sys);
         lang_norm(getenv("PS3_VOICE_LANG"), g_lang.voice, "PS3_VOICE_LANG");
         lang_norm(getenv("PS3_TEXT_LANG"), g_lang.text, "PS3_TEXT_LANG");

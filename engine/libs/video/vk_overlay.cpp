@@ -197,7 +197,7 @@ enum {
     V_DRS, V_DRS_FLOOR,       /* [drs] dynamic resolution (vk_drs.inc), live */
     V_HUD_SCALE,              /* (GitHub #174) the game's HUD size, percent (rsx_draw_engine.c eng_hs_*), live */
     V_VK_THREADED,            /* Vulkan recording on a second thread (vk_threaded_rec.h), read at start */
-    V_MENU_LANG,              /* [lang] this menu's own language: auto | en | ar | zh, live */
+    V_MENU_LANG,              /* [lang] this menu's own language: auto | en | ar | zh | pt, live */
     V_FP, V_FP_FOV, V_FP_MOVE, V_FP_SPEED,   /* [first person] libs/game/pc_fp.c, live */
     V_SAVE_HISTORY, V_QUICK_SAVE, V_PLAY_TIMER,   /* [saves] vk_overlay_quick.inc, libs/system/savedata_pc.h, live */
     V_SPEAKERS,               /* [surround] libs/audio/audio_surround.h, read at start */
@@ -297,8 +297,8 @@ static const struct { const char* var; const char* row; const char* v[4]; } kAut
     { "PS3RECOMP_RENDER_SCALE",    "res",       { "1",    "1.5",  "1.5",  "2"    } },
     { "PS3RECOMP_UPSCALE_MODE",    "upmode",    { "off",  "off",  "off",  "off"  } },
     { "PS3RECOMP_UPSCALER",        "uptech",    { "auto", "auto", "auto", "auto" } },
-    { "PS3RECOMP_AA",              "aa",        { "fxaa", "smaa", "smaa", "smaa" } },
-    { "PS3RECOMP_MSAA",            "aa",        { "off",  "off",  "off",  "2"    } },
+    { "PS3RECOMP_AA",              "aa",        { "fxaa", "smaa", "smaa", "smaat" } },
+    { "PS3RECOMP_MSAA",            "aa",        { "off",  "off",  "off",  "off"  } },
     { "PS3RECOMP_ANISO",           "aniso",     { "4",    "8",    "16",   "16"   } },
     { "PS3RECOMP_DETAIL_DISTANCE", "detail",    { "0.70", "1.00", "1.00", "1.50" } },
     { "PS3RECOMP_SHADOW_LOD",      "shlod",     { "20",   "1",    "1",    "1"    } },
@@ -464,6 +464,21 @@ static struct StartEnv {
 } s_start_env;
 #endif
 
+/* Up to v0.7.7 the level Ultra meant SMAA + MSAA 2x, which costs a strong card most of its frame rate (players'
+ * reports, 2026-12). A file that still holds that level gets what Ultra means now, Temporal SMAA. Whoever chose
+ * MSAA by hand has "custom" (or "auto" and the row in PS3_QUALITY_HAND) there and keeps it. */
+static void ultra_without_msaa(void)
+{
+    if (SDL_strcasecmp(s_saved[V_QUALITY], "ultra") || strcmp(s_saved[V_MSAA], "2") || strcmp(s_saved[V_AA], "smaa")) return;
+    if (s_env_set[V_QUALITY] || s_env_set[V_MSAA] || s_env_set[V_AA]) return;   /* set for this run: as asked */
+    snprintf(s_saved[V_MSAA], sizeof s_saved[V_MSAA], "off");
+    snprintf(s_saved[V_AA], sizeof s_saved[V_AA], "smaat");
+    ps3_setting_setenv(kVar[V_MSAA], "off");
+    ps3_setting_setenv(kVar[V_AA], "smaat");
+    s_dirty = true;                             /* written with the next save */
+    fprintf(stderr, "[overlay] the level Ultra: Temporal SMAA now, no longer MSAA 2x\n");
+}
+
 static bool s_preload_done;   /* the file was read (or deliberately not: PS3_OVERLAY_INI="") */
 
 static void preload(void)
@@ -515,6 +530,7 @@ static void preload(void)
             fclose(f);
         }
     }
+    ultra_without_msaa();
     /* PS3_OVERLAY_DEFAULTS="K=V;K=V": a launcher's defaults, below the file. */
     if (const char* d = getenv("PS3_OVERLAY_DEFAULTS")) {
         char buf[1024];
@@ -1574,7 +1590,7 @@ static const char* const kAniso[] = { "1", "2", "4", "8", "16" };
 static const char* const kAspect[] = { "16:9", "auto", "21:9", "32:9", "16:10", "4:3" };   /* 4:3: GitHub #164 */
 static const char* const kUp[] = { "fsr", "cas", "bilinear" };   /* VK_POSTFX_UP_* order */
 /* [up] PS3RECOMP_UPSCALE_MODE (vk_postfx.c): the share of the window's height the game is drawn at */
-static const char* const kUpMode[] = { "off", "100", "ultra", "quality", "balanced", "performance" };   /* [dlaa] "100": older builds read it too */
+static const char* const kUpMode[] = { "off", "100", "ultra", "quality", "balanced", "performance", "ultraperf" };   /* [dlaa] "100": older builds read it too */
 /* [up] PS3RECOMP_UPSCALER (vk_postfx_upscaler) */
 static const char* const kUpTech[] = { "auto", "fsr1", "fsr3", "dlss" };   /* menu index i = setting (i + 3) % 4 */
 /* (dofov) PS3RECOMP_DOF (rsx_draw_engine.c): the game's depth of field */
@@ -1643,7 +1659,7 @@ static void ui_load(void)
     s_ui.sharpen = vk_postfx_sharpen();
     s_ui.upscale = vk_postfx_upscale();
     { const int p = vk_postfx_upscale_mode();   /* [up] */
-      s_ui.upmode = !p ? 0 : p >= 100 ? 1 : p >= 77 ? 2 : p >= 67 ? 3 : p >= 59 ? 4 : 5; }
+      s_ui.upmode = !p ? 0 : p >= 100 ? 1 : p >= 77 ? 2 : p >= 67 ? 3 : p >= 59 ? 4 : p >= 50 ? 5 : 6; }
     s_ui.uptech = (vk_postfx_upscaler_setting() + 1) % 4;   /* [up] setting 3 (Auto) = row 0 */
     { const char* e = getenv(kVar[V_DOF]);   /* (dofov) 1/unset on, play = off in gameplay, 0 off */
       s_ui.dof = !e || !*e ? 0 : !strcmp(e, "0") ? 2 : (!strcmp(e, "play") || !strcmp(e, "gameplay") || !strcmp(e, "2")) ? 1 : 0; }
@@ -2580,7 +2596,7 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
     vk_ov_theme_select(vk_ov_theme_parse(getenv(kVar[V_THEME])));   /* [theme] default Hero */
     ps3_setting_register("PS3_OVERLAY_THEME", theme_apply);
     { const char* e = getenv(kVar[V_TEXT_LANG]); snprintf(s_text_lang0, sizeof s_text_lang0, "%s", e ? e : ""); }
-    s_mlang_want = mlang_of(getenv(kVar[V_MENU_LANG]));             /* [lang] default automatic: Arabic with Arabic text, Chinese on a PC in Chinese, else English */
+    s_mlang_want = mlang_of(getenv(kVar[V_MENU_LANG]));             /* [lang] default automatic: Arabic with Arabic text, Portuguese with Portuguese text or on such a PC, Chinese on a PC in Chinese, else English */
     vk_ov_lang_ahead(s_mlang_want);                                 /* its letters are read from now on, beside the start */
     ps3_setting_register("PS3_MENU_LANG", mlang_apply);
     vk_ov_lang_game(ps3_lang_arabic() != 0);                        /* [lang] its questions and names can be read in an English menu too */

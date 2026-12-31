@@ -757,7 +757,7 @@
    "advanced": false,
    "label": "Upscaler quality",
    "kind": "choice",
-   "hint": "Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%. DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.",
+   "hint": "Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33% (for 4K screens). DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.",
    "ini": "PS3RECOMP_UPSCALE_MODE",
    "game_only": false,
    "preset": true,
@@ -796,6 +796,12 @@
      "label": "Performance",
      "writes": {
       "PS3RECOMP_UPSCALE_MODE": "performance"
+     }
+    },
+    {
+     "label": "Ultra Performance",
+     "writes": {
+      "PS3RECOMP_UPSCALE_MODE": "ultraperf"
      }
     }
    ],
@@ -2023,6 +2029,12 @@
      "writes": {
       "PS3_MENU_LANG": "zh"
      }
+    },
+    {
+     "label": "Brazilian Portuguese",
+     "writes": {
+      "PS3_MENU_LANG": "pt"
+     }
     }
    ],
    "default": "auto"
@@ -2821,9 +2833,9 @@
      "label": "SMAA (sharper)"
     },
     "ultra": {
-     "PS3RECOMP_AA": "smaa",
-     "PS3RECOMP_MSAA": "2",
-     "label": "SMAA + MSAA 2x"
+     "PS3RECOMP_AA": "smaat",
+     "PS3RECOMP_MSAA": "off",
+     "label": "Temporal SMAA (like MSAA)"
     }
    },
    "aniso": {

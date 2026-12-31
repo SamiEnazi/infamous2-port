@@ -2588,6 +2588,7 @@ u32 rsx_fp_code_hash(const u8* ucode, u32 max_bytes)
  * RSX_TEX_FMT_UNNORM has no meaning for one.
  */
 /* See rsx_fp_decompiler.h. */
+u32 g_rsx_fbf_ms;
 int rsx_fp_apply_fbfetch(char* hlsl, u32 hlsl_size, u32 unit_mask,
                          const u8 att[16], const u8 sel[16][4], u32* applied)
 {
@@ -2601,7 +2602,7 @@ int rsx_fp_apply_fbfetch(char* hlsl, u32 hlsl_size, u32 unit_mask,
      * projected texcoord. The separate-texture form's declaration
      * ("rsx_texN : register(tN)") is not a use. */
     for (u32 u = 0; u < 16; u++) {
-        if (!((unit_mask >> u) & 1u) || att[u] > 3) continue;
+        if (!((unit_mask >> u) & 1u) || (att[u] & ~RSX_FBF_1X) > 3u) continue;
         u32 uses = 0, good = 0;
         for (int form = 0; form < 2; form++) {
             char name[24];
@@ -2651,11 +2652,13 @@ int rsx_fp_apply_fbfetch(char* hlsl, u32 hlsl_size, u32 unit_mask,
             u32 att_done = 0;
             for (u32 u = 0; u < 16; u++) {
                 if (!((ok_units >> u) & 1u)) continue;
-                char text[512];
-                if (!((att_done >> att[u]) & 1u)) {
-                    att_done |= 1u << att[u];
+                char text[1024];
+                const u32 ak = att[u] & 3u, ns = g_rsx_fbf_ms > 8u ? 8u : g_rsx_fbf_ms;
+                const int ms = !(att[u] & RSX_FBF_1X) && ns > 1u;
+                if (!((att_done >> ak) & 1u)) {
+                    att_done |= 1u << ak;
                     const int n = snprintf(text, sizeof text,
-                        "[[vk::input_attachment_index(%u)]] SubpassInput<float4> _rsx_att%u;\n", att[u], att[u]);
+                        "[[vk::input_attachment_index(%u)]] SubpassInput%s<float4> _rsx_att%u;\n", ak, ms ? "MS" : "", ak);
                     FBF_PUT(text, (size_t)n);
                 }
                 const char* ch[4];
@@ -2663,9 +2666,17 @@ int rsx_fp_apply_fbfetch(char* hlsl, u32 hlsl_size, u32 unit_mask,
                     const u8 v = sel[u][k];
                     ch[k] = v == 0 ? "c.x" : v == 1 ? "c.y" : v == 2 ? "c.z" : v == 3 ? "c.w" : v == 5u /* RSX_REMAP_ONE */ ? "1.0" : "0.0";
                 }
-                const int n = snprintf(text, sizeof text,
+                int n;
+                if (ms) {
+                    n = snprintf(text, sizeof text, "float4 _rsx_fb%u() { float4 c = (", u);
+                    for (u32 s = 0; s < ns; s++)
+                        n += snprintf(text + n, sizeof text - (size_t)n, "%s_rsx_att%u.SubpassLoad(%u)", s ? " + " : "", ak, s);
+                    n += snprintf(text + n, sizeof text - (size_t)n, ") * %.4f; return float4(%s, %s, %s, %s); }\n",
+                                  1.0 / (double)ns, ch[1], ch[2], ch[3], ch[0]);
+                } else
+                n = snprintf(text, sizeof text,
                     "float4 _rsx_fb%u() { float4 c = _rsx_att%u.SubpassLoad(); return float4(%s, %s, %s, %s); }\n",
-                    u, att[u], ch[1], ch[2], ch[3], ch[0]);
+                    u, ak, ch[1], ch[2], ch[3], ch[0]);
                 FBF_PUT(text, (size_t)n);
             }
         }

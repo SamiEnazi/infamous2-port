@@ -144,7 +144,7 @@ INI = {
     "speakers":  dict(ini="PS3_AUDIO_CHANNELS", values=("list", ["auto", "2", "6", "8"]), default="auto"),
     "voice":     dict(ini="PS3_VOICE_LANG", values=("dynamic", "same, then the kLang names of the dubs on this disc"), default="same"),
     "text":      dict(ini="PS3_TEXT_LANG", values=("dynamic", "same, then the kLang names of the text languages on this disc"), default="same"),
-    "menulang":  dict(ini="PS3_MENU_LANG", values=("list", ["auto", "en", "ar", "zh"]), default="auto"),
+    "menulang":  dict(ini="PS3_MENU_LANG", values=("list", ["auto", "en", "ar", "zh", "pt"]), default="auto"),
     # Interface
     "discord":   dict(ini="PS3_DISCORD", values=("toggle", "1", "0"), default="1"),
     "hud":       dict(ini="PS3_OVERLAY_HUD", values=("toggle", "1", "0"), default="1"),

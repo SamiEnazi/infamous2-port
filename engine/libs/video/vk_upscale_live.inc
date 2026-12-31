@@ -142,7 +142,7 @@ static u32 vk_live_resize_all(vk_image* dead, u32 cap, u32* ndead, u32* nfail)
             ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                (s_ropt.zdirect ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u))
             : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-               VK_IMAGE_USAGE_TRANSFER_DST_BIT | (s_ropt.fbf_in ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0u));
+               VK_IMAGE_USAGE_TRANSFER_DST_BIT | (s_ropt.fbf_in == 1 ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0u));
         vk_image ni;
         memset(&ni, 0, sizeof ni);
         if (vk_create_image(&ni, o->fmt, w, h, u, a)) { dead[(*ndead)++] = ni; (*nfail)++; continue; }
@@ -392,6 +392,10 @@ static void vk_live_tick(void)
           }
           aa = now; dead = s_aat.dead; tmp = t;
       } }
+    if (__builtin_expect(__atomic_load_n(&s_win_resized, __ATOMIC_ACQUIRE), 0)) {   /* another window size: the sizes made for it */
+        __atomic_store_n(&s_win_resized, 0, __ATOMIC_RELEASE);
+        if (s_live_on && s_up.on) __atomic_store_n(&s_live_req, 1, __ATOMIC_RELEASE);
+    }
     if (__builtin_expect(!__atomic_load_n(&s_live_req, __ATOMIC_ACQUIRE), 1)) return;
     __atomic_store_n(&s_live_req, 0, __ATOMIC_RELEASE);
     if (!s_vk.eng_active || !s_vk.device) return;

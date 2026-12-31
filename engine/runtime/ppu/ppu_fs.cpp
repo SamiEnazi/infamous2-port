@@ -202,13 +202,38 @@ static int host_mkdir_p(const char* path);
 #include "ppu_fs_install.h"   /* the game's HDD install without the 2.5 GB copy */
 extern "C" { extern void (*g_ps3_fs_install)(const char* guest, char* host, size_t cap); }   /* runtime/syscalls/sys_fs.c */
 
+namespace fpl { static std::string narrow(const std::filesystem::path& p); }   /* ppu_fs_preload.h */
+/* The list of the menus' files, cache/load_menu_catalog.log, stands on the disc and, a little longer, in the game's update. Some copies of the disc
+ * come without it (a tool that leaves out *.log): the game then waits for its first menu for good, a black screen after the logos (issue 225). A read
+ * of the disc's gets the update's there. Only this one name is ever looked for. */
+static void menu_catalog_redirect(const char* guest, char* host, size_t cap)
+{
+    static const char kName[] = "/USRDIR/cache/load_menu_catalog.log";
+    const size_t n = strlen(guest), k = sizeof kName - 1;
+    if (n < k || strcmp(guest + n - k, kName) != 0 || strncmp(guest, "/dev_bdvd/", 10) != 0) return;
+    fs_stat_t st;
+    if (FS_STAT(host, &st) == 0) return;
+    const char* hdd0 = getenv("PS3_HDD0_ROOT");
+    if (!hdd0 || !*hdd0) return;
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(std::string(hdd0) + "/game", ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        const std::string f = fpl::narrow(it->path()) + kName;
+        if (f.size() >= cap || FS_STAT(f.c_str(), &st) != 0) continue;
+        snprintf(host, cap, "%s", f.c_str());
+        for (char* q = host; *q; q++) if (*q == '\\') *q = '/';
+        static std::atomic<int> said = 0;
+        if (!said.exchange(1)) fprintf(stderr, "[fs] this copy of the disc has no cache/load_menu_catalog.log: the update's is read instead\n");
+        return;
+    }
+}
+
 /* The host file the guest gets: its translated path, then a language archive
  * swapped for the chosen language's (ppu_fs_lang.h; open and stat agree), or
  * a game mod's file (ppu_fs_mods.h). */
 static void host_path(char* out, size_t cap, const char* guest, bool mods_ok = false)
 {
     host_path_mount(out, cap, guest);
-    if (mods_ok) fsinst::redirect(guest, out, cap);
+    if (mods_ok) { fsinst::redirect(guest, out, cap); menu_catalog_redirect(guest, out, cap); }
     lang_redirect_host(out, cap);
     /* a loose USRDIR file a mod changes -- for reads only (a read-only open, a
      * stat): a write, mkdir or opendir of that name must never reach the
