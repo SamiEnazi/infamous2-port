@@ -651,9 +651,142 @@ static void quality_preset_set(int l)
     fprintf(stderr, "[overlay] quality preset: %s (%d row(s) changed)%s\n", kQualityVal[picked], changed, pending ? ", some at the next start" : "");
     notice_for(sfmt("Quality: %s%s", kQualityName[picked], pending ? " (some changes apply at the next start)" : "").c_str(), 5.0);
 }
+/* ---- [amd] AMD integrated and Intel graphics (mini PCs, handhelds, laptops) ----------------------------------
+ * Auto and Low treat every integrated graphics alike (720p, everything lowest). This row goes by the chip: its name as the
+ * driver gives it. Dynamic resolution does the rest: it holds the frame rate where a scene is too much. The LARGE column was
+ * measured on a Ryzen 5 6600H (Radeon 660M); the other three are estimates from the chips' speed next to it. */
+enum { AG_NONE = -1, AG_SMALL, AG_MID, AG_LARGE, AG_CARD, AG_N };
+/* One chip has several names: Windows' driver gives the product's ("AMD Radeon 740M Graphics"), Mesa often adds the chip's
+ * ("... (RADV PHOENIX)", "Intel(R) Graphics (MTL)"). So the product's number is asked first, and the chip's name only where there is
+ * none: the same PC gets the same level on both systems. The names are those of Mesa's tables (amdgpu.ids, iris_pci_ids.h). Only the
+ * 660M was measured; the 740M and 840M are about as fast in public benchmarks, the others are estimates. */
+struct AgName { const char* key; int cls; };
+static const AgName kAgAmd[] = {
+    /* Radeon 600M, 700M, 800M, and Strix Halo's */
+    { "8050S", AG_CARD }, { "8060S", AG_CARD }, { "8040S", AG_LARGE },
+    { "890M", AG_LARGE }, { "880M", AG_LARGE }, { "860M", AG_LARGE }, { "840M", AG_LARGE }, { "820M", AG_SMALL },
+    { "780M", AG_LARGE }, { "760M", AG_LARGE }, { "740M", AG_LARGE },
+    { "680M", AG_LARGE }, { "660M", AG_LARGE }, { "610M", AG_SMALL },
+    /* before Vega */
+    { "R2 GRAPHICS", AG_SMALL }, { "R3 GRAPHICS", AG_SMALL }, { "R4 GRAPHICS", AG_SMALL }, { "R5 GRAPHICS", AG_SMALL },
+    { "R6 GRAPHICS", AG_SMALL }, { "R7 GRAPHICS", AG_SMALL },
+    /* only "Radeon Graphics": the chip's name, if there is one */
+    { "STRIX_HALO", AG_CARD }, { "STRIX HALO", AG_CARD }, { "GFX1151", AG_CARD },
+    { "REMBRANDT", AG_LARGE }, { "PHOENIX", AG_LARGE }, { "HAWK", AG_LARGE }, { "STRIX", AG_LARGE }, { "KRACKAN", AG_LARGE },
+    { "GFX1035", AG_LARGE }, { "GFX1103", AG_LARGE }, { "GFX115", AG_LARGE },
+    { "RAPHAEL", AG_SMALL }, { "MENDOCINO", AG_SMALL }, { "GRANITE", AG_SMALL }, { "GFX1036", AG_SMALL },
+    { "RAVEN", AG_SMALL }, { "PICASSO", AG_SMALL }, { "STONEY", AG_SMALL }, { "CARRIZO", AG_SMALL }, { "KAVERI", AG_SMALL }, { "KABINI", AG_SMALL },
+};                                                  /* else AG_MID: Renoir, Cezanne, Van Gogh; a name that says nothing */
+static const AgName kAgIntel[] = {
+    { "B390", AG_CARD },                            /* Panther Lake with 12 Xe3 cores: near a GeForce RTX 4050 */
+    { "ARC", AG_LARGE },                            /* Arc Graphics, 130T, 140T, 130V, 140V, B370 */
+    { "(LNL", AG_LARGE },
+    { "IRIS(R) XE", AG_MID }, { "IRIS XE", AG_MID },
+    { "UHD", AG_SMALL }, { "HD GRAPHICS", AG_SMALL }, { "IRIS", AG_SMALL },   /* (Iris, Iris Plus and Iris Pro: before Xe) */
+    { "(ADL GT2", AG_MID }, { "(RPL-P", AG_MID }, { "(RPL-U", AG_MID }, { "(TGL GT2", AG_MID },   /* Iris Xe's chips */
+    { "(MTL", AG_MID }, { "(ARL", AG_MID }, { "(PTL", AG_MID }, { "(NVL", AG_MID },   /* "Intel Graphics": Core Ultra with 4 Xe cores or fewer */
+};                                                  /* else AG_SMALL: N100, Wildcat Lake, desktop chips; Windows' bare "Intel(R) Graphics" */
+static int igpu_class_of(const char* name, int integrated)
+{
+    std::string n = name ? name : "";
+    for (char& c : n) if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+    const auto has = [&n](const char* k) { return n.find(k) != std::string::npos; };
+    if (has("INTEL")) {
+        if (!integrated) {
+            if (!has("ARC")) return AG_NONE;
+            return has("A310") || has("A350") || has("A370") || has("A380") || has("PRO A3") || has("PRO A4") || has("PRO A5") ? AG_LARGE : AG_CARD;
+        }
+        for (const AgName& e : kAgIntel) if (has(e.key)) return e.cls;
+        return AG_SMALL;
+    }
+    if (!integrated || (!has("AMD") && !has("RADEON") && !has("RADV"))) return AG_NONE;
+    const size_t vega = n.find("VEGA ");            /* Vega 1 and 3; Vega 6 to 11 */
+    if (vega != std::string::npos) return atoi(n.c_str() + vega + 5) <= 3 ? AG_SMALL : AG_MID;
+    for (const AgName& e : kAgAmd) if (has(e.key)) return e.cls;
+    return AG_MID;
+}
+static int amd_igpu_class(void) { return igpu_class_of(s_gpu_name, s_le_integrated); }
+static const char* const kAmdSays[AG_N] = {
+    "Small chip: 720p, the lightest effects.",
+    "Medium chip: 720p enlarged with FSR 1, SMAA, the PS3's shadows and AO.",
+    "Fast chip: 720p enlarged with FSR 1, SMAA, High soft shadows, Full AO.",
+    "Strong chip: full 1080p, SMAA, High soft shadows, Full AO.",
+};
+/* The upscaler quality (the row's place in kUpMode) that draws the game nearest to 720p in a window of w x h: its percent is
+ * of the window, so "Quality" is 720p at 1080p only, and 1440p on a 4K screen. No size yet: 1080p's. */
+static int amd_upmode_720(uint32_t w, uint32_t h)
+{
+    static const struct { int row, pct; } k[] = { { 1, 100 }, { 2, 77 }, { 3, 67 }, { 4, 59 }, { 5, 50 }, { 6, 33 } };
+    if (!w || !h) return 3;
+    if ((uint64_t)w * 9u < (uint64_t)h * 16u) h = (uint32_t)((uint64_t)w * 9u / 16u);   /* the 16:9 picture in it */
+    int best = 3, off = 1 << 30;
+    for (const auto& e : k) { const int d = abs((int)(h * (uint32_t)e.pct / 100u) - 720); if (d < off) { off = d; best = e.row; } }
+    return best;
+}
+static const struct { int page; const char* id; float v[AG_N]; } kAmd[] = {
+    /*  page  row          small  mid  large card */
+    { 1, "res",       {   0,    1,    1,    1 } },
+    { 1, "drs",       {   1,    1,    1,    1 } },
+    { 1, "drsmin",    {  67,   67,   75,   75 } },
+    { 1, "uptech",    {   1,    1,    1,    1 } },   /* FSR 1 */
+    { 1, "upmode",    {   0,   -1,   -1,    0 } },   /* Off; -1: the one that gives 720p here (amd_want) */
+    { 1, "aa",        {   1,    2,    2,    2 } },
+    { 1, "aniso",     {   2,    3,    4,    4 } },
+    { 1, "detail",    {  70,  100,  100,  100 } },
+    { 1, "shlod",     {   1,    1,    0,    0 } },
+    { 1, "crowd",     {   1,    0,    0,    0 } },
+    { 5, "shadowres", {   0,    0,    1,    1 } },   /* (of 57 fps on the 660M: High and softer cost 5.5, AO Full 1.3; FSR 1 for FSR 2 gives 16) */
+    { 5, "soft",      {   0,    0,    2,    2 } },
+    { 5, "ao",        {   0,    0,    1,    1 } },
+    { 6, "fxres",     {   0,    1,    1,    2 } },
+};
+static bool amd_is(const MRow& r, float v) { return r.kind == RK_TOGGLE ? r.on == (v != 0.0f) : qp_is(r, v); }
+static float amd_want(float v) { return v < 0.0f ? (float)amd_upmode_720(s_bench_w, s_bench_h) : v; }
+static bool amd_done(QpRows& q, int c)
+{
+    for (const auto& p : kAmd) { const MRow* r = qp_find(q, p.page, p.id); if (r && !r->disabled && !amd_is(*r, amd_want(p.v[c]))) return false; }
+    return true;
+}
+static void amd_igpu_set(void)
+{
+    const int c = amd_igpu_class();
+    if (c < 0) return;
+    apply_setting(V_QUALITY, "custom");
+    extra_set("PS3_QUALITY_HAND", "");
+    ps3_setting_setenv("PS3_QUALITY_HAND", "");
+    pc_ls_preset(PC_LS_LOW);                        /* lights and sun shadows: redrawn as seldom as may be */
+    int changed = 0;
+    for (const auto& p : kAmd) {                    /* (rows anew each time: one's value can switch another on) */
+        QpRows q;
+        qp_rows(q);
+        const MRow* r = qp_find(q, p.page, p.id);
+        const float v = amd_want(p.v[c]);
+        if (!r || amd_is(*r, v)) continue;
+        if (r->kind == RK_SLIDER) { if (r->setf) r->setf(v); }
+        else if (r->set) r->set((int)v);
+        changed++;
+    }
+    s_ui_stale = true;
+    fprintf(stderr, "[overlay] best for this chip: %s -> %s (%d row(s) changed)\n", s_gpu_name, kAmdSays[c], changed);
+    notice_for(sfmt("Set for this PC's graphics (%d changes)", changed).c_str(), 5.0);
+}
+static void row_amd(Rows& R)
+{
+    if (s_qp_eval) return;
+    const int c = s_census ? (int)AG_LARGE : amd_igpu_class();
+    bool done = false;
+    if (!s_census && c >= 0) { QpRows q; qp_rows(q); done = amd_done(q, c); }
+    mrow_action(R, "amdigpu", "Best for AMD / Intel Arc", done ? "In use" : "Apply", [] { amd_igpu_set(); })
+        .d("For mini PCs: finds this PC's AMD Radeon (integrated) or Intel Arc graphics and sets everything for a steady 60 fps on it. "
+           "You can change any of it afterwards.").off(c < 0 || s_lfx.comparing)
+        .st(c < 0 ? s_gpu_name[0] ? std::string("For AMD integrated and Intel graphics: this PC has ") + s_gpu_name + "."
+                                                 : std::string("For AMD integrated and Intel graphics: this PC has another card.")
+                  : std::string("This PC: ") + (s_gpu_name[0] ? s_gpu_name : "AMD") + ". " + kAmdSays[c], c < 0);
+}
 static void quality_preset_script(const char* level)
 {
     for (int l = 0; l <= QP_AUTO; l++) if (!SDL_strcasecmp(level, kQualityVal[l])) s_qp_want = l;
+    if (!SDL_strcasecmp(level, "amd")) s_qp_want = 99;   /* [amd] the row's button */
     set_open(1);
 }
 /* A [P] row the player changes by hand: the preset is Custom from then on. */
@@ -708,6 +841,7 @@ static void row_hdtex(Rows& R);
 static void page_graphics(Rows& R)
 {
     row_preset(R);   /* [preset] */
+    row_amd(R);      /* [amd] */
     { MRow& r = mrow_choice(R, "res", "Internal resolution", vs({ "720p", "1080p", "1440p", "4K" }), s_ui.scale,
                             [](int i) { s_ui.scale = i; apply_setting(V_RENDER_SCALE, kScale[i]); });
       const float rs = vk_postfx_render_scale();
@@ -963,6 +1097,9 @@ static void page_controls(Rows& R)
           .d("Play with a controller, keyboard and mouse, or both.").c(0).var(V_INPUT_MODE)
           .st(s_n_pads ? "Controllers: " + pads : std::string(e && e[0] == '0' ? "Controller input is off for this run (PS3_PAD_SDL=0)."
                                                                              : "No controller connected (one switched on is picked up).")); }
+    mrow_toggle(R, "startsel", "Select + Start opens this menu", g_pad_overlay_start_select != 0, [](bool on) {
+          g_pad_overlay_start_select = on ? 1 : 0; extra_set("PS3_OVERLAY_START_SELECT", on ? "1" : "0"); })
+        .d("Press both together on the controller (Xbox: View + Menu). Off: hold L3 + R3 for a second, or F2.").c(0).ex("PS3_OVERLAY_START_SELECT");
     { static const char* const names[] = { "auto", "playstation", "xbox", "keyboard" };
       const int eff = s_census ? 0 : ps3_button_icons_effective();
       mrow_choice(R, "icons", "Button icons", vs({ "Auto", "PlayStation", "Xbox", "Keyboard" }), s_ui.button_icons,
@@ -1577,7 +1714,7 @@ static const PageFn kPageFn[TAB_ABOUT + 1] = { page_display, page_graphics, page
 static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
-    "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
+    "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_OVERLAY_START_SELECT", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
     "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
 
 /* [menu-g] A group's rows (kGroups' `rows`, vk_overlay.cpp): page rows by id, the rest of a page ("*"),
@@ -2194,7 +2331,7 @@ static void draw_menu(double now)
     if (s_tab >= s_ntabs) s_tab = 0;
     if (s_tab_want >= 0) { menu_set_tab(s_tab_want); s_tab_want = -1; }
     if (s_sub_want >= 0) { menu_sub(s_sub_want); s_sub_want = -1; }
-    if (s_qp_want >= 0) { const int l = s_qp_want; s_qp_want = -1; op([l] { quality_preset_set(l); }); }   /* [preset] quality=<level> */
+    if (s_qp_want >= 0) { const int l = s_qp_want; s_qp_want = -1; op([l] { if (l == 99) amd_igpu_set(); else quality_preset_set(l); }); }   /* [preset] quality=<level> */
     if (s_sub == SUB_REMAP && tab_page(s_tab) != 3) s_sub = SUB_NONE;
     if (s_sub == SUB_ZIP && tab_page(s_tab) != TAB_MODS) s_sub = SUB_NONE;
     if (s_sub == SUB_NOTES && tab_page(s_tab) != TAB_UPDATE) s_sub = SUB_NONE;

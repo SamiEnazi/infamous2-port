@@ -2599,3 +2599,31 @@ en: Flies straight and hits at once.
 pt: Voa reto e acerta na hora.
 en: Its file is missing: update the port.
 pt: O arquivo dela está faltando: atualize o port.
+
+# ---- AMD / Intel Arc presets, Select + Start ----
+en: Best for AMD / Intel Arc
+pt: Ideal para AMD / Intel Arc
+en: In use
+pt: Em uso
+en: Apply
+pt: Aplicar
+en: For mini PCs: finds this PC's AMD Radeon (integrated) or Intel Arc graphics and sets everything for a steady 60 fps on it. You can change any of it afterwards.
+pt: Para mini PCs: detecta o vídeo AMD Radeon (integrado) ou Intel Arc deste PC e ajusta tudo para 60 fps estáveis nele. Depois você pode mudar qualquer ajuste.
+en: For AMD integrated and Intel graphics: this PC has %s.
+pt: Para vídeo integrado AMD e vídeo Intel: este PC tem %s.
+en: For AMD integrated and Intel graphics: this PC has another card.
+pt: Para vídeo integrado AMD e vídeo Intel: este PC tem outra placa.
+en: Small chip: 720p, the lightest effects.
+pt: Chip pequeno: 720p, os efeitos mais leves.
+en: Medium chip: 720p enlarged with FSR 1, SMAA, the PS3's shadows and AO.
+pt: Chip médio: 720p ampliado com FSR 1, SMAA, sombras e oclusão de ambiente do PS3.
+en: Fast chip: 720p enlarged with FSR 1, SMAA, High soft shadows, Full AO.
+pt: Chip rápido: 720p ampliado com FSR 1, SMAA, sombras suaves no Alto, oclusão de ambiente Total.
+en: Strong chip: full 1080p, SMAA, High soft shadows, Full AO.
+pt: Chip forte: 1080p completo, SMAA, sombras suaves no Alto, oclusão de ambiente Total.
+en: Set for this PC's graphics (%d changes)
+pt: Ajustado para o vídeo deste PC (%d mudanças)
+en: Select + Start opens this menu
+pt: Select + Start abre este menu
+en: Press both together on the controller (Xbox: View + Menu). Off: hold L3 + R3 for a second, or F2.
+pt: Aperte os dois juntos no controle (Xbox: View + Menu). Desligado: segure L3 + R3 por um segundo, ou use F2.

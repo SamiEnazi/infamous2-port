@@ -703,6 +703,17 @@
       "defaults": {"PS3_INPUT_MODE": "both"}
     },
     {
+      "id": "startsel",
+      "label": "Select + Start opens this menu",
+      "group": "Controls",
+      "help": "Press both together on the controller (Xbox: View + Menu). Off: hold L3 + R3 for a second, or F2.",
+      "choices": [
+        {"label": "On", "set": {"PS3_OVERLAY_START_SELECT": "1"}},
+        {"label": "Off", "set": {"PS3_OVERLAY_START_SELECT": "0"}}
+      ],
+      "defaults": {"PS3_OVERLAY_START_SELECT": "1"}
+    },
+    {
       "id": "icons",
       "label": "Button icons",
       "group": "Controls",
