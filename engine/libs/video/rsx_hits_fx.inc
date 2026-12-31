@@ -29,8 +29,8 @@ static struct {
     uint32_t got, rnd, cells, made; int32_t now; float grab[HX_CELLS + 1][2]; u32 want, want_pic;       /* want: cells to copy in this picture */
     int has[HX_CELLS + 1];
     const u32* look; int8_t mt[HX_CELLS + 1]; int32_t asked[HX_CELLS + 1]; float hue[HX_CELLS + 1][3]; uint8_t late[HX_CELLS + 1];           /* the cells as the CPU sees them; what each is of: -1 = nobody knows, -2 = it is on its way */
-    struct { float at[3], n[3]; int cls; } of[HX_CELLS];                                   /* the place each cell is of */
-    struct { float at[3], n[3], hue[3]; int32_t hit; int cls; int8_t mt; } spot[HX_SPOTS]; u32 n_spot; int32_t shot;      /* places whose colour was seen in peace; when something was hit last */
+    struct { float at[3], n[3]; int cls, busy; } of[HX_CELLS]; float raw[HX_CELLS + 1][3];                                   /* the place each cell is of */
+    struct { float at[3], n[3], hue[3]; int32_t hit; int cls; int8_t mt, calm; } spot[HX_SPOTS]; u32 n_spot; int32_t shot;      /* places whose colour was seen in peace; when something was hit last */
     struct { float at[3], n[3], big; int32_t born; uint32_t seed; int mt, wet; } zap[HX_ZAPS]; int n_zap;          /* current over what a bolt hit */
     struct { float at[3], big, seed; int32_t born; } rip[HX_RIPPLES]; int n_rip;                /* rings on water */
     struct { float at[3], n[3], r, seed; int32_t born; } cra[HX_CRATERS]; int n_cra;       /* craters in stone: only drawn, the wall is whole */
@@ -128,26 +128,42 @@ static int hx_colour(const float wall[3], const float all[3], float o[3])
     return MT_WOOD;
 }
 /* A bolt's own light is on the wall it comes to, and the dust of the one before hangs there: one and the same place would be stone now
- * and wood then. So a place that is hit again within three seconds stays what it was, and one seen in blue light just after a shot is what
- * the nearest place of the same wall is that was seen in peace. */
+ * and wood then. So a place that is hit again within three seconds stays what it was, and what is seen in such light (blue, or much
+ * brighter than the wall beside it, within two seconds of a shot) is what the nearest place of the same wall is that was seen in peace.
+ * That light only ever adds: a darker look at a place is a better one, and takes the older one's place. */
 static void hx_settle(int c)
 {
     if (c >= (int)HX_CELLS) return;
-    const float *at = s_hx.of[c].at, *n = s_hx.of[c].n, *hue = s_hx.hue[c]; const int32_t now = s_hx.now;
-    const int bad = s_hx.mt[c] < 0 || (hue[2] > hue[0] * 1.06f && now - s_hx.shot < 2880);
-    const u32 have = s_hx.n_spot < HX_SPOTS ? s_hx.n_spot : HX_SPOTS; int best = -1; float far_ = s_hx.of[c].cls == 6 && fabsf(n[2]) < 0.5f ? 2500.0f * 2500.0f : 200.0f * 200.0f;      /* a house's front is one thing; the ground is not, nor are two boxes side by side */
+    const float *at = s_hx.of[c].at, *n = s_hx.of[c].n; float hue[3]; memcpy(hue, s_hx.hue[c], 12); memcpy(s_hx.raw[c], hue, 12); const int32_t now = s_hx.now;
+    const int seen = s_hx.mt[c] >= 0, busy = s_hx.of[c].busy, wall = s_hx.of[c].cls == 6 && fabsf(n[2]) < 0.5f;      /* a house's front is one thing; the ground is not, nor are two boxes side by side */
+    const u32 have = s_hx.n_spot < HX_SPOTS ? s_hx.n_spot : HX_SPOTS; int same = -1, best = -1; float ds = 120.0f * 120.0f, db = wall ? 2500.0f * 2500.0f : 200.0f * 200.0f;
     for (u32 i = 0; i < have; i++) {
         const float d[3] = { at[0] - s_hx.spot[i].at[0], at[1] - s_hx.spot[i].at[1], at[2] - s_hx.spot[i].at[2] }, *m = s_hx.spot[i].n;
         const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], off = d[0] * m[0] + d[1] * m[1] + d[2] * m[2];
         if (s_hx.spot[i].cls != s_hx.of[c].cls || n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < 0.95f || off > 40.0f || off < -40.0f) continue;
-        const int again = dd < 120.0f * 120.0f && now - s_hx.spot[i].hit < 4320;
-        if ((again || bad) && dd < far_) { far_ = dd; best = (int)i; }
+        if (dd < ds && now - s_hx.spot[i].hit < 4320) { ds = dd; same = (int)i; }
+        if (dd < db && s_hx.spot[i].calm && fabsf(d[2]) < 400.0f) {      /* (a front may have another foot) */ db = dd; best = (int)i; }
     }
-    if (best >= 0) { s_hx.mt[c] = s_hx.spot[best].mt; memcpy(s_hx.hue[c], s_hx.spot[best].hue, 12); if (far_ < 120.0f * 120.0f) s_hx.spot[best].hit = now; }
-    else if (!bad) {
-        const u32 i = s_hx.n_spot++ % HX_SPOTS;
-        memcpy(s_hx.spot[i].at, at, 12); memcpy(s_hx.spot[i].n, n, 12); memcpy(s_hx.spot[i].hue, hue, 12); s_hx.spot[i].cls = s_hx.of[c].cls; s_hx.spot[i].mt = s_hx.mt[c]; s_hx.spot[i].hit = now;
+    if (seen && best >= 0 && (hue[0] < s_hx.spot[best].hue[0] * 0.75f || hue[1] < s_hx.spot[best].hue[1] * 0.75f)) best = -1;      /* darker than that: not the same with light on it */
+    const int warm = hue[0] > hue[2] * 1.35f;                                   /* no blue light makes this */
+    const int lit = busy && !warm && (hue[2] > hue[0] * 1.06f || (best >= 0 && hue[2] > s_hx.spot[best].hue[2] * 1.5f)), calm = seen && !lit && (!busy || warm || best >= 0);
+    int use = same;
+    if (same >= 0) {
+        s_hx.spot[same].hit = now;
+        if (!s_hx.spot[same].calm) {                                            /* it was seen in bad light: a better look, or a better neighbour */
+            if (calm || (seen && hue[2] < s_hx.spot[same].hue[2] * 0.8f)) { memcpy(s_hx.spot[same].hue, hue, 12); s_hx.spot[same].mt = s_hx.mt[c]; s_hx.spot[same].calm = (int8_t)calm; }
+            else if (best >= 0) use = best;
+        }
+    } else {
+        if (!seen || lit) use = best;
+        if (use >= 0) { s_hx.mt[c] = s_hx.spot[use].mt; memcpy(hue, s_hx.spot[use].hue, 12); memcpy(s_hx.hue[c], hue, 12); }
+        if (seen || use >= 0) {                                                 /* a borrowed answer is kept for this place as well */
+            const u32 i = s_hx.n_spot++ % HX_SPOTS;
+            memcpy(s_hx.spot[i].at, at, 12); memcpy(s_hx.spot[i].n, n, 12); memcpy(s_hx.spot[i].hue, hue, 12); s_hx.spot[i].cls = s_hx.of[c].cls; s_hx.spot[i].mt = s_hx.mt[c]; s_hx.spot[i].hit = now; s_hx.spot[i].calm = (int8_t)(use < 0 && calm);
+        }
+        return;
     }
+    if (use >= 0) { s_hx.mt[c] = s_hx.spot[use].mt; memcpy(s_hx.hue[c], s_hx.spot[use].hue, 12); }
 }
 /* what has arrived */
 static void hx_look(void)
@@ -207,7 +223,7 @@ static void hx_burst(const pc_hit* h, int cell)
     const int mt = h->kind == PC_HIT_WATER ? MT_STONE : hx_made_of(h, cell);
     if (h->shock) hx_shock(h, mt);
     {   static int say = -1; if (say < 0) { const char* e = getenv("PS3_PC_FX_HIT_LOG"); say = e && *e == '1'; }
-        if (say && h->kind != PC_HIT_WATER) fprintf(stderr, "[hits] %u: of %s (cell %d: %s; colour %.2f %.2f %.2f)\n", h->id - 1u, k_mt_name[mt], cell, !s_hx.has[cell] ? "not on the picture" : s_hx.mt[cell] == -1 && s_hx.late[cell] ? "its colour never came" : s_hx.mt[cell] < 0 ? "too dark, or too late" : k_mt_name[s_hx.mt[cell]], s_hx.hue[cell][0], s_hx.hue[cell][1], s_hx.hue[cell][2]); }
+        if (say && h->kind != PC_HIT_WATER) fprintf(stderr, "[hits] %u: of %s (cell %d: %s; colour %.2f %.2f %.2f; seen %.2f %.2f %.2f)\n", h->id - 1u, k_mt_name[mt], cell, !s_hx.has[cell] ? "not on the picture" : s_hx.mt[cell] == -1 && s_hx.late[cell] ? "its colour never came" : s_hx.mt[cell] < 0 ? "too dark, or too late" : k_mt_name[s_hx.mt[cell]], s_hx.hue[cell][0], s_hx.hue[cell][1], s_hx.hue[cell][2], s_hx.raw[cell][0], s_hx.raw[cell][1], s_hx.raw[cell][2]); }
     float back[3], l = 0; for (int k = 0; k < 3; k++) { back[k] = h->from[k] - h->at[k]; l += back[k] * back[k]; }
     l = sqrtf(l) + 1.0f; for (int k = 0; k < 3; k++) back[k] /= l;
     if (h->kind == PC_HIT_WATER) {
@@ -254,7 +270,8 @@ static int hx_step(const pc_gfx_view* c)
         const pc_hit* h = &g_pc_hit[s_hx.got % PC_HITS]; const int i = s_hx.nw++; const u32 cell = s_hx.cells++ % HX_CELLS;
         s_hx.wait[i] = *h; s_hx.due[i] = now + (int32_t)(h->delay * 1440.0f); s_hx.cell[i] = (uint8_t)cell; s_hx.rnd ^= h->id * 2654435761u;
         if (h->lit) { s_hx.has[cell] = 0; if (s_hx.has[HX_RING] && now - s_hx.ring_at < 4320) s_hx.cell[i] = HX_RING; }
-        else if ((s_hx.has[cell] = hx_seen(c, h->at, s_hx.grab[cell])) != 0) { s_hx.want |= 1u << cell; hx_ask((int)cell); memcpy(s_hx.of[cell].at, h->at, 12); memcpy(s_hx.of[cell].n, h->n, 12); s_hx.of[cell].cls = h->cls; }
+        else if ((s_hx.has[cell] = hx_seen(c, h->at, s_hx.grab[cell])) != 0) { s_hx.want |= 1u << cell; hx_ask((int)cell); memcpy(s_hx.of[cell].at, h->at, 12); memcpy(s_hx.of[cell].n, h->n, 12); s_hx.of[cell].cls = h->cls; s_hx.of[cell].busy = now >= s_hx.shot && now - s_hx.shot < 2880; }
+        s_hx.shot = now;
     }
     {   /* while he aims a gun and has not fired for a moment: what the reticle is on, eight times a second */
         pc_guns_state g_; static int32_t fired, last;
