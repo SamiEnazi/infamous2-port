@@ -516,7 +516,8 @@ static void mt_retire_at(uint32_t i)
     m->epoch = __atomic_add_fetch(&s_epoch, 1u, __ATOMIC_SEQ_CST);
     m->rnext = s_ret; s_ret = m;
 }
-static void mt_retire(EdgeMesh* m)
+/* (always_inline: a second caller must not take it out of edge_claim_any, or the release's profile no longer fits that one) */
+static inline __attribute__((always_inline)) void mt_retire(EdgeMesh* m)
 {
     st_lock();
     uint32_t i = mt_home(m->sig);
@@ -892,6 +893,22 @@ static void edge_standin(spu_context* ctx, EdgeMesh* m, const EdgePeek* pk)
     if (s_census) { CSADD(CS_NPAL, m->npal); CSADD(CS_T_PAL, c1 - c0); CSADD(CS_T_SUBMIT, c2 - c1); CSADD(CS_T_HOLE, cs_t() - c2); }
 }
 
+/* What the check below reads is guest memory the game uses again: this thread's next claim can come so late that another
+ * list lies there by then. That says nothing about the mesh, so it is forgotten and learned again at its next draw; only
+ * one that fails every time stays the job's. (Marked at the first failure, one draw of one piece was the job's for the whole
+ * session while the piece's other passes came from the character's pose: two ways to the same place that round differently,
+ * and the later pass left dark patches where it lay behind the first -- Cole's face in cutscenes. Which piece it hit was
+ * chance: 0 to 4 of them a start.) */
+#define MESH_TRIES 8u
+static void mesh_unproven(EdgeMesh* m)
+{
+    static uint8_t tries[65536];
+    uint8_t* const t = &tries[(uint32_t)((m->sig * 0x9E3779B97F4A7C15ull) >> 48)];
+    const uint32_t n = __atomic_load_n(t, __ATOMIC_RELAXED);
+    if (s_store <= 0 || n >= MESH_TRIES) { __atomic_store_n(&m->state, 2u, __ATOMIC_RELEASE); return; }
+    __atomic_store_n(t, (uint8_t)(n + 1u), __ATOMIC_RELAXED);
+    mt_retire(m);
+}
 /* the previous capture on this thread, now that its hole and index data are in guest memory */
 static void mesh_verify(void)
 {
@@ -906,13 +923,13 @@ static void mesh_verify(void)
         if ((type != 0 && type != 2) || (w & 3u) || ((w >> 13) & 7u)) { ok = 0; break; }
         last = w & 0x1FFCu; p += 1u + ((w >> 18) & 0x7FFu);
     }
-    if (!ok || p != nw || last != 0x0100u) { MSADD(MS_VHOLE); __atomic_store_n(&m->state, 2u, __ATOMIC_RELEASE); return; }
+    if (!ok || p != nw || last != 0x0100u) { MSADD(MS_VHOLE); mesh_unproven(m); return; }
     const uint32_t ea = 0xC0000000u + m->ix_off, bytes = 2u * m->pm.nidx;
     uint8_t* ix = ((m->ix_fmt & 15u) == 0 && (m->ix_fmt & 0x10u) && m->ix_off < 0x10000000u && spu_native_ea_ok(ea, bytes)) ? (uint8_t*)st_alloc(bytes) : NULL;
-    if (!ix) { MSADD(MS_VIDX); __atomic_store_n(&m->state, 2u, __ATOMIC_RELEASE); return; }
+    if (!ix) { MSADD(MS_VIDX); mesh_unproven(m); return; }
     memcpy(ix, vm_base + ea, bytes);
     for (uint32_t i = 0; i < m->pm.nidx; i++)
-        if (((uint32_t)ix[2 * i] << 8 | ix[2 * i + 1]) >= m->pm.numv) { st_free(ix); MSADD(MS_VIDX); __atomic_store_n(&m->state, 2u, __ATOMIC_RELEASE); return; }
+        if (((uint32_t)ix[2 * i] << 8 | ix[2 * i + 1]) >= m->pm.numv) { st_free(ix); MSADD(MS_VIDX); mesh_unproven(m); return; }
     m->pm.idx = ix;
     __atomic_fetch_add(&s_mt_bytes, bytes, __ATOMIC_RELAXED);
     if (seen_before(s_seen_seg, m->sig2)) SSADD(SS_SAMESEG, 1);
