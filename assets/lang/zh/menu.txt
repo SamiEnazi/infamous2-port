@@ -2607,3 +2607,31 @@ en: How far from Cole the sun's shadows stay sharp. Far costs some speed in crow
 zh: 阳光的阴影在离科尔多远的范围内保持清晰。选“远”时，人群密集处会稍慢一些。
 en: Far
 zh: 远
+
+# ---- AMD / Intel Arc presets, Select + Start ----
+en: Best for AMD / Intel Arc
+zh: AMD / Intel Arc 最佳设置
+en: In use
+zh: 使用中
+en: Apply
+zh: 应用
+en: For mini PCs: finds this PC's AMD Radeon (integrated) or Intel Arc graphics and sets everything for a steady 60 fps on it. You can change any of it afterwards.
+zh: 适合迷你电脑：识别这台电脑的 AMD Radeon（核显）或 Intel Arc 显卡，并调整各项设置，以稳定达到 60 fps。之后你可以更改任何一项。
+en: For AMD integrated and Intel graphics: this PC has %s.
+zh: 适用于 AMD 核显和 Intel 显卡：这台电脑使用的是 %s。
+en: For AMD integrated and Intel graphics: this PC has another card.
+zh: 适用于 AMD 核显和 Intel 显卡：这台电脑使用的是其他显卡。
+en: Small chip: 720p, the lightest effects.
+zh: 小型芯片：720p、最轻量的特效。
+en: Medium chip: 720p enlarged with FSR 1, SMAA, the PS3's shadows and AO.
+zh: 中等芯片：720p 经 FSR 1 放大、SMAA、PS3 的阴影和环境光遮蔽。
+en: Fast chip: 720p enlarged with FSR 1, SMAA, High soft shadows, Full AO.
+zh: 快速芯片：720p 经 FSR 1 放大、SMAA、高质量柔和阴影、完整环境光遮蔽。
+en: Strong chip: full 1080p, SMAA, High soft shadows, Full AO.
+zh: 强力芯片：完整 1080p、SMAA、高质量柔和阴影、完整环境光遮蔽。
+en: Set for this PC's graphics (%d changes)
+zh: 已按这台电脑的显卡完成设置（%d 项更改）
+en: Select + Start opens this menu
+zh: Select + Start 打开本菜单
+en: Press both together on the controller (Xbox: View + Menu). Off: hold L3 + R3 for a second, or F2.
+zh: 在手柄上同时按下这两个键（Xbox：View + Menu）。关闭时：按住 L3 + R3 一秒，或按 F2。

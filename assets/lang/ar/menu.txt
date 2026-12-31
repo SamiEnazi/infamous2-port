@@ -2612,3 +2612,31 @@ en: How far from Cole the sun's shadows stay sharp. Far costs some speed in crow
 ar: إلى أي بُعد عن كول تبقى ظلال الشمس واضحة. خيار «بعيدة» يُبطئ اللعبة قليلًا في الزحام.
 en: Far
 ar: بعيدة
+
+# ---- AMD / Intel Arc presets, Select + Start ----
+en: Best for AMD / Intel Arc
+ar: الأنسب لبطاقات AMD / Intel Arc
+en: In use
+ar: مستخدم
+en: Apply
+ar: تطبيق
+en: For mini PCs: finds this PC's AMD Radeon (integrated) or Intel Arc graphics and sets everything for a steady 60 fps on it. You can change any of it afterwards.
+ar: للأجهزة المصغّرة: يتعرّف على رسوميات AMD Radeon (المدمجة) أو Intel Arc في جهازك، ويضبط كل شيء للحصول على 60 fps ثابتة. ويمكنك تغيير أي إعداد بعد ذلك.
+en: For AMD integrated and Intel graphics: this PC has %s.
+ar: لرسوميات AMD المدمجة ورسوميات Intel: في جهازك %s.
+en: For AMD integrated and Intel graphics: this PC has another card.
+ar: لرسوميات AMD المدمجة ورسوميات Intel: في جهازك بطاقة أخرى.
+en: Small chip: 720p, the lightest effects.
+ar: شريحة صغيرة: دقة 720p، وأخف المؤثرات.
+en: Medium chip: 720p enlarged with FSR 1, SMAA, the PS3's shadows and AO.
+ar: شريحة متوسطة: دقة 720p مكبَّرة بتقنية FSR 1، وتنعيم SMAA، والظلال وAO كما في PS3.
+en: Fast chip: 720p enlarged with FSR 1, SMAA, High soft shadows, Full AO.
+ar: شريحة سريعة: دقة 720p مكبَّرة بتقنية FSR 1، وتنعيم SMAA، وظلال ناعمة عالية، وAO كاملة.
+en: Strong chip: full 1080p, SMAA, High soft shadows, Full AO.
+ar: شريحة قوية: دقة 1080p كاملة، وتنعيم SMAA، وظلال ناعمة عالية، وAO كاملة.
+en: Set for this PC's graphics (%d changes)
+ar: ضُبطت الإعدادات لرسوميات جهازك (عدد التغييرات: %d)
+en: Select + Start opens this menu
+ar: فتح هذه القائمة بزري Select + Start
+en: Press both together on the controller (Xbox: View + Menu). Off: hold L3 + R3 for a second, or F2.
+ar: اضغط الزرين معًا على وحدة التحكم (Xbox: View + Menu). عند الإيقاف: اضغط L3 + R3 مطولًا لمدة ثانية، أو F2.

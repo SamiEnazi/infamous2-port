@@ -194,6 +194,13 @@ Quality | status
   %s, %.1f GB (shared) · %.1f of %.1f GB in use
   %s, %.1f GB · %.1f of %.1f GB in use
   %s (custom)
+Quality/amdigpu | status
+  For AMD integrated and Intel graphics: this PC has %s.
+  For AMD integrated and Intel graphics: this PC has another card.
+  Small chip: 720p, the lightest effects.
+  Medium chip: 720p enlarged with FSR 1, SMAA, the PS3's shadows and AO.
+  Fast chip: 720p enlarged with FSR 1, SMAA, High soft shadows, Full AO.
+  Strong chip: full 1080p, SMAA, High soft shadows, Full AO.
 Quality/uptech | status
   Instant.
   Now: %s at 100% (native anti-aliasing).

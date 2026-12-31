@@ -45,6 +45,7 @@
      "heading": null,
      "rows": [
       "preset",
+      "amdigpu",
       "res",
       "drs",
       "drsmin",
@@ -130,6 +131,7 @@
      "heading": null,
      "rows": [
       "input",
+      "startsel",
       "icons",
       "rumble",
       "rumbleS",
@@ -633,6 +635,19 @@
      }
     }
    ],
+   "default": null
+  },
+  {
+   "key": "amdigpu",
+   "page": "Quality",
+   "section": null,
+   "advanced": false,
+   "label": "Best for AMD / Intel Arc",
+   "kind": "action",
+   "hint": "For mini PCs: finds this PC's AMD Radeon (integrated) or Intel Arc graphics and sets everything for a steady 60 fps on it. You can change any of it afterwards.",
+   "ini": null,
+   "game_only": true,
+   "preset": false,
    "default": null
   },
   {
@@ -1598,6 +1613,25 @@
     }
    ],
    "default": "both"
+  },
+  {
+   "key": "startsel",
+   "page": "Controls",
+   "section": null,
+   "advanced": false,
+   "label": "Select + Start opens this menu",
+   "kind": "toggle",
+   "hint": "Press both together on the controller (Xbox: View + Menu). Off: hold L3 + R3 for a second, or F2.",
+   "ini": "PS3_OVERLAY_START_SELECT",
+   "game_only": false,
+   "preset": false,
+   "on": {
+    "PS3_OVERLAY_START_SELECT": "1"
+   },
+   "off": {
+    "PS3_OVERLAY_START_SELECT": "0"
+   },
+   "default": "1"
   },
   {
    "key": "icons",

@@ -112,6 +112,8 @@ INI = {
     "glow":      dict(ini="PS3RECOMP_FX_GLOW", values=("kval",), default="1"),
     "dof":       dict(ini="PS3RECOMP_DOF", values=("array", "kDof"), default="1"),
     "fxres":     dict(ini="PS3RECOMP_FX_RES", values=("kval",), default="1"),
+    "startsel":  dict(ini="PS3_OVERLAY_START_SELECT", values=("toggle", "1", "0"), default="1"),
+    "amdigpu":   dict(ini=None, values=("action", None), default=None, game_only=True),
     "dofres":    dict(ini="PS3RECOMP_DOF_RES", values=("kval",), default="0"),
     "edge":      dict(ini="PS3RECOMP_EDGE_BLUR", values=("toggle", "1", "0"), default="1"),
     "bench":     dict(ini=None, values=("action", None), default=None, game_only=True),
