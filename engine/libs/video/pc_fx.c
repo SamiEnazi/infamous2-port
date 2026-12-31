@@ -298,7 +298,8 @@ int pc_fx_update(int slot, const pc_fx_src* in0, uint32_t shape)
     static float co[COLL_MAX * FXG_COLL_WORDS];
     fxg_em e;
     u32 added = 0;
-    if (s_more_q > 0) {
+    in.split = pc_fx_fluid_on() ? 3.0f : 0.0f;
+    if (s_more_q > 0 || in.split > 0.0f) {
         expire(s, M.now);
         /* half of a packet stays for the game's own: with no room at all an emitter would lose those too */
         if (s->live < FX_MORE_MAX && pc_fx_room() > PC_FX_WORDS / FXG_BIRTH_WORDS / 2u) {

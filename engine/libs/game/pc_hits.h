@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 enum { PC_HIT_STONE, PC_HIT_THING, PC_HIT_WATER };
-typedef struct { float at[3], n[3], from[3], floor, big, delay; int kind, wet, lit; uint32_t id; float spot[6][3]; } pc_hit;      /* floor: z, spot: x, y, z of it at six places before the wall; lit: our own light is on the wall already; wet: that is water; delay: s until the bolt is there */
+typedef struct { float at[3], n[3], from[3], floor, big, delay; int kind, cls, shock, wet, lit; uint32_t id; float spot[6][3]; } pc_hit;      /* floor: z, spot: x, y, z of it at six places before the wall; lit: our own light is on the wall already; wet: that is water; cls: the class of what was hit (docs/GAME_MAP.md); shock: by a bolt of his, current runs over it; delay: s until the bolt is there */
 #define PC_HITS 32u
 extern pc_hit g_pc_hit[PC_HITS];
 extern volatile uint32_t g_pc_hit_n;                     /* so many until now: the newest is g_pc_hit[(n - 1) % PC_HITS] */

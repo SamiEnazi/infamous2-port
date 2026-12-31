@@ -28,7 +28,7 @@ static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 "layout(location = 0) out vec4 o;\n"
 "layout(constant_id = 0) const int MASK = 0;\n"          /* 1: into the temporal upscalers' mask: how much of a point is ours and new in every picture */
 /* the wall that was hit (cell k.y of 4 x 4), a little beside its middle; not seen: grey */
-"vec3 wall(vec2 j) { if (k.y < -0.5) return vec3(0.28); vec2 i = vec2(mod(floor(k.y + 0.5), 4.0), floor((k.y + 0.5) / 4.0)); return textureLod(t_c, (i + 0.5 + 0.8 * clamp(j, -0.5, 0.5)) * 0.25, 0.0).rgb; }\n"
+"vec3 wall(vec2 j) { if (k.y < -0.5) return vec3(0.28); vec2 i = vec2(mod(floor(k.y + 0.5), 4.0), floor((k.y + 0.5) / 4.0)); return textureLod(t_c, (i + 0.5 + 0.8 * clamp(j, -0.5, 0.5)) * vec2(0.25, 0.2), 0.0).rgb; }\n"
 "float h1(float x) { return fract(sin(x * 91.3458) * 47453.5453); }\n"
 "float h2(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
 "float n2(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);\n"
@@ -110,7 +110,7 @@ static const char kVkGunsFxFS[] = GFX_GLSL_BLOCK
 "        float r2 = dot(uv, uv), al = c.a; vec3 col;\n"
 "        if (kind == 10) { vec3 b = wall(uv); float l = dot(b, vec3(0.3, 0.6, 0.1)); col = (mix(b, vec3(l), 0.35) * 1.75 + 0.045) * c.rgb; al *= step(z, sz + 2.0); }\n"
 "        else if (kind == 11) { float n = 0.55 * n2(uv * 2.3 + k.z) + 0.3 * n2(uv * 5.1 - k.z) + 0.15 * n2(uv * 11.0 + k.z); al *= max(1.0 - r2, 0.0) * smoothstep(0.22, 0.75, n + 0.35 * (1.0 - r2)) * smoothstep(0.0, 30.0, sz - z);\n"
-"            col = wall(vec2(0.0)) * c.r; col = mix(vec3(dot(col, vec3(0.3, 0.6, 0.1))), col, 0.6) * 1.35 + 0.05; }\n"
+"            col = wall(vec2(0.0)); col = (mix(vec3(dot(col, vec3(0.3, 0.6, 0.1))), col, 0.6) * 1.35 + 0.05) * c.rgb; }\n"
 "        else { al *= (1.0 - smoothstep(0.45, 1.0, r2)) * step(z, sz + 2.0); vec3 b = wall(uv * 0.5); float l = dot(b, vec3(0.3, 0.6, 0.1)); col = (mix(b, vec3(l), 0.5) * 1.5 + 0.13 + (0.25 + 0.7 * l) * max(0.0, 1.0 - 3.0 * dot(uv - vec2(-0.2, 0.3), uv - vec2(-0.2, 0.3)))) * c.r; }\n"
 "        if (!(al > 0.004)) discard;\n"
 "        al = min(al, 1.0); o = MASK == 1 ? vec4(al) : vec4(clamp(col, 0.0, 1.0) * al, al); return;\n"

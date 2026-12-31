@@ -34,6 +34,8 @@ typedef struct pc_fx_src {
      * cards a card (they fill the screen: fire turns white, and the fps go there). life: each extra spark (not smoke) lives
      * 1 .. so many times as long (0 or 1 = the game's time), so it falls further and bounces more often */
     float dim, smoke_dim, smoke_more, life;
+    /* split: with the air as a fluid, so many extra ones for each card of smoke; all of them are small then (the mark 2 in word 7) */
+    float split;
     int real;                      /* 1 = smoke and dust move and shade as FXG_SMOKE says (pc_fx_gpu.h). It gets no extra cards: its puffs
                                     * have wisps of their own and stay longer, and three times the cards cost 9 of 57 fps on a Radeon 660M */
 } pc_fx_src;

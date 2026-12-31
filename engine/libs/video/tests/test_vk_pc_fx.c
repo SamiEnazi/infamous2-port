@@ -411,7 +411,7 @@ static void shift(int dir)
 /* ---- 2. running: births every `step` ticks of the CPU's side, pictures every `frame` ticks ---- */
 typedef struct { double mean[3], spread, n, gap; } Cloud;
 static int s_last; static u32 s_seed0;
-static int s_smoke; static float s_mover[2][4]; static int s_movers;      /* 6. smoke, and somebody in it */
+static int s_smoke, s_split; static float s_mover[2][4]; static int s_movers;      /* 6. smoke, and somebody in it */
 static Cloud run(u32 type, u32 kind, int step, int frame, int poison, int by_job, int jitter)
 {
     make(type, 0, kind, 0, 0); memset(s_off, 0, sizeof s_off);
@@ -438,8 +438,10 @@ static Cloud run(u32 type, u32 kind, int step, int frame, int poison, int by_job
         packet(0);
         fxg_em* e = &P.em[P.n_em]; pc_fx_src q = source(); q.dt = own; q.motion = motion; if (due) { static const int w3[4] = { 48, 96, 192, 20 }; wait = jitter ? w3[ri(4)] : step; pc_fx_births(&q, &until, now, took, wait, frame); }
         uint32_t* const b = P.data + P.n_words;
+        if (s_split) { q.real = 1; q.split = 3.0f; q.max_all = 400; wf(S + 0x2AC, 120.0f); }
         const int got = pc_fx_build(&q, e, NULL, b);
         if (got < 0) die("run: not built");
+        if (s_split) for (int i = 0; i < got; i++) b[9 * i + 7] = (b[9 * i + 7] & ~2u) | (s_split > 1 ? 2u : 0u);
         for (int i = 0; i < got; i++) { b[9 * i + 8] = (head + (u32)i) & 511u; if (nbirths < 4096) births[nbirths++] = (int)b[9 * i + 3]; }
         if (s_smoke) {
             static int told; if (!told++) printf("     (the smoke's emitter had: drag %g %g %g, acc %g %g %g %g, carry %g %g %g, wind %g; now: a drag of 0.5 a second, no weight, no wind)\n", e->grav[0], e->grav[1], e->grav[2], e->acc[0], e->acc[1], e->acc[2], e->acc[3], e->carry[0], e->carry[1], e->carry[2], e->wind[3]);
@@ -703,6 +705,15 @@ int main(int argc, char** argv)
         printf("%-4s air: %u cells; %.0f %% of the outflow is left; a thing at 5 m/s takes the cloud %.0f cm along, 50 m away %.2f; the fastest air %.0f cm/s; behind a wall %.1f %% of the speed\n",
                bad ? "FAIL" : "ok", cells, 100.0 * rest, dx[0], dx[1], fast, 100.0 * leak);
         s_smoke = 0; s_test_air = 0; s_movers = 0;
+    }
+    /* ---- 8. a person (45 cm wide) walks through at 4 m/s, the air a fluid, each card of smoke four small ones ---- */
+    {
+        s_smoke = 1; s_test_air = 1; s_split = 2; s_movers = 0; memset(&s_fx.fl, 0, sizeof s_fx.fl); const Cloud still = runs(4242, 2, 48, 24, 0, 0, 0);
+        const float m[2][4] = { { (float)still.mean[0], (float)still.mean[1], (float)still.mean[2], 45.0f }, { 400.0f, 0, 0, 60.0f } };
+        memcpy(s_mover, m, sizeof m); s_movers = 1; s_fx.fl.on = 0; const Cloud c = runs(4242, 2, 48, 24, 0, 0, 0);
+        const double dx = c.mean[0] - still.mean[0]; const int bad = still.n < 1 || !(dx > 40.0) || !(dx < 600.0) || !(c.spread > still.spread * 1.05); fails += bad;
+        printf("%-4s a person at 4 m/s in smoke of small pieces: it goes %.0f cm along, %.0f cm wide (%.0f before), %.0f drawn (%.0f)\n", bad ? "FAIL" : "ok", dx, c.spread, still.spread, c.n, still.n);
+        s_smoke = s_test_air = s_split = s_movers = 0;
     }
     printf("%s\n", fails ? "FAILED" : "all checks passed");
     return fails != 0;

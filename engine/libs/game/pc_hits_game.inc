@@ -12,17 +12,22 @@ int pc_movers_get(pc_mover out[PC_MOVERS])
     return n;
 }
 static int hits_log(void) { static int on = -1; if (on < 0) { const char* e = getenv("PS3_PC_FX_HIT_LOG"); on = e && *e == '1'; } return on; }
-static struct { int power[8], n; float at[3], v[3]; int32_t until; } s_hq;
+static struct { int power[8], n; float at[3], v[3]; int32_t until;
+               struct { float at[3], way[3]; int32_t from, until; } bolt[4]; uint32_t n_bolt; } s_hq;      /* bolt: his bolts on their way, for the smoke they go through */
 static void hits_event(uint32_t event, uint32_t power) { if (event == 80 && s_hq.n < 8) s_hq.power[s_hq.n++] = (int)power; }
 static float hit_big(int p) { return p == 3 ? 1.7f : p >= 1 && p <= 8 ? 1.0f : p == 50 || p == 90 ? 1.8f : p >= 11 && p <= 17 ? 1.5f : 0.0f; }     /* docs/GAME_MAP.md, "Power numbers" */
 /* a place that was hit, with what is there (cls) -> the draw thread */
-static void hit_put(const float at[3], const float n_[3], const float from[3], int cls, float big, float delay, int lit)
+static void hit_put(const float at[3], const float n_[3], const float from[3], int cls, float big, float delay, int lit, int shock)
 {
     const uint32_t n = g_pc_hit_n; pc_hit* h = &g_pc_hit[n % PC_HITS];
+    if (hits_log() && s_met_shape && cls != 51) {        /* the triangle that was hit, as it is in the game: somewhere in it is what it is made of */
+        const uint32_t t = ok(R32(s_met_shape), 0x44u) ? R32(R32(s_met_shape) + 0x24u) + 16u * s_met_tri : 0;
+        if (ok(t, 16u)) fprintf(stderr, "[hits] %u: triangle %u of %08X: %08X %08X %08X %08X\n", n, s_met_tri, R32(s_met_shape), R32(t), R32(t + 4u), R32(t + 8u), R32(t + 12u));
+    }
     memset(h, 0, sizeof *h);
     memcpy(h->at, at, 12); memcpy(h->n, n_, 12); memcpy(h->from, from, 12);
     h->kind = cls == 51 ? PC_HIT_WATER : cls == 6 ? PC_HIT_STONE : PC_HIT_THING;
-    h->big = big; h->delay = delay; h->id = n + 1u;
+    h->cls = cls; h->shock = shock; h->big = big; h->delay = delay; h->id = n + 1u;
     h->lit = lit; h->floor = h->at[2] - 4000.0f;
     if (h->kind == PC_HIT_WATER) { h->floor = h->at[2]; h->wet = 1; }
     float out[3] = { h->n[0], h->n[1], 0 }; const float X[3] = { 1, 0, 0 };
@@ -55,7 +60,7 @@ static void hits_guns(uint32_t cole)
         if (!ray(0, a, b, 0, &h)) { if (burst) continue; memcpy(h.at, q->a, 12); memcpy(h.n, n, 12); s_met = 0; }
         const int cls = s_met ? class_at(s_met) : 6;
         if (is_person(cls)) continue;
-        hit_put(h.at, h.n, from, cls, burst ? 3.0f : 0.9f + (q->power > 0.0f ? 0.9f * pcg_clamp(q->power, 0.0f, 1.0f) : 0.0f), 0.02f, 1);
+        hit_put(h.at, h.n, from, cls, burst ? 3.0f : 0.9f + (q->power > 0.0f ? 0.9f * pcg_clamp(q->power, 0.0f, 1.0f) : 0.0f), 0.02f, 1, 0);      /* (its lightning is pc_guns_fx.c's) */
     }
     last = top;
 }
@@ -70,10 +75,15 @@ static void hits_shots(uint32_t cole)
         if (!place_of(cole + O_PLACE, c) || !under_ring(cole, &w, 0.0f, &aim, eye)) continue;
         c[2] += (float)SHOULDER;
         if (blast) { memcpy(s_hq.at, c, 12); for (int k = 0; k < 3; k++) s_hq.v[k] = aim.ahead[k] * 2600.0f; s_hq.until = pc_fx_now() + 500; }
+        else if (pc_fx_movers_on()) {
+            const float far_ = pcg_clamp(aim.hits ? pcg_apart(c, aim.under.at) : 4000.0f, 0.0f, 4000.0f); const uint32_t k = s_hq.n_bolt++ & 3u;
+            memcpy(s_hq.bolt[k].at, c, 12); for (int q = 0; q < 3; q++) s_hq.bolt[k].way[q] = aim.hits ? (aim.under.at[q] - c[q]) / (far_ > 1.0f ? pcg_apart(c, aim.under.at) : 1.0f) : aim.ahead[q];
+            s_hq.bolt[k].from = pc_fx_now(); s_hq.bolt[k].until = s_hq.bolt[k].from + (int32_t)(far_ / 8000.0f * 1440.0f) + 60;
+        }
         if (!aim.hits || !pc_fx_impact_on()) continue;
         const int cls = class_at(s_met);
         if (is_person(cls)) continue;
-        hit_put(aim.under.at, aim.under.n, c, cls, big, pcg_apart(c, aim.under.at) / (blast ? 3000.0f : 8000.0f), 0);
+        hit_put(aim.under.at, aim.under.n, c, cls, big, pcg_apart(c, aim.under.at) / (blast ? 3000.0f : 8000.0f), 0, 1);
     }
     s_hq.n = 0;
 }
@@ -86,8 +96,9 @@ static void movers(uint32_t cole)
     const uint32_t to = (s_mv_at + 1u) & 3u; int n = 0; float dist[PC_MOVERS], c[3];
     if (!place_of(cole + O_PLACE, c)) return;
     uint32_t seen = 0;
-    for (uint32_t cls = 8; cls <= 72; cls++) {
-        if (cls == 13) cls = 61;
+    for (uint32_t cls = 8; cls <= 72; cls++) {                                  /* people; rockets and grenades; things and cars */
+        if (cls == 13) cls = 54;
+        if (cls == 56) cls = 61;
         for (uint32_t o = R32(CLASS_LISTS + 8u * cls), g = 0; ok(o, 0x140) && g < 600u; o = R32(o + NEXT), g++) {
             float p[3]; if (!place_of(o + O_PLACE, p)) continue;
             const float d = pcg_apart(p, c); if (!(d < 5000.0f)) continue;
@@ -104,11 +115,11 @@ static void movers(uint32_t cole)
                 for (int q = 0; q < 3; q++) was[h].v[q] += 0.6f * (v[q] - was[h].v[q]);
                 memcpy(was[h].at, p, 12); was[h].t = now;
             }
-            const float sp = pcg_len(was[h].v); if (!(sp > 50.0f)) continue;
+            const float sp = pcg_len(was[h].v); const int he = o == cole; if (!(sp > 50.0f) && !he) continue;      /* (he is always in it: smoke is thin round him where he stands, too) */
             int i = n; if (n < PC_MOVERS) n++; else { i = 0; for (int q = 1; q < n; q++) if (dist[q] > dist[i]) i = q; if (dist[i] <= d) continue; }
             pc_mover* m = &s_mv[to].m[i]; const int man = is_person((int)cls);
             dist[i] = d; memcpy(m->at, p, 12); memcpy(m->v, was[h].v, 12);
-            m->r = man ? 45.0f : cls == 68 || cls == 67 ? 120.0f : 70.0f; m->half = man ? 60.0f : 30.0f; m->at[2] += man ? 95.0f : 40.0f;
+            m->r = man ? 45.0f : cls < 56 ? 40.0f : cls == 68 || cls == 67 ? 120.0f : 70.0f; m->half = man ? 60.0f : cls < 56 ? 0.0f : 30.0f; m->at[2] += man ? 95.0f : cls < 56 ? 0.0f : 40.0f;
         }
     }
     if (s_hq.until - now > 0 && s_hq.until - now <= 500) {                      /* a blast: a ball of air that goes ahead */
@@ -116,6 +127,12 @@ static void movers(uint32_t cole)
         pc_mover* m = &s_mv[to].m[i];
         for (int k = 0; k < 3; k++) { m->at[k] = s_hq.at[k] + s_hq.v[k] * t; m->v[k] = s_hq.v[k] * 0.5f; }
         m->r = 120.0f + 500.0f * t; m->half = 0.0f;
+    }
+    for (int k = 0; k < 4 && n < PC_MOVERS; k++) {                              /* a bolt: it tears a way through */
+        const int32_t t = now - s_hq.bolt[k].from; if (!s_hq.bolt[k].until || t < 0 || now >= s_hq.bolt[k].until) continue;
+        const float end = (float)(s_hq.bolt[k].until - s_hq.bolt[k].from - 60) / 1440.0f, on = pcg_clamp((float)t / 1440.0f, 0.0f, end); pc_mover* m = &s_mv[to].m[n++];
+        for (int q = 0; q < 3; q++) { m->at[q] = s_hq.bolt[k].at[q] + s_hq.bolt[k].way[q] * 8000.0f * on; m->v[q] = s_hq.bolt[k].way[q] * 1400.0f; }
+        m->r = 60.0f; m->half = 0.0f;
     }
     s_mv[to].n = n; __atomic_store_n(&s_mv_at, to, __ATOMIC_RELEASE);
     if (hits_log()) { static uint32_t f; static int most; if (n > most) most = n; if (++f % 300u == 0) { fprintf(stderr, "[movers] %u near, %d move (most %d)", seen, n, most); if (n) fprintf(stderr, "; one at %.0f cm/s, r %.0f", pcg_len(s_mv[to].m[0].v), s_mv[to].m[0].r); fputc('\n', stderr); most = 0; } }
@@ -151,7 +168,7 @@ static void hits_blasts(uint32_t cole)
             if ((c == 6 || c == 51) && l < near_) { near_ = l; best = h; cls = c; }
         }
         if (hits_log()) fprintf(stderr, "[hits] a blast at %.0f %.0f %.0f: %s\n", p[0], p[1], p[2], cls ? cls == 51 ? "water" : "stone" : "in the air");
-        if (cls) hit_put(best.at, best.n, p, cls, 2.4f, 0.0f, 0);
+        if (cls) hit_put(best.at, best.n, p, cls, 2.4f, 0.0f, 0, 0);
         fly[i--] = fly[--nf];
     }
 }

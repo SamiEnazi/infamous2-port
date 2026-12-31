@@ -68,6 +68,9 @@ typedef struct {
 int pc_guns_fx_take(double wall);      /* wall: seconds of any clock that never stands */
 /* picks the frame this picture shows (its camera), then the lights and shapes. s->v and s->ix are given */
 void pc_guns_fx_build(const pc_gfx_view* view, pc_gfx_scene* s);
+/* (rsx_hits_fx.inc) current that runs over what was hit: `count` crooked arcs from `at` along the surface with the normal n, `leaps` of them through the air. They are put behind
+ * what is in s already. i: how bright, now: seconds, `seed`: which hit */
+void pc_guns_fx_arcs(const pc_gfx_view* view, pc_gfx_scene* s, const float at[3], const float n[3], uint32_t seed, int count, int leaps, float reach, float i, double now);
 /* the same out of values that are handed in (the tests): `keep` is the marks' memory, all zero at first */
 typedef struct pc_gfx_keep pc_gfx_keep;
 /* how much of the game's own glow at his gun hand is to be drawn (1 = all of it, no gun is out), and where that hand is; any thread */

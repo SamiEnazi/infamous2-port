@@ -1411,6 +1411,24 @@ static void tint_all(pc_gfx_scene* s)
     for (int i = 0; i < s->n_mark; i++) tinted(s->mark[i].col, t);
     for (int i = 0; i < s->n_light; i++) tinted(s->light[i].col, t);
 }
+void pc_guns_fx_arcs(const pc_gfx_view* view, pc_gfx_scene* s, const float at[3], const float n[3], uint32_t seed, int count, int leaps, float reach, float i, double now)
+{
+    static const float blue[3] = { 0.42f, 0.68f, 1.30f };
+    if (!view_ok(view) || !pcg_fine(at) || !pcg_fine(n) || !(i > 0.01f)) return;
+    pen P, *g = &P; memset(g, 0, sizeof *g);
+    g->s = s; g->w = view; g->now = now; g->nearer = 1.0f; g->room = 1.0f; g->cm = 0.5f * view->px / view->tan[1];
+    { const float down[3] = { 0, 0, -1 }; see_dir(g, down, g->down); }
+    float p[3], d[3]; see(g, at, p); see_dir(g, n, d);
+    if (p[2] < NEAR_CM || p[2] > 9000.0f) return;
+    const int v0 = s->nv;
+    crackle(g, seed, p, d, count, reach, 0.0f, 0.55f, i, blue, now, 19.0f);
+    crackle(g, seed + 977u, p, d, leaps, reach * 0.45f, 1.0f, 0.40f, i * 0.8f, blue, now, 27.0f);
+    {   /* the place it comes from: small, and it trembles */
+        uint32_t hit; const float b = beat(now, 23.0f, 0.3f, &hit); glow(g, p, reach * (0.16f + 0.10f * h01(seed, hit)), blue, i * 0.7f * b, 2.6f, 2.0f);
+    }
+    const uint32_t v = g_pc_gfx_tint;
+    if (v) { const float t[3] = { (float)(v >> 16 & 255u) / 255.0f, (float)(v >> 8 & 255u) / 255.0f, (float)(v & 255u) / 255.0f }; for (int k = v0; k < s->nv; k++) tinted(&s->v[k].r, t); }
+}
 void pc_guns_fx_build(const pc_gfx_view* view, pc_gfx_scene* s)
 {
     if (s_hands_on) s_hands_on = pc_fp_sparks_get(&s_hands, g_pc_fp_drawn);      /* (the pose is drawn by now) */

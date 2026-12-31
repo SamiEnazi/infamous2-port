@@ -25,7 +25,7 @@ static struct {
     u64 masks;
     struct { VkDescriptorSet set[VK_GFX_SETS]; vk_buffer ubo, vb, ib; u32 n, nv, ni, gen; u64 fl; } r[VK_FIF_MAX];
     vk_image pic;                                                   /* the lit picture before our own light, for the rings on water (PIC_W x PIC_H) */
-    vk_image cells;                                                 /* 4 x 4 cells of 16 x 16 points: the walls that were hit (rsx_hits_fx.inc) */
+    vk_image cells; vk_buffer look;                                 /* 4 x 4 cells of 16 x 16 points: the walls that were hit (rsx_hits_fx.inc), below them the whole picture; and a copy for the CPU */
     VkDeviceSize step;
     u64 ran, left;
 } s_gfxv;
@@ -39,7 +39,12 @@ static int vk_gfx_init(void)
     if (!(s_gfxv.rp = vk_post_render_pass(0, 1)) ||
         !(s_gfxv.vs = vk_pass_module(kVkGunsFxVS, RSX_SHADER_STAGE_VERTEX, "[guns] effects vertex")) ||
         !(s_gfxv.fs = vk_pass_module(kVkGunsFxFS, RSX_SHADER_STAGE_FRAGMENT, "[guns] effects"))) return -1;
-    { static u32 none[64 * 64]; if (vk_upload_texture(&s_gfxv.cells, (const void*)none, 64, 64)) return -1; }
+    {   const u32 w = RSX_BE_GFX_LOOK_W, h = RSX_BE_GFX_LOOK_H;
+        if (vk_create_image_levels(&s_gfxv.cells, VK_FORMAT_R8G8B8A8_UNORM, w, h, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT) || vk_begin()) return -1;
+        vk_barrier_image(s_gfxv.cells.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
+        if (vk_submit_and_wait()) return -1;
+        if (vk_create_host_buffer(&s_gfxv.look, w * h * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT) || !s_gfxv.look.coherent || !s_gfxv.look.ptr) memset(&s_gfxv.look, 0, sizeof s_gfxv.look);      /* (then nobody knows what a wall is made of) */
+    }
     { void* none = calloc(VK_GFX_PIC_W * VK_GFX_PIC_H, 4); const int bad = !none || vk_upload_texture(&s_gfxv.pic, none, VK_GFX_PIC_W, VK_GFX_PIC_H); free(none); if (bad) return -1; }
     const VkDescriptorSetLayoutBinding b[4] = {
         { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
@@ -161,6 +166,20 @@ static void vk_eng_gfx_run(void* user, const rsx_be_gfx* p)
             pvkCmdBlitImage(s_vk.cmd, o->im.img, VK_IMAGE_LAYOUT_GENERAL, s_gfxv.pic.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
         }
         vk_barrier_all();
+        if (p->look && s_gfxv.look.ptr && (p->grabs & 0xFFFFu)) {     /* the same for the CPU, and the whole picture's light with it: it tells wood from stone by them */
+            const VkImageBlit bl = { .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .srcOffsets = { { 0, 0, 0 }, { (int32_t)w, (int32_t)h, 1 } },
+                .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = { { 0, 64, 0 }, { 16, 80, 1 } } };
+            pvkCmdBlitImage(s_vk.cmd, o->im.img, VK_IMAGE_LAYOUT_GENERAL, s_gfxv.cells.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+            vk_barrier_all();
+            VkBufferImageCopy c[17]; u32 n = 0;
+            for (u32 k = 0; k < 17u; k++) if (k == 16u || p->grabs >> k & 1u)
+                c[n++] = (VkBufferImageCopy){ .bufferOffset = ((k >> 2) * 16u * RSX_BE_GFX_LOOK_W + (k & 3u) * 16u) * 4u, .bufferRowLength = RSX_BE_GFX_LOOK_W, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                    .imageOffset = { (int32_t)(k & 3u) * 16, (int32_t)(k >> 2) * 16, 0 }, .imageExtent = { 16, 16, 1 } };
+            pvkCmdCopyImageToBuffer(s_vk.cmd, s_gfxv.cells.img, VK_IMAGE_LAYOUT_GENERAL, s_gfxv.look.buf, n, c);
+            const VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
+            pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+            __atomic_store_n(p->look, (const u32*)s_gfxv.look.ptr, __ATOMIC_RELEASE);
+        }
         if (!p->nv || !p->ni) { if (!s_batch.recording) vk_submit_and_wait(); return; }
     }
     const u32 f = s_fif_cur;

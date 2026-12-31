@@ -42,6 +42,7 @@ void     pc_guns_fx_build(const void* view, void* scene) { (void)view; (void)sce
 float    pc_guns_fx_hand(float hand[3]) { (void)hand; return 1.0f; }
 int      pc_guns_fx_on_him(const float p[3], const float hand[3]) { (void)p; (void)hand; return 0; }
 int      pc_guns_fx_test_on(void) { return 0; }
+void     pc_guns_fx_arcs(void) { }
 int      pc_gun_model_can(int say) { (void)say; return 0; }
 volatile uint32_t g_pc_gun_bones;
 int      pc_gun_model_mine(uint32_t palette) { (void)palette; return 0; }

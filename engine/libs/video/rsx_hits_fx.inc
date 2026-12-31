@@ -2,16 +2,36 @@
  * them (kinds 10 .. 12). Their colour is the wall's own: a few points round the place are copied out of the lit picture when the bolt sets off (it
  * is not there yet: no flash on it), into a cell of a small picture that the shader reads. Their time is the effects' clock: a pause holds them. */
 #include "../game/pc_hits.h"
-enum { HX_CHIP = 10, HX_DUST = 11, HX_RIPPLE = 12, HX_DROP = 13, HX_CRATER = 14, HX_CRATERS = 32, HX_RIPPLES = 24, HX_PICTURE = 16, HX_N = 1400, HX_CELLS = 15, HX_RING = 15 };                      /* cell 15: the wall at the reticle, as it was before the gun lit it */
-typedef struct { float p[3], v[3], ax[3], ang, turn, size, life, shade, sh[6]; const pc_hit* h; int32_t born; uint8_t kind, cell, wet, rest; } hx_piece;
+enum { HX_CHIP = 10, HX_DUST = 11, HX_RIPPLE = 12, HX_DROP = 13, HX_CRATER = 14, HX_SPARK = 15, HX_ZAPS = 16, HX_CRATERS = 32, HX_RIPPLES = 24, HX_PICTURE = 16, HX_N = 1400, HX_CELLS = 15, HX_RING = 15 };                      /* cell 15: the wall at the reticle, as it was before the gun lit it */
+/* What a thing is made of. The game knows it (it has a list of eleven materials) but nothing we found says it of a place that was hit; so it is told by what was hit (a car is
+ * of metal) and by the colour it has on the picture, with the colour of the light taken out: a guess, a good one for wood, bricks, earth and plants, and stone for all the rest */
+enum { MT_STONE, MT_BRICK, MT_WOOD, MT_METAL, MT_EARTH, MT_PLANT, MT_COUNT };
+static const char* const k_mt_name[MT_COUNT] = { "stone", "brick", "wood", "metal", "earth", "plant" };
+static const struct {
+    float chips, size, quick;                   /* how many (x the hit's size), how large (cm x), how fast */
+    float sx[2], sy, sz;                        /* a piece's length (from, to), width and thickness against its size */
+    float drag, fall, back;                     /* 1/s; cm/s2; how much of its speed a bounce leaves */
+    float dust, dust_size, sparks;              /* how many (x the hit's size) */
+    float tint[3], dust_tint[3]; int crater;    /* against the wall's own colour */
+} k_mt[MT_COUNT] = {
+    [MT_STONE] = { 46, 1.00f, 1.00f, { 1.0f, 1.0f }, 1.00f, 1.00f, 0.0f, 980, 0.32f, 3.0f, 1.0f, 10, { 1.00f, 1.00f, 1.00f }, { 1.00f, 1.00f, 1.00f }, 1 },
+    [MT_BRICK] = { 54, 1.05f, 0.95f, { 1.1f, 1.6f }, 0.85f, 0.70f, 0.0f, 980, 0.28f, 5.0f, 1.2f,  7, { 1.12f, 0.88f, 0.78f }, { 1.12f, 0.90f, 0.80f }, 1 },
+    [MT_WOOD]  = { 50, 0.62f, 1.15f, { 3.0f, 8.5f }, 0.55f, 0.32f, 0.5f, 900, 0.38f, 1.5f, 0.7f,  8, { 1.35f, 1.12f, 0.80f }, { 1.20f, 1.02f, 0.78f }, 0 },
+    [MT_METAL] = { 12, 0.55f, 1.25f, { 1.0f, 2.0f }, 0.80f, 0.14f, 0.2f, 980, 0.45f, 0.5f, 0.6f, 60, { 1.15f, 1.15f, 1.20f }, { 0.90f, 0.90f, 0.95f }, 0 },
+    [MT_EARTH] = { 60, 0.95f, 0.85f, { 1.0f, 1.3f }, 0.95f, 0.90f, 0.0f, 980, 0.10f, 5.0f, 1.3f,  5, { 0.80f, 0.66f, 0.52f }, { 0.92f, 0.78f, 0.62f }, 0 },
+    [MT_PLANT] = { 34, 0.85f, 0.75f, { 1.6f, 2.6f }, 0.95f, 0.07f, 3.2f, 420, 0.05f, 0.4f, 0.6f,  5, { 0.95f, 1.15f, 0.80f }, { 0.90f, 1.00f, 0.80f }, 0 } };
+#define HX_NOT_YET 0x5AA57EC3u      /* what stands in a cell's copy until the GPU has written it */
+typedef struct { float p[3], v[3], ax[3], ang, turn, size, life, shade, sh[6]; const pc_hit* h; int32_t born; uint8_t kind, cell, wet, rest, mt; float sx; } hx_piece;
 static struct {
     hx_piece q[HX_N]; int n;
     pc_hit wait[PC_HITS]; int32_t due[PC_HITS]; uint8_t cell[PC_HITS]; int nw;
     uint32_t got, rnd, cells, made; int32_t now; float grab[HX_CELLS + 1][2]; u32 want, want_pic;       /* want: cells to copy in this picture */
     int has[HX_CELLS + 1];
+    const u32* look; int8_t mt[HX_CELLS + 1]; int32_t asked[HX_CELLS + 1]; float hue[HX_CELLS + 1][3];           /* the cells as the CPU sees them; what each is of: -1 = nobody knows, -2 = it is on its way */
+    struct { float at[3], n[3], big; int32_t born; uint32_t seed; int mt, wet; } zap[HX_ZAPS]; int n_zap;          /* current over what a bolt hit */
     struct { float at[3], big, seed; int32_t born; } rip[HX_RIPPLES]; int n_rip;                /* rings on water */
     struct { float at[3], n[3], r, seed; int32_t born; } cra[HX_CRATERS]; int n_cra;       /* craters in stone: only drawn, the wall is whole */
-    pc_hit kept[64]; u32 n_kept; int32_t ring_at; u32 ring_shots;
+    pc_hit kept[64]; u32 n_kept; int32_t ring_at; u32 ring_shots; int8_t ring_mt;     /* ring_mt: what the wall at the reticle was of when it was last looked at */
 } s_hx;
 static float hx_r(void) { s_hx.rnd = s_hx.rnd * 1664525u + 1013904223u; return (float)(s_hx.rnd >> 8) * (1.0f / 16777216.0f); }
 static float hx_s(void) { return hx_r() * 2.0f - 1.0f; }
@@ -70,9 +90,89 @@ static void hx_crater(const pc_hit* h)
     memcpy(s_hx.cra[s_hx.n_cra].at, h->at, 12); memcpy(s_hx.cra[s_hx.n_cra].n, h->n, 12);
     s_hx.cra[s_hx.n_cra].r = R; s_hx.cra[s_hx.n_cra].seed = 1.0f + hx_r() * 50.0f; s_hx.cra[s_hx.n_cra++].born = s_hx.now;
 }
+/* the cell's copy is asked for: a mark in it, which the GPU's own points take away */
+static u32 hx_look_at(int cell, int x, int y) { return ((u32)(cell >> 2) * 16u + (u32)y) * RSX_BE_GFX_LOOK_W + (u32)(cell & 3) * 16u + (u32)x; }
+static void hx_ask(int cell)
+{
+    s_hx.asked[cell] = s_hx.now;
+    if (!s_hx.look) { s_hx.mt[cell] = -1; return; }        /* (its address comes with the first one) */
+    for (int k = 0; k < 4; k++) ((volatile u32*)s_hx.look)[hx_look_at(cell, 5 + 6 * (k & 1), 5 + 6 * (k >> 1))] = HX_NOT_YET;
+    s_hx.mt[cell] = -2;
+}
+/* the mean colour of a cell's middle (8 x 8 of its points); of the whole picture (cell 16): of what is lit, for that is what shows the light's own colour */
+static void hx_mean(int cell, float o[3])
+{
+    const int all = cell == 16; float sum = 1.0e-6f; o[0] = o[1] = o[2] = 0;
+    for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+        const u32 c = ((const volatile u32*)s_hx.look)[all ? hx_look_at(16, 2 * x, 2 * y) : hx_look_at(cell, 4 + x, 4 + y)];
+        const float r = (float)(c & 255u) / 255.0f, g_ = (float)(c >> 8 & 255u) / 255.0f, b = (float)(c >> 16 & 255u) / 255.0f, l = 0.3f * r + 0.6f * g_ + 0.1f * b, w = all ? l * l + 1.0e-4f : 1.0f;
+        o[0] += w * r; o[1] += w * g_; o[2] += w * b; sum += w;
+    }
+    for (int k = 0; k < 3; k++) o[k] /= sum;
+}
+/* the colour (0 .. 1) without the light's -> what it is; -1 = too dark to tell */
+static int hx_colour(const float wall[3], const float all[3], float o[3])
+{
+    const float l = 0.3f * all[0] + 0.6f * all[1] + 0.1f * all[2]; float top = 0, low = 1.0e9f;
+    for (int k = 0; k < 3; k++) { const float w = l > 0.01f ? 0.4f + 0.6f * all[k] / l : 1.0f; o[k] = wall[k] / (w > 0.3f ? w : 0.3f); if (o[k] > top) top = o[k]; if (o[k] < low) low = o[k]; }
+    if (!(top > 0.035f)) return -1;
+    const float sat = (top - low) / top, d = top - low;
+    if (sat < 0.20f) return MT_STONE;
+    if (o[1] >= o[0] * 1.04f && o[1] > o[2] * 1.18f) return MT_PLANT;
+    if (o[0] < o[1] || o[1] < o[2] * 0.97f) return MT_STONE;                   /* blue, violet: paint */
+    const float hue = 60.0f * (o[1] - o[2]) / d;                               /* 0 red .. 60 yellow */
+    if (hue < 15.0f) return sat > 0.28f ? MT_BRICK : MT_STONE;
+    if (hue > 48.0f || (top > 0.62f && sat < 0.38f)) return MT_STONE;          /* light, a little yellow: plaster */
+    return MT_WOOD;
+}
+/* what has arrived */
+static void hx_look(void)
+{
+    for (int c = 0; c <= HX_CELLS; c++) {
+        if (s_hx.mt[c] != -2) continue;
+        int there = 1; for (int k = 0; k < 4; k++) if (((const volatile u32*)s_hx.look)[hx_look_at(c, 5 + 6 * (k & 1), 5 + 6 * (k >> 1))] == HX_NOT_YET) there = 0;
+        if (!there) { if (s_hx.now - s_hx.asked[c] > 720 || s_hx.now < s_hx.asked[c]) s_hx.mt[c] = -1; continue; }
+        float w[3], a[3]; hx_mean(c, w); hx_mean(16, a);
+        s_hx.mt[c] = (int8_t)hx_colour(w, a, s_hx.hue[c]);
+    }
+}
+static int hx_made_of(const pc_hit* h, int cell)
+{
+    const int c = h->cls, thing = h->kind == PC_HIT_THING; int m = s_hx.has[cell] ? s_hx.mt[cell] : -1; if (m == -2 && cell == HX_RING) m = s_hx.ring_mt;
+    if (c == 67 || c == 68 || c == 69 || c == 327) return MT_METAL;            /* a turret, a car, a helicopter, a train */
+    if (m < 0) return thing ? c == 61 ? MT_WOOD : MT_METAL : MT_STONE;
+    if (thing && (m == MT_STONE || m == MT_BRICK)) return MT_METAL;            /* grey, or painted: bins, lamps, signs */
+    if (!thing && m == MT_WOOD && h->n[2] > 0.75f) return MT_EARTH;            /* brown, and one walks on it */
+    return m;
+}
+/* sparks: glowing drops of what the current melted. hot: they are yellow and long-lived, as off metal; else short and in the current's own colour */
+static void hx_sparks(const pc_hit* h, int cell, int n, int mt)
+{
+    hx_piece* q;
+    for (int i = 0; i < n && (q = hx_new(h, HX_SPARK, cell)); i++) {
+        const float r = hx_r(), s = 160.0f + 620.0f * r * r;
+        for (int k = 0; k < 3; k++) { q->p[k] = h->at[k] + h->n[k] * 1.5f + hx_s() * 1.5f; q->v[k] = (h->n[k] * (0.25f + 0.75f * hx_r()) + hx_s() * 0.75f) * s; }
+        q->v[2] += 120.0f * hx_r(); q->mt = (uint8_t)mt; q->life = (mt == MT_METAL ? 0.35f + 0.95f * hx_r() : 0.18f + 0.50f * hx_r()); q->size = 0.32f + 0.42f * hx_r(); q->shade = 0.7f + 0.6f * hx_r(); q->turn = hx_r();
+    }
+}
+static void hx_shock(const pc_hit* h, int mt)
+{
+    for (int i = 0; i < s_hx.n_zap; i++) {                                      /* the same place again: it goes on */
+        float d = 0; for (int k = 0; k < 3; k++) d += (s_hx.zap[i].at[k] - h->at[k]) * (s_hx.zap[i].at[k] - h->at[k]);
+        if (d < 25.0f * 25.0f) { s_hx.zap[i].born = s_hx.now; return; }
+    }
+    if (s_hx.n_zap == HX_ZAPS) memmove(&s_hx.zap[0], &s_hx.zap[1], sizeof s_hx.zap[0] * (size_t)--s_hx.n_zap);
+    const int i = s_hx.n_zap++;
+    memcpy(s_hx.zap[i].at, h->at, 12); memcpy(s_hx.zap[i].n, h->n, 12); s_hx.zap[i].big = h->big; s_hx.zap[i].born = s_hx.now; s_hx.zap[i].seed = h->id * 2654435761u; s_hx.zap[i].mt = mt; s_hx.zap[i].wet = h->kind == PC_HIT_WATER;
+}
+static float hx_shock_life(int i) { return s_hx.zap[i].wet ? 0.9f : s_hx.zap[i].mt == MT_METAL ? 1.0f : 0.5f; }
 static void hx_burst(const pc_hit* h, int cell)
 {
     const float b = h->big; hx_piece* q;
+    const int mt = h->kind == PC_HIT_WATER ? MT_STONE : hx_made_of(h, cell);
+    if (h->shock) hx_shock(h, mt);
+    {   static int say = -1; if (say < 0) { const char* e = getenv("PS3_PC_FX_HIT_LOG"); say = e && *e == '1'; }
+        if (say && h->kind != PC_HIT_WATER) fprintf(stderr, "[hits] %u: of %s (cell %d: %s; colour %.2f %.2f %.2f)\n", h->id - 1u, k_mt_name[mt], cell, s_hx.mt[cell] < 0 ? "not seen" : k_mt_name[s_hx.mt[cell]], s_hx.hue[cell][0], s_hx.hue[cell][1], s_hx.hue[cell][2]); }
     float back[3], l = 0; for (int k = 0; k < 3; k++) { back[k] = h->from[k] - h->at[k]; l += back[k] * back[k]; }
     l = sqrtf(l) + 1.0f; for (int k = 0; k < 3; k++) back[k] /= l;
     if (h->kind == PC_HIT_WATER) {
@@ -87,19 +187,20 @@ static void hx_burst(const pc_hit* h, int cell)
         memcpy(s_hx.rip[s_hx.n_rip].at, h->at, 12); s_hx.rip[s_hx.n_rip].big = b; s_hx.rip[s_hx.n_rip].seed = hx_r() * 50.0f; s_hx.rip[s_hx.n_rip++].born = s_hx.now;
         return;
     }
-    const int stone = h->kind == PC_HIT_STONE;
-    if (stone) hx_crater(h);
-    for (int i = 0, n = (int)((stone ? 46.0f : 14.0f) * b); i < n && (q = hx_new(h, HX_CHIP, cell)); i++) {
-        const float s = (110.0f + 330.0f * hx_r()) * (0.7f + 0.3f * b);
+    const int world = h->kind == PC_HIT_STONE; const float few = world ? 1.0f : 0.7f;
+    if (world && k_mt[mt].crater) hx_crater(h);
+    hx_sparks(h, cell, (int)(k_mt[mt].sparks * b * (h->shock ? 1.0f : 0.6f)), mt);
+    for (int i = 0, n = (int)(k_mt[mt].chips * few * b); i < n && (q = hx_new(h, HX_CHIP, cell)); i++) {
+        const float s = (110.0f + 330.0f * hx_r()) * (0.7f + 0.3f * b) * k_mt[mt].quick;
         for (int k = 0; k < 3; k++) q->v[k] = (h->n[k] * (0.55f + 0.6f * hx_r()) + back[k] * 0.25f + hx_s() * 0.65f) * s;
         q->v[2] += 70.0f * hx_r();
-        const float r = hx_r(); q->size = (1.3f + 5.2f * r * r * r) * (stone ? 1.0f : 0.6f) * (0.8f + 0.25f * b);
+        const float r = hx_r(); q->size = (1.3f + 5.2f * r * r * r) * k_mt[mt].size * (world ? 1.0f : 0.8f) * (0.8f + 0.25f * b); q->mt = (uint8_t)mt; q->sx = k_mt[mt].sx[0] + (k_mt[mt].sx[1] - k_mt[mt].sx[0]) * hx_r();
         q->life = 2.2f + 2.0f * hx_r(); q->ang = hx_r() * 6.28f; q->turn = hx_s() * 22.0f; q->shade = 0.8f + 0.5f * hx_r();
         for (int k = 0; k < 6; k++) q->sh[k] = 0.5f + 0.7f * hx_r();
     }
-    for (int i = 0, n = stone ? 3 + (int)(2.0f * b) : 1; i < n && (q = hx_new(h, HX_DUST, cell)); i++) {
+    for (int i = 0, n = (int)(k_mt[mt].dust * few * (0.5f + 0.5f * b) + 0.5f); i < n && (q = hx_new(h, HX_DUST, cell)); i++) {
         for (int k = 0; k < 3; k++) q->v[k] = h->n[k] * (30.0f + 100.0f * hx_r()) + hx_s() * 38.0f;
-        q->size = (9.0f + 9.0f * hx_r()) * b; q->life = 0.7f + 0.8f * hx_r(); q->shade = 1.15f; q->ang = hx_r() * 60.0f;
+        q->mt = (uint8_t)mt; q->size = (9.0f + 9.0f * hx_r()) * b * k_mt[mt].dust_size; q->life = 0.7f + 0.8f * hx_r(); q->shade = 1.15f; q->ang = hx_r() * 60.0f;
     }
 }
 /* the clock goes on: 1 = there is something to draw or to copy */
@@ -107,26 +208,28 @@ static int hx_step(const pc_gfx_view* c)
 {
     const uint32_t have = __atomic_load_n(&g_pc_hit_n, __ATOMIC_ACQUIRE);
     const int32_t now = pc_fx_now(); const int32_t dt = now - s_hx.now;
-    if (!pc_fx_impact_on()) { s_hx.got = have; s_hx.n = s_hx.nw = s_hx.n_rip = s_hx.n_cra = 0; s_hx.want = 0; s_hx.now = now; g_pc_gfx_wet = NULL; return 0; }
+    if (!pc_fx_impact_on()) { s_hx.got = have; s_hx.n = s_hx.nw = s_hx.n_rip = s_hx.n_cra = s_hx.n_zap = 0; s_hx.want = 0; s_hx.now = now; g_pc_gfx_wet = NULL; return 0; }
     s_hx.now = now; s_hx.want = 0; g_pc_gfx_wet = hx_wet;
-    if (dt < 0 || dt > 2880) s_hx.n = s_hx.nw = s_hx.n_rip = s_hx.n_cra = 0;                                /* another world, a load */
+    if (dt < 0 || dt > 2880) s_hx.n = s_hx.nw = s_hx.n_rip = s_hx.n_cra = s_hx.n_zap = 0;                                /* another world, a load */
     if (have - s_hx.got > PC_HITS / 2u) s_hx.got = have - PC_HITS / 2u;
     for (; s_hx.got != have && s_hx.nw < (int)PC_HITS; s_hx.got++) {
         const pc_hit* h = &g_pc_hit[s_hx.got % PC_HITS]; const int i = s_hx.nw++; const u32 cell = s_hx.cells++ % HX_CELLS;
         s_hx.wait[i] = *h; s_hx.due[i] = now + (int32_t)(h->delay * 1440.0f); s_hx.cell[i] = (uint8_t)cell; s_hx.rnd ^= h->id * 2654435761u;
         if (h->lit) { s_hx.has[cell] = 0; if (s_hx.has[HX_RING] && now - s_hx.ring_at < 4320) s_hx.cell[i] = HX_RING; }
-        else if ((s_hx.has[cell] = hx_seen(c, h->at, s_hx.grab[cell])) != 0) s_hx.want |= 1u << cell;
+        else if ((s_hx.has[cell] = hx_seen(c, h->at, s_hx.grab[cell])) != 0) { s_hx.want |= 1u << cell; hx_ask((int)cell); }
     }
     {   /* while he aims a gun and has not fired for a moment: what the reticle is on, eight times a second */
         pc_guns_state g_; static int32_t fired, last;
         if (pc_guns_on() && pc_guns_read(&g_) && g_.out && g_.aiming && g_.reticle_hit) {
             if (g_.shot_count != s_hx.ring_shots) { s_hx.ring_shots = g_.shot_count; fired = now; }
-            if ((now - fired > 500 || now < fired || !s_hx.has[HX_RING]) && (now - last >= 180 || now < last) && hx_seen(c, g_.reticle, s_hx.grab[HX_RING])) { last = s_hx.ring_at = now; s_hx.has[HX_RING] = 1; s_hx.want |= 1u << HX_RING; }
+            if ((now - fired > 500 || now < fired || !s_hx.has[HX_RING]) && (now - last >= 180 || now < last) && hx_seen(c, g_.reticle, s_hx.grab[HX_RING])) { last = s_hx.ring_at = now; s_hx.has[HX_RING] = 1; s_hx.want |= 1u << HX_RING; { const int8_t m = s_hx.mt[HX_RING]; hx_ask(HX_RING); if (m >= 0) s_hx.ring_mt = m; } }
         }
     }
+    if (s_hx.look) hx_look();
     int k = 0;
     for (int i = 0; i < s_hx.nw; i++) {
-        if (now - s_hx.due[i] >= 0) { pc_hit* o = &s_hx.kept[s_hx.n_kept++ & 63u]; *o = s_hx.wait[i]; hx_burst(o, s_hx.cell[i]); s_hx.made++; }
+        if (now - s_hx.due[i] >= (s_hx.has[s_hx.cell[i]] && s_hx.cell[i] != HX_RING && s_hx.mt[s_hx.cell[i]] == -2 ? 100 : 0)) {       /* (its colour is still on its way from the GPU: 70 ms at most) */
+            pc_hit* o = &s_hx.kept[s_hx.n_kept++ & 63u]; *o = s_hx.wait[i]; hx_burst(o, s_hx.cell[i]); s_hx.made++; }
         else { s_hx.wait[k] = s_hx.wait[i]; s_hx.due[k] = s_hx.due[i]; s_hx.cell[k++] = s_hx.cell[i]; }
     }
     s_hx.nw = k;
@@ -137,19 +240,23 @@ static int hx_step(const pc_gfx_view* c)
         if (age >= q->life) continue;
         if (!q->rest) {
             if (q->kind == HX_DUST) { const float f = 1.0f - 3.0f * t; for (int a = 0; a < 3; a++) q->v[a] *= f > 0.0f ? f : 0.0f; q->v[2] += 12.0f * t; }
+            else if (q->kind == HX_CHIP) { const float f = 1.0f - k_mt[q->mt].drag * t; for (int a = 0; a < 3; a++) q->v[a] *= f > 0.0f ? f : 0.0f; q->v[2] -= k_mt[q->mt].fall * t; if (q->mt == MT_PLANT) { q->v[0] += 260.0f * t * sinf(q->ang * 0.7f); q->v[1] += 260.0f * t * cosf(q->ang * 0.9f); } }
+            else if (q->kind == HX_SPARK) { const float f = 1.0f - 1.3f * t; for (int a = 0; a < 3; a++) q->v[a] *= f; q->v[2] -= 900.0f * t; }
             else q->v[2] -= 980.0f * t;
             for (int a = 0; a < 3; a++) q->p[a] += q->v[a] * t;
             q->ang += q->turn * t;
             const float fl = q->kind != HX_DUST ? hx_floor(q) : 0.0f;
             if (q->kind != HX_DUST && q->p[2] < fl + q->size * 0.4f && q->v[2] < 0.0f) {
                 if (q->wet) { if (age > 0.05f) continue; }         /* into the water */
-                else { q->p[2] = fl + q->size * 0.4f; q->v[2] *= -0.32f; q->v[0] *= 0.55f; q->v[1] *= 0.55f; q->turn *= 0.5f; if (q->v[2] < 35.0f) { q->rest = 1; } }
+                else { q->p[2] = fl + q->size * 0.4f; q->v[2] *= q->kind == HX_CHIP ? -k_mt[q->mt].back : q->kind == HX_SPARK ? -0.42f : -0.32f; q->v[0] *= 0.55f; q->v[1] *= 0.55f; q->turn *= 0.5f; if (q->v[2] < 35.0f) { q->rest = 1; } }
             }
         }
         if (k != i) s_hx.q[k] = *q;
         k++;
     }
     s_hx.n = k; k = 0;
+    for (int i = 0; i < s_hx.n_zap; i++) if ((float)(now - s_hx.zap[i].born) < hx_shock_life(i) * 1440.0f) s_hx.zap[k++] = s_hx.zap[i];
+    s_hx.n_zap = k; k = 0;
     for (int i = 0; i < s_hx.n_rip; i++) if ((float)(now - s_hx.rip[i].born) < HX_LIFE * 1440.0f) s_hx.rip[k++] = s_hx.rip[i];
     if ((s_hx.n_rip = k) != 0) s_hx.want |= 1u << HX_PICTURE;                      /* what is seen in the water: the rings bend it */
     k = 0;
@@ -158,7 +265,7 @@ static int hx_step(const pc_gfx_view* c)
     for (int i = 0; i < s_hx.n_cra && !k; i++) { float o[2]; k = hx_seen(c, s_hx.cra[i].at, o); }
     if (k) s_hx.want |= 1u << HX_PICTURE;                                          /* the stone in it has the wall's own colour and light */
     s_hx.want_pic = s_hx.want >> HX_PICTURE & 1u;                                  /* (`want` is gone when it is copied) */
-    return k || s_hx.n_rip || s_hx.n || s_hx.nw || s_hx.want;
+    return k || s_hx.n_zap || s_hx.n_rip || s_hx.n || s_hx.nw || s_hx.want;
 }
 static pc_gfx_vert* hx_vert(pc_gfx_vert* v, const float p[3], float u, float w, float shade, float a, int kind, float cell, float r)
 {
@@ -214,13 +321,45 @@ static void hx_rings(const pc_gfx_view* c, pc_gfx_scene* s)
         s->nv += 4; s->ni += 6;
     }
 }
+/* the current and its sparks: light, so before the pieces they fly among */
+static void hx_live(const pc_gfx_view* c, pc_gfx_scene* s)
+{
+    for (int i = 0; i < s_hx.n_zap; i++) {
+        const float age = (float)(s_hx.now - s_hx.zap[i].born) / 1440.0f, x = age / hx_shock_life(i), b = s_hx.zap[i].big; const int wide = s_hx.zap[i].wet || s_hx.zap[i].mt == MT_METAL;
+        if (x >= 1.0f) continue;
+        /* it dies in fits: longer and longer pauses between the strikes */
+        const uint32_t fit = (uint32_t)(age * 16.0f); const float die = (float)((s_hx.zap[i].seed + fit * 40503u) * 2654435761u >> 24) * (1.0f / 255.0f);
+        if (x > 0.15f && die < x * 0.8f) continue;
+        const int n = (int)((wide ? 7.0f : 5.0f) * (0.6f + 0.4f * b) * (1.0f - 0.6f * x) + 0.5f);
+        pc_guns_fx_arcs(c, s, s_hx.zap[i].at, s_hx.zap[i].n, s_hx.zap[i].seed, n, 1 + (int)(2.0f * (1.0f - x)), (wide ? 95.0f : 48.0f) * (0.7f + 0.3f * b), 1.5f * (1.0f - 0.7f * x), (double)s_hx.now * (1.0 / 1440.0));
+    }
+    for (int i = 0; i < s_hx.n; i++) {
+        const hx_piece* q = &s_hx.q[i]; if (q->kind != HX_SPARK) continue;
+        if (s->nv + 4 > PC_GFX_VERTS || s->ni + 6 > PC_GFX_IDX) return;
+        const float age = (float)(s_hx.now - q->born) / 1440.0f, x = age / q->life, tail = age < 0.030f ? age : 0.030f; float e[3] = { 0, 0, 0 }, f[3] = { 0, 0, 0 };
+        for (int k = 0; k < 3; k++) { const float d = q->p[k] - c->eye[k]; e[0] += d * c->right[k]; e[1] += d * c->up[k]; e[2] += d * c->ahead[k]; f[0] -= q->v[k] * tail * c->right[k]; f[1] -= q->v[k] * tail * c->up[k]; f[2] -= q->v[k] * tail * c->ahead[k]; }
+        if (e[2] < 15.0f || e[2] > 6000.0f || e[2] + f[2] < 10.0f) continue;
+        /* white, yellow, orange, a dark red: as a drop of iron cools; the current's own start blue */
+        const float hot = 1.0f - x, own = q->mt == MT_METAL ? 0.12f : 0.45f, w0 = x < own ? 1.0f - x / own : 0.0f; float col[3] = { 1.9f * hot + 0.25f, 1.55f * hot * hot + 0.10f * hot, 1.0f * hot * hot * hot };
+        const float blue[3] = { 0.8f, 1.15f, 2.1f }; for (int k = 0; k < 3; k++) col[k] = (col[k] * (1.0f - w0) + blue[k] * w0) * q->shade * (0.85f + 0.3f * sinf(age * 90.0f + q->turn * 60.0f)) * (x > 0.8f ? (1.0f - x) * 5.0f : 1.0f);
+        const float px = c->px * 0.5f / (c->tan[1] * e[2]); float r = q->size * 1.3f, a = 1.0f; if (r * px < 1.3f) { a = r * px / 1.3f; if (a < 0.45f) a = 0.45f; r = 1.3f / px; }
+        float l = sqrtf(f[0] * f[0] + f[1] * f[1]); if (l < r) { f[0] = 0; f[1] = r; l = r; }
+        const float X[2] = { -f[1] / l * r, f[0] / l * r }; const uint16_t b = (uint16_t)s->nv; pc_gfx_vert* v = &s->v[s->nv]; uint16_t* ix = &s->ix[s->ni];
+        for (int k = 0; k < 4; k++) {
+            const float u = k & 1 ? 1.0f : -1.0f, w = k & 2 ? 1.0f : 0.0f, dim = k & 2 ? 0.08f : 1.0f, p[3] = { e[0] + X[0] * u * (k & 2 ? 0.5f : 1.0f) + f[0] * w, e[1] + X[1] * u * (k & 2 ? 0.5f : 1.0f) + f[1] * w, e[2] + f[2] * w };
+            v = hx_vert(v, p, 0.0f, u, 0.0f, 0.3f * a * dim, PC_GFX_BOLT, 0.35f, 0.0f); for (int o = 0; o < 3; o++) (&v[-1].r)[o] = col[o] * a * dim;
+        }
+        ix[0] = b; ix[1] = (uint16_t)(b + 1); ix[2] = (uint16_t)(b + 2); ix[3] = (uint16_t)(b + 2); ix[4] = (uint16_t)(b + 1); ix[5] = (uint16_t)(b + 3);
+        s->nv += 4; s->ni += 6;
+    }
+}
 static void hx_build(const pc_gfx_view* c, pc_gfx_scene* s)
 {
     static const float T[6][3] = { { 1.0f, 0.15f, 0.1f }, { -1.0f, 0.1f, -0.15f }, { 0.1f, 0.85f, 0.1f }, { -0.15f, -0.85f, 0.1f }, { 0.2f, 0.1f, 0.6f }, { -0.1f, -0.15f, -0.6f } };
     static const uint8_t F[8][3] = { { 0, 2, 4 }, { 2, 1, 4 }, { 1, 3, 4 }, { 3, 0, 4 }, { 2, 0, 5 }, { 1, 2, 5 }, { 3, 1, 5 }, { 0, 3, 5 } };
     for (int pass = 0; pass < 2; pass++) for (int i = 0; i < s_hx.n; i++) {
         const hx_piece* q = &s_hx.q[i];
-        if (q->kind == HX_DROP || (q->kind == HX_DUST) != (pass == 0)) continue;
+        if (q->kind == HX_DROP || q->kind == HX_SPARK || (q->kind == HX_DUST) != (pass == 0)) continue;
         if (s->nv + 24 > PC_GFX_VERTS || s->ni + 24 > PC_GFX_IDX) return;
         float d[3], e[3] = { 0, 0, 0 }; for (int k = 0; k < 3; k++) { d[k] = q->p[k] - c->eye[k]; e[0] += d[k] * c->right[k]; e[1] += d[k] * c->up[k]; e[2] += d[k] * c->ahead[k]; }
         if (e[2] < 15.0f || e[2] > 7000.0f || fabsf(e[0]) > e[2] * c->tan[0] * 1.1f + 40.0f || fabsf(e[1]) > e[2] * c->tan[1] * 1.1f + 40.0f) continue;
@@ -231,7 +370,7 @@ static void hx_build(const pc_gfx_view* c, pc_gfx_scene* s)
             if (a < 0.08f) continue;
             float w[6][3]; const float co = cosf(q->ang), si = sinf(q->ang);
             for (int k = 0; k < 6; k++) {
-                const float* t = T[k]; const float* ax = q->ax; const float m = sz * q->sh[k], dt = (ax[0] * t[0] + ax[1] * t[1] + ax[2] * t[2]) * (1.0f - co);
+                const float t[3] = { T[k][0] * q->sx, T[k][1] * k_mt[q->mt].sy, T[k][2] * k_mt[q->mt].sz }; const float* ax = q->ax; const float m = sz * q->sh[k], dt = (ax[0] * t[0] + ax[1] * t[1] + ax[2] * t[2]) * (1.0f - co);
                 const float r[3] = { t[0] * co + (ax[1] * t[2] - ax[2] * t[1]) * si + ax[0] * dt, t[1] * co + (ax[2] * t[0] - ax[0] * t[2]) * si + ax[1] * dt, t[2] * co + (ax[0] * t[1] - ax[1] * t[0]) * si + ax[2] * dt };
                 for (int o = 0; o < 3; o++) { const float* y = o == 0 ? c->right : o == 1 ? c->up : c->ahead; w[k][o] = e[o] + m * (r[0] * y[0] + r[1] * y[1] + r[2] * y[2]); }
                 if (w[k][2] < 5.0f) w[k][2] = 5.0f;
@@ -244,14 +383,14 @@ static void hx_build(const pc_gfx_view* c, pc_gfx_scene* s)
                 if (o < 0.0f) for (int k = 0; k < 3; k++) n[k] = -n[k];
                 if (n[0] * A[0] + n[1] * A[1] + n[2] * A[2] >= 0.0f) continue;
                 const float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) + 1e-6f, up = (n[0] * c->right[2] + n[1] * c->up[2] + n[2] * c->ahead[2]) / l, sh = q->shade * (0.85f + 0.4f * up) * (0.7f + 0.35f * q->sh[f % 6]);
-                for (int k = 0; k < 3; k++) { ix[nv] = (uint16_t)(b + nv); v = hx_vert(v, w[F[f][k]], (q->sh[0] - 0.9f), (q->sh[1] - 0.9f), sh, a, HX_CHIP, cell, sz); nv++; }
+                for (int k = 0; k < 3; k++) { ix[nv] = (uint16_t)(b + nv); v = hx_vert(v, w[F[f][k]], (q->sh[0] - 0.9f), (q->sh[1] - 0.9f), sh, a, HX_CHIP, cell, sz); for (int o = 0; o < 3; o++) (&v[-1].r)[o] = sh * k_mt[q->mt].tint[o]; nv++; }
             }
             s->nv += nv; s->ni += nv;
             continue;
         }
         const float r = q->size * (1.0f + 3.2f * sqrtf(x)), a = 0.42f * (1.0f - x) * (1.0f - x) * (x < 0.08f ? x / 0.08f : 1.0f), X[3] = { r, 0, 0 }, Y[3] = { 0, r, 0 };
         if (r > e[2] * 0.7f) continue;
-        for (int k = 0; k < 4; k++) { const float u = k & 1 ? 1.0f : -1.0f, w = k & 2 ? 1.0f : -1.0f; const float p[3] = { e[0] + X[0] * u + Y[0] * w, e[1] + X[1] * u + Y[1] * w, e[2] }; v = hx_vert(v, p, u, w, q->shade, a, q->kind, cell, q->kind == HX_DUST ? q->ang : r); }
+        for (int k = 0; k < 4; k++) { const float u = k & 1 ? 1.0f : -1.0f, w = k & 2 ? 1.0f : -1.0f; const float p[3] = { e[0] + X[0] * u + Y[0] * w, e[1] + X[1] * u + Y[1] * w, e[2] }; v = hx_vert(v, p, u, w, q->shade, a, q->kind, cell, q->kind == HX_DUST ? q->ang : r); for (int o = 0; o < 3; o++) (&v[-1].r)[o] = q->shade * k_mt[q->mt].dust_tint[o]; }
         ix[0] = b; ix[1] = (uint16_t)(b + 1); ix[2] = (uint16_t)(b + 2); ix[3] = (uint16_t)(b + 2); ix[4] = (uint16_t)(b + 1); ix[5] = (uint16_t)(b + 3);
         s->nv += 4; s->ni += 6;
     }

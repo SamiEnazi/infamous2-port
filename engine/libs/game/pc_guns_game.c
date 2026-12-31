@@ -116,7 +116,7 @@ enum { MIDDLE = 95, SHOULDER = 145, EYES = 165, HEAD = 150, TOP = 215 };      /*
 static uint32_t s_cole;
 static uint32_t s_n_ray, s_part, s_part_of;             /* the last person a ray met, and where on his body */
 static uint32_t s_shape, s_shape_of;                    /* the last thing a ray met, and its shape */
-static uint32_t s_met, s_met_shape;                     /* the probe's: what the last ray met, whatever it is */
+static uint32_t s_met, s_met_shape, s_met_tri;                     /* the probe's: what the last ray met, whatever it is */
 /* the object of a shape (0x176904 reads it so), 0 = the shape is not a whole one */
 static uint32_t object_of(uint32_t s) { if (!ok(s, 0xCu) || !ok(R32(s), 0x44u)) return 0; const uint32_t b = R32(s + 8u); return ok(b, 0x28u) ? R32(b + 0x24u) : 0; }
 static int ray(void* u, const float a[3], const float b[3], uint32_t skip, pcg_hit* h)
@@ -145,7 +145,7 @@ static int ray(void* u, const float a[3], const float b[3], uint32_t skip, pcg_h
     if (pcg_dot(h->n, d) > 0.0f) for (int k = 0; k < 3; k++) h->n[k] = -h->n[k];
     const uint32_t s = R32(shape), o = owner_of(R32(R32(s + 8u) + 0x24u));
     const int cls = class_at(o);
-    s_met = o; s_met_shape = s;
+    s_met = o; s_met_shape = s; s_met_tri = R32(part) >> 16;
     if (cls >= 5 && o != s_cole) h->object = o;
     if (cls == CLS_NPC || cls == CLS_BEAST) {
         h->enemy = 1;

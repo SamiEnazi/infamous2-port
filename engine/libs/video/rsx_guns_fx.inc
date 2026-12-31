@@ -189,7 +189,7 @@ static void gfx_send(u32 slot, u32 depth, int first, int n)
     p.ix = ix; p.ni = (u32)n;
     if (s_gfx_own) {
         p.base = (u32)s_gfx_own - 1u; p.v = s_gfx.s.v + p.base; p.nv = (u32)s_gfx.s.nv - p.base; p.grabs = s_hx.want;
-        memcpy(p.grab, s_hx.grab, sizeof p.grab);
+        memcpy(p.grab, s_hx.grab, sizeof p.grab); p.look = &s_hx.look;
     } else if (depth) { p.v = s_gfx.s.v; p.nv = (u32)s_gfx.s.nv; p.base = 0; }
     else { p.base = ix[0]; p.v = s_gfx.s.v + p.base; p.nv = (u32)s_gfx.s.nv - p.base; }
     p.view[0] = 1.0f / s_gfx.cam.tan[0]; p.view[1] = 1.0f / s_gfx.cam.tan[1];
@@ -267,6 +267,7 @@ static void gfx_draw(void)
             hx_rings(&s_gfx.cam, &s_gfx.s);
             if (s_gfx.s.ni > i0) { s_gfx_calm = 1; gfx_send((u32)in, g.zdepths[z].handle, i0, s_gfx.s.ni - i0); s_gfx_calm = 0; i0 = s_gfx.s.ni; s_gfx_own = s_gfx.s.nv + 1; }
             const u64 t0 = ps3_ft_now();
+            hx_live(&s_gfx.cam, &s_gfx.s);
             hx_build(&s_gfx.cam, &s_gfx.s);
             { static u64 ns; static u32 pics, most; static int say = -1; if (say < 0) { const char* e = getenv("PS3_PC_FX_HIT_LOG"); say = e && *e == '1'; }
               ns += ps3_ft_now() - t0; if ((u32)s_hx.n > most) most = (u32)s_hx.n;
