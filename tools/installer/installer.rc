@@ -23,6 +23,9 @@
 // the Brazilian Portuguese ones
 110 RCDATA "..\\..\\assets\\lang\\pt\\menu.txt"
 111 RCDATA "..\\..\\assets\\lang\\pt\\launcher.txt"
+// the Spanish ones
+112 RCDATA "..\\..\\assets\\lang\\es\\menu.txt"
+113 RCDATA "..\\..\\assets\\lang\\es\\launcher.txt"
 
 1 VERSIONINFO
 FILEVERSION PORT_VERSION_NUMBERS

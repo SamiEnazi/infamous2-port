@@ -1,7 +1,7 @@
 /* The menu's words in another language: assets/lang/<language>/menu.txt, looked up by the English text. No ImGui.
  *
  * The file (tools/menu_lang.py build makes it):      en: This display: %d Hz.
- *                                                    ar: هذه الشاشة: %d Hz.        (or zh: ..., pt: ...)
+ *                                                    ar: هذه الشاشة: %d Hz.        (or zh: ..., pt: ..., es: ...)
  * UTF-8, one pair of lines each, "\n" in a text is a new line, lines that begin with # are remarks.
  * An English text with places (%d %u %.1f %x %s) stands for every text that is made from it: the finished text is matched
  * against it, and the numbers and names go into the translation by their place (the same order, or numbered: %2$s). A name
@@ -32,6 +32,17 @@ static inline bool pt_named(const char* v)
         if (v && !v[i] && !n[i]) return true;
     }
     return false;
+}
+/* The same for Spanish: es, es-419, es_MX and every other country's, and the game's names for its two, spanish and latino. The menu has one, meant for both. */
+static inline bool es_named(const char* v)
+{
+    if (!v || !*v) return false;
+    for (const char* n : { "spanish", "latino" }) {
+        size_t i = 0;
+        while (v[i] && tolower((unsigned char)v[i]) == n[i]) i++;
+        if (!v[i] && !n[i]) return true;
+    }
+    return tolower((unsigned char)v[0]) == 'e' && tolower((unsigned char)v[1]) == 's' && (!v[2] || v[2] == '-' || v[2] == '_');
 }
 /* big letters: a-z and, in UTF-8, the Latin ones with an accent (U+00E0 to U+00FE: C3 A0 to C3 BE, but not the division sign) */
 static inline std::string latin_upper(std::string s)
@@ -66,7 +77,7 @@ public:
             if (!l.compare(0, 2, "en")) { en = v; continue; }
             if (en.empty() || v.empty()) continue;
             chinese_ |= !l.compare(0, 2, "zh");
-            latin_ |= !l.compare(0, 2, "pt");
+            latin_ |= !l.compare(0, 2, "pt") || !l.compare(0, 2, "es");
             Form f;
             if (parse(en, f)) { f.to = v; forms_.push_back(f); }
             else { exact_[en] = v; lower_.emplace(low(en), v); }
@@ -112,7 +123,7 @@ private:
     std::vector<Form> forms_;
     std::unordered_set<std::string> told_;
     bool chinese_ = false;                        /* the file's lines are zh: no space after a sentence, signs of full width */
-    bool latin_ = false;                          /* the file's lines are pt: it has big letters, and the English signs */
+    bool latin_ = false;                          /* the file's lines are pt or es: they have big letters, and the English signs */
 
     static std::string low(std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; }
     static std::string unescape(const std::string& s)

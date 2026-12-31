@@ -199,6 +199,16 @@ int main(int argc, char** argv)
         CHECK(v.find("F5 is already on Jump", o)); SAME(o, "F5 já está em Pular");
         CHECK(pt_named("pt") && pt_named("pt-BR") && pt_named("pt_BR") && pt_named("pt-PT") && pt_named("brazilian") && pt_named("Portuguese") && !pt_named("pl") && !pt_named("p") && !pt_named("") && !pt_named(NULL));
     }
+    {                                                                      /* and in Spanish */
+        const char* es = "en: Reset options\nes: Restablecer opciones de año\nen: Quality\nes: Calidad\nen: High\nes: Alto\nen: Are you sure?\nes: ¿Seguro?\nen: Settings saved.\nes: Ajustes guardados.\n";
+        MenuWords v;
+        CHECK(v.load(es, strlen(es)) == 5 && !strcmp(v.comma(), ", "));
+        CHECK(v.find("Quality: High", o)); SAME(o, "Calidad: Alto");
+        CHECK(v.find("RESET OPTIONS", o)); SAME(o, "RESTABLECER OPCIONES DE AÑO");
+        CHECK(v.find("Settings saved. Are you sure?", o)); SAME(o, "Ajustes guardados. ¿Seguro?");
+        CHECK(es_named("es") && es_named("es-419") && es_named("es_MX") && es_named("ES") && es_named("spanish") && es_named("Latino"));
+        CHECK(!es_named("est") && !es_named("english") && !es_named("en") && !es_named("e") && !es_named("latin") && !es_named("") && !es_named(NULL));
+    }
     CHECK(!w.find_or_tell("Not there 12 times", o) && !w.find_or_tell("Not there 13 times", o));
     CHECK(told.size() == 1 && told[0] == "Not there 12 times");
     CHECK(!w.find_or_tell("DLSS", o) && !w.find_or_tell("C:\\games\\port", o) && told.size() == 1);

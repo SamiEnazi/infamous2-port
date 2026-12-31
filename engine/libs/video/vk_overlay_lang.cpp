@@ -1,4 +1,4 @@
-/* The F2 menu in Arabic, in Chinese and in Brazilian Portuguese: see vk_overlay_lang.h. */
+/* The F2 menu in Arabic, in Chinese, in Brazilian Portuguese and in Spanish: see vk_overlay_lang.h. */
 #include "vk_overlay_lang.h"
 #include "imgui_internal.h"
 #include "vk_overlay_ar.h"
@@ -23,21 +23,21 @@ static const float kLineStep = 1.25f;                           /* between the l
 static const float kArabicSize = 1.1f;                          /* its small letters are smaller than Latin ones of the same size */
 static const float kChineseSize = 1.06f;                        /* its letters are full of strokes: a little larger */
 static const float kChineseStep = 1.1f;
-static const char* const kLangName[4] = { "English", "Arabic", "Chinese", "Portuguese" };
-static const char* const kFolder[4] = { "", "ar", "zh", "pt" };
+static const char* const kLangName[5] = { "English", "Arabic", "Chinese", "Portuguese", "Spanish" };
+static const char* const kFolder[5] = { "", "ar", "zh", "pt", "es" };
 static int s_lang = VK_OV_EN;                                   /* what is drawn */
 static int s_want = VK_OV_EN;                                   /* what was set: Chinese comes when its letters are there */
 static bool s_words_only;                                       /* vk_ov_lang_words: s_lang is for the system's windows, nothing is drawn yet */
-static bool s_loaded[4], s_faces, s_want_faces, s_inside;
+static bool s_loaded[5], s_faces, s_want_faces, s_inside;
 static bool s_game;                                             /* vk_ov_lang_game */
 static int s_names;                                             /* > 0: VkOvNames */
 static int s_as_is;                                             /* > 0: VkOvNames(true) */
-static MenuWords s_words[4];                                    /* by language; Chinese: the reading thread's until s_cn says it is there */
+static MenuWords s_words[5];                                    /* by language; Chinese: the reading thread's until s_cn says it is there */
 static std::unordered_map<std::string, std::string> s_shown;    /* a text -> what is drawn for it (joined, in reading order) */
 static std::string s_fonts;
 static ImFont* s_face[4];                                       /* regular, semibold, bold, regular again */
 
-/* the system's own language, when the menu has it: simplified Chinese or Portuguese (PS3_HOST_LANG=zh-CN, pt-BR: a test says so), else English */
+/* the system's own language, when the menu has it: simplified Chinese, Portuguese or Spanish (PS3_HOST_LANG=zh-CN, pt-BR, es-MX: a test says so), else English */
 static int host_lang(void)
 {
     static const int is = [] {
@@ -48,10 +48,11 @@ static int host_lang(void)
         static const char* const from[] = { "PS3_HOST_LANG", "LC_ALL", "LC_MESSAGES", "LANG" };
 #endif
         for (const char* n : from) if (v.empty()) { const char* e = getenv(n); v = e ? e : ""; }
-        if (!v.empty()) { v.resize((std::min)(v.size(), v.find_first_of(".@"))); return cn_named(v.c_str()) ? VK_OV_ZH : pt_named(v.c_str()) ? VK_OV_PT : VK_OV_EN; }
+        if (!v.empty()) { v.resize((std::min)(v.size(), v.find_first_of(".@"))); return cn_named(v.c_str()) ? VK_OV_ZH : pt_named(v.c_str()) ? VK_OV_PT : es_named(v.c_str()) ? VK_OV_ES : VK_OV_EN; }
 #ifdef _WIN32
         const unsigned id = GetUserDefaultUILanguage(), sub = id >> 10;             /* not Taiwan, Hong Kong, Macao, Hant: as cellSysutil.c */
         if ((id & 0x3FFu) == 0x16) return VK_OV_PT;
+        if ((id & 0x3FFu) == 0x0A) return VK_OV_ES;
         return (id & 0x3FFu) == 0x04 && sub != 0x01 && sub != 0x03 && sub != 0x05 && sub != 0x1F ? VK_OV_ZH : VK_OV_EN;
 #else
         return VK_OV_EN;
@@ -59,14 +60,15 @@ static int host_lang(void)
     }();
     return is;
 }
-int vk_ov_lang_parse(const char* v) { return ar_named(v) ? VK_OV_AR : cn_named(v) ? VK_OV_ZH : pt_named(v) ? VK_OV_PT : VK_OV_EN; }
+int vk_ov_lang_parse(const char* v) { return ar_named(v) ? VK_OV_AR : cn_named(v) ? VK_OV_ZH : pt_named(v) ? VK_OV_PT : es_named(v) ? VK_OV_ES : VK_OV_EN; }
 int vk_ov_lang_pick(const char* menu, const char* text)
 {
     if (cn_named(menu)) return VK_OV_ZH;
     if (pt_named(menu)) return VK_OV_PT;
+    if (es_named(menu)) return VK_OV_ES;
     if (ar_menu(menu, text)) return VK_OV_AR;
     const bool en = menu && (menu[0] | 32) == 'e' && (menu[1] | 32) == 'n';
-    return en ? VK_OV_EN : cn_named(text) ? VK_OV_ZH : pt_named(text) ? VK_OV_PT : host_lang();
+    return en ? VK_OV_EN : cn_named(text) ? VK_OV_ZH : pt_named(text) ? VK_OV_PT : es_named(text) ? VK_OV_ES : host_lang();
 }
 int vk_ov_lang(void) { return s_lang; }
 bool vk_ov_rtl(void) { return s_lang == VK_OV_AR; }
@@ -95,7 +97,7 @@ static void gap(const std::string& s)
     if (SDL_IOStream* f = SDL_IOFromFile(file, "ab")) { l += '\n'; SDL_WriteIO(f, l.data(), l.size()); SDL_CloseIO(f); }
 }
 
-/* <port>/assets/lang/<ar|zh|pt>/menu.txt, beside the program or up to four folders above it; PS3_LANG_DIR (the lang folder) wins */
+/* <port>/assets/lang/<ar|zh|pt|es>/menu.txt, beside the program or up to four folders above it; PS3_LANG_DIR (the lang folder) wins */
 static int read_words(int lang, std::string& t)
 {
     const std::string file = std::string(kFolder[lang]) + "/menu.txt";
@@ -287,6 +289,7 @@ static void shown(const char** b, const char** e)
         bool have = false;
         if (!ar) have = s_names ? s_words[s_lang].find(key, t) : s_words[s_lang].find_or_tell(key, t);
         if (!have) t = key;
+        else if ((s_lang == VK_OV_PT || s_lang == VK_OV_ES) && t != key) s_shown.emplace(t, t);   /* what vk_ov_tr gave comes by again when it is drawn: it is done, not missing */
         if (ar_has(t.data(), t.data() + t.size())) t = ar_join(t.data(), t.data() + t.size());
         it = s_shown.emplace(key, t).first;
     }
@@ -355,9 +358,10 @@ const char* vk_ov_chinese_name(bool bold)
 }
 
 const char* vk_ov_portuguese_name(void) { return "Portugu\xC3\xAAs (Brasil)"; }
+const char* vk_ov_spanish_name(void) { return "Espa\xC3\xB1ol"; }
 
 /* The menu in English, the game in Arabic: only the texts with an Arabic letter in them (the game's questions, the saves' and trophies' names).
- * The menu in Chinese or Portuguese: its lines go through here for the same ones. */
+ * The menu in Chinese, Portuguese or Spanish: its lines go through here for the same ones. */
 static void shown_game(const char** b, const char** e) { if (ar_has(*b, *e)) shown(b, e); }
 static void lines_game(ImFont* font, float size, const char** b, const char** e, float wrap, ImDrawTextFlags flags, bool mirrored)
 {
@@ -397,7 +401,7 @@ static void settle(void)
     if (lang == s_lang) return;
     s_lang = lang;
     s_shown.clear();
-    if (lang == VK_OV_AR || lang == VK_OV_PT) load_words(lang);
+    if (lang == VK_OV_AR || lang == VK_OV_PT || lang == VK_OV_ES) load_words(lang);
     if (lang == VK_OV_AR) load_faces();
     hooks();
     fprintf(stderr, "[lang] the menu's language: %s\n", kLangName[lang]);

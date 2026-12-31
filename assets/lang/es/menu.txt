@@ -1,0 +1,2601 @@
+# The F2 menu in Spanish. Made by tools/menu_lang.py build --lang es; how it is read: engine/libs/video/vk_overlay_words.h
+
+# ---- notices and status ----
+en: Settings saved
+es: Ajustes guardados
+en: Settings kept for this session (PS3_OVERLAY_INI is empty)
+es: Ajustes solo para esta sesión (PS3_OVERLAY_INI está vacío)
+en: Could not save the settings
+es: No se pudieron guardar los ajustes
+en: Fullscreen: applies when the game restarts
+es: Pantalla completa: se aplica al reiniciar el juego
+
+# ---- the list of groups ----
+en: Display
+es: Pantalla
+en: Quality
+es: Calidad
+en: World
+es: Mundo
+en: Lighting and effects
+es: Luz y efectos
+en: Controls
+es: Controles
+en: Audio and language
+es: Audio e idioma
+en: Interface
+es: Interfaz
+en: Mods
+es: Mods
+en: Cheats
+es: Trucos
+en: Trophies
+es: Trofeos
+en: Updates and About
+es: Actualizaciones e información
+
+# ---- notices and status ----
+en: Performance HUD off (F1 shows it)
+es: Panel de rendimiento oculto (F1 lo muestra)
+en: Esc is Pause now (it was Enter). F2 opens this port's menu.
+es: Esc ahora es Pausa (antes era Enter). F2 abre el menú de este port.
+en: %s was set when the game started (the launcher or the shell).
+es: %s se fijó al iniciar el juego (desde el lanzador o la terminal).
+en: The change applies now, but that variable wins again next time.
+es: El cambio se aplica ahora, pero esa variable volverá a mandar la próxima vez.
+en: The choice is saved, but that variable wins over it at the next start.
+es: La elección queda guardada, pero esa variable mandará en el próximo inicio.
+en: %s is read when the game starts: a change applies the next time.
+es: %s se lee al iniciar el juego: el cambio se aplica la próxima vez.
+en: %s changes while the game runs.
+es: %s cambia mientras el juego está en marcha.
+en: English
+es: Inglés
+en: UK English
+es: Inglés británico
+en: French
+es: Francés
+en: German
+es: Alemán
+en: Italian
+es: Italiano
+en: Spanish (Spain)
+es: Español (España)
+en: Latin-American Spanish
+es: Español latinoamericano
+en: Portuguese (Portugal)
+es: Portugués (Portugal)
+en: Brazilian Portuguese
+es: Portugués de Brasil
+en: Dutch
+es: Neerlandés
+en: Polish
+es: Polaco
+en: Russian
+es: Ruso
+en: Turkish
+es: Turco
+en: Finnish
+es: Finés
+en: Swedish
+es: Sueco
+en: Danish
+es: Danés
+en: Norwegian
+es: Noruego
+en: Japanese
+es: Japonés
+en: Korean
+es: Coreano
+en: Chinese (traditional)
+es: Chino (tradicional)
+en: Chinese (simplified)
+es: Chino (simplificado)
+en: Arabic
+es: Árabe
+en: Spanish
+es: Español
+en: Portuguese
+es: Portugués
+en: The Arabic texts are missing or damaged, so the game keeps its own language. Install the port again to get them.
+es: Los textos en árabe faltan o están dañados, así que el juego conserva su idioma. Instala el port de nuevo para obtenerlos.
+en: The Arabic texts could not be made from this copy of the game, so it keeps its own language. The log says why.
+es: No se pudieron crear los textos en árabe con esta copia del juego, así que conserva su idioma. El registro dice por qué.
+en: Restarting the game: it comes back at the title screen
+es: Reiniciando el juego: vuelve en la pantalla de título
+
+# ---- question: restart ----
+en: Restart the game?
+es: ¿Reiniciar el juego?
+en: The game closes and starts again with the mods as you set them.
+es: El juego se cierra y vuelve a iniciar con los mods como los dejaste.
+en: It comes back at the title screen: choose Continue there to go on from your last save.
+es: Vuelve en la pantalla de título: elige Continuar para seguir desde tu última partida guardada.
+en: Progress since that save is lost.
+es: Se pierde el progreso posterior a esa partida guardada.
+en: Restart
+es: Reiniciar
+en: Cancel
+es: Cancelar
+
+# ---- question: combine mods ----
+en: Restart to use the combined mods?
+es: ¿Reiniciar para usar los mods combinados?
+en: Combine these mods?
+es: ¿Combinar estos mods?
+en: The game has to restart to load the combined files. It comes back at the title screen:
+es: El juego debe reiniciarse para cargar los archivos combinados. Vuelve en la pantalla de título:
+en: choose Continue there to go on from your last save. Progress since that save is lost.
+es: elige Continuar para seguir desde tu última partida guardada. El progreso posterior se pierde.
+en: Restart now
+es: Reiniciar ahora
+en: Later
+es: Más tarde
+en: The combined files are used after a restart (F2 > Mods > Restart to apply).
+es: Los archivos combinados se usan tras reiniciar (F2 > Mods > Reiniciar para aplicar).
+en: %s changes the same game files as %s.
+es: %s cambia los mismos archivos del juego que %s.
+en: Combine keeps the changes of both. Turning one of them off later takes its changes back out
+es: Combinar conserva los cambios de ambos. Si luego apagas uno, se quitan sus cambios
+en: (the files are built again from the game's own at every start; see merge_log.txt in the mods folder).
+es: (los archivos se rehacen desde los del juego en cada inicio; mira merge_log.txt en la carpeta de mods).
+en: %s: combined; where both change the same bytes, %s's are used
+es: %s: combinado; donde ambos cambian los mismos bytes, se usan los de %s
+en: %s: can't be combined: %s's copy is used, ALL of %s's changes to it are left out
+es: %s: no se puede combinar: se usa la copia de %s y se descartan TODOS los cambios de %s
+en: %d more part(s): combined on their own (they change different places)
+es: %d parte(s) más: combinadas solas (cambian lugares distintos)
+en: Combine
+es: Combinar
+en: Decide later
+es: Decidir después
+en: Nothing to merge.
+es: Nada que combinar.
+
+# ---- question: quit ----
+en: Quit the game?
+es: ¿Salir del juego?
+en: Progress since the last autosave will be lost.
+es: Se perderá el progreso desde el último autoguardado.
+en: Quit
+es: Salir
+en: Quitting the game...
+es: Saliendo del juego...
+
+# ---- notices and status ----
+en: F2: settings    F1: performance HUD
+es: F2: ajustes    F1: panel de rendimiento
+
+# ---- Quality ----
+en: Off
+es: No
+en: FXAA (fast)
+es: FXAA (rápido)
+en: SMAA (sharper)
+es: SMAA (más nítido)
+en: Temporal SMAA (like MSAA)
+es: SMAA temporal (~MSAA)
+en: SMAA + MSAA 2x
+es: SMAA + MSAA 2x
+en: SMAA + MSAA 4x
+es: SMAA + MSAA 4x
+en: Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA costs much more GPU time and needs a restart.
+es: SMAA temporal: líneas finas y bordes cercanos a MSAA 4x con poco costo, algo más suaves en movimiento. MSAA exige mucho más a la gráfica y necesita reiniciar.
+en: Temporal SMAA: thin lines and edges close to MSAA 4x at a small cost, a little softer in motion. MSAA is too heavy for most integrated graphics like yours: 4x can cut the frame rate by more than half. It needs a restart.
+es: SMAA temporal: líneas finas y bordes cercanos a MSAA 4x con poco costo, algo más suaves en movimiento. MSAA es demasiado pesado para la mayoría de gráficas integradas como la tuya: 4x puede quitar más de la mitad de los fps. Necesita reiniciar.
+en: Keeps ropes, wires and fences whole at a distance (restart).
+es: Mantiene enteros los cables, cuerdas y cercas a lo lejos (reiniciar).
+en: Thin lines at a distance
+es: Líneas finas a distancia
+
+# ---- Lighting and effects ----
+en: PS3 (1024)
+es: PS3 (1024)
+en: High (2048)
+es: Alta (2048)
+en: Ultra (4096)
+es: Ultra (4096)
+en: Sharper sun shadows from a larger shadow map. Small GPU cost.
+es: Sombras del sol más nítidas con un mapa de sombras mayor. Poco costo para la gráfica.
+en: PS3
+es: PS3
+en: Far
+es: Lejos
+en: All lighting and effects options are the PS3's -- nothing to compare
+es: Todas las opciones de luz y efectos son las de la PS3: nada que comparar
+en: PS3 look: lighting and effects (F3 = your settings)
+es: Aspecto PS3: luz y efectos (F3 = tus ajustes)
+en: Your settings (F3 = PS3 look)
+es: Tus ajustes (F3 = aspecto PS3)
+
+# ---- notices and status ----
+en: Low
+es: Bajo
+en: Medium
+es: Medio
+en: High
+es: Alto
+en: Ultra
+es: Ultra
+en: lighter settings
+es: ajustes más ligeros
+
+# ---- Controls > Buttons and keys ----
+en: This cell takes a controller button (Esc cancels).
+es: Esta casilla espera un botón del control (Esc cancela).
+en: This cell takes a controller button (Esc or Cancel to stop).
+es: Esta casilla espera un botón del control (Esc o Cancelar para salir).
+en: The game cannot read this mouse button.
+es: El juego no puede leer este botón del ratón.
+en: %s. Saved to %s
+es: %s. Guardado en %s
+en: %s. For this session only: PS3_INPUT_MAP is empty, nothing is saved.
+es: %s. Solo para esta sesión: PS3_INPUT_MAP está vacío, no se guarda nada.
+en: %s, but %s could not be written: it applies until the game closes.
+es: %s, pero no se pudo escribir %s: vale hasta que se cierre el juego.
+en: Controls changed, but input.toml could not be written
+es: Controles cambiados, pero no se pudo escribir input.toml
+en: Bindings reset to the defaults
+es: Controles restablecidos
+en: Change a binding
+es: Cambiar un control
+en: Press a button on the controller.
+es: Pulsa un botón del control.
+en: Press a key or a mouse button (or turn the wheel).
+es: Pulsa una tecla o un botón del ratón (o gira la rueda).
+en: Esc cancels.
+es: Esc cancela.
+en: Esc cancels (Circle on a controller too).
+es: Esc cancela (Círculo en el control también).
+en: No controller is connected.
+es: No hay ningún control conectado.
+en: Closes by itself in %d s.
+es: Se cierra solo en %d s.
+en: Clear
+es: Borrar
+en: The PS / Xbox / Home button belongs to the system.
+es: El botón PS / Xbox / Inicio pertenece al sistema.
+en: %s: %s cleared
+es: %s: %s borrado
+en: %s: no mouse input
+es: %s: sin entrada de ratón
+en: Nothing pressed: the binding is unchanged
+es: No se pulsó nada: el control sigue igual
+en: %s is already on %s
+es: %s ya está en %s
+en: Already in use
+es: Ya está en uso
+en: %s is already used by %s.
+es: %s ya lo usa %s.
+en: Swap: %s gets %s instead.
+es: Intercambiar: %s recibe %s a cambio.
+en: Swap: %s goes to %s, and %s is left without it.
+es: Intercambiar: %s pasa a %s, y %s se queda sin él.
+en: (The other controls just lose it.)
+es: (Los otros controles solo lo pierden.)
+en: Swap
+es: Intercambiar
+en: Reset the controls?
+es: ¿Restablecer los controles?
+en: Every key, mouse button and controller button back to the defaults?
+es: ¿Volver a los valores de fábrica en todas las teclas y botones?
+en: input.toml keeps its comments and its other settings (mouse, sticks).
+es: input.toml conserva sus comentarios y sus otros ajustes (ratón, palancas).
+en: Reset
+es: Restablecer
+
+# ---- notices and status ----
+en: Unlimited
+es: Sin límite
+
+# ---- Display ----
+en: Frame rate cap
+es: Límite de fps
+en: %d (custom)
+es: %d (personalizado)
+en: 60 is the target. Higher caps suit 120 Hz+ screens.
+es: 60 es el objetivo. Más alto conviene en pantallas de 120 Hz o más.
+en: This display: %d Hz.
+es: Esta pantalla: %d Hz.
+en: V-Sync
+es: V-Sync
+en: On
+es: Sí
+en: Fast (Mailbox)
+es: Rápido (Mailbox)
+en: Off (Immediate)
+es: No (inmediato)
+en: Fast: low input lag, no tearing. Off may tear.
+es: Rápido: poco retraso y sin cortes en la imagen. Sin V-Sync puede haber cortes.
+en: Fullscreen
+es: Pantalla completa
+en: Borderless. Also Alt+Enter or F11.
+es: Sin bordes. También con Alt+Enter o F11.
+en: Capture-friendly window
+es: Ventana apta para captura
+en: Lets Lossless Scaling and OBS grab the game.
+es: Permite que Lossless Scaling y OBS capturen el juego.
+en: Aspect ratio
+es: Formato de imagen
+en: Auto
+es: Automático
+en: Auto follows your screen. 4:3 narrows the view; ultrawide shows more of the city.
+es: Automático sigue tu pantalla. 4:3 estrecha la vista; ultrapanorámico muestra más ciudad.
+en: Now %s: window %d x %d, game image %u x %u.
+es: Ahora %s: ventana %d x %d, imagen del juego %u x %u.
+en: Field of view
+es: Campo de visión
+en: 100% is the game's own camera.
+es: 100% es la cámara propia del juego.
+en: The free camera now sees %.0f° across, %.0f° up and down.
+es: La cámara libre ahora abarca %.0f° a lo ancho y %.0f° a lo alto.
+en: Not in this build (its lift has no camera hooks).
+es: No está en esta versión (le faltan los enlaces de cámara).
+en: First person
+es: Primera persona
+en: Play through Cole's own eyes. R3 or the T key changes it while you play.
+es: Juega con los ojos de Cole. R3 o la tecla T la cambian mientras juegas.
+en: First person view
+es: Vista en primera persona
+en: How much you see from side to side.
+es: Cuánto ves de lado a lado.
+en: View movement
+es: Movimiento de la vista
+en: Steps, landings and hits. 0% is a still view.
+es: Pasos, caídas y golpes. 0% es una vista quieta.
+en: Sense of speed
+es: Sensación de velocidad
+en: The wider view, the wind and the soft edges when Cole flies, falls or rides. 0% is off.
+es: La vista más amplia, el viento y los bordes suaves cuando Cole vuela, cae o se desliza. 0% la apaga.
+en: Menu theme
+es: Tema del menú
+en: Hero
+es: Héroe
+en: Infamous
+es: Infame
+en: Blue or red menu colours.
+es: Menú en colores azules o rojos.
+en: HUD scale
+es: Tamaño del HUD
+en: The game's meters, minimap and prompts. 100% is the game's own size.
+es: Medidores, minimapa y avisos del juego. 100% es el tamaño propio del juego.
+en: Quick save now
+es: Guardado rápido ahora
+en: Save
+es: Guardar
+en: Saves where you are, without a question. The F5 key does the same while you play.
+es: Guarda donde estás, sin preguntar. La tecla F5 hace lo mismo mientras juegas.
+en: Load the quick save
+es: Cargar el guardado rápido
+en: Load
+es: Cargar
+en: Goes back to your last quick save. The F8 key does the same while you play.
+es: Vuelve a tu último guardado rápido. La tecla F8 hace lo mismo mientras juegas.
+en: Quick save keys
+es: Teclas de guardado rápido
+en: F5 saves and F8 loads. The last three quick saves are kept.
+es: F5 guarda y F8 carga. Se conservan los tres últimos guardados rápidos.
+en: Keep a save of every mission
+es: Conservar un guardado de cada misión
+en: Each mission you reach is kept, so you can go back to any of them: Load Game > Missions.
+es: Se conserva cada misión a la que llegas, para volver a cualquiera: Cargar partida > Misiones.
+en: Play time on the screen
+es: Tiempo de juego en pantalla
+en: A clock at the top for speedruns. It stands still in menus and while loading.
+es: Un reloj arriba para speedruns. Se detiene en los menús y al cargar.
+
+# ---- Quality ----
+en: Your PC is CPU-limited now (busiest thread %.0f%): a smaller render size will not add fps here.
+es: Ahora el procesador limita tu PC (hilo más ocupado %.0f%): bajar la resolución no dará más fps aquí.
+en: Fps can rise only if the graphics card is the limit.
+es: Los fps solo pueden subir si el límite es la tarjeta gráfica.
+en: It saves graphics card work only: no fps gain when the CPU is the limit.
+es: Solo alivia a la tarjeta gráfica: no da fps cuando el límite es el procesador.
+en: Custom
+es: Personalizado
+en: Low: 720p, FXAA, 4x filtering, 70% detail, 50% crowd, reduced far shadows, the PS3's shadows, AO and effects. For 4-core PCs and GTX 1050-class cards.
+es: Bajo: 720p, FXAA, filtrado 4x, 70% de detalle, 50% de gente, menos sombras lejanas, y sombras, AO y efectos de la PS3. Para PC de 4 núcleos y gráficas tipo GTX 1050.
+en: Medium: 1080p, SMAA, 8x filtering, 100% detail, 75% crowd, High shadows, Full AO, High effects.
+es: Medio: 1080p, SMAA, filtrado 8x, 100% de detalle, 75% de gente, sombras altas, AO completa, efectos altos.
+en: High: 1080p, SMAA, 16x filtering, 100% detail and crowd, High shadows, Full high AO, Full effects (the port's defaults).
+es: Alto: 1080p, SMAA, filtrado 16x, 100% de detalle y gente, sombras altas, AO completa alta, efectos completos (lo normal del port).
+en: Ultra: 1440p, Temporal SMAA, 16x filtering, 150% detail, Ultra shadows, Full high AO, Full effects. For strong PCs.
+es: Ultra: 1440p, SMAA temporal, filtrado 16x, 150% de detalle, sombras ultra, AO completa alta, efectos completos. Para PC potentes.
+en: Custom: your own mix. Pick a level to set them all.
+es: Personalizado: tu propia mezcla. Elige un nivel para fijarlo todo.
+en: Auto: the level for this PC, from its graphics memory, graphics type, processor cores and screen. A setting you change stays yours.
+es: Automático: el nivel para este PC, según su memoria y tipo de gráfica, sus núcleos y su pantalla. Lo que cambies tú se respeta.
+en: Quality preset
+es: Nivel de calidad
+en: Sets resolution, anti-aliasing, texture filtering, detail, crowd, shadows, AO and effects together. Change one of them: Custom.
+es: Fija a la vez resolución, suavizado de bordes, filtrado, detalle, gente, sombras, AO y efectos. Si cambias uno: Personalizado.
+en: Showing the PS3 look: press F3 for yours.
+es: Se muestra el aspecto PS3: pulsa F3 para ver el tuyo.
+en: Internal resolution
+es: Resolución interna
+en: 720p
+es: 720p
+en: 1080p
+es: 1080p
+en: 1440p
+es: 1440p
+en: 4K
+es: 4K
+en: The game's resolution: what it is drawn at. Lower = faster, higher = sharper.
+es: La resolución a la que se dibuja el juego. Menor = más rápido, mayor = más nítido.
+en: Instant (a short reload). Now %u x %u.
+es: Al instante (una breve recarga). Ahora %u x %u.
+en: Now %u x %u. A restart is needed to see a change.
+es: Ahora %u x %u. Hay que reiniciar para ver el cambio.
+en: Dynamic resolution
+es: Resolución dinámica
+en: Lowers the game's resolution while the graphics card cannot keep the frame rate, and raises it again after. The HUD and menus stay sharp. Not with MSAA or a wide picture.
+es: Baja la resolución del juego cuando la gráfica no alcanza los fps y la vuelve a subir después. El HUD y los menús siguen nítidos. No funciona con MSAA ni con imagen ultrapanorámica.
+en: Off: not with MSAA anti-aliasing.
+es: Desactivada: no funciona con el suavizado MSAA.
+en: Lowest resolution
+es: Resolución mínima
+en: How far dynamic resolution may go down, as a share of the internal resolution.
+es: Hasta dónde puede bajar la resolución dinámica, como parte de la resolución interna.
+en: Upscaler quality
+es: Calidad del escalado
+en: DLAA / native (100%)
+es: DLAA / nativo (100%)
+en: Ultra Quality
+es: Ultra calidad
+en: Balanced
+es: Equilibrado
+en: Performance
+es: Rendimiento
+en: Ultra Performance
+es: Ultra rendimiento
+en: Draws the game smaller than the window and upscales it. The HUD stays sharp. Saves graphics card work only. Ultra Quality = 77% of the window, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33% (for 4K screens). DLAA / native (100%) draws it at the window's size and uses the Upscaler below only to smooth jagged edges (DLSS: DLAA); that costs some graphics card time instead. Off = Internal resolution.
+es: Dibuja el juego más pequeño que la ventana y lo amplía. El HUD sigue nítido. Solo alivia a la tarjeta gráfica. Ultra calidad = 77% de la ventana, Calidad 67%, Equilibrado 59%, Rendimiento 50%, Ultra rendimiento 33% (para pantallas 4K). DLAA / nativo (100%) lo dibuja al tamaño de la ventana y usa el Escalador de abajo solo para suavizar bordes (DLSS: DLAA); eso cuesta algo de gráfica. No = Resolución interna.
+en: Instant (a short reload).
+es: Al instante (una breve recarga).
+en: On: the game and the HUD at %u x %u, anti-aliased by the Upscaler below.
+es: Activo: juego y HUD a %u x %u, con los bordes suavizados por el Escalador de abajo.
+en: On: the game at %u x %u, the HUD at the window's size.
+es: Activo: el juego a %u x %u, el HUD al tamaño de la ventana.
+en: Off now.
+es: Ahora está apagado.
+en: A restart is needed to see a change.
+es: Hay que reiniciar para ver el cambio.
+en: Upscaler
+es: Escalador
+en: FSR 1
+es: FSR 1
+en: FSR
+es: FSR
+en: DLSS
+es: DLSS
+en: Now: FSR 1.
+es: Ahora: FSR 1.
+en: Turn on Upscaler quality to use it.
+es: Activa Calidad del escalado para usarlo.
+en: Auto picked DLAA (DLSS at 100%, NVIDIA RTX).
+es: Automático eligió DLAA (DLSS al 100%, NVIDIA RTX).
+en: Auto picked DLSS (NVIDIA RTX).
+es: Automático eligió DLSS (NVIDIA RTX).
+en: Now: DLAA (DLSS at 100%, NVIDIA), experimental.
+es: Ahora: DLAA (DLSS al 100%, NVIDIA), experimental.
+en: Now: DLSS (NVIDIA), experimental.
+es: Ahora: DLSS (NVIDIA), experimental.
+en: How the smaller picture is enlarged. Auto (default): DLSS on NVIDIA RTX cards, else FSR. FSR 1: steady, any GPU. FSR and DLSS (DLSS on NVIDIA RTX): sharper when the view is still, but the game has no motion data for people and effects, so those can look rougher or trail a little while they move. None of them adds fps when the CPU is the limit. At DLAA / native (100%), FSR and DLSS (then DLAA) only smooth jagged edges; FSR 1 does nothing there.
+es: Cómo se amplía la imagen pequeña. Automático (normal): DLSS en NVIDIA RTX; si no, FSR. FSR 1: estable, en cualquier gráfica. FSR y DLSS (DLSS en NVIDIA RTX): más nítidos con la vista quieta, pero el juego no da datos de movimiento de personas y efectos, que pueden verse ásperos o dejar algo de rastro al moverse. Ninguno da fps si el límite es el procesador. En DLAA / nativo (100%), FSR y DLSS (entonces DLAA) solo suavizan bordes; FSR 1 no hace nada ahí.
+en: Anti-aliasing
+es: Suavizado de bordes
+en: Not in use now (upscaling, MSAA or this PC): plain SMAA instead.
+es: No se usa ahora (escalado, MSAA o este PC): SMAA normal en su lugar.
+en: Thin lines
+es: Líneas finas
+en: Sharpening
+es: Nitidez
+en: Crisper textures after scaling.
+es: Texturas más nítidas tras el escalado.
+en: Texture filtering
+es: Filtrado de texturas
+en: 2x
+es: 2x
+en: 4x
+es: 4x
+en: 8x
+es: 8x
+en: 16x
+es: 16x
+en: Keeps floors and streets sharp into the distance.
+es: Mantiene nítidos los suelos y calles a lo lejos.
+en: Upscaling
+es: Ampliación
+en: CAS
+es: CAS
+en: Bilinear
+es: Bilineal
+en: Used when the window is bigger than the game image.
+es: Se usa cuando la ventana es más grande que la imagen del juego.
+en: In use now: the window is bigger than the game image.
+es: En uso ahora: la ventana es más grande que la imagen del juego.
+en: Not in use now: the window is not bigger than the game image.
+es: No se usa ahora: la ventana no es más grande que la imagen del juego.
+en: Mesh trimming
+es: Recorte de mallas
+en: Render res
+es: Resolución de dibujo
+en: PS3 720p
+es: PS3 720p
+en: Skips triangles too small to see.
+es: Omite triángulos demasiado pequeños para verse.
+en: Not in this build (no tools/spu_patches.txt in its lift).
+es: No está en esta versión (falta tools/spu_patches.txt).
+en: Leaves holes above 720p.
+es: Deja huecos por encima de 720p.
+en: Far shadow detail
+es: Detalle de sombras lejanas
+en: Full
+es: Completo
+en: Reduced
+es: Reducido
+en: Reduced: small far objects cast no distant shadow (graphics thread ~12% lighter).
+es: Reducido: los objetos pequeños y lejanos no proyectan sombra (el hilo de gráficos trabaja ~12% menos).
+en: Multithreaded rendering
+es: Dibujo en varios hilos
+en: Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.
+es: Usa un segundo núcleo para los gráficos. Más rápido con 6 núcleos o más; puede ser más lento en la Steam Deck.
+en: Now: %s (default for this PC: %s).
+es: Ahora: %s (normal en este PC: %s).
+en: Detail distance
+es: Distancia de detalle
+en: How far detailed models reach. 100% = Normal; 70% ~ Low; 150% ~ High; 250% ~ Ultra. Drag for your compromise.
+es: Hasta dónde llegan los modelos detallados. 100% = Normal; 70% ~ Bajo; 150% ~ Alto; 250% ~ Ultra. Arrastra hasta tu punto ideal.
+en: Higher = sharper far objects, more cost. Lower = fewer draws, more FPS.
+es: Mayor = objetos lejanos más nítidos, más costo. Menor = menos trabajo, más fps.
+en: The far skyline does not change.
+es: El horizonte lejano no cambia.
+en: Crowd density
+es: Cantidad de gente
+en: How many people walk the streets. Fewer = lighter on the CPU (more FPS on 4-6 core CPUs).
+es: Cuánta gente camina por las calles. Menos = más ligero para el procesador (más fps con 4 a 6 núcleos).
+en: Missions and story characters stay as they are. People already out walk off over time.
+es: Las misiones y los personajes de la historia no cambian. Quienes ya están en la calle se van con el tiempo.
+en: Not in this build (its lift has no population hook).
+es: No está en esta versión (le falta el enlace de población).
+en: Depth of field
+es: Profundidad de campo
+en: Cutscenes
+es: Escenas
+en: The game's background blur.
+es: El desenfoque de fondo del juego.
+en: No game camera yet: off everywhere until you play.
+es: Aún no hay cámara del juego: apagado hasta que juegues.
+en: Edge blur
+es: Desenfoque de bordes
+en: The game's soft screen edges.
+es: Los bordes suaves de la pantalla del juego.
+en: HD texture pack
+es: Paquete de texturas HD
+en: Sharper, more detailed textures from the HD pack (a separate download into the hdtex folder).
+es: Texturas más nítidas y detalladas del paquete HD (se descarga aparte, en la carpeta hdtex).
+en: This PC: %s Pack: %u textures, up to %u px a side here.
+es: Este PC: %s Paquete: %u texturas, hasta %u px por lado aquí.
+en: This PC: %s No pack in %s (run Setup.exe: its "add its zip" puts the pack there).
+es: Este PC: %s No hay paquete en %s (abre Setup.exe: su opción "add its zip", añadir su zip, lo pone ahí).
+en: Smaller video cards load each texture at a lower size from the same pack.
+es: Las gráficas con menos memoria cargan cada textura más pequeña del mismo paquete.
+en: Benchmark
+es: Prueba de rendimiento
+en: Open
+es: Abrir
+en: A fixed tour of the city, the same on every PC: how fast this PC is, how much work a frame is, and what limits it.
+es: Un recorrido fijo por la ciudad, igual en todos los PC: qué tan rápido es este PC, cuánto trabajo hay por imagen y qué lo limita.
+
+# ---- Audio and language ----
+en: As game
+es: Como el juego
+en: %s (not on disc)
+es: %s (no está en el disco)
+en: Master volume
+es: Volumen general
+en: All game sound.
+es: Todo el sonido del juego.
+en: Music volume
+es: Volumen de la música
+en: Adjust the in-game score.
+es: Ajusta la música del juego.
+en: Speakers
+es: Altavoces
+en: Stereo
+es: Estéreo
+en: The game's own surround sound. Auto: as your PC's sound settings say. Choose Stereo if your headphones call themselves 7.1.
+es: El sonido envolvente propio del juego. Automático: según los ajustes de sonido del PC. Elige Estéreo si tus auriculares se anuncian como 7.1.
+en: Auto (%s)
+es: Automático (%s)
+en: Automatic
+es: Automático
+en: Game language
+es: Idioma del juego
+en: Menus, subtitles and dub follow it.
+es: Los menús, subtítulos y voces lo siguen.
+en: No %s dub on this disc: the voices stay %s.
+es: No hay voces en %s en este disco: siguen en %s.
+en: Now: told %s, voice %s, text %s.
+es: Ahora: pedido %s, voces %s, texto %s.
+en: Voice
+es: Voces
+en: Dialogue and movie voices. Only dubs on your disc.
+es: Voces de diálogos y videos. Solo los doblajes de tu disco.
+en: This disc has one dub: %s.
+es: Este disco tiene un solo doblaje: %s.
+en: Text
+es: Texto
+en: Menus, HUD and subtitles. A change applies when the game starts again.
+es: Menús, HUD y subtítulos. El cambio se aplica al volver a iniciar el juego.
+en: Arabic (not in use)
+es: Árabe (no se usa)
+en: No language files found on this disc.
+es: No se encontraron archivos de idioma en este disco.
+en: Menu language
+es: Idioma del menú
+en: The language of this menu and its messages.
+es: El idioma de este menú y sus mensajes.
+en: This PC has no font with Chinese letters, so the menu stays English.
+es: Este PC no tiene una fuente con letras chinas, así que el menú sigue en inglés.
+en: Automatic: Arabic when the game's text is Arabic, Portuguese or Spanish when the game's text or the PC is, Chinese when the PC is, else English.
+es: Automático: árabe si el texto del juego está en árabe; portugués o español si lo está el texto del juego o el PC; chino si lo está el PC; si no, inglés.
+
+# ---- Controls ----
+en: Input
+es: Entrada
+en: Both
+es: Ambos
+en: Controller
+es: Control
+en: Keyboard
+es: Teclado
+en: Play with a controller, keyboard and mouse, or both.
+es: Juega con control, con teclado y ratón, o con ambos.
+en: Controller input is off for this run (PS3_PAD_SDL=0).
+es: El control está desactivado en esta sesión (PS3_PAD_SDL=0).
+en: No controller connected (one switched on is picked up).
+es: No hay control conectado (si enciendes uno, se detecta).
+en: Button icons
+es: Iconos de botones
+en: PlayStation
+es: PlayStation
+en: Xbox
+es: Xbox
+en: Which button pictures the game shows.
+es: Qué dibujos de botones muestra el juego.
+en: Showing now: %s.
+es: Ahora se muestra: %s.
+en: keyboard and mouse
+es: teclado y ratón
+en: Vibration
+es: Vibración
+en: Controller rumble.
+es: Vibración del control.
+en: Vibration strength
+es: Fuerza de la vibración
+en: 100% is the game's.
+es: 100% es la del juego.
+en: Trigger effects (DualSense)
+es: Efectos de gatillos (DualSense)
+en: Light
+es: Suave
+en: PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.
+es: Solo control de PS5, por cable o Bluetooth, no por Steam Input. L2 late mientras Cole absorbe energía y R2 ofrece resistencia. Nuevo: cuéntanos cómo se siente.
+en: Mouse camera
+es: Cámara con ratón
+en: Like a stick
+es: Como una palanca
+en: Direct
+es: Directa
+en: Direct turns the camera by how far the mouse moves.
+es: Directa gira la cámara según cuánto se mueve el ratón.
+en: The mouse camera is off (PS3_MOUSE=0 or input.toml).
+es: La cámara con ratón está apagada (PS3_MOUSE=0 o input.toml).
+en: Direct needs this build's camera hook: like a stick until then.
+es: Directa necesita el enlace de cámara de esta versión: como una palanca hasta entonces.
+en: Mouse sensitivity
+es: Sensibilidad del ratón
+en: Camera speed.
+es: Velocidad de la cámara.
+en: Invert mouse up / down
+es: Invertir ratón arriba / abajo
+en: Moving the mouse up looks down.
+es: Mover el ratón hacia arriba mira hacia abajo.
+en: Aiming sensitivity
+es: Sensibilidad al apuntar
+en: Camera speed while aiming (Direct).
+es: Velocidad de la cámara al apuntar (Directa).
+en: Map speed (controller)
+es: Velocidad del mapa (control)
+en: How fast the World Map pans with a controller's stick. 100% is the game's.
+es: Qué tan rápido se mueve el mapa con la palanca. 100% es la del juego.
+en: This build of the game has no map speed.
+es: Esta versión del juego no tiene velocidad de mapa.
+en: Map speed (WASD)
+es: Velocidad del mapa (WASD)
+en: How fast the World Map pans with the movement keys. Hold Shift for double speed.
+es: Qué tan rápido se mueve el mapa con las teclas de movimiento. Mantén Shift para ir al doble.
+en: Alternate Mouse & Keyboard Map Panning
+es: Mapa con ratón y teclado (alternativo)
+en: On the World Map: the mouse and WASD pan, the scroll wheel zooms.
+es: En el mapa: el ratón y WASD lo mueven, la rueda acerca y aleja.
+en: Map speed (mouse)
+es: Velocidad del mapa (ratón)
+en: How fast the World Map pans with the mouse (alternate panning).
+es: Qué tan rápido se mueve el mapa con el ratón (modo alternativo).
+en: Buttons and keys
+es: Botones y teclas
+en: Remap
+es: Reasignar
+en: Change any button or key.
+es: Cambia cualquier botón o tecla.
+en: Saved to %s.
+es: Guardado en %s.
+en: For this session only (PS3_INPUT_MAP is empty).
+es: Solo para esta sesión (PS3_INPUT_MAP está vacío).
+
+# ---- Interface ----
+en: Measuring...
+es: Midiendo...
+en: Now: CPU %.0f%, RSX %.0f%, busiest other thread %.0f%.
+es: Ahora: CPU %.0f%, RSX %.0f%, otro hilo más ocupado %.0f%.
+en: Now: CPU %.1f cores.
+es: Ahora: CPU %.1f núcleos.
+en: Performance HUD (F1)
+es: Panel de rendimiento (F1)
+en: FPS and frame times while you play.
+es: Fps y tiempos por imagen mientras juegas.
+en: GPU: %s (Vulkan).
+es: Gráfica: %s (Vulkan).
+en: Corner
+es: Esquina
+en: Top left
+es: Arriba a la izquierda
+en: Top right
+es: Arriba a la derecha
+en: Bottom left
+es: Abajo a la izquierda
+en: Bottom right
+es: Abajo a la derecha
+en: Where the HUD sits.
+es: Dónde se coloca el panel.
+en: Background opacity
+es: Opacidad del fondo
+en: How solid the HUD panel is.
+es: Qué tan sólido es el fondo del panel.
+en: Frame time graph
+es: Gráfico de tiempos
+en: A line that shows hitches.
+es: Una línea que muestra los tirones.
+en: CPU use
+es: Uso del procesador
+en: Per-thread load.
+es: Carga de cada hilo.
+en: Debug tool (F4)
+es: Herramienta de depuración (F4)
+en: Close
+es: Cerrar
+en: Shows what the game is doing: what limits the frame rate, freezes and their causes, every part of the PC version with its switch.
+es: Muestra qué hace el juego: qué limita los fps, los congelamientos y sus causas, y cada parte de la versión de PC con su interruptor.
+en: F4 opens it over the game, F4 again gives it the mouse, once more closes it. Ctrl+F4 saves a report.
+es: F4 la abre sobre el juego, F4 otra vez le da el ratón y una más la cierra. Ctrl+F4 guarda un informe.
+
+# ---- Lighting and effects ----
+en: Needs the GPU lighting path (the launcher's -SpuLighting turns it off).
+es: Necesita la iluminación por gráfica (la opción -SpuLighting del lanzador la apaga).
+en: Shadow softness
+es: Suavidad de las sombras
+en: Soft
+es: Suave
+en: Softer
+es: Más suave
+en: Softest
+es: Muy suave
+en: Softer shadow edges.
+es: Bordes de sombra más suaves.
+en: Shadow quality
+es: Calidad de las sombras
+en: Shadow distance
+es: Distancia de las sombras
+en: How far from Cole the sun's shadows stay sharp. Far costs some speed in crowds.
+es: Hasta qué distancia de Cole siguen nítidas las sombras del sol. Lejos cuesta algo de velocidad entre multitudes.
+en: Ambient occlusion
+es: Oclusión ambiental
+en: Full, high
+es: Completa, alta
+en: Soft darkening in corners and under objects.
+es: Oscurece suavemente rincones y zonas bajo los objetos.
+en: AO strength
+es: Fuerza de la AO
+en: Smooth light gradients
+es: Degradados de luz suaves
+en: Removes banding in skies and light.
+es: Quita las bandas en cielos y luces.
+en: Shadows
+es: Sombras
+en: Lift or lower the darks.
+es: Aclara u oscurece las zonas oscuras.
+en: Midtones
+es: Medios tonos
+en: Lift or lower the middle.
+es: Aclara u oscurece los tonos medios.
+en: Highlights
+es: Luces altas
+en: Lift or lower the brights.
+es: Aclara u oscurece las zonas claras.
+en: Clarity
+es: Claridad
+en: Local contrast, more depth.
+es: Contraste local, más profundidad.
+en: PS3 look (F3)
+es: Aspecto PS3 (F3)
+en: Yours
+es: Tuyo
+en: Show
+es: Mostrar
+en: Flips lighting and effects to the PS3 look. Hold F3 to peek.
+es: Pasa la luz y los efectos al aspecto PS3. Mantén F3 para echar un vistazo.
+en: Reset to the PS3 look
+es: Volver al aspecto PS3
+en: Lighting: every option back to the PS3 look
+es: Luz: todas las opciones vuelven al aspecto PS3
+en: Every lighting option back to the game's own.
+es: Todas las opciones de luz vuelven a las del juego.
+en: Effects resolution
+es: Resolución de efectos
+en: Fire, smoke and particles.
+es: Fuego, humo y partículas.
+en: Glow and blur
+es: Resplandor y desenfoque
+en: PS3 smooth
+es: PS3 suave
+en: Bloom around lights and powers.
+es: Resplandor alrededor de luces y poderes.
+en: Depth of field resolution
+es: Resolución de la profundidad de campo
+en: The background blur's own pictures. Render res: smooth, not blocky.
+es: Las imágenes propias del desenfoque de fondo. Resolución de dibujo: suave, sin cuadros.
+
+# ---- Mods ----
+en: Use mods
+es: Usar mods
+en: Turn all game mods on or off.
+es: Activa o desactiva todos los mods del juego.
+en: No mods folder: start with "Play inFAMOUS 2" (or set PS3_GAME_MODS_DIR).
+es: No hay carpeta de mods: inicia con "Play inFAMOUS 2" (o define PS3_GAME_MODS_DIR).
+en: The mods differ from this session: they apply after a restart.
+es: Los mods difieren de esta sesión: se aplican tras reiniciar.
+en: Restart to apply
+es: Reiniciar para aplicar
+en: Starts the game again with the mods as set (back at the title screen).
+es: Inicia el juego de nuevo con los mods elegidos (vuelve en la pantalla de título).
+en: Cole's guns
+es: Armas de Cole
+en: A Weapons tab in the Powers menu. Nothing changes until you pick a gun there.
+es: Una pestaña Armas en el menú de Poderes. Nada cambia hasta que elijas un arma allí.
+en: Mods folder
+es: Carpeta de mods
+en: Drop mods here, one folder each.
+es: Pon los mods aquí, una carpeta para cada uno.
+en: No mods folder.
+es: No hay carpeta de mods.
+en: Look for new mods
+es: Buscar mods nuevos
+en: Scan
+es: Buscar
+en: Reads the mods folder again.
+es: Vuelve a leer la carpeta de mods.
+en: Install from a zip
+es: Instalar desde un zip
+en: Mod zips in Downloads and the mods folder. Only mod files are taken out.
+es: Zips de mods en Descargas y en la carpeta de mods. Solo se extraen los archivos del mod.
+en: Your mods (%d)
+es: Tus mods (%d)
+en: No mods yet: install one from a zip
+es: Aún no hay mods: instala uno desde un zip
+en: Folder: %s
+es: Carpeta: %s
+en: Script mod: %d script(s), on and off at once
+es: Mod de script: %d script(s), se activa y desactiva al momento
+en: Live mod: %d texture patch(es), %d xpps patch(es), on and off at once
+es: Mod en vivo: %d parche(s) de textura, %d parche(s) xpps, se activa y desactiva al momento
+en: Combine with the mods it conflicts with
+es: Combinar con los mods con los que choca
+en: It and %s change the same bytes in %d place(s) of the game files: combine them to use both.
+es: Este y %s cambian los mismos bytes en %d lugar(es) de los archivos del juego: combínalos para usar ambos.
+en: Combined
+es: Combinado
+en: Change
+es: Cambiar
+en: Used together with %s. Change whose bytes are used where both change the same place.
+es: Se usa junto con %s. Cambia cuáles bytes se usan donde ambos tocan el mismo lugar.
+en: Use this one instead
+es: Usar este en su lugar
+en: Use
+es: Usar
+en: An option of %s.
+es: Una opción de %s.
+en: Options
+es: Opciones
+en: One at a time: they all change the same texture.
+es: Uno a la vez: todos cambian la misma textura.
+en: Pick one.
+es: Elige uno.
+en: Texture packs
+es: Paquetes de texturas
+en: Texture mod pack
+es: Paquete de mods de texturas
+en: Texture mods: replacement textures from the packs folder. Not the HD texture pack (the row above).
+es: Mods de texturas: reemplazos de la carpeta de paquetes. No es el paquete de texturas HD (la fila de arriba).
+en: %u file(s) in use, %u upload(s) replaced.
+es: %u archivo(s) en uso, %u textura(s) reemplazada(s).
+en: No texture mod in use.
+es: No hay mods de texturas en uso.
+en: Reload pack files
+es: Recargar archivos del paquete
+en: Reload
+es: Recargar
+en: Picks up files you changed or added.
+es: Toma los archivos que cambiaste o añadiste.
+en: Packs folder: %s
+es: Carpeta de paquetes: %s
+en: No packs folder: make work\\texpacks or set PS3_MODS_DIR.
+es: No hay carpeta de paquetes: crea work\\texpacks o define PS3_MODS_DIR.
+en: Dump textures
+es: Extraer texturas
+en: Saves the game's textures to make a pack. Slows the game; off at the next start.
+es: Guarda las texturas del juego para hacer un paquete. Vuelve lento el juego; apagado en el próximo inicio.
+en: Writing to the packs folder's _dump.
+es: Escribiendo en _dump, en la carpeta de paquetes.
+
+# ---- Mods > Install from a zip ----
+en: Replace
+es: Reemplazar
+en: Install
+es: Instalar
+en: Cannot be installed.
+es: No se puede instalar.
+en: No mod zip files in Downloads or the mods folder
+es: No hay zips de mods en Descargas ni en la carpeta de mods
+en: %d other zip file(s) there are not mods
+es: Otros %d zip(s) que hay ahí no son mods
+en: Choose another file
+es: Elegir otro archivo
+en: Browse
+es: Examinar
+en: Opens the Windows file window (Alt+Tab if it stays behind).
+es: Abre la ventana de archivos de Windows (Alt+Tab si queda detrás).
+en: Look again
+es: Buscar otra vez
+en: Refresh
+es: Actualizar lista
+en: Lists the zip files again.
+es: Vuelve a listar los zips.
+
+# ---- Updates and About ----
+en: Updates
+es: Actualizaciones
+en: Check now
+es: Buscar ahora
+en: RecompLauncher installs each new release by itself.
+es: RecompLauncher instala solo cada versión nueva.
+en: A git clone: "git pull", then Setup.exe builds it.
+es: Un clon de git: "git pull" y luego Setup.exe lo compila.
+en: Start the game with "Play inFAMOUS 2" from a Setup folder to get updates here.
+es: Inicia el juego con "Play inFAMOUS 2" desde una carpeta de Setup para recibir actualizaciones aquí.
+en: Asking...
+es: Consultando...
+en: Asking GitHub...
+es: Consultando GitHub...
+en: %s out
+es: %s disponible
+en: New
+es: Nuevo
+en: Newest
+es: La más nueva
+en: Downloads only what changed.
+es: Descarga solo lo que cambió.
+en: Update when I quit
+es: Actualizar al salir
+en: The update starts when you quit the game
+es: La actualización empieza cuando salgas del juego
+en: No update: the game quits as usual
+es: Sin actualizar: el juego se cierra como siempre
+en: Setup updates the game after you quit. Saves, settings and mods stay.
+es: Setup actualiza el juego cuando sales. Partidas, ajustes y mods se conservan.
+en: Quit and update now
+es: Salir y actualizar ahora
+en: Update
+es: Actualizar
+en: Quits now; Setup updates in its own window (a few minutes).
+es: Sale ahora; Setup actualiza en su propia ventana (unos minutos).
+en: Run Setup.exe and choose "Update to the latest version"
+es: Abre Setup.exe y elige "Update to the latest version" (actualizar)
+en: What's new in %s
+es: Novedades de %s
+en: Read
+es: Leer
+en: The release notes.
+es: Las notas de la versión.
+en: Check automatically
+es: Buscar automáticamente
+en: Looks for a new version at start (at most every 6 hours).
+es: Busca una versión nueva al iniciar (como máximo cada 6 horas).
+
+# ---- Cheats ----
+en: Remember cheats
+es: Recordar trucos
+en: Keep cheats on after a restart.
+es: Mantiene los trucos activos tras reiniciar.
+en: One-time actions (Add ...) are never repeated.
+es: Las acciones de una sola vez (Añadir ...) nunca se repiten.
+en: All cheats are off at every start.
+es: Todos los trucos empiezan apagados en cada inicio.
+en: The game writes it into your save the next time it saves.
+es: El juego lo escribe en tu partida la próxima vez que guarde.
+en: None yet
+es: Ninguno todavía
+en: Unavailable: %s.
+es: No disponible: %s.
+en: Not applied: the game refused it just now.
+es: No se aplicó: el juego lo rechazó en este momento.
+
+# ---- Updates and About ----
+en: inFAMOUS 2 PC port
+es: inFAMOUS 2, port para PC
+en: by Sami Enazi
+es: por Sami Enazi
+en: Uses NVIDIA DLSS
+es: Usa NVIDIA DLSS
+en: DLSS and DLAA on NVIDIA RTX cards
+es: DLSS y DLAA en tarjetas NVIDIA RTX
+en: Uses AMD FidelityFX FSR
+es: Usa AMD FidelityFX FSR
+en: FSR 3.1 / 4 upscaling on any graphics card
+es: Escalado FSR 3.1 / 4 en cualquier tarjeta gráfica
+en: Project page
+es: Página del proyecto
+en: Opens in your browser.
+es: Se abre en tu navegador.
+en: Support the developer
+es: Apoyar al desarrollador
+en: Show on Discord
+es: Mostrar en Discord
+en: Your Discord friends see the game, your karma and the time played.
+es: Tus amigos de Discord ven el juego, tu karma y el tiempo jugado.
+en: Not in this build (it has no Discord application).
+es: No está en esta versión (no tiene aplicación de Discord).
+en: Now: your Discord profile shows the game.
+es: Ahora: tu perfil de Discord muestra el juego.
+en: Now: Discord is not running. The port looks for it every 15 seconds.
+es: Ahora: Discord no está abierto. El port lo busca cada 15 segundos.
+en: Off.
+es: Desactivado.
+en: Discord refused this build's application ID.
+es: Discord rechazó la identificación de aplicación de esta versión.
+en: Starting...
+es: Iniciando...
+en: Supporters
+es: Colaboradores económicos
+en: No list yet
+es: Aún no hay lista
+en: Supporters: thank you
+es: A quienes apoyan: gracias
+en: Thank you.
+es: Gracias.
+en: Contributors
+es: Contribuidores
+en: Code in the port.
+es: Código en el port.
+
+# ---- Trophies ----
+en: No trophies yet
+es: Aún no hay trofeos
+en: The trophy list shows once the game has started.
+es: La lista de trofeos aparece cuando el juego ha iniciado.
+en: It is read from the game's own files (TROPHY.TRP).
+es: Se lee de los archivos del propio juego (TROPHY.TRP).
+en: Progress
+es: Progreso
+en: %d of %d  ·  %d%
+es: %d de %d  ·  %d%
+en: You have %d of the game's %d trophies.
+es: Tienes %d de los %d trofeos del juego.
+en: The percentage counts trophy points, as the PS3 did: Bronze 15, Silver 30, Gold 90, Platinum 180.
+es: El porcentaje cuenta puntos de trofeo, como en la PS3: Bronce 15, Plata 30, Oro 90, Platino 180.
+en: Unlocked of each grade.
+es: Conseguidos de cada tipo.
+en: The Platinum comes with every other trophy.
+es: El Platino llega con todos los demás trofeos.
+en: All
+es: Todos
+en: Unlocked
+es: Conseguidos
+en: Locked
+es: Bloqueados
+en: Which trophies the list shows.
+es: Qué trofeos muestra la lista.
+en: Show secret trophies
+es: Mostrar trofeos secretos
+en: Secret trophies can spoil the story.
+es: Los trofeos secretos pueden revelar la historia.
+en: %d still locked: off keeps them hidden until you earn them.
+es: %d siguen bloqueados: apagado los oculta hasta que los consigas.
+en: Secret trophy
+es: Trofeo secreto
+en: Earn it to see what it is.
+es: Consíguelo para ver qué es.
+en: Secret
+es: Secreto
+en: Unlocked  %d
+es: Conseguidos  %d
+en: Your trophies show here as you earn them.
+es: Tus trofeos aparecen aquí a medida que los consigues.
+en: Locked  %d
+es: Bloqueados  %d
+en: Every trophy is yours
+es: Todos los trofeos son tuyos
+en: Well done.
+es: Bien hecho.
+
+# ---- the card: when a change applies ----
+en: Instant · env
+es: Al instante · env
+en: Instant
+es: Al instante
+en: Restart needed · env
+es: Requiere reiniciar · env
+en: Restart needed
+es: Requiere reiniciar
+en: After restart · env
+es: Tras reiniciar · env
+en: After restart
+es: Tras reiniciar
+
+# ---- the card ----
+en: GPU cost
+es: Costo de gráfica
+en: Drag to compare with the PS3 look (L2 / R2)
+es: Arrastra para comparar con el aspecto PS3 (L2 / R2)
+en: Hold F3 to compare with the PS3 look
+es: Mantén F3 para comparar con el aspecto PS3
+
+# ---- the compare line ----
+en: YOURS
+es: TUYO
+
+# ---- notices and status ----
+en: SAVE
+es: GUARDAR
+
+# ---- Controls > Buttons and keys ----
+en: Key
+es: Tecla
+en: Other key
+es: Otra tecla
+en: Mouse
+es: Ratón
+en: Other pad
+es: Otro botón
+en: Reset to defaults
+es: Restablecer todo
+en: Every key, mouse button and controller button back to the defaults.
+es: Todas las teclas y botones vuelven a los valores de fábrica.
+en: Esc is Pause (START) and Enter is free. Esc cancels a key change, so only this Reset brings it back. F1-F4, F7, F9, F11 and the Windows key stay the window's. Alt binds; Alt+Enter, Alt+Tab and Alt+F4 still work.
+es: Esc es Pausa (START) y Enter está libre. Esc cancela un cambio de tecla, así que solo este botón lo devuelve. F1-F4, F7, F9, F11 y la tecla Windows son de la ventana. Alt se puede asignar; Alt+Enter, Alt+Tab y Alt+F4 siguen funcionando.
+en: %s. Cross or click, then press the new input. Square or right-click clears.
+es: %s. Cruz o clic, y luego pulsa la nueva entrada. Cuadrado o clic derecho la borra.
+
+# ---- the frame of the menu ----
+en: Right or Cross: its settings. Circle: back to the game.
+es: Derecha o Cruz: sus ajustes. Círculo: volver al juego.
+en: %s was set at launch: it wins at the next start.
+es: %s se fijó al lanzar el juego: manda en el próximo inicio.
+en: Back
+es: Atrás
+en: Back to %s (Circle or Esc).
+es: Volver a %s (Círculo o Esc).
+en: Resume
+es: Continuar
+en: Quit game
+es: Salir del juego
+en: Back to the game (Circle or Esc). Changes are saved.
+es: Volver al juego (Círculo o Esc). Los cambios se guardan.
+en: Ends the game. Progress since your last save is lost.
+es: Cierra el juego. Se pierde el progreso desde tu última partida guardada.
+en: Settings are saved as you change them.
+es: Los ajustes se guardan al cambiarlos.
+en: Not saved: PS3_OVERLAY_INI is empty.
+es: No se guarda: PS3_OVERLAY_INI está vacío.
+en: SETTINGS
+es: AJUSTES
+en: What's new
+es: Novedades
+en: ‹  Back
+es: ‹  Atrás
+en: The release notes of the new version.
+es: Las notas de la nueva versión.
+en: Groups
+es: Grupos
+en: Circle
+es: Círculo
+en: PS3 look
+es: Aspecto PS3
+en: Esc
+es: Esc
+
+# ---- Trophies ----
+en: Platinum
+es: Platino
+en: Gold
+es: Oro
+en: Silver
+es: Plata
+en: Bronze
+es: Bronce
+
+# ---- a trophy was unlocked ----
+en: TROPHY UNLOCKED
+es: TROFEO CONSEGUIDO
+
+# ---- notices and status ----
+en: Update available: %s  -  F2 > Updates and About
+es: Actualización disponible: %s  -  F2 > Actualizaciones e información
+en: a new version
+es: una versión nueva
+
+# ---- question: update ----
+en: Quit and update?
+es: ¿Salir y actualizar?
+en: The game closes and Setup updates it, in its own window.
+es: El juego se cierra y Setup lo actualiza en su propia ventana.
+en: Progress since your last save is lost. Your saves, settings and mods are kept.
+es: Se pierde el progreso desde tu última partida guardada. Tus partidas, ajustes y mods se conservan.
+en: Quit and update
+es: Salir y actualizar
+en: Quitting the game for the update...
+es: Saliendo del juego para actualizar...
+
+# ---- Benchmark ----
+en: 3D size
+es: Tamaño 3D
+en: the default
+es: lo normal
+en: Upscaler mode
+es: Modo del escalador
+en: Frame limit
+es: Límite de fps
+en: none
+es: ninguno
+en: Screen sync
+es: Sincronización
+en: Smooth edges
+es: Bordes suaves
+en: People on the street
+es: Gente en la calle
+en: Texture filter
+es: Filtro de texturas
+en: HD textures
+es: Texturas HD
+en: The result could not be saved to work\\benchmarks.
+es: No se pudo guardar el resultado en work\\benchmarks.
+en: The tour file cannot be used: %s.
+es: No se puede usar el archivo del recorrido: %s.
+en: The tour file cannot be read.
+es: No se puede leer el archivo del recorrido.
+en: The menu was opened, so the benchmark stopped.
+es: Se abrió el menú, así que la prueba se detuvo.
+en: You stopped the benchmark.
+es: Detuviste la prueba.
+en: Run the benchmark
+es: Hacer la prueba
+en: Start
+es: Empezar
+en: About two minutes through five places: a street, the view from the cathedral, a fight, a flight, cars. Every PC draws the same frames, so a slow PC takes longer.
+es: Unos dos minutos por cinco lugares: una calle, la vista desde la catedral, una pelea, un vuelo y autos. Todos los PC dibujan las mismas imágenes, así que uno lento tarda más.
+en: Cole comes back to where he stood. Nothing is saved meanwhile, and nobody can hurt him.
+es: Cole vuelve a donde estaba. Mientras tanto no se guarda nada y nadie puede herirlo.
+en: All of it
+es: Todo
+en: One of the five places, or all of them together.
+es: Uno de los cinco lugares, o todos juntos.
+en: Copy as text
+es: Copiar como texto
+en: Copy
+es: Copiar
+en: The newest result is copied.
+es: El resultado más reciente está copiado.
+en: It could not be copied.
+es: No se pudo copiar.
+en: The newest result, ready to paste. The files are in the port's folder: work\\benchmarks.
+es: El resultado más reciente, listo para pegar. Los archivos están en la carpeta del port: work\\benchmarks.
+en: In it: the port, your graphics card, processor and settings. No name and no folder.
+es: Incluye: el port, tu gráfica, tu procesador y tus ajustes. Ni nombre ni carpetas.
+en: Reading the results...
+es: Leyendo los resultados...
+en: No result yet.
+es: Aún no hay resultados.
+en: HOW FAST
+es: VELOCIDAD
+en: Average fps
+es: Fps promedio
+en: 1% low
+es: 1% más bajo
+en: Longest freeze
+es: Congelamiento más largo
+en: %.0f ms
+es: %.0f ms
+en: Limited by
+es: Limitado por
+en: City still loading
+es: Ciudad aún cargando
+en: WORK A FRAME
+es: TRABAJO POR IMAGEN
+en: The game's clock could not be held: the frames are not the same as on other PCs.
+es: No se pudo sujetar el reloj del juego: las imágenes no son las mismas que en otros PC.
+en: CHANGED SINCE THE RUN BEFORE
+es: CAMBIOS DESDE LA PRUEBA ANTERIOR
+en: Nothing by more than 3%.
+es: Nada en más de 3%.
+
+# ---- Benchmark, while it runs ----
+en: BENCHMARK %d OF %d
+es: PRUEBA %d DE %d
+en: Circle or Esc stops
+es: Círculo o Esc la detiene
+en: getting ready
+es: preparando
+
+# ---- notices and status ----
+en: Opened in your browser
+es: Abierto en tu navegador
+en: New: first person. Click the right stick.
+es: Nuevo: primera persona. Pulsa la palanca derecha.
+en: New: first person. Press T.
+es: Nuevo: primera persona. Pulsa T.
+
+# ---- Cheats ----
+en: Cheats on: %s
+es: Trucos activos: %s
+
+# ---- the save list ----
+en: New Save Data
+es: Nueva partida guardada
+en: OK
+es: Aceptar
+en: Yes
+es: Sí
+en: No
+es: No
+en: Left / Right: choose    Cross / Enter: confirm    Circle / Esc: back
+es: Izquierda / Derecha: elegir    Cruz / Enter: confirmar    Círculo / Esc: atrás
+en: Left / Right: choose    Cross / Enter: confirm
+es: Izquierda / Derecha: elegir    Cruz / Enter: confirmar
+en: Cross / Enter: OK    Circle / Esc: back
+es: Cruz / Enter: Aceptar    Círculo / Esc: atrás
+en: Cross / Enter: OK
+es: Cruz / Enter: Aceptar
+en: Enter text
+es: Escribe un texto
+en: SHIFT
+es: MAYÚS
+en: Shift
+es: Shift
+en: Space
+es: Espacio
+en: Delete
+es: Eliminar
+en: Done
+es: Listo
+en: Keyboard: type, then Enter. Esc: cancel.
+es: Teclado: escribe y pulsa Enter. Esc: cancelar.
+en: Pad: Cross types a key, Square deletes, Triangle = space, L1 = shift, Start = done, Circle = cancel.
+es: Control: Cruz escribe, Cuadrado borra, Triángulo = espacio, L1 = mayúsculas, Start = listo, Círculo = cancelar.
+en: Newest first
+es: Más recientes primero
+en: Oldest first
+es: Más antiguas primero
+en: Most progress first
+es: Mayor progreso primero
+en: Longest played first
+es: Más tiempo jugado primero
+en: By name
+es: Por nombre
+en: at least %d min
+es: al menos %d min
+en: %d min
+es: %d min
+en: at least %d h %02d min
+es: al menos %d h %02d min
+en: %d h %02d min
+es: %d h %02d min
+en: Guardian
+es: Guardián
+en: Champion
+es: Campeón
+en: Thug
+es: Matón
+en: Outlaw
+es: Forajido
+en: Neutral
+es: Neutral
+en: Autosave
+es: Autoguardado
+en: Quick save
+es: Guardado rápido
+en: Make a new save.
+es: Crear una partida guardada nueva.
+en: %d of %d (%d left)
+es: %d de %d (faltan %d)
+en: %d of %d
+es: %d de %d
+en: A new save. You can make as many as you like.
+es: Una partida nueva. Puedes crear todas las que quieras.
+en: Time played
+es: Tiempo jugado
+en: Completed
+es: Completado
+en: Karma
+es: Karma
+en: Difficulty
+es: Dificultad
+en: Easy
+es: Fácil
+en: Hard
+es: Difícil
+en: %d to spend, %d in all
+es: %d para gastar, %d en total
+en: XP
+es: XP
+en: Story missions
+es: Misiones de historia
+en: Side missions
+es: Misiones secundarias
+en: Blast shards
+es: Fragmentos de explosión
+en: Dead drops
+es: Mensajes ocultos
+en: Powers
+es: Poderes
+en: %.1f km
+es: %.1f km
+en: Overwrite this save?
+es: ¿Sobrescribir esta partida?
+en: Delete this save?
+es: ¿Eliminar esta partida?
+en: The game saved in it will be replaced.
+es: Se reemplazará la partida que contiene.
+en: It cannot be brought back.
+es: No se puede recuperar.
+en: Change the name
+es: Cambiar el nombre
+en: Give it a name
+es: Ponerle un nombre
+en: Change the note
+es: Cambiar la nota
+en: Write a note
+es: Escribir una nota
+en: No longer a favourite
+es: Quitar de favoritas
+en: Favourite
+es: Favorita
+en: Unlock
+es: Desbloquear
+en: Lock
+es: Bloquear
+en: Make a copy
+es: Hacer una copia
+en: Keep as a save of my own
+es: Conservar como partida mía
+en: A locked save can't be overwritten or deleted.
+es: Una partida bloqueada no se puede sobrescribir ni eliminar.
+en: Favourites stand at the top of the list.
+es: Las favoritas van al principio de la lista.
+en: Cross / Enter: choose    Circle / Esc: back
+es: Cruz / Enter: elegir    Círculo / Esc: atrás
+en: The name of this save
+es: El nombre de esta partida
+en: A note on this save
+es: Una nota sobre esta partida
+en: The copy is in your saves.
+es: La copia está entre tus partidas.
+en: Save Game
+es: Guardar partida
+en: Load Game
+es: Cargar partida
+en: Saves (%d)
+es: Partidas (%d)
+en: Missions (%d)
+es: Misiones (%d)
+en: Total size: %s
+es: Tamaño total: %s
+en: Every mission you reach from now on is kept here.
+es: Desde ahora, cada misión a la que llegues se conserva aquí.
+en: There is no saved data.
+es: No hay partidas guardadas.
+en: Select
+es: Elegir
+en: Overwrite
+es: Sobrescribir
+en: Deleting...
+es: Eliminando...
+en: One moment...
+es: Un momento...
+en: Enter
+es: Enter
+en: More
+es: Más
+en: L1 / R1: Missions
+es: L1 / R1: Misiones
+en: L1 / R1: Saves
+es: L1 / R1: Partidas
+en: Q / E
+es: Q / E
+en: Left / Right: more details
+es: Izquierda / Derecha: más detalles
+en: This save is locked. Unlock it first.
+es: Esta partida está bloqueada. Desbloquéala primero.
+
+# ---- Interface > Saves ----
+en: Loading the quick save...
+es: Cargando el guardado rápido...
+en: The game is still saving or loading.
+es: El juego aún está guardando o cargando.
+en: There is no quick save yet. F5 makes one.
+es: Aún no hay guardado rápido. F5 crea uno.
+en: The game can't save right now.
+es: El juego no puede guardar en este momento.
+en: The game can't load right now.
+es: El juego no puede cargar en este momento.
+en: Press F8 again to go back more than %d minutes.
+es: Pulsa F8 otra vez para retroceder más de %d minutos.
+en: Quick save made. F8 goes back to it.
+es: Guardado rápido hecho. F8 vuelve a él.
+en: The game did not make the quick save.
+es: El juego no hizo el guardado rápido.
+
+# ---- the save list ----
+en: Enemies defeated
+es: Enemigos derrotados
+en: Enemies defeated with thrown cars
+es: Enemigos derrotados lanzando autos
+en: Enemies defeated in blackouts
+es: Enemigos derrotados en apagones
+en: Civilians defeated
+es: Civiles derrotados
+en: Crimes stopped
+es: Crímenes detenidos
+en: Melee finishers
+es: Remates cuerpo a cuerpo
+en: Objects thrown
+es: Objetos lanzados
+en: Ionic powers used
+es: Poderes iónicos usados
+en: Launch poles ridden
+es: Postes de lanzamiento usados
+en: User missions played
+es: Misiones de usuarios jugadas
+
+# ---- Quality ----
+en: Yes, with limits: %.1f GB of video memory; big areas fall back to normal textures.
+es: Sí, con límites: %.1f GB de memoria de video; en zonas grandes vuelven las texturas normales.
+en: Yes: %.1f GB of video memory.
+es: Sí: %.1f GB de memoria de video.
+en: Only %.1f GB free on the disk (up to ~3 GB needed).
+es: Solo hay %.1f GB libres en el disco (se necesitan hasta ~3 GB).
+en: %u CPU cores: making them takes longer.
+es: %u núcleos: crearlas tarda más.
+
+# ---- Benchmark ----
+en: Street
+es: Calle
+en: people and traffic near the cathedral
+es: gente y tráfico cerca de la catedral
+en: Rooftop view
+es: Vista desde la azotea
+en: the whole city from the cathedral's top
+es: toda la ciudad desde lo alto de la catedral
+en: Fight
+es: Pelea
+en: lightning, blasts and smoke
+es: rayos, explosiones y humo
+en: Flight
+es: Vuelo
+en: fast over the city, which loads on the way
+es: rápido sobre la ciudad, que se carga por el camino
+en: Cars and loose things
+es: Autos y objetos sueltos
+en: blasts into the traffic
+es: explosiones entre el tráfico
+en: Objects updated
+es: Objetos actualizados
+en: Updates left out
+es: Actualizaciones omitidas
+en: Entities
+es: Entidades
+en: People in the city
+es: Gente en la ciudad
+en: Characters drawn
+es: Personajes dibujados
+en: Poses made
+es: Poses creadas
+en: Poses kept
+es: Poses reutilizadas
+en: Behaviour updates
+es: Cambios de comportamiento
+en: Loose bodies moving
+es: Objetos sueltos en movimiento
+en: Bodies looked at
+es: Cuerpos revisados
+en: Contacts solved
+es: Contactos resueltos
+en: Draws asked for
+es: Dibujos pedidos
+en: Draw calls
+es: Llamadas de dibujo
+en: Triangles
+es: Triángulos
+en: Render passes
+es: Pasadas de dibujo
+en: Shader switches
+es: Cambios de shader
+en: Texture switches
+es: Cambios de textura
+en: Mesh switches
+es: Cambios de malla
+en: Lights
+es: Luces
+en: Lights drawn
+es: Luces dibujadas
+en: Shadow maps redrawn
+es: Mapas de sombras redibujados
+en: City pieces looked at
+es: Partes de la ciudad revisadas
+en: City pieces drawn
+es: Partes de la ciudad dibujadas
+en: Bytes sent to the card
+es: Bytes enviados a la gráfica
+en: Textures sent
+es: Texturas enviadas
+en: Bytes read from disk
+es: Bytes leídos del disco
+en: Shaders built
+es: Shaders creados
+en: Pipelines built
+es: Pipelines creados
+en: Jobs as PC code
+es: Tareas en código de PC
+en: Jobs as PS3 code
+es: Tareas en código de PS3
+en: Shadow draws
+es: Dibujos de sombras
+en: processor
+es: procesador
+en: graphics card
+es: tarjeta gráfica
+en: screen
+es: pantalla
+en: not known
+es: desconocido
+en: a station has no name
+es: una estación no tiene nombre
+en: settle must be 0.5 to 30 seconds
+es: settle debe ser de 0.5 a 30 segundos
+en: length must be 2 to 60 seconds
+es: length debe ser de 2 a 60 segundos
+en: ahead must be 0 to 5 seconds
+es: ahead debe ser de 0 a 5 segundos
+en: pad must be 0, 1 or 2
+es: pad debe ser 0, 1 o 2
+en: facing must be an angle in radians
+es: facing debe ser un ángulo en radianes
+en: a station needs camera points
+es: una estación necesita puntos de cámara
+en: Cole's place is outside the city
+es: el lugar de Cole está fuera de la ciudad
+en: a camera point is outside the city
+es: un punto de cámara está fuera de la ciudad
+en: camera points must be in order of time
+es: los puntos de cámara deben ir en orden de tiempo
+en: a camera point looks at itself
+es: un punto de cámara se mira a sí mismo
+en: two camera points of a flight are the same
+es: dos puntos de cámara de un vuelo son iguales
+en: the benchmark is running
+es: la prueba está en marcha
+en: more than 24 stations
+es: más de 24 estaciones
+en: more than five stations
+es: más de cinco estaciones
+en: a line is not "name = value"
+es: una línea no es "nombre = valor"
+en: cole needs four numbers
+es: cole necesita cuatro números
+en: too many camera points in a station
+es: demasiados puntos de cámara en una estación
+en: cam needs seven numbers
+es: cam necesita siete números
+en: a name is not known
+es: un nombre no se conoce
+en: it has no station
+es: no tiene ninguna estación
+en: it needs five stations
+es: necesita cinco estaciones
+en: This copy of the game cannot drive the camera, so there is no benchmark here.
+es: Esta copia del juego no puede mover la cámara, así que aquí no hay prueba.
+en: Not during a mission. Finish or leave the mission first.
+es: No durante una misión. Termina o abandona la misión primero.
+en: Not during a cutscene. Wait until you can move Cole.
+es: No durante una escena. Espera a poder mover a Cole.
+en: Not now: Cole is down.
+es: Ahora no: Cole está caído.
+en: Cole is holding on to something. Stand on the ground first.
+es: Cole está agarrado a algo. Ponte de pie en el suelo primero.
+en: The game is saving. Try again in a moment.
+es: El juego está guardando. Inténtalo en un momento.
+en: A mission began, so the benchmark stopped.
+es: Empezó una misión, así que la prueba se detuvo.
+en: Cole went down, so the benchmark stopped.
+es: Cole cayó, así que la prueba se detuvo.
+en: A cutscene began, so the benchmark stopped.
+es: Empezó una escena, así que la prueba se detuvo.
+en: Cole held on to something and could not be moved, so the benchmark stopped.
+es: Cole se agarró a algo y no se pudo mover, así que la prueba se detuvo.
+en: The game is not in play. Load your game or close its menu first.
+es: El juego no está en marcha. Carga tu partida o cierra su menú primero.
+en: The game left play, so the benchmark stopped.
+es: El juego dejó de estar en marcha, así que la prueba se detuvo.
+en: 1% low fps
+es: Fps del 1% más bajo
+en: Longest freeze, ms
+es: Congelamiento más largo, ms
+
+# ---- Cheats ----
+en: Karma rank: not changed (another game was loaded since the pick)
+es: Rango de karma: sin cambios (se cargó otra partida desde la elección)
+en: Karma rank: already %s (karma %.0f)
+es: Rango de karma: ya es %s (karma %.0f)
+en: Karma rank: %s (%.0f) -> %s (%.0f)
+es: Rango de karma: %s (%.0f) -> %s (%.0f)
+en: The game's own
+es: El del juego
+en: White
+es: Blanco
+en: Red
+es: Rojo
+en: Orange
+es: Naranja
+en: Yellow
+es: Amarillo
+en: Green
+es: Verde
+en: Cyan
+es: Cian
+en: Blue
+es: Azul
+en: Purple
+es: Morado
+en: Pink
+es: Rosa
+en: None (invisible)
+es: Ninguno (invisible)
+en: Crimson
+es: Carmesí
+en: Lime
+es: Lima
+en: Teal
+es: Verde azulado
+en: Sky blue
+es: Celeste
+en: Indigo
+es: Índigo
+en: Magenta
+es: Magenta
+en: Custom (hue below)
+es: Personalizado (tono abajo)
+en: Black
+es: Negro
+en: Same as lightning colour
+es: Igual que el color del rayo
+en: Cathedral spire
+es: Aguja de la catedral
+en: Cathedral roof
+es: Techo de la catedral
+en: Go to %s: not now (Cole is in a scripted moment).
+es: Ir a %s: ahora no (Cole está en un momento guiado).
+en: Go to %s: Cole is holding on to something; let go first.
+es: Ir a %s: Cole está agarrado a algo; suéltate primero.
+en: Go to %s: not now (Cole is down).
+es: Ir a %s: ahora no (Cole está caído).
+en: Went to %s.
+es: Cole está en %s.
+en: Go to %s: not done (the game was paused or loading); press it again in play.
+es: Ir a %s: no se hizo (el juego estaba en pausa o cargando); pulsa otra vez mientras juegas.
+en: Go to saved spot: Cole is not in play.
+es: Ir al lugar guardado: Cole no está en juego.
+en: Go to saved spot: no saved spots (Save this spot adds one).
+es: Ir al lugar guardado: no hay lugares (Guardar este lugar añade uno).
+en: Save this spot: Cole is not in play.
+es: Guardar este lugar: Cole no está en juego.
+en: Save this spot: Cole is holding on to something; let go first.
+es: Guardar este lugar: Cole está agarrado a algo; suéltate primero.
+en: Save this spot: Cole's position does not read right now; try again.
+es: Guardar este lugar: ahora no se puede leer la posición de Cole; inténtalo de nuevo.
+en: Spot %d
+es: Lugar %d
+en: Spot %d (%02d-%02d %02d:%02d)
+es: Lugar %d (%02d-%02d %02d:%02d)
+en: Save this spot: the list is full (%d); delete some lines in %s.
+es: Guardar este lugar: la lista está llena (%d); borra algunas líneas en %s.
+en: Spot
+es: Lugar
+en: Saved spots
+es: Lugares guardados
+en: Go to saved spot (F7)
+es: Ir al lugar guardado (F7)
+en: Save this spot
+es: Guardar este lugar
+en: Adds where Cole stands now (and the camera) as a new spot.
+es: Añade como lugar nuevo donde está Cole ahora (y la cámara).
+en: this session only (PS3_CHEATS_SPOTS is empty)
+es: solo esta sesión (PS3_CHEATS_SPOTS está vacío)
+en: The spot Go to saved spot (F7) uses. Kept in %s.
+es: El lugar que usa Ir al lugar guardado (F7). Se conserva en %s.
+en: No saved spots yet: Save this spot adds one.
+es: Aún no hay lugares guardados: Guardar este lugar añade uno.
+en: Kept in %s.
+es: Se conserva en %s.
+en: Puts Cole at the picked spot (F7 too, menu open or closed).%s%s
+es: Lleva a Cole al lugar elegido (también F7, con el menú abierto o cerrado).%s%s
+en: Cole is in a scripted moment
+es: Cole está en un momento guiado
+en: Cole is holding on to something
+es: Cole está agarrado a algo
+en: Cole is down
+es: Cole está caído
+en: Hero (blue) only
+es: Solo héroe (azul)
+en: Infamous (red) only
+es: Solo infame (rojo)
+en: Normal
+es: Normal
+en: 2x higher
+es: 2 veces más alto
+en: 3x higher
+es: 3 veces más alto
+en: 5x higher
+es: 5 veces más alto
+en: 10x higher
+es: 10 veces más alto
+en: Frozen
+es: Congelados
+en: Quarter speed
+es: Un cuarto de velocidad
+en: Half speed
+es: Media velocidad
+en: Double speed
+es: Doble velocidad
+en: Longer
+es: Más largo
+en: 2x as long
+es: El doble de largo
+en: 3x as long
+es: El triple de largo
+en: Invincibility
+es: Invencible
+en: Cole's health never drops. Switch it off if you get stuck in deep water.
+es: La salud de Cole nunca baja. Apágalo si te quedas atascado en agua profunda.
+en: Cole
+es: Cole
+en: Infinite energy
+es: Energía infinita
+en: Electricity refills every frame.
+es: La electricidad se recarga en cada instante.
+en: Infinite ionic charges
+es: Cargas iónicas infinitas
+en: Super jump
+es: Súper salto
+en: How high Cole jumps.
+es: Qué tan alto salta Cole.
+en: Longer glide
+es: Planeo más largo
+en: Cole sinks more slowly while gliding (hold R1 in the air).
+es: Cole baja más despacio al planear (mantén R1 en el aire).
+en: One-hit kills
+es: Derrotar de un golpe
+en: Anyone Cole hurts dies from that hit.
+es: Cualquiera a quien Cole hiera cae con ese golpe.
+en: Enemies
+es: Enemigos
+en: Enemy speed
+es: Velocidad de los enemigos
+en: How fast enemies and other people move.
+es: Qué tan rápido se mueven los enemigos y la demás gente.
+en: Enemies hold fire
+es: Los enemigos no atacan
+en: Most enemies never attack (turrets and some mission ones still do).
+es: La mayoría de enemigos nunca ataca (las torretas y algunos de misión sí).
+en: Add XP
+es: Añadir XP
+en: Experience to spend on powers (pause menu, Powers).
+es: Experiencia para gastar en poderes (menú de pausa, Poderes).
+en: %d XP
+es: %d XP
+en: Max battery
+es: Batería máxima
+en: Cole's battery at its full size (not saved by the game).
+es: La batería de Cole en su tamaño completo (el juego no lo guarda).
+en: Karma lock
+es: Fijar karma
+en: Karma moves only towards the chosen side.
+es: El karma solo se mueve hacia el lado elegido.
+en: Karma multiplier
+es: Multiplicador de karma
+en: Karma gains count this many times.
+es: El karma ganado cuenta esta cantidad de veces.
+en: %dx
+es: %dx
+en: XP for karma
+es: XP por karma
+en: Each karma point gained also gives this much XP.
+es: Cada punto de karma ganado da también esta XP.
+en: %d XP per point
+es: %d XP por punto
+en: hero karma
+es: karma de héroe
+en: Adds this much hero karma.
+es: Añade esta cantidad de karma de héroe.
+en: Add hero karma (blue)
+es: Añadir karma de héroe (azul)
+en: infamous karma
+es: karma infame
+en: Adds this much infamous karma.
+es: Añade esta cantidad de karma infame.
+en: Add infamous karma (red)
+es: Añadir karma infame (rojo)
+en: All karmic boosts
+es: Todas las mejoras de karma
+en: Hero (karma 2500 to 3200)
+es: Héroe (karma 2500 a 3200)
+en: Champion (1000 to 2500)
+es: Campeón (1000 a 2500)
+en: Guardian (1 to 1000)
+es: Guardián (1 a 1000)
+en: Neutral (-1 to 1)
+es: Neutral (-1 a 1)
+en: Thug (-1 to -1000)
+es: Matón (-1 a -1000)
+en: Outlaw (-1000 to -2500)
+es: Forajido (-1000 a -2500)
+en: Infamous (-2500 to -3200)
+es: Infame (-2500 a -3200)
+en: Karma rank
+es: Rango de karma
+en: On (climb 600, dive 1200: L_'s)
+es: Sí (subir 600, picada 1200: de L_)
+en: Faster (climb 1200, dive 2400)
+es: Más rápido (subir 1200, picada 2400)
+en: Off (the game's own)
+es: No (como el juego)
+en: Static Thrusters flight
+es: Vuelo con propulsores estáticos
+en: Lightning and Static Thrusters (patches by L_)
+es: Rayos y propulsores estáticos (parches de L_)
+en: Lightning colour
+es: Color del rayo
+en: Lightning colours
+es: Colores del rayo
+en: Lightning outline
+es: Contorno del rayo
+en: Karma ring: only my rank
+es: Anillo de karma: solo mi rango
+en: The karma ring at the HUD's left shows only your current rank, in a lighter colour; the other segments go dark.
+es: El anillo de karma a la izquierda del HUD muestra solo tu rango actual, en un color más claro; los demás segmentos se oscurecen.
+en: Custom lightning hue
+es: Tono propio del rayo
+en: The arc's colour when Lightning colour is Custom: 0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta.
+es: El color del arco cuando Color del rayo es Personalizado: 0 rojo, 60 amarillo, 120 verde, 180 cian, 240 azul, 300 magenta.
+en: Custom outline hue
+es: Tono propio del contorno
+en: The outline's colour when Lightning outline is Custom.
+es: El color del contorno cuando Contorno del rayo es Personalizado.
+en: Static Thrusters speed
+es: Velocidad de los propulsores estáticos
+en: Unlock all powers
+es: Desbloquear todos los poderes
+en: Karma powers of both sides
+es: Poderes de karma de ambos lados
+en: Seen on the last glide: this save has no Static Thrusters upgrade.
+es: Visto en el último planeo: esta partida no tiene ninguna mejora de propulsores estáticos.
+en: Seen on the last glide: this save has the first Static Thrusters upgrade (power 0x4A).
+es: Visto en el último planeo: esta partida tiene la primera mejora de propulsores estáticos (poder 0x4A).
+en: Seen on the last glide: this save has the first two Static Thrusters upgrades (powers 0x4A, 0x4B).
+es: Visto en el último planeo: esta partida tiene las dos primeras mejoras de propulsores estáticos (poderes 0x4A, 0x4B).
+en: Seen on the last glide: this save has every Static Thrusters upgrade (powers 0x4A-0x4C).
+es: Visto en el último planeo: esta partida tiene todas las mejoras de propulsores estáticos (poderes 0x4A-0x4C).
+en: Upgrades not seen yet: switch this on and glide once, then this line says what the save has.
+es: Mejoras aún sin ver: activa esto y planea una vez; luego esta línea dirá qué tiene la partida.
+en: The colour of Cole's electricity: the arc (its bright white part) and the outline (the glow around it, the electricity on his arms), on the bolts, his hands and arms, good or evil karma.
+es: El color de la electricidad de Cole: el arco (su parte blanca brillante) y el contorno (el resplandor alrededor y la electricidad de sus brazos), en rayos, manos y brazos, con karma bueno o malo.
+en: The arms follow once an arc has been drawn (aim or fire once).
+es: Los brazos cambian después de dibujar un arco (apunta o dispara una vez).
+en: Gliding: hold Cross to climb, Circle to dive (needs Improved Static Thrusters; L_'s patch).
+es: Al planear: mantén Cruz para subir y Círculo para caer en picada (requiere los propulsores estáticos mejorados; parche de L_).
+en: Glide speed instead of the game's 1350 (needs a thrusters upgrade; L_'s patch).
+es: Velocidad de planeo en lugar de los 1350 del juego (requiere una mejora de propulsores; parche de L_).
+en: Sets karma to the middle of the rank when you close the menu.
+es: Pone el karma en la mitad del rango cuando cierras el menú.
+en: Now: %d of the game's %d power numbers owned.
+es: Ahora: tienes %d de los %d números de poder del juego.
+en: Every power is Cole's at once, hero and evil. Permanent once the game saves: they stay after the story moves on and after a reload, also with this switched off. The Pincer Bolt comes from its own mission (Evolution: get the 6 Takedowns, then buy it in the Powers menu), so that mission can go on; after it, it is kept like the rest.
+es: Cole tiene todos los poderes a la vez, de héroe y malvados. Es permanente en cuanto el juego guarda: siguen al avanzar la historia y al recargar, aunque apagues esto. El rayo pinza sale de su propia misión (Evolution: consigue los 6 derribos y cómpralo en el menú de Poderes), para que esa misión pueda continuar; después se conserva como los demás.
+en: Hero and evil karma powers work together. Nothing is saved.
+es: Los poderes de karma de héroe y malvados funcionan juntos. No se guarda nada.
+en: This build lacks its two hook slots (a new lift is needed).
+es: A esta versión le faltan sus dos enlaces (hay que rehacer la conversión).
+en: Now: %d of %d.
+es: Ahora: %d de %d.
+en: Always 3 ionic charges (the Ionic powers need Unlock all powers).
+es: Siempre 3 cargas iónicas (los poderes iónicos requieren Desbloquear todos los poderes).
+en: needs the cheats lift
+es: necesita la conversión con trucos
+en: XP not located
+es: XP no localizada
+en: All six karmic boosts at once, the hero and the infamous ones, whatever Cole's karma rank. Nothing is saved. (An RPCS3 patch by bungholio.)
+es: Las seis mejoras de karma a la vez, las de héroe y las infames, sea cual sea el rango de Cole. No se guarda nada. (Un parche de RPCS3 de bungholio.)
+en: only while playing
+es: solo mientras juegas
+en: needs a new cheats lift (two hook slots)
+es: necesita una nueva conversión con trucos (dos enlaces)
+en: In the menus
+es: En los menús
+en: Neutral karma
+es: Karma neutral
+en: %s karma: %s
+es: Karma %s: %s
+en: Good
+es: Bueno
+en: Evil
+es: Malo
+en: XP, karma and powers changed here are real: the game writes them into your save the next time it saves. Copy your saves first (or play in a New Save Data slot) if you want to keep a clean game.
+es: La XP, el karma y los poderes que cambies aquí son reales: el juego los escribe en tu partida la próxima vez que guarde. Copia tus partidas antes (o juega en una partida guardada nueva) si quieres conservar una limpia.
+
+# ---- Controls > Buttons and keys ----
+en: Cross
+es: Cruz
+en: Jump
+es: Saltar
+en: Dive roll, drop
+es: Rodar, soltarse
+en: Square
+es: Cuadrado
+en: Melee
+es: Cuerpo a cuerpo
+en: Triangle
+es: Triángulo
+en: Finisher
+es: Remate
+en: Aim
+es: Apuntar
+en: Bolt, use
+es: Rayo, usar
+en: Drain, radar pulse
+es: Absorber, pulso de radar
+en: Kinetic pulse
+es: Pulso cinético
+en: Ping
+es: Señal
+en: Switch shoulder
+es: Cambiar de hombro
+en: START
+es: START
+en: Pause
+es: Pausa
+en: SELECT
+es: SELECT
+en: Map
+es: Mapa
+en: D-pad up
+es: Cruceta arriba
+en: Precision
+es: Precisión
+en: D-pad down
+es: Cruceta abajo
+en: Ionic Vortex
+es: Vórtice iónico
+en: D-pad left
+es: Cruceta izquierda
+en: Buy powers
+es: Comprar poderes
+en: D-pad right
+es: Cruceta derecha
+en: Switch powers
+es: Cambiar poderes
+en: Left stick up
+es: Palanca izquierda arriba
+en: Move forward
+es: Avanzar
+en: Left stick down
+es: Palanca izquierda abajo
+en: Move back
+es: Retroceder
+en: Left stick left
+es: Palanca izquierda a la izquierda
+en: Move left
+es: Moverse a la izquierda
+en: Left stick right
+es: Palanca izquierda a la derecha
+en: Move right
+es: Moverse a la derecha
+en: Right stick up
+es: Palanca derecha arriba
+en: Look up
+es: Mirar arriba
+en: Right stick down
+es: Palanca derecha abajo
+en: Look down
+es: Mirar abajo
+en: Right stick left
+es: Palanca derecha a la izquierda
+en: Look left
+es: Mirar a la izquierda
+en: Right stick right
+es: Palanca derecha a la derecha
+en: Look right
+es: Mirar a la derecha
+en: On and off. Controller: tap R3, or set a button
+es: Activar y desactivar. Control: toca R3, o asigna un botón
+en: Left of Z
+es: A la izquierda de Z
+en: Tab
+es: Tab
+en: Backspace
+es: Retroceso
+en: Left Shift
+es: Shift izquierdo
+en: Caps Lock
+es: Bloq Mayús
+en: Left Alt
+es: Alt izquierdo
+en: Left Ctrl
+es: Ctrl izquierdo
+en: Right Shift
+es: Shift derecho
+en: Right Alt
+es: Alt derecho
+en: Right Ctrl
+es: Ctrl derecho
+en: Num .
+es: Num .
+en: Num *
+es: Num *
+en: Num +
+es: Num +
+en: Num Lock
+es: Bloq Num
+en: Num /
+es: Num /
+en: Num -
+es: Num -
+en: Num =
+es: Num =
+en: Num 0
+es: Num 0
+en: Num 1
+es: Num 1
+en: Num 2
+es: Num 2
+en: Num 3
+es: Num 3
+en: Num 4
+es: Num 4
+en: Num 5
+es: Num 5
+en: Num 6
+es: Num 6
+en: Num 7
+es: Num 7
+en: Num 8
+es: Num 8
+en: Num 9
+es: Num 9
+en: Scroll Lock
+es: Bloq Despl
+en: Menu key
+es: Tecla Menú
+en: Insert
+es: Insert
+en: Home
+es: Inicio
+en: Page Up
+es: Re Pág
+en: End
+es: Fin
+en: Page Down
+es: Av Pág
+en: Left arrow
+es: Flecha izquierda
+en: Right arrow
+es: Flecha derecha
+en: Down arrow
+es: Flecha abajo
+en: Up arrow
+es: Flecha arriba
+en: Key 0x%02X
+es: Tecla 0x%02X
+en: Left mouse
+es: Ratón izquierdo
+en: Right mouse
+es: Ratón derecho
+en: Middle mouse
+es: Ratón central
+en: Wheel up
+es: Rueda arriba
+en: Wheel down
+es: Rueda abajo
+en: Mouse %d
+es: Ratón %d
+en: Mouse ?
+es: Ratón ?
+en: Share
+es: Compartir
+en: PS
+es: PS
+en: Mic
+es: Micrófono
+en: Paddle 1
+es: Paleta 1
+en: Paddle 2
+es: Paleta 2
+en: Paddle 3
+es: Paleta 3
+en: Paddle 4
+es: Paleta 4
+en: Touchpad
+es: Panel táctil
+en: F1 shows and hides the performance HUD.
+es: F1 muestra y oculta el panel de rendimiento.
+en: F2 opens and closes this menu.
+es: F2 abre y cierra este menú.
+en: F3 is the lighting comparison switch.
+es: F3 compara la iluminación.
+en: F4 opens the debug tool.
+es: F4 abre la herramienta de depuración.
+en: F7 is the Cheats page's quick key (go to the saved spot).
+es: F7 es la tecla rápida de Trucos (ir al lugar guardado).
+en: F9 marks a moment in the play log.
+es: F9 marca un momento en el registro de juego.
+en: F11 switches fullscreen.
+es: F11 cambia la pantalla completa.
+en: Windows takes Print Screen for screenshots.
+es: Windows usa Impr Pant para las capturas.
+en: The Windows key belongs to Windows.
+es: La tecla Windows es de Windows.
+en: Alt+<key> belongs to the window (Alt+Enter fullscreen, Alt+F4 quits).
+es: Alt+<tecla> es de la ventana (Alt+Enter pantalla completa, Alt+F4 sale).
+en: The game cannot read this key.
+es: El juego no puede leer esta tecla.
+
+# ---- notices and status ----
+en: Not enough video memory for that resolution: a lower one is used.
+es: No hay memoria de video suficiente para esa resolución: se usa una menor.
+
+# ---- Quality ----
+en: This PC: %s.
+es: Este PC: %s.
+en: %s, %.1f GB (shared)
+es: %s, %.1f GB (compartidos)
+en: %s, %.1f GB (shared) · %.1f of %.1f GB in use
+es: %s, %.1f GB (compartidos) · %.1f de %.1f GB en uso
+en: %s, %.1f GB · %.1f of %.1f GB in use
+es: %s, %.1f GB · %.1f de %.1f GB en uso
+en: %s (custom)
+es: %s (personalizado)
+en: Instant.
+es: Al instante.
+en: Now: %s at 100% (native anti-aliasing).
+es: Ahora: %s al 100% (suavizado nativo).
+en: Now: FSR 1, which has nothing to do at 100% (the same picture as Off): pick %s or DLSS to smooth edges.
+es: Ahora: FSR 1, que no hace nada al 100% (la misma imagen que apagado): elige %s o DLSS para suavizar bordes.
+en: Auto picked %s at 100% (native anti-aliasing) (no DLSS on this graphics card).
+es: Automático eligió %s al 100% (suavizado nativo) (sin DLSS en esta tarjeta gráfica).
+en: Auto picked %s (no DLSS on this graphics card).
+es: Automático eligió %s (sin DLSS en esta tarjeta gráfica).
+en: DLSS is not in this build.
+es: DLSS no está en esta versión.
+en: DLSS needs an NVIDIA RTX graphics card and a recent driver.
+es: DLSS necesita una tarjeta NVIDIA RTX y un controlador reciente.
+en: Quality: %s (some changes apply at the next start)
+es: Calidad: %s (algunos cambios se aplican en el próximo inicio)
+en: Low-end PC settings on
+es: Ajustes para PC modestos activados
+en: Low-end PC settings on (the internal resolution changes at the next start)
+es: Ajustes para PC modestos activados (la resolución interna cambia en el próximo inicio)
+en: Standard settings on
+es: Ajustes normales activados
+en: Standard settings on (the internal resolution changes at the next start)
+es: Ajustes normales activados (la resolución interna cambia en el próximo inicio)
+en: Integrated graphics: lighter settings, 720p picture (F2 > Quality to change)
+es: Gráfica integrada: ajustes más ligeros, imagen de 720p (F2 > Calidad para cambiar)
+en: Integrated graphics: lighter settings (F2 > Quality to change)
+es: Gráfica integrada: ajustes más ligeros (F2 > Calidad para cambiar)
+en: %.1f GB graphics card: lighter settings, 720p picture (F2 > Quality to change)
+es: Gráfica de %.1f GB: ajustes más ligeros, imagen de 720p (F2 > Calidad para cambiar)
+en: %.1f GB graphics card: lighter settings (F2 > Quality to change)
+es: Gráfica de %.1f GB: ajustes más ligeros (F2 > Calidad para cambiar)
+en: Not recommended: shared graphics, %.1f GB of video memory (HD textures take about 4x more).
+es: No recomendado: gráfica compartida, %.1f GB de memoria de video (las texturas HD ocupan unas 4 veces más).
+
+# ---- Controls ----
+en: Controllers: %s
+es: Controles: %s
+en: %s (taken from %s)
+es: %s (quitado de %s)
+en: %s: %s (taken from %s, which gets %s)
+es: %s: %s (quitado de %s, que recibe %s)
+en: %s and %s
+es: %s y %s
+
+# ---- Interface ----
+en: Now: Measuring...
+es: Ahora: Midiendo...
+en: Now: %.0f fps · %.1f ms · max %.1f ms
+es: Ahora: %.0f fps · %.1f ms · máx. %.1f ms
+en: Now: %.0f fps · %.1f ms · 1% low %.0f · max %.1f ms
+es: Ahora: %.0f fps · %.1f ms · 1% bajo %.0f · máx. %.1f ms
+
+# ---- Audio and language ----
+en: As game (%s)
+es: Como el juego (%s)
+
+# ---- Mods ----
+en: v%s by %s
+es: v%s por %s
+en: By %s
+es: Por %s
+en: %d file(s), %d texture patch(es), %d xpps patch(es)
+es: %d archivo(s), %d parche(s) de textura, %d parche(s) xpps
+en: %d file(s), %d texture patch(es), %d xpps patch(es), in use now
+es: %d archivo(s), %d parche(s) de textura, %d parche(s) xpps, en uso ahora
+en: Not used: %s
+es: No se usa: %s
+en: Not used: mods are off
+es: No se usa: los mods están apagados
+en: Not used: live mods work only on Windows for now
+es: No se usa: los mods en vivo solo funcionan en Windows por ahora
+en: Not used: its mod.json does not name the game ("game": "inf2")
+es: No se usa: su mod.json no nombra el juego ("game": "inf2")
+en: Made for %s, not inFAMOUS 2
+es: Hecho para %s, no para inFAMOUS 2
+en: Off: putting the game's own back
+es: Apagado: devolviendo lo propio del juego
+en: Off. A live mod: it changes the game at once, no restart
+es: Apagado. Un mod en vivo: cambia el juego al momento, sin reiniciar
+en: Off. A script mod: on and off at once, no restart
+es: Apagado. Un mod de script: se activa y desactiva al momento, sin reiniciar
+en: Off from the next start (in use now: changes %s)
+es: Apagado desde el próximo inicio (en uso ahora: cambia %s)
+en: On: getting ready (a few seconds after the game starts)
+es: Activo: preparándose (unos segundos después de iniciar el juego)
+en: On: waiting for the game to load what it changes
+es: Activo: esperando a que el juego cargue lo que cambia
+en: On (karma level: %s): waiting for the game to load what it changes
+es: Activo (nivel de karma: %s): esperando a que el juego cargue lo que cambia
+en: On (karma level not known yet): waiting for the game to load what it changes
+es: Activo (nivel de karma aún desconocido): esperando a que el juego cargue lo que cambia
+en: On now: %d place(s) in memory changed
+es: Activo ahora: %d lugar(es) de la memoria cambiados
+en: On now (karma level: %s): %d place(s) in memory changed
+es: Activo ahora (nivel de karma: %s): %d lugar(es) de la memoria cambiados
+en: On now: %d script
+es: Activo ahora: %d script
+en: On now: %d scripts
+es: Activos ahora: %d scripts
+en: In use: changes %s
+es: En uso: cambia %s
+en: In use: changes %s. The changes apply from the next start
+es: En uso: cambia %s. Los cambios se aplican en el próximo inicio
+en: In use now; not used from the next start: mods are off
+es: En uso ahora; no se usará desde el próximo inicio: los mods están apagados
+en: In use now; left out from the next start: %s
+es: En uso ahora; queda fuera desde el próximo inicio: %s
+en: Used from the next start: changes %s
+es: Se usa desde el próximo inicio: cambia %s
+en: Left out from the next start: %s
+es: Queda fuera desde el próximo inicio: %s
+
+# ---- Mods > Install from a zip ----
+en: %s, %s, %.1f MB
+es: %s, %s, %.1f MB
+en: %s, %s, %.1f MB (the mod there stays until the new one is in)
+es: %s, %s, %.1f MB (el mod que hay ahí se queda hasta que entre el nuevo)
+en: Something went wrong (%s)
+es: Algo salió mal (%s)
+en: %s was not installed: %s
+es: %s no se instaló: %s
+en: mods/%s is there already: use Replace to put this one in its place
+es: mods/%s ya existe: usa Reemplazar para poner este en su lugar
+en: Installed %s (mods/%s, %d file(s)).
+es: Instalado %s (mods/%s, %d archivo(s)).
+en: Replaced %s (mods/%s, %d file(s)).
+es: Reemplazado %s (mods/%s, %d archivo(s)).
+en: Left out %d file(s) that are not mod files: %s.
+es: Se omitieron %d archivo(s) que no son de mod: %s.
+en: The mods folder does not list it (see the session log).
+es: La carpeta de mods no lo muestra (mira el registro de la sesión).
+en: The file window is not available here.
+es: La ventana de archivos no está disponible aquí.
+
+# ---- question: combine mods ----
+en: %s is combined with %s (they change different places in the same files).
+es: %s está combinado con %s (cambian lugares distintos de los mismos archivos).
+en: Where both change the same bytes, use %s's
+es: Donde ambos cambian los mismos bytes, usar los de %s
+en: Turn %s off
+es: Desactivar %s
+en: Combined: %s and %s are used together.
+es: Combinados: %s y %s se usan juntos.
+en: Restart the game to use it.
+es: Reinicia el juego para usarlo.
+en: In use now.
+es: En uso ahora.
+en: %s is left out until it is combined (F2 > Mods > Combine).
+es: %s queda fuera hasta que se combine (F2 > Mods > Combinar).
+
+# ---- Updates and About ----
+en: This copy %s.
+es: Esta copia %s.
+en: This copy %s, asked %s.
+es: Esta copia %s, consultado %s.
+en: This copy %s, new %s.
+es: Esta copia %s, nueva %s.
+en: This copy %s, new %s, asked %s.
+es: Esta copia %s, nueva %s, consultado %s.
+en: This copy %s, new %s since %s.
+es: Esta copia %s, nueva %s desde %s.
+en: This copy %s, new %s since %s, asked %s.
+es: Esta copia %s, nueva %s desde %s, consultado %s.
+en: No release on GitHub yet.
+es: Aún no hay ninguna versión en GitHub.
+en: GitHub has not been asked yet.
+es: Aún no se ha consultado GitHub.
+en: Could not compare this copy with %s yet.
+es: Aún no se pudo comparar esta copia con %s.
+en: The release %s is not among GitHub's tags yet.
+es: La versión %s aún no está entre las etiquetas de GitHub.
+en: GitHub could not be reached (%s)
+es: No se pudo llegar a GitHub (%s)
+en: GitHub is limiting questions from this network right now
+es: GitHub está limitando las consultas de esta red en este momento
+en: GitHub answered %s
+es: GitHub respondió %s
+en: Automatic checks are off (Check now asks GitHub).
+es: La búsqueda automática está apagada (Buscar ahora consulta GitHub).
+
+# ---- Trophies ----
+en: %s  ·  Unlocked
+es: %s  ·  Conseguido
+en: %s  ·  Unlocked %s
+es: %s  ·  Conseguido %s
+en: %s  ·  Locked
+es: %s  ·  Bloqueado
+
+# ---- Cheats ----
+en: Last: %s
+es: Último: %s
+en: Now: %s (karma %.0f).
+es: Ahora: %s (karma %.0f).
+en: Now: %s (karma %.0f); changes to %s (karma %.0f) when you close the menu.
+es: Ahora: %s (karma %.0f); cambia a %s (karma %.0f) cuando cierres el menú.
+en: x %.0f  y %.0f  z %.0f, facing as saved, camera as saved.
+es: x %.0f  y %.0f  z %.0f, dirección guardada, cámara guardada.
+en: x %.0f  y %.0f  z %.0f, facing as Cole is, camera as it is.
+es: x %.0f  y %.0f  z %.0f, dirección actual de Cole, cámara actual.
+en: x %.0f  y %.0f  z %.0f, facing as saved, camera as it is.
+es: x %.0f  y %.0f  z %.0f, dirección guardada, cámara actual.
+en: x %.0f  y %.0f  z %.0f, facing as Cole is, camera as saved.
+es: x %.0f  y %.0f  z %.0f, dirección actual de Cole, cámara guardada.
+en: Saved %s: x %.0f y %.0f z %.0f
+es: Guardado %s: x %.0f y %.0f z %.0f
+en: Saved %s: x %.0f y %.0f z %.0f (without the camera: the free camera was not running -- aiming or paused?)
+es: Guardado %s: x %.0f y %.0f z %.0f (sin la cámara: la cámara libre no estaba activa; ¿apuntando o en pausa?)
+en: Saved %s: x %.0f y %.0f z %.0f -- the file could not be written, kept for this session
+es: Guardado %s: x %.0f y %.0f z %.0f; no se pudo escribir el archivo, vale para esta sesión
+
+# ---- Benchmark ----
+en: %s: %s -> (not set)
+es: %s: %s -> (sin definir)
+en: Limited by: %s -> %s
+es: Limitado por: %s -> %s
+en: The tour itself changed: do not compare the two.
+es: El propio recorrido cambió: no compares los dos.
+en: One of the two could not hold the game's clock: the frames differ.
+es: Uno de los dos no pudo sujetar el reloj del juego: las imágenes difieren.
+
+# ---- a notice at the start ----
+en: Preparing shaders
+es: Preparando shaders
+en: First start: preparing shaders
+es: Primer inicio: preparando shaders
+en: New graphics driver: preparing shaders
+es: Controlador gráfico nuevo: preparando shaders
+en: New settings: preparing shaders
+es: Ajustes nuevos: preparando shaders
+en: New version: preparing shaders
+es: Versión nueva: preparando shaders
+en: %s, %u of %u
+es: %s, %u de %u
+en: Preparing shaders: %u of %u
+es: Preparando shaders: %u de %u
+en: Preparing shaders: translating %u of %u
+es: Preparando shaders: traduciendo %u de %u
+en: Preparing shaders: done
+es: Preparando shaders: listo
+en: Preparing shaders: done (%u in %.0f s)
+es: Preparando shaders: listo (%u en %.0f s)
+en: Your AMD driver is older than 26.6.1, which has a known shader bug on Radeon RX 7000/9000 cards.
+es: Tu controlador de AMD es anterior al 26.6.1, que tiene un fallo de shaders conocido en las Radeon RX 7000/9000.
+en: Update your driver if you see black spots on faces.
+es: Actualiza el controlador si ves manchas negras en las caras.
+
+# ---- the save list ----
+en: %d saved game
+es: %d partida guardada
+en: %d saved games
+es: %d partidas guardadas
+en: %s    %d saved game
+es: %s    %d partida guardada
+en: %s    %d saved games
+es: %s    %d partidas guardadas
+
+# ---- a heading in a page ----
+en: Advanced
+es: Avanzado
+en: Saves
+es: Partidas
+en: Performance HUD
+es: Panel de rendimiento
+en: About
+es: Información
+
+# ---- Weapons ----
+en: AMP
+es: AMP
+en: Cole's own bolts and his Amp. Nothing about the game is changed.
+es: Los rayos de Cole y su Amp. No cambia nada del juego.
+en: Bolt Action
+es: Bolt Action
+en: A sniper rifle. One heavy shot, a long way.
+es: Un rifle de francotirador. Un disparo potente, de muy lejos.
+en: Built from scrap.
+es: Hecho con chatarra.
+en: ColeRay
+es: ColeRay
+en: Fires a slow ball that pulls everything in and then explodes.
+es: Dispara una bola lenta que atrae todo y luego explota.
+en: M16Hz
+es: M16Hz
+en: A quick burst for each pull. Hold the trigger to load one strong shot that jumps between enemies.
+es: Una ráfaga rápida con cada pulsación. Mantén el gatillo para cargar un disparo fuerte que salta entre enemigos.
+en: Pinball
+es: Pinball
+en: Bounces off walls and turns to the nearest enemy each time. Shoots round corners.
+es: Rebota en las paredes y gira cada vez hacia el enemigo más cercano. Dispara a la vuelta de la esquina.
+en: Short Fuse
+es: Short Fuse
+en: Six fuses and a copper coil. Tap for fast shots or hold to keep firing. Uses little energy.
+es: Seis fusibles y una bobina de cobre. Toca para tiros rápidos o mantén para seguir disparando. Gasta poca energía.
+en: Lying somewhere near the start.
+es: Está en algún lugar cerca del comienzo.
+en: Tripwire
+es: Tripwire
+en: Sticks where it lands. Two of them make a fence that shocks whoever crosses it.
+es: Se pega donde cae. Dos forman una valla que electrocuta a quien la cruce.
+en: Zap
+es: Zap
+en: Flies straight and hits at once.
+es: Vuela recto e impacta al momento.
+en: Its file is missing: update the port.
+es: Falta su archivo: actualiza el port.

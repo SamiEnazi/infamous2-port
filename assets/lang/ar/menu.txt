@@ -612,8 +612,8 @@ en: The language of this menu and its messages.
 ar: لغة هذه القائمة ورسائلها.
 en: This PC has no font with Chinese letters, so the menu stays English.
 ar: لا يوجد في هذا الجهاز خط يحتوي على الحروف الصينية، لذلك تبقى القائمة بالإنجليزية.
-en: Automatic: Arabic when the game's text is Arabic, Portuguese when the game's text or the PC is, Chinese when the PC is, else English.
-ar: تلقائي: العربية عندما تكون نصوص اللعبة بالعربية، والبرتغالية إذا كانت نصوص اللعبة أو الجهاز بالبرتغالية، والصينية إذا كان الجهاز بالصينية، وإلا فالإنجليزية.
+en: Automatic: Arabic when the game's text is Arabic, Portuguese or Spanish when the game's text or the PC is, Chinese when the PC is, else English.
+ar: تلقائي: العربية عندما تكون نصوص اللعبة بالعربية، والبرتغالية أو الإسبانية إذا كانت نصوص اللعبة أو الجهاز بإحداهما، والصينية إذا كان الجهاز بالصينية، وإلا فالإنجليزية.
 
 # ---- Controls ----
 en: Input
