@@ -2,7 +2,7 @@
  * them (kinds 10 .. 12). Their colour is the wall's own: a few points round the place are copied out of the lit picture when the bolt sets off (it
  * is not there yet: no flash on it), into a cell of a small picture that the shader reads. Their time is the effects' clock: a pause holds them. */
 #include "../game/pc_hits.h"
-enum { HX_CHIP = 10, HX_DUST = 11, HX_RIPPLE = 12, HX_DROP = 13, HX_CRATER = 14, HX_SPARK = 15, HX_ZAPS = 16, HX_CRATERS = 32, HX_RIPPLES = 24, HX_PICTURE = 16, HX_N = 1400, HX_CELLS = 15, HX_RING = 15 };                      /* cell 15: the wall at the reticle, as it was before the gun lit it */
+enum { HX_CHIP = 10, HX_DUST = 11, HX_RIPPLE = 12, HX_DROP = 13, HX_CRATER = 14, HX_SPARK = 15, HX_ZAPS = 16, HX_SPOTS = 48, HX_CRATERS = 32, HX_RIPPLES = 24, HX_PICTURE = 16, HX_N = 1400, HX_CELLS = 15, HX_RING = 15 };                      /* cell 15: the wall at the reticle, as it was before the gun lit it */
 /* What a thing is made of. The game knows it (it has a list of eleven materials) but nothing we found says it of a place that was hit; so it is told by what was hit (a car and a
  * fence are of metal, there are classes for plants and for ice) and by the colour it has on the picture, with the colour of the light taken out: a guess, a good one for wood, bricks, earth and plants, and stone for all the rest */
 enum { MT_STONE, MT_BRICK, MT_WOOD, MT_METAL, MT_EARTH, MT_PLANT, MT_ICE, MT_GLASS, MT_COUNT };
@@ -29,6 +29,8 @@ static struct {
     uint32_t got, rnd, cells, made; int32_t now; float grab[HX_CELLS + 1][2]; u32 want, want_pic;       /* want: cells to copy in this picture */
     int has[HX_CELLS + 1];
     const u32* look; int8_t mt[HX_CELLS + 1]; int32_t asked[HX_CELLS + 1]; float hue[HX_CELLS + 1][3]; uint8_t late[HX_CELLS + 1];           /* the cells as the CPU sees them; what each is of: -1 = nobody knows, -2 = it is on its way */
+    struct { float at[3], n[3]; int cls; } of[HX_CELLS];                                   /* the place each cell is of */
+    struct { float at[3], n[3], hue[3]; int32_t hit; int cls; int8_t mt; } spot[HX_SPOTS]; u32 n_spot; int32_t shot;      /* places whose colour was seen in peace; when something was hit last */
     struct { float at[3], n[3], big; int32_t born; uint32_t seed; int mt, wet; } zap[HX_ZAPS]; int n_zap;          /* current over what a bolt hit */
     struct { float at[3], big, seed; int32_t born; } rip[HX_RIPPLES]; int n_rip;                /* rings on water */
     struct { float at[3], n[3], r, seed; int32_t born; } cra[HX_CRATERS]; int n_cra;       /* craters in stone: only drawn, the wall is whole */
@@ -125,16 +127,39 @@ static int hx_colour(const float wall[3], const float all[3], float o[3])
     if (hue > 48.0f || (top > 0.62f && sat < 0.38f)) return MT_STONE;          /* light, a little yellow: plaster */
     return MT_WOOD;
 }
+/* A bolt's own light is on the wall it comes to, and the dust of the one before hangs there: one and the same place would be stone now
+ * and wood then. So a place that is hit again within three seconds stays what it was, and one seen in blue light just after a shot is what
+ * the nearest place of the same wall is that was seen in peace. */
+static void hx_settle(int c)
+{
+    if (c >= (int)HX_CELLS) return;
+    const float *at = s_hx.of[c].at, *n = s_hx.of[c].n, *hue = s_hx.hue[c]; const int32_t now = s_hx.now;
+    const int bad = s_hx.mt[c] < 0 || (hue[2] > hue[0] * 1.06f && now - s_hx.shot < 2880);
+    const u32 have = s_hx.n_spot < HX_SPOTS ? s_hx.n_spot : HX_SPOTS; int best = -1; float far_ = s_hx.of[c].cls == 6 && fabsf(n[2]) < 0.5f ? 2500.0f * 2500.0f : 200.0f * 200.0f;      /* a house's front is one thing; the ground is not, nor are two boxes side by side */
+    for (u32 i = 0; i < have; i++) {
+        const float d[3] = { at[0] - s_hx.spot[i].at[0], at[1] - s_hx.spot[i].at[1], at[2] - s_hx.spot[i].at[2] }, *m = s_hx.spot[i].n;
+        const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], off = d[0] * m[0] + d[1] * m[1] + d[2] * m[2];
+        if (s_hx.spot[i].cls != s_hx.of[c].cls || n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < 0.95f || off > 40.0f || off < -40.0f) continue;
+        const int again = dd < 120.0f * 120.0f && now - s_hx.spot[i].hit < 4320;
+        if ((again || bad) && dd < far_) { far_ = dd; best = (int)i; }
+    }
+    if (best >= 0) { s_hx.mt[c] = s_hx.spot[best].mt; memcpy(s_hx.hue[c], s_hx.spot[best].hue, 12); if (far_ < 120.0f * 120.0f) s_hx.spot[best].hit = now; }
+    else if (!bad) {
+        const u32 i = s_hx.n_spot++ % HX_SPOTS;
+        memcpy(s_hx.spot[i].at, at, 12); memcpy(s_hx.spot[i].n, n, 12); memcpy(s_hx.spot[i].hue, hue, 12); s_hx.spot[i].cls = s_hx.of[c].cls; s_hx.spot[i].mt = s_hx.mt[c]; s_hx.spot[i].hit = now;
+    }
+}
 /* what has arrived */
 static void hx_look(void)
 {
     for (int c = 0; c <= HX_CELLS; c++) {
         if (s_hx.mt[c] != -2) continue;
         int there = 1; for (int k = 0; k < 4; k++) if (((const volatile u32*)s_hx.look)[hx_look_at(c, 5 + 6 * (k & 1), 5 + 6 * (k >> 1))] == RSX_BE_GFX_LOOK_NONE) there = 0;
-        if (!there) { if (s_hx.now - s_hx.asked[c] > 720 || s_hx.now < s_hx.asked[c]) { s_hx.mt[c] = -1; s_hx.late[c] = 1; } continue; }
+        if (!there) { if (s_hx.now - s_hx.asked[c] > 720 || s_hx.now < s_hx.asked[c]) { s_hx.mt[c] = -1; s_hx.late[c] = 1; hx_settle(c); } continue; }
         s_hx.late[c] = 0;
         float w[3], a[3]; hx_mean(c, w); hx_mean(16, a);
         s_hx.mt[c] = (int8_t)hx_colour(w, a, s_hx.hue[c]);
+        hx_settle(c);
     }
 }
 static int hx_made_of(const pc_hit* h, int cell)
@@ -148,7 +173,11 @@ static int hx_made_of(const pc_hit* h, int cell)
     }
     if (m < 0) return thing ? c == 61 || c == 76 ? MT_WOOD : MT_METAL : MT_STONE;
     if (thing && (m == MT_STONE || m == MT_BRICK)) return MT_METAL;            /* grey, or painted: bins, lamps, signs */
-    if (!thing && m == MT_WOOD && h->n[2] > 0.75f) return MT_EARTH;            /* brown, and one walks on it */
+    if (!thing) {                                                              /* the city itself; by pictures of places that were hit */
+        const float *q = s_hx.hue[cell], top = q[0] > q[1] ? q[0] : q[1], low = q[2] < q[1] ? q[2] : q[1], sat = top > 0.0f ? (top - low) / top : 0.0f, hue = q[0] > low ? 60.0f * (q[1] - q[2]) / (q[0] - low) : 0.0f;
+        if (h->n[2] > 0.70f) return m == MT_WOOD || (m == MT_STONE && q[0] >= q[1] && q[1] >= q[2] && sat > 0.12f && hue > 15.0f) ? MT_EARTH : m;      /* brown, and one walks on it; pavement is grey or blue */
+        if (m == MT_WOOD && sat > 0.28f && hue < 24.0f && fabsf(h->n[2]) < 0.5f) return MT_BRICK;                                                   /* red-brown and upright: a house's front */
+    }
     return m;
 }
 /* sparks: glowing drops of what the current melted. hot: they are yellow and long-lived, as off metal; else short and in the current's own colour */
@@ -218,13 +247,14 @@ static int hx_step(const pc_gfx_view* c)
     /* (this comes twice in a picture where the game clears its depth twice: what was asked for and not copied yet still is) */
     s_hx.want &= (1u << HX_PICTURE) - 1u; for (int c_ = 0; c_ <= HX_CELLS; c_++) if (now < s_hx.asked[c_] || now - s_hx.asked[c_] > 72) s_hx.want &= ~(1u << c_);
     s_hx.now = now; g_pc_gfx_wet = hx_wet;
+    if (dt < 0 || dt > 2880) s_hx.n_spot = 0;
     if (dt < 0 || dt > 2880) s_hx.n = s_hx.nw = s_hx.n_rip = s_hx.n_cra = s_hx.n_zap = 0;                                /* another world, a load */
     if (have - s_hx.got > PC_HITS / 2u) s_hx.got = have - PC_HITS / 2u;
     for (; s_hx.got != have && s_hx.nw < (int)PC_HITS; s_hx.got++) {
         const pc_hit* h = &g_pc_hit[s_hx.got % PC_HITS]; const int i = s_hx.nw++; const u32 cell = s_hx.cells++ % HX_CELLS;
         s_hx.wait[i] = *h; s_hx.due[i] = now + (int32_t)(h->delay * 1440.0f); s_hx.cell[i] = (uint8_t)cell; s_hx.rnd ^= h->id * 2654435761u;
         if (h->lit) { s_hx.has[cell] = 0; if (s_hx.has[HX_RING] && now - s_hx.ring_at < 4320) s_hx.cell[i] = HX_RING; }
-        else if ((s_hx.has[cell] = hx_seen(c, h->at, s_hx.grab[cell])) != 0) { s_hx.want |= 1u << cell; hx_ask((int)cell); }
+        else if ((s_hx.has[cell] = hx_seen(c, h->at, s_hx.grab[cell])) != 0) { s_hx.want |= 1u << cell; hx_ask((int)cell); memcpy(s_hx.of[cell].at, h->at, 12); memcpy(s_hx.of[cell].n, h->n, 12); s_hx.of[cell].cls = h->cls; }
     }
     {   /* while he aims a gun and has not fired for a moment: what the reticle is on, eight times a second */
         pc_guns_state g_; static int32_t fired, last;
@@ -237,7 +267,7 @@ static int hx_step(const pc_gfx_view* c)
     int k = 0;
     for (int i = 0; i < s_hx.nw; i++) {
         if (now - s_hx.due[i] >= (s_hx.has[s_hx.cell[i]] && s_hx.cell[i] != HX_RING && s_hx.mt[s_hx.cell[i]] == -2 ? 100 : 0)) {       /* (its colour is still on its way from the GPU: 70 ms at most) */
-            pc_hit* o = &s_hx.kept[s_hx.n_kept++ & 63u]; *o = s_hx.wait[i]; hx_burst(o, s_hx.cell[i]); s_hx.made++; }
+            pc_hit* o = &s_hx.kept[s_hx.n_kept++ & 63u]; *o = s_hx.wait[i]; hx_burst(o, s_hx.cell[i]); s_hx.shot = now; s_hx.made++; }
         else { s_hx.wait[k] = s_hx.wait[i]; s_hx.due[k] = s_hx.due[i]; s_hx.cell[k++] = s_hx.cell[i]; }
     }
     s_hx.nw = k;
