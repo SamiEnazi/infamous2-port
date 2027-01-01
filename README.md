@@ -374,6 +374,10 @@ it fails, you get the normal build. The profile stays on your PC.
 **DLC** is found by itself when it is installed in RPCS3. Without RPCS3, put the DLC's unlock files (`*.edat`)
 into the `dlc` folder in the port's folder: they are picked up at the next start.
 
+Once the game is built, **Install inFAMOUS 2** opens the same window as on Windows: one big button, the settings, and
+**Tools** with your AppImage and your folders. When a new version is out, the button says Update, and it updates your
+AppImage too. Without that window (it could not be built, or `PORT_NO_WINDOW=1` is set) it asks with lists, as in the first install.
+
 Double-click **Install inFAMOUS 2** again at any time. Your saves and settings stay. It can:
 - play the game, rebuild it (to repair it) or add it to Steam;
 - **look for a new version**, and install it;

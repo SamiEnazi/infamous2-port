@@ -277,8 +277,6 @@ en: Windows PowerShell did not run the install script (tools\\run_steps.ps1). On
 pt: O Windows PowerShell não executou o script de instalação (tools\\run_steps.ps1). Em um PC de escola ou empresa, as regras podem proibir scripts. Se não for o caso, extraia o zip de novo em uma pasta nova e aperte Tentar de novo lá.
 en: The script was closed before it was done. Press Try again: it goes on from there.
 pt: O script foi fechado antes de terminar. Aperte Tentar de novo: ele continua de onde parou.
-en: On Linux start the game with "Play inFAMOUS 2".
-pt: No Linux, abra o jogo com "Play inFAMOUS 2".
 en: Windows PowerShell could not be started (error %d).
 pt: Não foi possível iniciar o Windows PowerShell (erro %d).
 en: Now:

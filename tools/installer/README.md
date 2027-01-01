@@ -52,11 +52,22 @@ To remove the port: delete its folder and the desktop shortcut.
 | `installer.rc`, `installer.manifest` | icon, fonts, Arabic, Chinese, Portuguese and Spanish texts, version information, runs as the player |
 | `version.h` | the version, the same as Setup.exe's |
 
-Build: `build.cmd` on Windows (Visual Studio 2022, SDL3 in `deps`; the result is in `work/installer`). It also compiles
-on Linux (`build.sh`), but Linux keeps its own installer (`setup.sh`). `build.cmd pictures` makes a test build that can
+Build: `build.cmd` on Windows (Visual Studio 2022, SDL3 in `deps`; the result is in `work/installer`). On Linux
+`build.sh` makes the same window (below). `build.cmd pictures` makes a test build that can
 save pictures of its pages (`--page`, `--scale`, `--shot`, and `--do` for clicks, keys and dropped files before that;
 `tests/installer/test_window.ps1` uses it). Options: `--folder <port>`, `--game <folder|.iso|.pkg>`,
 `--update`.
+
+## On Linux
+
+The same window, with one page more (*Tools*: the AppImage, the folders, what the PC lacks). Every button runs a command of
+`tools/window.sh`, which starts the port's own scripts (`setup.sh`, `inf2.sh`, `tools/appimage/build-appimage.sh`,
+`tools/play.sh`), asks nothing, and writes the lines the window reads. Its first lines list the commands.
+
+`tools/setup.sh` builds the window at its end with the compiler and the SDL3 it has made itself (`build.sh port`), so it runs on
+other PCs too. `tools/install_gui.sh` (*Install inFAMOUS 2*) opens it when it is there, and asks with zenity's or kdialog's lists when it is not:
+in the first install, and when it can't open. `tests/setup/test_install_gui.sh window` tests the script, without a game.
+`build.sh pictures` makes the test build.
 
 ## In Arabic, in Chinese, in Portuguese and in Spanish
 

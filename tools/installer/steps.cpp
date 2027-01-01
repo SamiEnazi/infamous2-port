@@ -63,8 +63,49 @@ static bool Over(HANDLE p, int* code)
     *code = (int)c;
     return true;
 }
+#else
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+// tools/window.sh in a session of its own (so that Cancel stops all it started); what it says goes to the file out.
+// The process is kept as its number in the same pointer Windows keeps its handle in.
+static void* RunScript(const std::string& root, const std::vector<std::string>& args, const std::string& out, std::string* why)
+{
+    std::vector<std::string> all = { "bash", root + "/tools/window.sh" };
+    all.insert(all.end(), args.begin(), args.end());
+    std::vector<char*> argv;
+    for (std::string& a : all) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    const pid_t p = fork();
+    if (p < 0) { *why = std::string("The script could not be started (") + std::strerror(errno) + ")."; return nullptr; }
+    if (p == 0)
+    {
+        setsid();
+        const int in = open("/dev/null", O_RDONLY), f = open(out.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+        if (in < 0 || f < 0 || dup2(in, 0) < 0 || dup2(f, 1) < 0 || dup2(f, 2) < 0 || chdir(root.c_str())) _exit(127);
+        for (int i = 3; i < 1024; i++) close(i);   // (the window's own: the display, the graphics card)
+        execvp("bash", argv.data());
+        _exit(127);
+    }
+    return (void*)(intptr_t)p;
+}
+
+static bool Over(void* process, int* code)
+{
+    int s = 0;
+    const pid_t p = (pid_t)(intptr_t)process;
+    const pid_t r = waitpid(p, &s, WNOHANG);
+    if (r == 0 || (r < 0 && errno == EINTR)) return false;
+    *code = r == p && WIFEXITED(s) ? WEXITSTATUS(s) : 1;
+    return true;
+}
 #endif
 
+#ifdef _WIN32
 // an argument quoted the way Windows splits them again
 static std::string Arg(const std::string& s)
 {
@@ -81,7 +122,7 @@ static std::string Arg(const std::string& s)
     return o + "\"";
 }
 
-bool Steps::Install(const std::string& r, const std::string& game, const std::string& key)
+bool Steps::Install(const std::string& r, const std::string& game, const std::string& key, bool)
 {
     root = r; update = false;
     std::string a = " -Do install";
@@ -90,11 +131,26 @@ bool Steps::Install(const std::string& r, const std::string& game, const std::st
     return Start(a);
 }
 
-bool Steps::Update(const std::string& r) { root = r; update = true; return Start(" -Do update"); }
+bool Steps::Update(const std::string& r, bool) { root = r; update = true; return Start(" -Do update"); }
+bool Steps::Pack(const std::string&) { return false; }
+#else
+// (the words of a command of tools/window.sh, one a line)
+bool Steps::Install(const std::string& r, const std::string& game, const std::string& key, bool copyGame)
+{
+    root = r; update = false;
+    // the copy or the link in this folder: setup.sh knows it, and how it is used
+    const bool own = game.empty() || game == r + "/game/disc";
+    return Start("install\n" + (own ? "-" : game) + "\n" + (key.empty() ? "-" : key) + (own ? "" : copyGame ? "\ncopy" : "\nlink"));
+}
+
+bool Steps::Update(const std::string& r, bool appImage) { root = r; update = true; return Start(appImage ? "update\nappimage" : "update\n-"); }
+bool Steps::Pack(const std::string& r) { root = r; update = false; const bool on = Start("appimage"); packing = true; return on; }
+#endif
 
 bool Steps::Start(const std::string& args)
 {
     Stop();
+    packing = false;
     ok = false; step = 0; part = 0; copy = shaders = -1;
     name = what = why = needs = needId = log = copyWhat = shaderWhat = time = "";
     tail.clear();
@@ -108,9 +164,13 @@ bool Steps::Start(const std::string& args)
     running = true;
     return true;
 #else
-    (void)args;
-    why = "On Linux use \"Install inFAMOUS 2\" (setup.sh).";
-    return false;
+    std::filesystem::create_directories(std::filesystem::u8path(root + "/work"), e);
+    std::vector<std::string> words;
+    std::istringstream in(args);
+    for (std::string w; std::getline(in, w);) words.push_back(w);
+    process = RunScript(root, words, root + "/work/setup.log", &why);
+    running = process != nullptr;
+    return running;
 #endif
 }
 
@@ -124,6 +184,18 @@ static void End(bool running, void** process, void** job)
     else if (running && *process) TerminateProcess((HANDLE)*process, 1);
     if (*job) CloseHandle((HANDLE)*job);
     if (*process) CloseHandle((HANDLE)*process);
+#else
+    if (running && *process)
+    {
+        // asked first: it tidies up what is half done (an AppImage's 15 GB); then all that is left of it
+        const pid_t p = (pid_t)(intptr_t)*process;
+        int code;
+        bool over = false;
+        kill(-p, SIGTERM);
+        for (int i = 0; i < 100 && !(over && kill(-p, 0)); i++) { over = over || Over(*process, &code); usleep(50000); }
+        kill(-p, SIGKILL);
+        if (!over) waitpid(p, nullptr, 0);
+    }
 #endif
     (void)running;
     *process = *job = nullptr;
@@ -139,11 +211,11 @@ bool Task::Start(const std::string& root, const std::string& script, const std::
     text.clear();
     std::error_code e;
     std::filesystem::create_directories(std::filesystem::u8path(root + "/work"), e);
-    const std::string name = script.substr(0, script.rfind('.')) + "-lines.txt";
+    const std::string name = script.substr(0, script.rfind('.')) + "-lines.txt";   // (Linux: the command's name)
     file = root + "/work/" + name;
     std::filesystem::remove(std::filesystem::u8path(file), e);   // not the last run's
-    if (!std::filesystem::exists(std::filesystem::u8path(root + "/tools/" + script), e)) return false;
 #ifdef _WIN32
+    if (!std::filesystem::exists(std::filesystem::u8path(root + "/tools/" + script), e)) return false;
     std::string line, why;
     for (const std::string& a : args) line += Arg(a);
     line += " -Out" + Arg(root + "\\work\\" + name);
@@ -153,7 +225,11 @@ bool Task::Start(const std::string& root, const std::string& script, const std::
     job = Group(p);
     running = true;
 #else
-    (void)args;
+    std::vector<std::string> words = { script };
+    words.insert(words.end(), args.begin(), args.end());
+    std::string why;
+    process = RunScript(root, words, file, &why);
+    running = process != nullptr;
 #endif
     return running;
 }
@@ -165,6 +241,8 @@ bool Task::Poll()
     bool over = false;
 #ifdef _WIN32
     over = Over((HANDLE)process, &c);   // first: what it wrote at its end is then in the file
+#else
+    over = Over(process, &c);
 #endif
     std::ifstream f(std::filesystem::u8path(file), std::ios::binary);
     std::string now((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -173,7 +251,11 @@ bool Task::Poll()
     if (over)
     {
         const size_t at = text.rfind("== exit ");
+#ifdef _WIN32
         code = at == std::string::npos ? -1 : std::atoi(text.c_str() + at + 8);
+#else
+        code = at == std::string::npos ? c : std::atoi(text.c_str() + at + 8);
+#endif
         running = false;
         Stop();
     }
@@ -206,7 +288,7 @@ std::string Task::Said() const
     return found;
 }
 
-bool StartLauncher(const std::string& root)
+bool StartLauncher(const std::string& root, [[maybe_unused]] bool lists)
 {
 #ifdef _WIN32
     std::wstring exe = Wide(root + "\\inFAMOUS 2.exe"), line = L"\"" + exe + L"\" --updated", dir = Wide(root);
@@ -218,20 +300,34 @@ bool StartLauncher(const std::string& root)
     CloseHandle(pi.hProcess);
     return true;
 #else
-    (void)root;
-    return false;
+    const std::string script = root + "/tools/install_gui.sh";
+    const pid_t p = fork();
+    if (p == 0) { setsid(); execlp("bash", "bash", script.c_str(), lists ? "--lists" : "--updated", (char*)nullptr); _exit(127); }
+    return p > 0;
 #endif
 }
 
 void Steps::SkipShaders() { std::ofstream(std::filesystem::u8path(root + "/work/skip-shaders")) << ""; }
 
+#ifdef _WIN32
 // how much of the whole each of the build's steps is, in percent, and the copy that goes on beside them (as tools/setup.ps1)
 static const int Weight[] = { 0, 1, 8, 17, 1, 0, 0, 0, 69, 2, 2 };
 static const double CopyShare = 0.25, ShaderShare = 0.05;   // (the shaders: the last twentieth)
 // where in the long step 8 each of its parts begins, and how much of it that part is, in percent
 static const struct { const char* line; int from, size; } Parts[] = { { "[inputs]", 0, 1 }, { "[port]", 1, 1 }, { "[firmware]", 2, 5 },
     { "[ppu]", 7, 13 }, { "[spu]", 20, 2 }, { "[jobs]", 22, 14 }, { "[compile]", 36, 64 } };
-
+static const int LongStep = 8;
+#else
+// the same for tools/setup.sh's eight steps (the numbers of tools/inf2.py); it copies the game inside step 3
+static const int Weight[] = { 0, 1, 7, 14, 0, 0, 1, 77, 0 };
+static const double CopyShare = 0, ShaderShare = 0.05;
+static const struct { const char* line; int from, size; } Parts[] = { { "[inputs]", 0, 0 }, { "[port]", 0, 0 }, { "[firmware]", 0, 2 },
+    { "[ppu]", 2, 10 }, { "[spu]", 12, 1 }, { "[jobs]", 13, 8 }, { "[compile]", 21, 13 } };
+// (compiling counts from 0 three times: the engine, then the game without a number of files, then its files)
+static const int GameFrom = 34, GameSize = 25, FilesFrom = 59, FilesSize = 41;
+static const int LongStep = 7;
+#endif
+static const int Steps10 = (int)(sizeof Weight / sizeof *Weight);
 
 void Steps::Read()
 {
@@ -245,7 +341,7 @@ void Steps::Read()
     if (add.empty()) return;
     log += add;
 
-    int pct = 0, n = 0, from = 0, size = 100;
+    int pct = 0, n = 0, from = 0, size = 100, whole = -1;
     std::string nm, wh;
     tail.clear();
     needs.clear();
@@ -272,17 +368,35 @@ void Steps::Read()
                 if (size_t m = nm.rfind("   ("); m != std::string::npos) nm.resize(m);   // "(3 min so far)"
             }
         }
-        else if (Begins(l, "== ") && !Begins(l, "== done")) { nm = l.substr(3); pct = 0; wh = ""; }
+        else if (Begins(l, "== ") && !Begins(l, "== done"))
+        {
+            nm = l.substr(3); pct = 0; wh = "";
+            if (Begins(nm, "Making your AppImage")) { packing = true; shaders = -1; }   // (the end of an update)
+        }
+        else if (Begins(t, "whole: ")) { whole = std::atoi(t.c_str() + 7); tail.pop_back(); }   // (window.sh: of all it does)
+        else if (Begins(t, "progress: preparing the game's shaders, "))                          // (setup.sh: "12 of 345")
+        {
+            const size_t p = t.find(" of ");
+            const int did = std::atoi(t.c_str() + 40), all = p == std::string::npos ? 0 : std::atoi(t.c_str() + p + 4);
+            shaders = all > 0 ? (int)(100.0 * did / all) : 0;
+            shaderWhat = all > 0 ? t.substr(40) : "";
+        }
         else if (Begins(t, "progress: "))
         {
             pct = std::atoi(t.c_str() + 10);
             size_t p = t.find("% ");
+#ifndef _WIN32
+            if (from == GameFrom && t.find(" files, ") != std::string::npos) { from = FilesFrom; size = FilesSize; }
+#endif
             wh = p != std::string::npos ? t.substr(p + 2) : "";
         }
-        else if (n == 8 && t[0] == '[')
+        else if (n == LongStep && t[0] == '[')
         {
             for (const auto& p : Parts) if (t == p.line) { from = p.from; size = p.size; pct = 0; wh = ""; }
         }
+#ifndef _WIN32
+        else if (n == LongStep && Begins(t, "engine built: ")) { from = GameFrom; size = GameSize; pct = 0; }
+#endif
         else if (Begins(t, "copy: "))
         {
             copy = std::atoi(t.c_str() + 6);
@@ -309,11 +423,12 @@ void Steps::Read()
     if (n)
     {
         double done = 0;
-        for (int i = 1; i < n && i < 11; i++) done += Weight[i];
-        x = first + (100 - first) * (done + (n < 11 ? Weight[n] * (from + size * pct / 100.0) / 100.0 : 0)) / 100;
+        for (int i = 1; i < n && i < Steps10; i++) done += Weight[i];
+        x = first + (100 - first) * (done + (n < Steps10 ? Weight[n] * (from + size * pct / 100.0) / 100.0 : 0)) / 100;
     }
     if (copy >= 0) x = (1 - CopyShare) * x + CopyShare * copy;
     x = shaders >= 0 ? 100 - ShaderShare * (100 - shaders) : (1 - ShaderShare) * x;
+    if (whole >= 0) x = whole;
     part = std::max(part, std::min(1.0, x / 100));
 }
 
@@ -325,6 +440,8 @@ bool Steps::Poll()
     bool over = false;
 #ifdef _WIN32
     over = Over((HANDLE)process, &code);   // first: what it wrote at its end is then in the log
+#else
+    over = Over(process, &code);
 #endif
     Read();
     if (over)
@@ -332,8 +449,12 @@ bool Steps::Poll()
         ok = code == 0;
         running = false;
         Stop();
+#ifdef _WIN32
         if (!ok && why.empty()) why = log.empty() ? "Windows PowerShell did not run the install script (tools\\run_steps.ps1). On a PC of a school or a company its "
                                                       "rules may forbid scripts. Otherwise unpack the zip again into a new folder and press Try again there." : "The script was closed before it was done. Press Try again: it goes on from there.";
+#else
+        if (!ok && why.empty()) why = "The script was closed before it was done. Press Try again: it goes on from there.";
+#endif
     }
     return over || log.size() != before;
 }
@@ -345,8 +466,8 @@ bool Play::Start(const std::string& root, std::string* why)
     process = RunScript(root, "play.ps1", "", why);
     running = process != nullptr;
 #else
-    (void)root;
-    *why = "On Linux start the game with \"Play inFAMOUS 2\".";
+    process = RunScript(root, { "play" }, root + "/work/play-window.log", why);
+    running = process != nullptr;
 #endif
     return running;
 }
@@ -356,6 +477,16 @@ bool Play::GameIsUp() const
 #ifdef _WIN32
     return FindWindowW(L"SDL_app", L"inFAMOUS 2") != nullptr;
 #else
+    // (the name the system keeps of a program is at most 15 letters: this one is just that)
+    std::error_code e;
+    for (std::filesystem::directory_iterator i("/proc", e), end; !e && i != end; i.increment(e))
+    {
+        const std::string n = i->path().filename().string();
+        if (n.empty() || n[0] < '0' || n[0] > '9') continue;
+        std::ifstream f(i->path() / "comm");
+        std::string name;
+        if (std::getline(f, name) && name == "Infamous2Recomp") return true;
+    }
     return false;
 #endif
 }
@@ -365,7 +496,7 @@ bool Play::Ended(int* code)
 #ifdef _WIN32
     if (process && Over((HANDLE)process, code)) { CloseHandle((HANDLE)process); process = nullptr; running = false; return true; }
 #else
-    (void)code;
+    if (process && Over(process, code)) { process = nullptr; running = false; return true; }
 #endif
     return false;
 }

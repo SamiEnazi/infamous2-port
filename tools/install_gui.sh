@@ -32,6 +32,15 @@ done
 title="inFAMOUS 2 Setup"
 exe="$here/work/port/build/Infamous2Recomp"
 log="$here/work/logs/install.log"
+# The port's window (tools/installer), when it is there and can open one; the lists below are for when it can't, and for
+# what it leaves to them (--lists: Add to Steam). Setup builds it (work/installer); a release can bring it ready made.
+window="$here/work/installer/inFAMOUS 2"
+if [ "${1:-}" = --lists ]; then shift
+elif [ -x "$window" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ -z "${PORT_NO_WINDOW:-}" ]; then
+    mkdir -p "$here/work/logs"
+    "$window" --folder "$here" "$@" > "$here/work/logs/window.log" 2>&1
+    case $? in 0) exit 0 ;; esac          # (it could not open: the lists)
+fi
 gb() { echo $(( ($1 + 536870912) / 1073741824 )); }   # bytes -> GB, rounded
 
 ui=tty
@@ -350,7 +359,7 @@ It starts $steam_exe (if you move this folder, add it again). A copy of Steam's 
 }
 
 . "$here/tools/install_gui_more.sh"
-again() { exec bash "$here/tools/install_gui.sh"; }   # back to the first window (an update brought a new one)
+again() { exec bash "$here/tools/install_gui.sh" --lists; }   # back to the first window (an update brought a new one)
 
 # ------------------------------------------------------------------ what to do
 built=0; [ -x "$exe" ] && { [ -f "$here/work/port/build/libInfamous2Game.so" ] || [ -f "$here/work/port/build/libInfamous2Game_v2.so" ]; } && built=1

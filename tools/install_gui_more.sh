@@ -204,6 +204,7 @@ ai_done() {   # ai_done <its version>: it is at ai_out
     ai_said="Your AppImage is ready:
 $ai_out"
     ai_menu_entry
+    [ -n "$ai_old" ] && [ "$ai_old" != "$ai_out" ] && printf '%s\n' "$ai_old" > "$here/work/appimage-before"
     [ -n "$ai_old" ] && [ "$ai_old" != "$ai_out" ] && [ -f "$ai_old" ] && ai_said="$ai_said
 
 The old one is still there. Try the new one first; then you can delete the old one yourself ($(gb "$(stat -c %s "$ai_old")") GB):
@@ -224,8 +225,7 @@ ai_make() {   # packs the game as it is built here
         return 1
     fi
     ai_find
-    dir="$HOME"; [ -d "$HOME/Games" ] && dir="$HOME/Games"
-    [ -n "$ai_old" ] && dir="$(dirname "$ai_old")"
+    dir="$(ai_dir)"
     ai_closed && ai_tool || return 1
     while :; do
         have="You have no AppImage yet, or it was not found."
@@ -249,8 +249,7 @@ $ai_out$again" make "Make it" folder "Put it in another folder" mine "Show where
             folder) c="$(ai_folder "$dir")" && [ -d "$c" ] && dir="${c%/}"; continue ;;
             mine)
                 c="$(pick_file "Choose your inFAMOUS 2 AppImage" "AppImage" "*.AppImage")" && [ -f "$c" ] || continue
-                ai_old="$c"; ai_old_ver="$(ai_name_ver "$c")"; dir="$(dirname "$c")"
-                printf '%s\n%s\n' "$ai_old" "$ai_old_ver" > "$ai_note"; continue ;;
+                ai_mine "$c"; dir="$(dirname "$c")"; continue ;;
             *) return 1 ;;
         esac
         why="$(bash "$here/tools/appimage/build-appimage.sh" --check "$here" "$dir/.inFAMOUS2-check.AppImage" 2>&1)" && break
@@ -277,6 +276,17 @@ ai_folder() {   # ai_folder <start>: prints the folder the player picked
         kdialog) kdialog --title "Where to put the AppImage" --getexistingdirectory "$1" 2>/dev/null | tail -n 1 ;;
         *) read -r -p "Folder: " d; printf '%s\n' "$d" ;;
     esac
+}
+ai_mine() {   # ai_mine <file>: the player showed where their AppImage is
+    ai_old="$1"; ai_old_ver="$(ai_name_ver "$1")"
+    printf '%s\n%s\n' "$ai_old" "$ai_old_ver" > "$ai_note"
+}
+ai_dir() {   # (after ai_find) where the next AppImage goes: the folder chosen in the port's window, else beside the one there is
+    local d; d="$(sed -n 1p "$here/work/appimage-folder" 2>/dev/null)"
+    if [ -n "$d" ] && [ -d "$d" ]; then printf '%s\n' "$d"
+    elif [ -n "$ai_old" ]; then dirname "$ai_old"
+    elif [ -d "$HOME/Games" ]; then printf '%s\n' "$HOME/Games"
+    else printf '%s\n' "$HOME"; fi
 }
 ai_newer() {   # 0 = the AppImage the player has is of a newer version than this folder
     local v; v="$(ai_ver)"

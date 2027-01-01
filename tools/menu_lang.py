@@ -529,8 +529,8 @@ def collect_launcher():
             have.add(key); out.append({"key": key, "where": where, "kind": kind})
     kinds = {"Heading": "label", "Tag": "label", "Button": "choice", "Link": "choice", "CheckBox": "label", "Text": "help", "TextOutlined": "label",
              "Trouble": "dialog", "Ask": "dialog", "GoHome": "status", "row": "label", "MessageBoxW": "dialog"}
-    drop = re.compile(r"^(\W*\w+\W*|.*\.(exe|dll|ps1|txt|ini|ttf|json|png|PNG|sprx|py)|/.*|file:.*|https?:.*|--.*|PS3\w+|io\.github.*|D:\\Games.*|iso;pkg|dkey;ird;rap)$")
-    one = set("CLOSE PLAY! UPDATE! INSTALL! Update Stop Back Time Space Downloads Updating OPTIONS".split())
+    drop = re.compile(r"^(\W*\w+\W*|.*\.(exe|dll|ps1|txt|ini|ttf|json|png|PNG|sprx|py)|/.*|file:.*|https?:.*|--.*|PS3\w+|io\.github.*|D:\\Games.*|iso;pkg|dkey;ird;rap|(check|trash|appimage)-\w+|progress: .*|engine built:)$")
+    one = set("CLOSE PLAY! UPDATE! INSTALL! Update Stop Back Time Space Downloads Updating OPTIONS TOOLS BACK".split())
     for name in ("main.cpp", "plan.cpp", "steps.cpp", "settings.cpp"):
         pieces = LAUNCHER.get(name, "")
         for x in literals("tools/installer/" + name) if name != "settings.cpp" else []:

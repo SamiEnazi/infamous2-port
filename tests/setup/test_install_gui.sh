@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # bash tests/setup/test_install_gui.sh: the Linux installer's windows for what is missing, updates and the AppImage
 # (tools/install_gui.sh with tools/install_gui_more.sh), in a made-up port folder. Linux only, in about 20 seconds.
-# Its two halves run at the same time (one of them: the word first or second).
+# and for the script behind the port's window (tools/window.sh).
+# Its three parts run at the same time (one of them: the word first, second or window).
 # No game, no network, no window, nothing outside a temporary folder: zenity, pkexec, curl, appimagetool and inf2.sh are
 # stand-ins; tools/linux_deps.sh and tools/appimage/*.sh are the real ones.
 set -u
 [ "$(uname -s)" = Linux ] || { echo "Linux only."; exit 2; }
 case "${1:-}" in
-    "") bash "$0" first & a=$!; bash "$0" second & b=$!; rc=0; wait $a || rc=1; wait $b || rc=1; exit $rc ;;
-    first|second) half="$1" ;;
-    *) echo "first, second or nothing"; exit 2 ;;
+    "") bash "$0" first & a=$!; bash "$0" second & b=$!; bash "$0" window & d=$!; rc=0; for x in $a $b $d; do wait $x || rc=1; done; exit $rc ;;
+    first|second|window) half="$1" ;;
+    *) echo "first, second, window or nothing"; exit 2 ;;
 esac
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 t="$(mktemp -d)" && [ -d "$t" ] || exit 2
@@ -38,7 +39,7 @@ new() {   # new <the case's name> [built]: a folder of its own for each case, wi
     : > "$c/seen"; : > "$c/did"; : > "$c/bar"
     printf 'PRETTY_NAME="Made up"\nID=cachyos\nID_LIKE=arch\n' > "$c/sys/etc/os-release"; echo 0x1002 > "$c/sys/sys/class/drm/card1/device/vendor"
     : > "$c/sys/usr/lib64/libvulkan.so.1"; : > "$c/sys/usr/lib64/libSDL3.so.0"; : > "$c/sys/usr/share/vulkan/icd.d/radeon_icd.json"
-    cp -r "$repo"/tools/{install_gui.sh,install_gui_more.sh,linux_deps.sh,linux_deps.txt,libc_headers.sh,buildenv.sh,appimage,play.sh,saves_backup.sh,playlog_report.py,hitch_stacks.py,dlc_readme.txt} "$p/tools/"
+    cp -r "$repo"/tools/{install_gui.sh,install_gui_more.sh,window.sh,linux_deps.sh,linux_deps.txt,libc_headers.sh,buildenv.sh,appimage,play.sh,saves_backup.sh,playlog_report.py,hitch_stacks.py,dlc_readme.txt} "$p/tools/"
     printf 'Release v1.0.0 (x.zip)\n' > "$p/port-version.txt"
     for f in LICENSE README.md supporters.json; do echo x > "$p/$f"; done
     mkdir -p "$p/assets" "$p/engine/docs" "$p/work/fw"; : > "$p/engine/docs/input.example.toml"; : > "$p/work/EBOOT.elf"
@@ -84,7 +85,7 @@ new "update refused" built; run update no; has "A new version is out: v1.0.1"; i
 new "update" built; run update yes; has "is ready to play"; is "$(cat "$p/port-version.txt")" "Release v1.0.1 (x.zip)"; grep -q "^# Downloading" "$c/bar"; say $? "the bar says what it does"
 new "update fails" built; BREAK=1 run update yes; has "the disk is full"; hasnt "is ready to play"
 
-else
+elif [ $half = second ]; then
 # ---- the AppImage. The stand-in makes a script that can give its files back, as --appimage-extract does
 fake "$t/bin" appimagetool '[ -z "${NOPACK:-}" ] || { echo "the packer broke"; exit 1; }
 out="${@: -1}"; d="${@: -2:1}"
@@ -124,6 +125,40 @@ mv "$t/bin/appimagetool" "$t/appimagetool-aside"; PATH="$t/lean"
 fake "$t/bin" curl 'echo "curl $*" >> "$T/did"; while [ "$1" != -o ]; do shift; done; echo wrong > "$2"'
 new "the download refused" built; run appimage no; has "needs the program appimagetool"; is "$(cat "$c/did")" ""
 new "a wrong download" built; run appimage yes; has "not the expected file"; [ ! -e "$p/tools-cache/appimage/appimagetool" ]; say $? "it is not used"; is "$(ls -A "$games")" ""
+
+else
+# ---- the script behind the port's window: no questions, and lines the window reads
+win() {   # win <command>...: what it says goes to "seen"
+    : > "$c/seen"
+    env -u XDG_DATA_HOME -u INFAMOUS2_DATA HOME="$home" T="$c" LD_ROOT="$c/sys" LD_ARCH=x86_64 LH_GLIBC=2.41 PATH="$t/bin:$PATH" \
+        timeout 60 bash "$p/tools/window.sh" "$@" > "$c/seen" 2>&1 < /dev/null; rc=$?
+    is "$(grep -iE 'unbound|syntax error|command not found|No such file' "$c/seen")" ""
+}
+fake "$t/bin" appimagetool '[ -z "${NOPACK:-}" ] || { echo "the packer broke"; exit 1; }; echo "${@: -1}" > "$T/packs"; [ -z "${SLOW:-}" ] || { echo half > "${@: -1}"; sleep 20; }
+printf "#!/bin/bash\nexit 0\n" > "${@: -1}"; chmod +x "${@: -1}"'
+fake "$t/bin" gio 'echo "gio $*" >> "$T/did"; mkdir -p "$T/trash"; mv "${@: -1}" "$T/trash/"'
+new "look: all there" built; win look; has "result: ok"; hasnt "appimage: "; has "next: $games"
+win online; has "state: available"; has "latest: v1.0.1"
+new "look: something missing"; rm "$c/sys/usr/lib64/libvulkan.so.1"; win look; has "result: missing"; has "missing: Vulkan loader"; has "button: yes"
+win packages; is $rc 0; win look; has "result: ok"
+new "the password is refused"; rm "$c/sys/usr/lib64/libvulkan.so.1"; : > "$c/refuse"; win packages; is $rc 1; has "== FAILED: Nothing was installed"
+new "install: the game is used where it is, another folder's menu entry stays"; mkdir -p "$apps"; printf '[Desktop Entry]\nPath=/elsewhere\n' > "$apps/infamous2-port.desktop"
+win install "$home/my game" "$home/a.rap" link; is "$(cat "$c/did")" "setup --setup --no-pgo --disc $home/my game --rap $home/a.rap --link-game --no-desktop"
+: > "$c/did"; rm "$apps/infamous2-port.desktop"; win install - -; is "$(cat "$c/did")" "setup --setup --no-pgo"
+new "update, and the AppImage with it" built; echo old > "$ai"; win update appimage; is $rc 0; has "  whole: 8% Downloading"; has "== Making your AppImage"; is "$(cat "$ai")" old; [ -x "$ai2" ]; say $? "the new AppImage is there"
+win look; has "state: same"; has "before: $ai"
+win trash-old; is $rc 0; is "$(ls "$games" | wc -l)" 1; is "$(ls "$c/trash")" "${ai##*/}"; win look; hasnt "before: "; win trash-old; is $rc 1; is "$(ls "$games" | wc -l)" 1
+new "update without the AppImage" built; echo old > "$ai"; win update -; is $rc 0; hasnt "Making your AppImage"; is "$(ls "$games" | wc -l)" 1; win look; has "state: older"
+new "update fails" built; echo old > "$ai"; BREAK=1 win update appimage; is $rc 79; has "== FAILED: "; has "the disk is full"; hasnt "Making your AppImage"
+new "packing fails, once" built; NOPACK=1 win appimage; is $rc 1; is "$(grep -c "== FAILED" "$c/seen")" 1; has "the packer broke"; is "$(ls -A "$games")" ""
+new "a game built from another version" built; echo "Release v0.9.0 (x.zip)" > "$p/work/setup-built-from"; win appimage; is $rc 1; has "== FAILED: The game here was built with another version"
+new "a folder for the next one, and the player's own file" built; mkdir "$home/far away"; echo old > "$home/far away/inFAMOUS2-v0.8.0-x86_64.AppImage"
+win appimage-is "$home/far away/inFAMOUS2-v0.8.0-x86_64.AppImage"; win appimage-in "$games"; win look; has "version: v0.8.0"; has "next: $games"; win appimage; is $rc 0; [ -x "$ai" ]; say $? "it is in the chosen folder"
+new "the game is open" built; fake "$t/bin" pgrep 'exit 0'; win appimage; is $rc 1; has "The game is running"; fake "$t/bin" pgrep 'exit 1'
+new "stopped while it packs: nothing half made stays" built
+env -u XDG_DATA_HOME -u INFAMOUS2_DATA SLOW=1 HOME="$home" T="$c" PATH="$t/bin:$PATH" setsid bash "$p/tools/window.sh" appimage > "$c/seen" 2>&1 < /dev/null & w=$!
+for _ in $(seq 60); do [ -s "$c/packs" ] && break; sleep 0.25; done; [ -s "$c/packs" ]; say $? "it packs"
+kill -TERM -- -$w; wait $w; sleep 0.5; is "$(ls -A "$games")" ""; is "$(ls "$p/work" | grep -c AppDir)" 0
 fi
 
-echo "$half half: $n checks, $bad failed"; [ $bad = 0 ]
+echo "$half part: $n checks, $bad failed"; [ $bad = 0 ]

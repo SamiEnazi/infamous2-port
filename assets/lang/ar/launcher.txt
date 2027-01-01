@@ -280,8 +280,6 @@ en: Windows PowerShell did not run the install script (tools\\run_steps.ps1). On
 ar: لم يشغّل Windows PowerShell سكربت التثبيت (tools\\run_steps.ps1). قد تمنع أجهزة المدارس والشركات السكربتات. وإن لم يكن هذا هو السبب، ففك ضغط ملف zip مجددًا في مجلد جديد واضغط هناك «أعد المحاولة».
 en: The script was closed before it was done. Press Try again: it goes on from there.
 ar: أُغلق السكربت قبل أن يكتمل. اضغط «أعد المحاولة» ليكمل من حيث توقف.
-en: On Linux start the game with "Play inFAMOUS 2".
-ar: على Linux شغّل اللعبة من «Play inFAMOUS 2».
 en: Windows PowerShell could not be started (error %d).
 ar: تعذّر تشغيل Windows PowerShell (خطأ %d).
 en: Now:

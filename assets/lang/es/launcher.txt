@@ -3,6 +3,8 @@
 # ---- the launcher ----
 en: Builds the game from your own copy. Your copy is not changed, and nothing is installed in Windows.
 es: Crea el juego a partir de tu propia copia. Tu copia no se modifica y no se instala nada en Windows.
+en: Builds the game from your own copy. Your copy is not changed.
+es: Crea el juego a partir de tu propia copia. Tu copia no se modifica.
 en: Meanwhile, on your PC... New Marais, built from your own game, is ready.
 es: Mientras tanto, en tu PC... New Marais, creada a partir de tu propio juego, está lista.
 en: Check your game and this PC
@@ -31,20 +33,30 @@ en: Choose the game's folder, its .iso or its .pkg file.
 es: Elige la carpeta del juego, su archivo .iso o su archivo .pkg.
 en: Setup was stopped before it was done. Press Install: it goes on from there.
 es: Setup se detuvo antes de terminar. Pulsa Instalar: sigue desde ahí.
+en: Looking again...
+es: Buscando otra vez...
+en: Your system asks for your password now, and installs what is missing.
+es: Ahora tu sistema te pide la contraseña e instala lo que falta.
 en: First choose your game, on the right.
 es: Primero elige tu juego, a la derecha.
 en: This one can't be used. Choose your inFAMOUS 2.
 es: Este no se puede usar. Elige tu inFAMOUS 2.
+en: HD textures: unpack that zip into the port's folder yourself, so that the folder hdtex is in it. Then turn them on under Quality.
+es: Texturas HD: extrae tú ese zip en la carpeta del port, para que dentro esté la carpeta hdtex. Luego actívalas en Calidad.
 en: The HD textures could not be added: tools\\add_hdtex.ps1 did not start.
 es: No se pudieron añadir las texturas HD: tools\\add_hdtex.ps1 no se inició.
-en: Your game is ready. Only its shaders are still being prepared. Stop that?\n\nThe game makes the rest at its first title screen.
-es: Tu juego está listo. Solo falta preparar sus shaders. ¿Detenerlo?\n\nEl juego hace el resto en su primera pantalla de título.
-en: It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.
-es: Todavía está trabajando. ¿Detenerlo?\n\nLo hecho hasta ahora se conserva; ábrelo otra vez para seguir.
+en: Your AppImage is still being made. Stop it?\n\nYour game stays as it is. You can make the AppImage later.
+es: Tu AppImage todavía se está creando. ¿Detenerlo?\n\nTu juego se queda como está. Puedes crear la AppImage más tarde.
 en: Stop it
 es: Detener
 en: Keep going
 es: Seguir
+en: Stopped. Your game is ready. Press Play!
+es: Detenido. Tu juego está listo. ¡Pulsa Jugar!
+en: Your game is ready. Only its shaders are still being prepared. Stop that?\n\nThe game makes the rest at its first title screen.
+es: Tu juego está listo. Solo falta preparar sus shaders. ¿Detenerlo?\n\nEl juego hace el resto en su primera pantalla de título.
+en: It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.
+es: Todavía está trabajando. ¿Detenerlo?\n\nLo hecho hasta ahora se conserva; ábrelo otra vez para seguir.
 en: Your game is ready. Press Play!
 es: Tu juego está listo. ¡Pulsa Jugar!
 en: Stopped. Press Update to go on.
@@ -55,28 +67,48 @@ en: The game is already open.
 es: El juego ya está abierto.
 en: Here we go! Starting the game...
 es: ¡Allá vamos! Iniciando el juego...
+en: Your PC has everything now. Press Install!
+es: Tu PC ya lo tiene todo. ¡Pulsa Instalar!
+en: Nothing was installed: the password window was closed, or this account may not install programs.
+es: No se instaló nada: se cerró la ventana de la contraseña o esta cuenta no puede instalar programas.
+en: Your PC has everything now.
+es: Tu PC ya lo tiene todo.
 en: The HD textures are in and turned on.
 es: Las texturas HD están puestas y activadas.
 en: The HD textures could not be added. Drop the zip on this window again.
 es: No se pudieron añadir las texturas HD. Suelta el zip otra vez en esta ventana.
+en: The report could not be made. Please add the file work/setup.log yourself.
+es: No se pudo crear el informe. Añade tú el archivo work/setup.log.
 en: The report could not be made. Please add the file work\\setup.log yourself.
 es: No se pudo crear el informe. Añade tú el archivo work\\setup.log.
+en: Your browser opens the port's page, and a folder opens with the newest bug-report zip. Look through it, add it to the page, then press Submit there.
+es: Se abre la página del port en tu navegador y una carpeta con el zip bug-report más reciente. Revísalo, añádelo a la página y pulsa allí Submit.
 en: Your browser opens with the report. Read it, press Ctrl+V to add the details, then press Submit there.
 es: Tu navegador se abre con el informe. Léelo, pulsa Ctrl+V para añadir los detalles y luego pulsa Submit allí.
+en: The game did not start. Press Play to try again. Its log is work/play-window.log.
+es: El juego no arrancó. Pulsa Jugar para intentarlo otra vez. Su registro es work/play-window.log.
 en: The game did not start. Press Play to try again. Its log is in work\\logs.
 es: El juego no se inició. Pulsa Jugar para intentarlo otra vez. Su registro está en work\\logs.
+en: Your AppImage is ready. Tools shows where it is.
+es: Tu AppImage está lista. En Herramientas ves dónde está.
 en: Up to date. Press Play!
 es: Todo al día. ¡Pulsa Jugar!
 en: Done! Your game is ready. Press Play!
 es: ¡Hecho! Tu juego está listo. ¡Pulsa Jugar!
+en: The game was built, but its files are gone from work/port/build again. Is the drive full, or failing? Press Try again.
+es: El juego se compiló, pero sus archivos ya no están en work/port/build. ¿El disco está lleno o falla? Pulsa Reintentar.
 en: The game was built, but its files are gone from work\\port\\build again. Most likely your antivirus removed them: a program built on your own PC is new to it. Look in its history for what it took and why. If you decide to allow it, press Try again.
 es: El juego se compiló, pero sus archivos ya no están en work\\port\\build. Lo más probable es que los haya quitado tu antivirus: un programa creado en tu propio PC es nuevo para él. Mira en su historial qué quitó y por qué. Si decides permitirlo, pulsa Reintentar.
 en: PC PORT
 es: PORT PARA PC
 en: Getting ready
 es: Preparando
+en: Making your AppImage
+es: Creando tu AppImage
 en: Preparing the game's shaders
 es: Preparando los shaders del juego
+en: Your game is ready. Its AppImage is made now: one file with the whole game in it. It is for your own PCs only.
+es: Tu juego está listo. Ahora se crea su AppImage: un solo archivo con todo el juego dentro. Es solo para tus propios PC.
 en: Your game is ready. Its shaders are made now, so you don't wait for them in the game. Skip this, and the game makes them at its first title screen.
 es: Tu juego está listo. Ahora se crean sus shaders para que no tengas que esperarlos en el juego. Si te lo saltas, el juego los crea en su primera pantalla de título.
 en: Your saves, settings and mods stay.
@@ -89,6 +121,18 @@ en: This program needs the rest of the zip.
 es: Este programa necesita el resto del zip.
 en: It stopped. The reason is on the right. What is done so far is kept.
 es: Se detuvo. La razón está a la derecha. Lo hecho hasta ahora se conserva.
+en: Your PC still needs:
+es: A tu PC todavía le falta:
+en: Press the button: your own system installs it and asks for your password.
+es: Pulsa el botón: tu propio sistema lo instala y te pide la contraseña.
+en: A new version is out:
+es: Hay una versión nueva:
+en: Your saves and settings stay.
+es: Tus partidas y ajustes se conservan.
+en: Your saves and settings stay, and your AppImage is updated too.
+es: Tus partidas y ajustes se conservan, y tu AppImage también se actualiza.
+en: Everything of the port is in its own folder, your saves too. To remove it all later, delete that folder.
+es: Todo lo del port está en su propia carpeta, también tus partidas. Para quitarlo todo más adelante, borra esa carpeta.
 en: Point at a setting to see what it does.
 es: Señala un ajuste para ver qué hace.
 en: Install again
@@ -97,10 +141,22 @@ en: Your saves, settings, controls and mods stay. A copy of your saves is made f
 es: Tus partidas, ajustes, controles y mods se conservan. Primero se hace una copia de tus partidas.
 en: Builds the game again from the copy in this folder. Your saves and settings stay.
 es: Compila otra vez el juego desde la copia de esta carpeta. Tus partidas y ajustes se conservan.
-en: PLAY!
-es: ¡JUGAR!
+en: BACK
+es: VOLVER
+en: TOOLS
+es: HERRAMIENTAS
+en: Your AppImage, your folders, and what this PC needs.
+es: Tu AppImage, tus carpetas y lo que necesita este PC.
+en: JUST PLAY
+es: SOLO JUGAR
+en: PREPARE\nMY PC!
+es: ¡PREPARAR\nMI PC!
+en: LOOK\nAGAIN!
+es: ¡BUSCAR\nOTRA VEZ!
 en: UPDATE!
 es: ¡ACTUALIZAR!
+en: PLAY!
+es: ¡JUGAR!
 en: CLOSE
 es: CERRAR
 en: TRY\nAGAIN!
@@ -147,8 +203,12 @@ en: Show what I'm playing on Discord
 es: Mostrar en Discord a qué estoy jugando
 en: Check GitHub for updates when I play
 es: Buscar actualizaciones en GitHub cuando juego
+en: Copy the game into this folder (15 GB more)
+es: Copiar el juego a esta carpeta (15 GB más)
 en: To remove it all later: delete this folder and the desktop shortcut.
 es: Para quitarlo todo más adelante: borra esta carpeta y el acceso directo del escritorio.
+en: Install without what is missing
+es: Instalar sin lo que falta
 en: Updating
 es: Actualizando
 en: Building your game
@@ -156,13 +216,17 @@ es: Compilando tu juego
 en: THE STEPS
 es: LOS PASOS
 en: Get the new version, keep a copy of your saves
-es: Obtener la versión nueva y guardar una copia de tus partidas
+es: Obtener la versión nueva y copiar tus partidas
+en: Update your AppImage
+es: Actualizar tu AppImage
 en: WHAT THE SCRIPT SAYS
 es: LO QUE DICE EL SCRIPT
 en: Skip this step
 es: Saltar este paso
 en: Stop
 es: Detener
+en: The AppImage was not made
+es: No se creó la AppImage
 en: The update stopped
 es: La actualización se detuvo
 en: The install stopped
@@ -177,22 +241,82 @@ en: REPORT THE PROBLEM
 es: INFORMAR DEL PROBLEMA
 en: OPEN THE LOG
 es: ABRIR EL REGISTRO
+en: Back. Your game still works.
+es: Volver. Tu juego sigue funcionando.
 en: Choose another game
 es: Elegir otro juego
 en: Back. The game you had still works.
 es: Volver. El juego que tenías sigue funcionando.
 en: Get the newest version of this installer, then try again
 es: Consigue la versión más nueva de este instalador e inténtalo otra vez
+en: It makes a zip of the logs without your name and folders, and opens the port's GitHub page. Nothing is sent before you press Submit there.
+es: Crea un zip de los registros sin tu nombre ni tus carpetas y abre la página de GitHub del port. No se envía nada hasta que pulses allí Submit.
 en: The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.
 es: El informe se abre en la página del port en GitHub, ya rellenado, sin tu nombre ni tus carpetas. No se envía nada hasta que pulses Submit allí.
+en: Stuck? Ask on the port's GitHub page and add the file work/setup.log.
+es: ¿Atascado? Pregunta en la página de GitHub del port y añade el archivo work/setup.log.
 en: Stuck? Ask on the port's GitHub page and add the file work\\setup.log.
 es: ¿No avanza? Pregunta en la página del port en GitHub y añade el archivo work\\setup.log.
 en: WHAT IT DOES
 es: QUÉ HACE
 en: Gets the newest version of the port from its GitHub page (about 150 MB), checks it, and builds the game again from the copy in this folder. This takes a few minutes. If it doesn't work out, the game you have now stays.
 es: Obtiene la versión más nueva del port desde su página de GitHub (unos 150 MB), la comprueba y compila otra vez el juego desde la copia de esta carpeta. Tarda unos minutos. Si algo sale mal, se queda el juego que tienes ahora.
+en: Update my AppImage too
+es: Actualizar también mi AppImage
+en: THE GAME
+es: EL JUEGO
+en: Open the folder
+es: Abrir la carpeta
+en: Open my saves
+es: Abrir mis partidas
+en: None yet. It is one file with your finished game in it: it starts with a double-click, also on your other PCs.
+es: Todavía no hay. Es un solo archivo con tu juego ya terminado: se abre con doble clic, también en tus otros PC.
+en: It is of this version.
+es: Es de esta versión.
+en: It is newer than the game in this folder. Press Update first.
+es: Es más nueva que el juego de esta carpeta. Pulsa antes Actualizar.
+en: It is of an older version than the game here.
+es: Es de una versión anterior a la del juego de aquí.
+en: YOUR APPIMAGE
+es: TU APPIMAGE
+en: MAKE AN APPIMAGE
+es: CREAR UNA APPIMAGE
+en: UPDATE MY APPIMAGE
+es: ACTUALIZAR APPIMAGE
+en: MAKE IT AGAIN
+es: CREARLA DE NUEVO
+en: Open its folder
+es: Abrir su carpeta
+en: It is another file
+es: Es otro archivo
+en: Put the next one in another folder
+es: Guardar la próxima en otra carpeta
+en: Move the one before it to the trash
+es: Mover la anterior a la papelera
+en: Did you try the new AppImage, and does it start?\n\nThe one before it goes to your desktop's trash.
+es: ¿Probaste la AppImage nueva y arranca?\n\nLa anterior va a la papelera de tu escritorio.
+en: Move it to the trash
+es: Mover a la papelera
+en: Keep it
+es: Conservarla
+en: AppImages need FUSE to start: install your system's package fuse3.
+es: Las AppImages necesitan FUSE para arrancar: instala el paquete fuse3 de tu sistema.
+en: Installing what is missing...
+es: Instalando lo que falta...
+en: It has everything the game needs.
+es: Tiene todo lo que necesita el juego.
+en: THIS PC
+es: ESTE PC
+en: INSTALL WHAT IS MISSING
+es: INSTALAR LO QUE FALTA
+en: Add to Steam (opens the other installer)
+es: Añadir a Steam (abre el otro instalador)
 en: Move it to another folder
 es: Muévelo a otra carpeta
+en: The port can't write in this folder:
+es: El port no puede escribir en esta carpeta:
+en: Close this window and move the whole folder into your home folder, for example ~/Games/inFAMOUS2. Then start it again from there.
+es: Cierra esta ventana y mueve toda la carpeta a tu carpeta personal, por ejemplo ~/Games/inFAMOUS2. Luego ábrelo otra vez desde allí.
 en: Windows doesn't let the port write in this folder:
 es: Windows no deja que el port escriba en esta carpeta:
 en: Close this window and move the whole folder to one of your own, for example C:\\Games\\inFAMOUS2. Don't use Program Files. Then start this program again from there.
@@ -201,6 +325,8 @@ en: WHAT TO DO
 es: QUÉ HACER
 en: Unpack the whole zip first
 es: Primero extrae el zip entero
+en: The folder "tools" is not next to this program. Unpack the whole zip you downloaded into a folder of its own, for example ~/Games/inFAMOUS2, and start "Install inFAMOUS 2" there.
+es: La carpeta "tools" no está junto a este programa. Extrae todo el zip que descargaste en una carpeta propia, por ejemplo ~/Games/inFAMOUS2, y abre allí "Install inFAMOUS 2".
 en: The folder "tools" is not next to this program. Right-click the zip you downloaded, choose "Extract All", and start this program from the new folder.\n\nUse a folder of its own, for example C:\\Games\\inFAMOUS2.
 es: La carpeta "tools" no está junto a este programa. Haz clic derecho en el zip que descargaste, elige "Extraer todo" y abre este programa desde la carpeta nueva.\n\nUsa una carpeta propia para él, por ejemplo C:\\Games\\inFAMOUS2.
 en: Saved. The game uses it when it starts.
@@ -269,16 +395,14 @@ en: %s, the port's tools from GitHub (%d MB)
 es: %s, las herramientas del port desde GitHub (%d MB)
 en: %s.
 es: %s.
-en: On Linux use "Install inFAMOUS 2" (setup.sh).
-es: En Linux usa "Install inFAMOUS 2" (setup.sh).
+en: The script could not be started (
+es: No se pudo iniciar el script (
 en: this step stood still, so it was started again by itself
 es: este paso no avanzaba, así que se inició de nuevo solo
 en: Windows PowerShell did not run the install script (tools\\run_steps.ps1). On a PC of a school or a company its rules may forbid scripts. Otherwise unpack the zip again into a new folder and press Try again there.
 es: Windows PowerShell no ejecutó el script de instalación (tools\\run_steps.ps1). En un PC de una escuela o una empresa, sus reglas pueden prohibir los scripts. Si no es así, extrae el zip otra vez en una carpeta nueva y pulsa Reintentar allí.
 en: The script was closed before it was done. Press Try again: it goes on from there.
 es: El script se cerró antes de terminar. Pulsa Reintentar: sigue desde ahí.
-en: On Linux start the game with "Play inFAMOUS 2".
-es: En Linux inicia el juego con "Play inFAMOUS 2".
 en: Windows PowerShell could not be started (error %d).
 es: No se pudo iniciar Windows PowerShell (error %d).
 en: Now:
@@ -291,6 +415,8 @@ en: In game (F2)
 es: En el juego (F2)
 
 # ---- the scripts ----
+en: On Linux use "Install inFAMOUS 2" (setup.sh).
+es: En Linux usa "Install inFAMOUS 2" (setup.sh).
 en: Windows PowerShell could not be started (error
 es: No se pudo iniciar Windows PowerShell (error
 en: The reason is on the right.
@@ -1117,3 +1243,7 @@ en: downloading %s from Sony failed: %s. Check the internet connection, then pre
 es: no se pudo descargar %s desde Sony: %s. Revisa la conexión a internet y luego pulsa Reintentar (lo descargado hasta ahora se conserva)
 en: downloading %s from Sony failed: %s, twice. Try again later, or with another internet connection
 es: no se pudo descargar %s desde Sony, dos veces: %s. Inténtalo más tarde, o con otra conexión a internet
+en: Tools
+es: Herramientas
+en: Looking...
+es: Buscando...

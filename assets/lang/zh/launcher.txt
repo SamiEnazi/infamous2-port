@@ -279,8 +279,6 @@ en: Windows PowerShell did not run the install script (tools\\run_steps.ps1). On
 zh: Windows PowerShell 没有运行安装脚本（tools\\run_steps.ps1）。学校或公司的电脑可能禁止运行脚本。如果不是这种情况，请把 zip 重新解压到新文件夹，并在那里按“再试一次”。
 en: The script was closed before it was done. Press Try again: it goes on from there.
 zh: 脚本在完成之前被关闭。按“再试一次”：会从停下的地方继续。
-en: On Linux start the game with "Play inFAMOUS 2".
-zh: 在 Linux 上请用“Play inFAMOUS 2”启动游戏。
 en: Windows PowerShell could not be started (error %d).
 zh: 无法启动 Windows PowerShell（错误 %d）。
 en: Now:
