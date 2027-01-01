@@ -6,11 +6,11 @@
       kind: label | choice | help | status | dialog | format. A "format" has places for numbers and names
       (%d, %.1f, %s ...): the translation has each of them once, in the same order (or numbered: %2$s).
       --launcher: the same for the installer / launcher (tools/installer), text only.
-  python tools/menu_lang.py launcher <translations.jsonl>... [--lang ar|zh|pt] [--out assets/lang/<lang>/launcher.txt]
+  python tools/menu_lang.py launcher <translations.jsonl>... [--lang ar|zh|pt|es] [--out assets/lang/<lang>/launcher.txt]
       the launcher's own file: its texts, and the lines the scripts write into its log. What menu.txt says already is left out.
-  python tools/menu_lang.py build <translations.jsonl>... [--lang ar|zh|pt] [--out assets/lang/<lang>/menu.txt]
-      {"key", "ar"} (or "zh", "pt") lines -> the file the menu reads. Stops on a wrong translation (see check).
-  python tools/menu_lang.py check [--lang ar|zh|pt] [menu.txt] [--missing]
+  python tools/menu_lang.py build <translations.jsonl>... [--lang ar|zh|pt|es] [--out assets/lang/<lang>/menu.txt]
+      {"key", "ar"} (or "zh", "pt", "es") lines -> the file the menu reads. Stops on a wrong translation (see check).
+  python tools/menu_lang.py check [--lang ar|zh|pt|es] [menu.txt] [--missing]
       both files of every language (or of one) against the source: unknown keys, lost %-places, lines, words and letters that are
       not used, how much is missing.
 
@@ -529,8 +529,8 @@ def collect_launcher():
             have.add(key); out.append({"key": key, "where": where, "kind": kind})
     kinds = {"Heading": "label", "Tag": "label", "Button": "choice", "Link": "choice", "CheckBox": "label", "Text": "help", "TextOutlined": "label",
              "Trouble": "dialog", "Ask": "dialog", "GoHome": "status", "row": "label", "MessageBoxW": "dialog"}
-    drop = re.compile(r"^(\W*\w+\W*|.*\.(exe|dll|ps1|txt|ini|ttf|json|png|PNG|sprx|py)|/.*|file:.*|https?:.*|--.*|PS3\w+|io\.github.*|D:\\Games.*|iso;pkg|dkey;ird;rap)$")
-    one = set("CLOSE PLAY! UPDATE! INSTALL! Update Stop Back Time Space Downloads Updating OPTIONS".split())
+    drop = re.compile(r"^(\W*\w+\W*|.*\.(exe|dll|ps1|txt|ini|ttf|json|png|PNG|sprx|py)|/.*|file:.*|https?:.*|--.*|PS3\w+|io\.github.*|D:\\Games.*|iso;pkg|dkey;ird;rap|(check|trash|appimage)-\w+|progress: .*|engine built:)$")
+    one = set("CLOSE PLAY! UPDATE! INSTALL! Update Stop Back Time Space Downloads Updating OPTIONS TOOLS BACK".split())
     for name in ("main.cpp", "plan.cpp", "steps.cpp", "settings.cpp"):
         pieces = LAUNCHER.get(name, "")
         for x in literals("tools/installer/" + name) if name != "settings.cpp" else []:
@@ -603,8 +603,8 @@ def faults(en, ar, lang="ar"):
         out.append("the lines are not the same number")
     if lang == "zh":
         return out + faults_zh(en, ar)
-    if lang == "pt":
-        return out + faults_pt(en, ar)
+    if lang in LATIN:
+        return out + faults_latin(en, ar, *LATIN[lang])
     bare = SIGNS.sub("", ar)
     for r in NEVER:
         m = re.search(r, bare)
@@ -641,12 +641,13 @@ def faults_zh(en, zh):
         out.append("names that have to stay as they are: " + ", ".join(lost))
     return out
 
-# Brazilian Portuguese: the letters it has (each is in the port's three fonts), and the same names that stay.
-def faults_pt(en, pt):
+# Brazilian Portuguese and Spanish: the letters they have (each is in the port's three fonts), and the same names that stay.
+LATIN = {"pt": ("Portuguese", "áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇºª"), "es": ("Spanish", "áéíóúüñÁÉÍÓÚÜÑ¿¡ºª")}
+def faults_latin(en, pt, name, letters):
     out = []
-    odd = sorted(c for c in set(pt) if ord(c) > 126 and c not in en and c not in "áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇºª")
+    odd = sorted(c for c in set(pt) if ord(c) > 126 and c not in en and c not in letters)
     if odd:
-        out.append("letters Portuguese does not have: " + " ".join("%s U+%04X" % (c, ord(c)) for c in odd))
+        out.append("letters %s does not have: " % name + " ".join("%s U+%04X" % (c, ord(c)) for c in odd))
     lost = sorted(set(m.group(0) for m in KEEP.finditer(en)) - set(m.group(0) for m in KEEP.finditer(pt)))
     if lost:
         out.append("names that have to stay as they are: " + ", ".join(lost))
@@ -718,7 +719,7 @@ def script_rows(have, mine):
                 lost.append("%r of %r" % (w.strip(), k[:70]))
     return rows, lost
 
-LANGS = {"ar": "Arabic", "zh": "simplified Chinese", "pt": "Brazilian Portuguese"}
+LANGS = {"ar": "Arabic", "zh": "simplified Chinese", "pt": "Brazilian Portuguese", "es": "Spanish"}
 
 def lang_file(lang, name):
     return os.path.join(ROOT, "assets", "lang", lang, name)

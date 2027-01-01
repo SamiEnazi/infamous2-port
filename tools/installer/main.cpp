@@ -6,6 +6,8 @@
 // tools\run_steps.ps1 (setup_build.ps1 or update_port.ps1) and tools\play.ps1. This program itself downloads
 // nothing, writes only settings.ini (and the empty file work\skip-shaders for "Skip"), and changes nothing in Windows.
 //
+// On Linux the script is tools/window.sh, and there is a page more, Tools: the player's AppImage, what this PC lacks, the folders.
+//
 // Mouse, keyboard (Tab, arrows, Enter, Esc) and gamepad (d-pad or left stick, A, B, shoulders for the tabs).
 // In English, in Chinese, or in Arabic from right to left (lang.h): every place below is the English window's, x is counted from the side
 // a line is read from.
@@ -31,6 +33,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -40,15 +43,26 @@ namespace fs = std::filesystem;
 static const char* const Title = "inFAMOUS 2 PC port";
 static const int BaseW = 1100, BaseH = 640, SideW = 600;
 static const float PageX = SideW + 30, PageW = BaseW - SideW - 66;
+#ifdef _WIN32
+static const bool Linux = false;
 static const char* const Intro = "Builds the game from your own copy. Your copy is not changed, and nothing is installed in Windows.";
+#else
+static const bool Linux = true;
+static const char* const Intro = "Builds the game from your own copy. Your copy is not changed.";
+#endif
 static const char* const Welcome = "Meanwhile, on your PC... New Marais, built from your own game, is ready.";
 
 // the build's ten steps in the player's words; each ends with the script's step of that number
 struct Phase { const char* text; int last; };
+#ifdef _WIN32
 static const Phase Phases[] = { { "Check your game and this PC", 1 }, { "Unpack the port's tools", 2 }, { "Get Sony's update and system files", 3 },
                                 { "Unlock the game's files", 7 }, { "Build the game (the long part)", 8 }, { "Finish up", 10 } };
+#else
+static const Phase Phases[] = { { "Check your game and this PC", 1 }, { "Unpack the port's tools", 2 }, { "Get Sony's update and system files", 3 },
+                                { "Unlock the game's files", 6 }, { "Build the game (the long part)", 7 }, { "Finish up", 8 } };
+#endif
 
-enum class Page { Broken, Install, Working, Failed, Home, Update };
+enum class Page { Broken, Install, Working, Failed, Home, Update, Tools };
 
 static SDL_Window* window;
 static SDL_Renderer* renderer;
@@ -75,6 +89,11 @@ static fs::file_time_type exeTime;       // this program's file, as it was at th
 static bool pickGood, running = true, discord = true, updates = true;
 static bool readOnly;                    // the port's folder can't be written
 static bool pickingKey;                  // the file window is for the key or license, not for the game
+// Linux: what tools/window.sh look and online said
+static Task look, online, packages, small;
+static std::string missing, missingHow, appImage, appVersion, appState, appNext, appBefore, appBeforeSize, newest;
+static bool canInstall, noFuse, goOnWithout, copyGame, appToo = true;
+static bool pickingAppImage, pickingAppFolder;   // the file window is for one of these
 static Uint64 resetArmed;
 static float phase;                      // the bar's stripes
 static std::string sessionLang;          // the language chosen where settings.ini can't be written ("": what settings.ini says)
@@ -88,7 +107,7 @@ static bool IsFile(const std::string& p, bool notEmpty = false)
 }
 static bool IsDir(const std::string& p) { SDL_PathInfo i; return SDL_GetPathInfo(p.c_str(), &i) && i.type == SDL_PATHTYPE_DIRECTORY; }
 
-static bool HasPort() { return IsFile(root + "/tools/setup_build.ps1") && IsFile(root + "/tools/run_steps.ps1"); }
+static bool HasPort() { return Linux ? IsFile(root + "/tools/setup.sh") && IsFile(root + "/tools/window.sh") : IsFile(root + "/tools/setup_build.ps1") && IsFile(root + "/tools/run_steps.ps1"); }
 
 // a line of a small text file ("" when there is none)
 static std::string LineOf(const std::string& file, int line)
@@ -113,6 +132,7 @@ static bool HasGame()
 static bool Built()
 {
     std::string b = root + "/work/port/build/";
+    if (Linux) return HasGame() && IsFile(b + "Infamous2Recomp", true) && (IsFile(b + "libInfamous2Game.so", true) || IsFile(b + "libInfamous2Game_v2.so", true));
     return HasGame() && IsFile(b + "Infamous2Recomp.exe", true) && (IsFile(b + "Infamous2Game.dll", true) || IsFile(b + "Infamous2Game_v2.dll", true));
 }
 
@@ -126,6 +146,9 @@ static bool CanWrite()
     fs::remove(t, e);
     return ok;
 }
+
+// this program's own file, in the port's folder (an update puts a new one there)
+static std::string OwnFile() { return root + (Linux ? "/work/installer/inFAMOUS 2" : "/inFAMOUS 2.exe"); }
 
 static std::string Version()   // "v0.6.4" of port-version.txt's first line
 {
@@ -163,6 +186,11 @@ static void LookAtPick()
 {
     pickNeeds.clear(); pickProblem.clear(); pickNote.clear();
     if (pick.empty() || !HasPort() || readOnly) return;
+    if (Linux)
+    {
+        check.Start(root, "check-game", keyFile.empty() ? std::vector<std::string>{ pick } : std::vector<std::string>{ pick, keyFile });
+        return;
+    }
     std::vector<std::string> args = { "-Game", pick };
     if (!keyFile.empty()) { args.push_back("-Key"); args.push_back(keyFile); }
     check.Start(root, "check_game.ps1", args);
@@ -251,10 +279,10 @@ static void GoHome(const char* say)
     LoadArt();
 }
 
-// a file or folder of the port in the program Windows opens it with
+// a file or folder of the port in the program the system opens it with
 static void Open(const std::string& path)
 {
-    std::string url = "file:///";
+    std::string url = Linux ? "file://" : "file:///";
     for (char ch : path)
     {
         unsigned char c = (unsigned char)ch;
@@ -276,27 +304,62 @@ static void SDLCALL OnPicked(void*, const char* const* files, int)
     SDL_PushEvent(&e);
 }
 
-static bool Ask(const char* what, const char* yes, const char* no)
+// A question before something is stopped or put away. again: what asked it. On Windows it is a message box, and the answer
+// is there at once. On Linux a message box is another program, which may not be there: the question is drawn in this window,
+// Ask says no for now, and after a yes `again` is called, and its Ask then says yes.
+struct Question { const char *what = nullptr, *yes = nullptr, *no = nullptr, *said = nullptr; bool quit = false; std::function<void()> again; };
+static Question question;
+
+static bool Ask(const char* what, const char* yes, const char* no, [[maybe_unused]] std::function<void()> again)
 {
+#ifndef _WIN32
+    if (question.said == what) { question.said = nullptr; return true; }
+    question.what = what; question.yes = yes; question.no = no; question.again = std::move(again);
+    return false;
+#else
     const std::string w = Boxed(what), y = Tr(yes), n = Tr(no);
     SDL_MessageBoxButtonData b[2] = { { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, n.c_str() }, { 0, 1, y.c_str() } };
     SDL_MessageBoxData d = { SDL_MESSAGEBOX_INFORMATION, window, Title, w.c_str(), 2, b, nullptr };
     int id = 0;
     return SDL_ShowMessageBox(&d, &id) && id == 1;
+#endif
 }
 
 // ---------------------------------------------------------------- the work
 
 static void ChooseFile(bool key);
 
+// Linux: looks again at what this PC lacks and where the player's AppImage is
+static void Look() { if (Linux && HasPort() && !readOnly) look.Start(root, "look", {}); }
+
+static void Looked()
+{
+    missing = look.Value("missing"); missingHow = look.Value("how"); canInstall = look.Value("button") == "yes";
+    appImage = look.Value("appimage"); appVersion = look.Value("version"); appState = look.Value("state"); appNext = look.Value("next");
+    appBefore = look.Value("before"); appBeforeSize = look.Value("size"); noFuse = !look.Value("fuse").empty();
+}
+
+// (asked by the same setting as the game's own question, once at the start)
+static void LookOnline() { if (Linux && Built() && settings.On("PS3_UPDATE_CHECK", true)) online.Start(root, "online", {}); }
+
+static bool NeedsPackages() { return Linux && !missing.empty() && !goOnWithout; }
+
 static void StartInstall()
 {
+    if (NeedsPackages())
+    {
+        if (packages.running) return;
+        if (!canInstall) { Look(); caption = "Looking again..."; return; }
+        packages.letFinish = true;
+        if (packages.Start(root, "packages", {})) caption = "Your system asks for your password now, and installs what is missing.";
+        return;
+    }
     if (!pickNeeds.empty() && keyFile.empty() && page != Page::Failed) { ChooseFile(true); return; }   // (known already: no need to begin and stop)
     if (!pickGood) { caption = pick.empty() ? "First choose your game, on the right." : "This one can't be used. Choose your inFAMOUS 2."; return; }
     settings.Reread();
     if (discord != settings.On("PS3_DISCORD", true)) settings.Set("PS3_DISCORD", discord ? "1" : "0");
     if (updates != settings.On("PS3_UPDATE_CHECK", true)) settings.Set("PS3_UPDATE_CHECK", updates ? "1" : "0");
-    page = steps.Install(root, pick, keyFile) ? Page::Working : Page::Failed;
+    page = steps.Install(root, pick, keyFile, copyGame) ? Page::Working : Page::Failed;
 }
 
 // a web page, in the player's browser
@@ -313,6 +376,7 @@ static void OpenPage(const std::string& address)
 static void AddHdTextures(const std::string& zip)
 {
     if (hd.running) return;
+    if (Linux) { caption = "HD textures: unpack that zip into the port's folder yourself, so that the folder hdtex is in it. Then turn them on under Quality."; return; }
     hdZip = zip;
     if (steps.running) return;
     if (!hd.Start(root, "add_hdtex.ps1", { "-Zip", hdZip })) { hdZip.clear(); caption = "The HD textures could not be added: tools\\add_hdtex.ps1 did not start."; }
@@ -325,14 +389,27 @@ static bool HasHdTextures()
     return false;
 }
 
-static void StartUpdate() { page = steps.Update(root) ? Page::Working : Page::Failed; }
+static void StartUpdate() { newest.clear(); page = steps.Update(root, appToo && !appImage.empty()) ? Page::Working : Page::Failed; }
+
+static void StartPack() { page = steps.Pack(root) ? Page::Working : Page::Failed; }
+
+static bool StopWork();
+static void StopAgain() { if (StopWork() && question.quit) running = false; }
 
 static bool StopWork()
 {
     if (!steps.running) return true;
+    if (steps.packing)
+    {
+        if (!Ask("Your AppImage is still being made. Stop it?\n\nYour game stays as it is. You can make the AppImage later.", "Stop it", "Keep going", StopAgain)) return false;
+        steps.Stop();
+        GoHome("Stopped. Your game is ready. Press Play!");
+        Look();
+        return true;
+    }
     const bool last = steps.shaders >= 0;   // (the install is complete, only the shaders are being made)
     if (!Ask(last ? "Your game is ready. Only its shaders are still being prepared. Stop that?\n\nThe game makes the rest at its first title screen."
-                  : "It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.", "Stop it", "Keep going")) return false;
+                  : "It is still working. Stop it?\n\nWhat is done so far is kept; start it again to go on.", "Stop it", "Keep going", StopAgain)) return false;
     steps.Stop();
     if (last && Built()) { GoHome("Your game is ready. Press Play!"); return true; }
     page = steps.update ? Page::Update : Page::Install;
@@ -353,6 +430,21 @@ static void StartPlay()
 static bool FollowTasks()
 {
     bool changed = false;
+    if (look.running && look.Poll()) { changed = true; if (!look.running) Looked(); }
+    if (online.running && online.Poll())
+    {
+        changed = true;
+        if (!online.running) newest = online.Value("state") == "available" ? online.Value("latest") : "";
+    }
+    if (packages.running && packages.Poll() && !packages.running)
+    {
+        changed = true;
+        const std::string why = packages.Value("== FAILED");
+        caption = packages.code == 0 ? "Your PC has everything now. Press Install!" : !why.empty() ? why : "Nothing was installed: the password window was closed, or this account may not install programs.";
+        if (packages.code == 0) { missing.clear(); if (page == Page::Tools || page == Page::Home) caption = "Your PC has everything now."; }
+        Look();
+    }
+    if (small.running && small.Poll() && !small.running) { changed = true; Look(); }
     if (check.running && check.Poll()) { changed = true; LookedAtPick(); }
     if (hd.running && hd.Poll())
     {
@@ -371,7 +463,8 @@ static bool FollowTasks()
         const std::string link = report.Value("link");
         if (!report.running)
         {
-            if (link.empty()) reportSays = "The report could not be made. Please add the file work\\setup.log yourself.";
+            if (link.empty()) reportSays = Linux ? "The report could not be made. Please add the file work/setup.log yourself." : "The report could not be made. Please add the file work\\setup.log yourself.";
+            else if (Linux) { OpenPage(link); Open(root + "/play"); reportSays = "Your browser opens the port's page, and a folder opens with the newest bug-report zip. Look through it, add it to the page, then press Submit there."; }
             else { OpenPage(link); reportSays = "Your browser opens with the report. Read it, press Ctrl+V to add the details, then press Submit there."; }
         }
     }
@@ -388,25 +481,27 @@ static bool FollowWork()
         if (play.Ended(&code))
         {
             if (code == 0) running = false;
-            caption = "The game did not start. Press Play to try again. Its log is in work\\logs.";
+            caption = Linux ? "The game did not start. Press Play to try again. Its log is work/play-window.log." : "The game did not start. Press Play to try again. Its log is in work\\logs.";
             return true;
         }
     }
     if (!steps.running) return false;
     bool changed = steps.Poll();
     if (steps.running) return changed;
+    Look();
     if (steps.ok && steps.update && Built() && exeTime != fs::file_time_type())
     {
         // the update brought a new version of this program: that one goes on
         std::error_code e;
-        const fs::file_time_type now = fs::last_write_time(fs::u8path(root + "/inFAMOUS 2.exe"), e);
+        const fs::file_time_type now = fs::last_write_time(fs::u8path(OwnFile()), e);
         if (!e && now != exeTime && hdZip.empty() && StartLauncher(root)) { running = false; return false; }
     }
-    if (steps.ok && Built()) GoHome(steps.update ? "Up to date. Press Play!" : "Done! Your game is ready. Press Play!");
+    if (steps.ok && Built()) GoHome(steps.packing && !steps.update ? "Your AppImage is ready. Tools shows where it is." : steps.update ? "Up to date. Press Play!" : "Done! Your game is ready. Press Play!");
     else
     {
         page = Page::Failed;
-        if (steps.ok) steps.why = "The game was built, but its files are gone from work\\port\\build again. Most likely your antivirus removed them: "
+        if (steps.ok && Linux) steps.why = "The game was built, but its files are gone from work/port/build again. Is the drive full, or failing? Press Try again.";
+        else if (steps.ok) steps.why = "The game was built, but its files are gone from work\\port\\build again. Most likely your antivirus removed them: "
                                   "a program built on your own PC is new to it. Look in its history for what it took and why. If you decide to allow it, press Try again.";
     }
     return true;
@@ -421,7 +516,7 @@ static int clickDir = 1;                // a setting: -1 goes back (right click,
 static bool showFocus;                  // the ring: only after a key or a pad button
 static ImVec2 pointer(-1, -1);          // the mouse in the window as it is seen, in design pixels
 
-enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdHd, IdLang, IdReport, IdNewest, IdLang2, IdLang3, IdTab = 100, IdRow = 200 };
+enum { IdBurst = 1, IdFolder, IdFile, IdDiscord, IdUpdates, IdCancel, IdLog, IdKey, IdOther, IdUpdate, IdAgain, IdReset, IdHd, IdLang, IdReport, IdNewest, IdLang2, IdLang3, IdLang4, IdTools, IdPlay, IdPack, IdPackages, IdWithout, IdCopy, IdAppToo, IdOpenGame, IdOpenSaves, IdOpenApp, IdAppIs, IdAppIn, IdTrash, IdMore, IdYes, IdNo, IdTab = 100, IdRow = 200 };
 
 // registers a control; true when it was pressed since the last frame
 static bool Add(int id, Rect r, bool burst = false, bool row = false)
@@ -528,7 +623,12 @@ static void SetLanguage(const char* value)
     settings.saved = true;
 }
 
-static std::string Language() { return sessionLang.empty() ? settings.Get("PS3_MENU_LANG") : sessionLang; }
+// (on Linux the window is in English until the player picks another language in it, whatever the system's is)
+static std::string Language()
+{
+    const std::string l = sessionLang.empty() ? settings.Get("PS3_MENU_LANG") : sessionLang;
+    return Linux && (l.empty() || l == "auto") ? "en" : l;
+}
 
 // the other languages, each by its own name in its own letters. (Chinese: once Windows's font for it is read; without one there is none.)
 static void LanguageLink(float* x)
@@ -543,10 +643,20 @@ static void LanguageLink(float* x)
     if (now == VK_OV_ZH) { if (LinkBefore(IdLang2, &below, 45, "English")) SetLanguage("en"); }
     else if (zh[0] != 'C' && LinkBefore(IdLang2, &below, 45, zh)) SetLanguage("zh");
     float last = right;                                         // Portuguese under the Chinese one, or in its place where there is none
-    if (LinkBefore(IdLang3, &last, now == VK_OV_ZH || zh[0] != 'C' ? 68.0f : 45.0f, now == VK_OV_PT ? "English" : vk_ov_portuguese_name())) SetLanguage(now == VK_OV_PT ? "en" : "pt");
+    const float under = now == VK_OV_ZH || zh[0] != 'C' ? 68.0f : 45.0f;
+    if (LinkBefore(IdLang3, &last, under, now == VK_OV_PT ? "English" : vk_ov_portuguese_name())) SetLanguage(now == VK_OV_PT ? "en" : "pt");
+    last = right;                                               // and Spanish under that
+    if (LinkBefore(IdLang4, &last, under + 23, now == VK_OV_ES ? "English" : vk_ov_spanish_name())) SetLanguage(now == VK_OV_ES ? "en" : "es");
 }
 
 // ---------------------------------------------------------------- the left side
+
+// a button on the night sky: with a yellow edge, black on black is not seen
+static bool DarkButton(int id, Rect r, const char* s)
+{
+    Fill({ r.x - 2, r.y - 2, r.w + 4, r.h + 4 }, Yellow);
+    return Button(id, r, s);
+}
 
 static void LeftSide()
 {
@@ -561,14 +671,16 @@ static void LeftSide()
     if (page == Page::Working)
     {
         std::string s = steps.name.empty() ? "Getting ready" : steps.step ? "Step " + std::to_string(steps.step) + " of " + std::to_string(steps.count) : steps.name;
-        if (steps.shaders >= 0) s = "Preparing the game's shaders";
+        if (steps.packing) s = Tr("Making your AppImage") + "  (" + std::to_string((int)(steps.part * 100)) + "%)";
+        else if (steps.shaders >= 0) s = "Preparing the game's shaders";
         else s += "  (" + std::to_string((int)(steps.part * 100)) + "%)";
         s = Tr(s);
-        if (steps.shaders >= 0) s += steps.shaderWhat.empty() ? "" : Colon() + Tr(steps.shaderWhat);
+        if (steps.packing) {}
+        else if (steps.shaders >= 0) s += steps.shaderWhat.empty() ? "" : Colon() + Tr(steps.shaderWhat);
         else if (!steps.what.empty()) s += Colon() + Shorten(steps.what, FontBody, 15, 420, false);
         float h = CaptionHeight(s, w, true);
         Caption({ 30, bottom - h, w, h }, 0, White, Ink, s, steps.part, phase);
-        std::string t = steps.shaders >= 0 ? "Your game is ready. Its shaders are made now, so you don't wait for them in the game. Skip this, and the game makes them at its first title screen." :
+        std::string t = steps.packing ? "Your game is ready. Its AppImage is made now: one file with the whole game in it. It is for your own PCs only." : steps.shaders >= 0 ? "Your game is ready. Its shaders are made now, so you don't wait for them in the game. Skip this, and the game makes them at its first title screen." :
                         steps.update ? "Your saves, settings and mods stay." : steps.time.empty() ? "You can use your PC meanwhile. Your own copy of the game is not changed." :
                         "It takes " + steps.time + ". You can use your PC meanwhile. If you close this, it goes on from there the next time.";
         float th = CaptionHeight(t, w, false);
@@ -577,9 +689,13 @@ static void LeftSide()
     }
     bool bad = page == Page::Failed || page == Page::Broken;
     std::string s = page == Page::Broken ? readOnly ? "The port can't write in this folder." : "This program needs the rest of the zip." : bad ? "It stopped. The reason is on the right. What is done so far is kept." : caption;
-    if (page == Page::Home)
+    if (NeedsPackages() && page == Page::Install && !packages.running && caption == Intro)
+        s = Tr("Your PC still needs:") + Gap() + missing + ". " + (canInstall ? Tr("Press the button: your own system installs it and asks for your password.") : missingHow);
+    const bool fresh = Linux && page == Page::Home && !newest.empty();
+    if (fresh && caption == Welcome) s = Tr("A new version is out:") + Gap() + newest + ". " + Tr(appImage.empty() || !appToo ? "Your saves and settings stay." : "Your saves and settings stay, and your AppImage is updated too.");
+    if (page == Page::Home || page == Page::Tools)
     {
-        const std::string& t = help.empty() ? "Point at a setting to see what it does." : help;
+        const std::string& t = page == Page::Tools ? Tr("Everything of the port is in its own folder, your saves too. To remove it all later, delete that folder.") : help.empty() ? "Point at a setting to see what it does." : help;
         float th = CaptionHeight(t, w, false);
         Caption({ 30, bottom - th, w, th }, 0, White, Ink, t, -1, 0);
         float h = CaptionHeight(s, w, false);
@@ -592,6 +708,10 @@ static void LeftSide()
             FindGame();
             caption = "Builds the game again from the copy in this folder. Your saves and settings stay.";
         }
+        if (Linux)
+        {
+            if (DarkButton(IdTools, { 33, 152, 190, 38 }, page == Page::Tools ? "BACK" : "TOOLS")) { if (page == Page::Tools) GoHome(Welcome); else { page = Page::Tools; caption = "Your AppImage, your folders, and what this PC needs."; Look(); } }
+        }
     }
     else
     {
@@ -601,12 +721,17 @@ static void LeftSide()
 
     Rect r = { 374, 428, 204, 182 };
     bool press = Add(IdBurst, r, true);
-    const char* word = page == Page::Home ? "PLAY!" : page == Page::Update ? "UPDATE!" : page == Page::Broken ? "CLOSE" : bad ? "TRY\nAGAIN!" : "INSTALL!";
+    // a new version: the burst gets it, and the game can be played as it is
+    if (fresh && DarkButton(IdPlay, { r.x + 20, r.y - 46, r.w - 40, 38 }, "JUST PLAY")) StartPlay();
+    const bool prepare = page == Page::Install && NeedsPackages();
+    const char* word = prepare ? canInstall ? "PREPARE\nMY PC!" : "LOOK\nAGAIN!" : fresh ? "UPDATE!" : page == Page::Home || page == Page::Tools ? "PLAY!" : page == Page::Update ? "UPDATE!" : page == Page::Broken ? "CLOSE" : bad ? "TRY\nAGAIN!" : "INSTALL!";
     Burst(r, word, hot == IdBurst, (held == IdBurst && hot == IdBurst) || play.running, Focused(IdBurst));
     if (!press) return;
-    if (page == Page::Home) StartPlay();
+    if (fresh) StartUpdate();
+    else if (page == Page::Home || page == Page::Tools) StartPlay();
     else if (page == Page::Broken) running = false;
     else if (page == Page::Update || (bad && steps.update)) StartUpdate();
+    else if (bad && steps.packing) StartPack();
     else StartInstall();
 }
 
@@ -620,7 +745,7 @@ static void ChooseFile(bool key)
     all = Tr("All files");
     filters[0] = { kind.c_str(), key ? "dkey;ird;rap" : "iso;pkg" };
     filters[1] = { all.c_str(), "*" };
-    pickingKey = key;
+    pickingKey = key; pickingAppImage = pickingAppFolder = false;
     SDL_ShowOpenFileDialog(OnPicked, nullptr, window, filters, 2, nullptr, false);
 }
 
@@ -645,7 +770,7 @@ static float GamePanel(float y, bool buttons)
     if (!buttons) return y + 13 + h;
     const bool key = !pickNeeds.empty() && keyFile.empty();
     if (key && Button(IdKey, { PageX + 18, y + keys, 176, 38 }, "CHOOSE THE FILE")) ChooseFile(true);
-    if (!key && Button(IdFolder, { PageX + 18, y + keys, 176, 38 }, "CHOOSE A FOLDER")) { pickingKey = false; SDL_ShowOpenFolderDialog(OnPicked, nullptr, window, nullptr, false); }
+    if (!key && Button(IdFolder, { PageX + 18, y + keys, 176, 38 }, "CHOOSE A FOLDER")) { pickingKey = pickingAppImage = pickingAppFolder = false; SDL_ShowOpenFolderDialog(OnPicked, nullptr, window, nullptr, false); }
     if (Button(IdFile, { PageX + 206, y + keys, 210, 38 }, "CHOOSE AN .ISO OR .PKG")) ChooseFile(false);
     return y + 13 + h;
 }
@@ -679,7 +804,7 @@ static void InstallPage()
     // what will happen, before it does (looked up again now and then: space is freed, a file is added)
     static Plan plan;
     static Uint64 planned;
-    if (!planned || SDL_GetTicks() - planned > 3000) { plan = MakePlan(root, HasGame()); planned = SDL_GetTicks(); }
+    if (!planned || SDL_GetTicks() - planned > 3000) { plan = MakePlan(root, HasGame(), Linux && pick != root + "/game/disc" && (copyGame || IsFile(pick))); planned = SDL_GetTicks(); }
     float y = under + 39;
     const float left = PageX + 104, wide = PageW - 122;
     const struct { const char* name; const std::string& text; ImU32 c; } rows[] = { { "Time", plan.time, Ink }, { "Space", plan.space, plan.full ? RedInk : Ink }, { "Downloads", plan.downloads, Ink } };
@@ -701,19 +826,25 @@ static void InstallPage()
     Tag(PageX + 4, y - 13, "OPTIONS");
     CheckBox(IdDiscord, PageX + 18, y + 18, "Show what I'm playing on Discord", &discord);
     CheckBox(IdUpdates, PageX + 18, y + 46, "Check GitHub for updates when I play", &updates);
-    HdRow(PageX + 18, y + 74);
+    if (Linux) CheckBox(IdCopy, PageX + 18, y + 74, "Copy the game into this folder (15 GB more)", &copyGame);
+    else HdRow(PageX + 18, y + 74);
     y += 118;
-    y += 8 + Text(FontBody, 13.5f, PageX, y, Muted, "To remove it all later: delete this folder and the desktop shortcut.", PageW);
+    if (!NeedsPackages()) y += 8 + Text(FontBody, 13.5f, PageX, y, Muted, "To remove it all later: delete this folder and the desktop shortcut.", PageW);
     if (Built() && Link(IdOther, PageX, BaseH - 34, "Back")) GoHome(Welcome);
+    if (NeedsPackages() && Link(IdWithout, Built() ? PageX + 90 : PageX, BaseH - 34, "Install without what is missing")) goOnWithout = true;
 }
 
 static void WorkingPage()
 {
-    Heading(steps.update ? "Updating" : "Building your game");
+    const bool pack = steps.packing && !steps.update;
+    Heading(pack ? "Making your AppImage" : steps.update ? "Updating" : "Building your game");
     float y = 92;
-    if (!steps.update) { GamePanel(y, false); y += 118; }
+    if (!steps.update && !pack) { GamePanel(y, false); y += 118; }
     const int extra = steps.update ? 1 : 0, n = (int)SDL_arraysize(Phases) + extra;
-    float tall = 25.0f * (float)(n + 2 - extra) + 32;
+    const int alone = Linux ? 0 : 1 - extra, packs = Linux && extra && appToo && !appImage.empty() ? 1 : 0;   // (Linux copies the game inside step 3)
+    float tall = pack ? 0 : 25.0f * (float)(n + 1 + alone + packs) + 32;
+    if (!pack)
+    {
     Frame({ PageX, y + 13, PageW, tall });
     Tag(PageX + 4, y, "THE STEPS");
     auto row = [&](int line, bool done, bool now, const std::string& text)
@@ -725,19 +856,21 @@ static void WorkingPage()
         Text(now ? FontBold : FontBody, 15, PageX + 48, ry, done || now ? Ink : Muted, text);
     };
     // the game's 9 GB: beside the steps, so it is a line of its own (an update has them already)
-    if (!extra) row(n, steps.copy >= 100, steps.copy >= 0 && steps.copy < 100, steps.copy >= 0 && steps.copy < 100 ?
+    if (alone) row(n, steps.copy >= 100, steps.copy >= 0 && steps.copy < 100, steps.copy >= 0 && steps.copy < 100 ?
                     "At the same time: copy your game in (" + std::to_string(steps.copy) + "%)" : "At the same time: copy your game in");
     for (int i = 0; i < n; i++)
     {
         const char* text = i < extra ? "Get the new version, keep a copy of your saves" : Phases[i - extra].text;
         int first = i < extra ? 0 : i == extra ? 1 : Phases[i - extra - 1].last + 1, last = i < extra ? 0 : Phases[i - extra].last;
         if (!extra && i == 0) first = 0;
-        bool done = steps.step > last || steps.shaders >= 0, now = !done && steps.step >= first;
+        bool done = steps.step > last || steps.shaders >= 0 || steps.packing, now = !done && steps.step >= first;
         row(i, done, now, text);
     }
-    row(n + 1 - extra, false, steps.shaders >= 0, steps.shaders < 0 ? "Prepare the shaders for your graphics card" :
+    row(n + alone, steps.packing, steps.shaders >= 0, steps.shaders < 0 ? "Prepare the shaders for your graphics card" :
         "Prepare the shaders for your graphics card (" + std::to_string(steps.shaders) + "%)");
+    if (packs) row(n + 1, false, steps.packing, "Update your AppImage");
     y += tall + 30;
+    }
     const float em = 12, line = 15, top = y + 34;
     int fit = (int)((BaseH - 46 - top) / line);
     Frame({ PageX, y + 13, PageW, (float)fit * line + 30 });
@@ -751,7 +884,7 @@ static void WorkingPage()
 
 static void FailedPage()
 {
-    Heading(steps.update ? "The update stopped" : "The install stopped");
+    Heading(steps.packing ? "The AppImage was not made" : steps.update ? "The update stopped" : "The install stopped");
     std::string why = steps.why;
     bool key = steps.needs == "disc-key", rap = steps.needs == "rap";
     if (key) why = "This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied.";
@@ -772,16 +905,17 @@ static void FailedPage()
     if (!key && !rap)
     {
         if (Button(IdReport, { bx, y, 210, 38 }, report.running ? "ONE MOMENT..." : "REPORT THE PROBLEM") && !report.running)
-            reportSays = report.Start(root, "report.ps1", {}) ? "" : "The report could not be made. Please add the file work\\setup.log yourself.";
+            reportSays = report.Start(root, Linux ? "report" : "report.ps1", {}) ? "" : Linux ? "The report could not be made. Please add the file work/setup.log yourself." : "The report could not be made. Please add the file work\\setup.log yourself.";
         bx += 224;
     }
     if (Button(IdLog, { bx, y, 150, 38 }, "OPEN THE LOG")) Open(root + "/work/setup.log");
-    if (!steps.update && Link(IdOther, PageX, y + 62, "Choose another game")) { page = Page::Install; caption = Intro; }
+    if (steps.packing && !steps.update) { if (Link(IdOther, PageX, y + 62, "Back. Your game still works.")) GoHome(Welcome); }
+    else if (!steps.update && Link(IdOther, PageX, y + 62, "Choose another game")) { page = Page::Install; caption = Intro; }
     if (steps.update && Built() && Link(IdOther, PageX, y + 62, "Back. The game you had still works.")) GoHome(Welcome);
-    if (!steps.update && !key && !rap && Link(IdNewest, PageX, y + 86, "Get the newest version of this installer, then try again")) StartUpdate();
+    if (!Linux && !steps.update && !key && !rap && Link(IdNewest, PageX, y + 86, "Get the newest version of this installer, then try again")) StartUpdate();
     if (!key && !rap && !reportSays.empty()) Text(FontBody, 13.5f, PageX, y + 116, GreenInk, reportSays, PageW);
-    else if (!key && !rap) Text(FontBody, 13.5f, PageX, y + 116, Muted, "The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.", PageW);
-    else Text(FontBody, 13.5f, PageX, y + 92, Muted, "Stuck? Ask on the port's GitHub page and add the file work\\setup.log.", PageW);
+    else if (!key && !rap) Text(FontBody, 13.5f, PageX, y + 116, Muted, Linux ? "It makes a zip of the logs without your name and home folder, and opens the port's GitHub page. Nothing is sent before you press Submit there." : "The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.", PageW);
+    else Text(FontBody, 13.5f, PageX, y + 92, Muted, Linux ? "Stuck? Ask on the port's GitHub page and add the file work/setup.log." : "Stuck? Ask on the port's GitHub page and add the file work\\setup.log.", PageW);
 }
 
 static void UpdatePage()
@@ -791,7 +925,74 @@ static void UpdatePage()
     Tag(PageX + 4, 106, "WHAT IT DOES");
     Text(FontBody, 15, PageX + 18, 146, Ink, "Gets the newest version of the port from its GitHub page (about 150 MB), checks it, and builds the game again from the copy in this "
          "folder. This takes a few minutes. If it doesn't work out, the game you have now stays.", PageW - 36);
-    if (Link(IdOther, PageX, 270, "Back")) GoHome(Welcome);
+    if (Linux && !appImage.empty()) CheckBox(IdAppToo, PageX, 262, "Update my AppImage too", &appToo);
+    if (Link(IdOther, PageX, Linux ? 300.0f : 270.0f, "Back")) GoHome(Welcome);
+}
+
+static void Choose(bool folder)
+{
+    static std::string kind;
+    static SDL_DialogFileFilter filter;
+    pickingKey = false; pickingAppImage = !folder; pickingAppFolder = folder;
+    kind = "AppImage"; filter = { kind.c_str(), "AppImage" };
+    if (folder) SDL_ShowOpenFolderDialog(OnPicked, nullptr, window, appNext.empty() ? nullptr : appNext.c_str(), false);
+    else SDL_ShowOpenFileDialog(OnPicked, nullptr, window, &filter, 1, nullptr, false);
+}
+
+// (Linux) what belongs to the port on this PC, with its places
+static void ToolsPage()
+{
+    Heading("Tools");
+    const float x = PageX + 18, wide = PageW - 36;
+    float y = 84;
+    Frame({ PageX, y + 13, PageW, 104 });
+    Tag(PageX + 4, y, "THE GAME");
+    TextPath(FontBody, 15, x, y + 36, Ink, root, wide);
+    TextPath(FontBody, 13.5f, x, y + 59, Muted, root + "/game/gamedata", wide);
+    if (Link(IdOpenGame, x, y + 86, "Open the folder")) Open(root);
+    if (Link(IdOpenSaves, x + 150, y + 86, "Open my saves"))
+    {
+        const std::string saves = root + "/game/gamedata/dev_hdd0/home/00000001/savedata";
+        Open(IsDir(saves) ? saves : root + "/game");
+    }
+
+    y = 222;
+    const bool have = !appImage.empty(), newer = appState == "newer";
+    const std::string line = !have ? Tr("None yet. It is one file with your finished game in it: it starts with a double-click, also on your other PCs.") :
+                             Tr(appState == "same" ? "It is of this version." : newer ? "It is newer than the game in this folder. Press Update first." : "It is of an older version than the game here.") + (appVersion.empty() ? "" : "  (" + appVersion + ")");
+    const float lh = AnyHeight(FontBody, 15, line, wide), old = appBefore.empty() ? 0.0f : 24.0f, fuse = noFuse ? 24.0f : 0.0f;
+    Frame({ PageX, y + 13, PageW, 152 + lh + old + fuse });
+    Tag(PageX + 4, y, "YOUR APPIMAGE");
+    float at = y + 36;
+    Text(FontBody, 15, x, at, Ink, line, wide); at += lh + 5;
+    TextPath(FontBody, 13.5f, x, at, Muted, have ? appImage : appNext, wide); at += 27;
+    if (Button(IdPack, { x, at, 232, 38 }, !have ? "MAKE AN APPIMAGE" : appState == "older" ? "UPDATE MY APPIMAGE" : "MAKE IT AGAIN") && !steps.running)
+    {
+        if (!newer) { StartPack(); return; }
+        page = Page::Update; caption = "Your saves, settings, controls and mods stay. A copy of your saves is made first."; return;
+    }
+    if (Link(IdOpenApp, x + 250, at + 11, "Open its folder")) { const std::string f = have ? appImage.substr(0, appImage.rfind('/')) : appNext; if (!f.empty()) Open(f); }
+    at += 50;
+    if (Link(IdAppIs, x, at, "It is another file")) Choose(false);
+    if (Link(IdAppIn, x + 150, at, "Put the next one in another folder")) Choose(true);
+    at += 24;
+    if (old > 0)
+    {
+        const std::string t = Tr("Move the one before it to the trash") + " (" + appBeforeSize + ")";
+        if (Link(IdTrash, x, at, t.c_str()) && Ask("Did you try the new AppImage, and does it start?\n\nThe one before it goes to your desktop's trash.", "Move it to the trash", "Keep it", [] { question.said = nullptr; small.Start(root, "trash-old", {}); })) small.Start(root, "trash-old", {});
+        at += 24;
+    }
+    if (noFuse) Text(FontBody, 13.5f, x, at, RedInk, "AppImages need FUSE to start: install your system's package fuse3.", wide);
+
+    y += 152 + lh + old + fuse + 32;
+    const std::string pc = packages.running ? Tr("Installing what is missing...") : look.running && missing.empty() ? Tr("Looking...") : missing.empty() ? Tr("It has everything the game needs.") : Tr("Your PC still needs:") + Gap() + missing + ".";
+    const float ph = AnyHeight(FontBody, 15, pc, wide), ask = missing.empty() || packages.running ? 0.0f : canInstall ? 46.0f : AnyHeight(FontBody, 13.5f, missingHow, wide) + 6;
+    Frame({ PageX, y + 13, PageW, 42 + ph + ask });
+    Tag(PageX + 4, y, "THIS PC");
+    TextAny(FontBody, 15, x, y + 36, missing.empty() ? GreenInk : RedInk, pc, wide, true);
+    if (ask > 0 && canInstall) { if (Button(IdPackages, { x, y + 42 + ph, 232, 38 }, "INSTALL WHAT IS MISSING")) packages.letFinish = packages.Start(root, "packages", {}); }
+    else if (ask > 0) TextAny(FontBody, 13.5f, x, y + 40 + ph, Muted, missingHow, wide, true);
+    if (Link(IdMore, PageX, BaseH - 30, "Add to Steam (opens the other installer)") && StartLauncher(root, true)) running = false;
 }
 
 static void BrokenPage()
@@ -799,7 +1000,8 @@ static void BrokenPage()
     if (readOnly)
     {
         Heading("Move it to another folder");
-        std::string t = "Windows doesn't let the port write in this folder:\n" + root + "\n\nClose this window and move the whole folder to one of your own, for "
+        std::string t = Linux ? "The port can't write in this folder:\n" + root + "\n\nClose this window and move the whole folder into your home folder, for example ~/Games/inFAMOUS2. Then start it again from there."
+                        : "Windows doesn't let the port write in this folder:\n" + root + "\n\nClose this window and move the whole folder to one of your own, for "
                         "example C:\\Games\\inFAMOUS2. Don't use Program Files. Then start this program again from there.";
         float h = TextSize(FontBody, 15, t, PageW - 36).y;
         Frame({ PageX, 119, PageW, h + 46 });
@@ -810,7 +1012,8 @@ static void BrokenPage()
     Heading("Unpack the whole zip first");
     Frame({ PageX, 119, PageW, 146 });
     Tag(PageX + 4, 106, "WHAT TO DO");
-    Text(FontBody, 15, PageX + 18, 146, Ink, "The folder \"tools\" is not next to this program. Right-click the zip you downloaded, choose \"Extract All\", and start this "
+    Text(FontBody, 15, PageX + 18, 146, Ink, Linux ? "The folder \"tools\" is not next to this program. Unpack the whole zip you downloaded into a folder of its own, for example ~/Games/inFAMOUS2, "
+         "and start \"Install inFAMOUS 2\" there." : "The folder \"tools\" is not next to this program. Right-click the zip you downloaded, choose \"Extract All\", and start this "
          "program from the new folder.\n\nUse a folder of its own, for example C:\\Games\\inFAMOUS2.", PageW - 36);
 }
 
@@ -879,6 +1082,7 @@ static void HomePage()
         if (r->key == "menulang" && v == "Arabic") v = vk_ov_arabic_name();   // (its own name, in its own letters)
         if (r->key == "menulang" && v == "Chinese (simplified)") v = vk_ov_chinese_name(true);
         if (r->key == "menulang" && v == "Brazilian Portuguese") v = vk_ov_portuguese_name();
+        if (r->key == "menulang" && v == "Spanish") v = vk_ov_spanish_name();
         v = Upper(Shorten(v, FontHead, 14.5f, 220, false));
         float vw = TextSize(FontHead, 14.5f, v).x + 18;
         Rect pill = { PageX + PageW - vw, y + 2, vw, 21 };
@@ -910,6 +1114,7 @@ static void RightSide()
     case Page::Failed: FailedPage(); break;
     case Page::Home: HomePage(); break;
     case Page::Update: UpdatePage(); break;
+    case Page::Tools: ToolsPage(); break;
     }
 }
 
@@ -939,6 +1144,29 @@ static void MakeBackdrop()
     if (backdrop) SDL_UpdateTexture(backdrop, nullptr, px.data(), w * 4);
 }
 
+// the question over the page: nothing else can be pressed while it is there
+static void AskPanel()
+{
+    if (!question.what) return;
+    if (question.again && !steps.running && page == Page::Working) { question = {}; return; }   // (it is done by itself meanwhile)
+    controls.clear();
+    Fill({ 0, 0, windowW, BaseH }, IM_COL32(8, 8, 12, 170));
+    const float w = 560, th = TextSize(FontBody, 17, question.what, w - 56).y, h = th + 122, x = (windowW - w) / 2, y = (BaseH - h) / 2;
+    Frame({ x, y, w, h });
+    Text(FontBody, 17, x + 28, y + 28, Ink, question.what, w - 56);
+    const bool no = Button(IdNo, { x + 28, y + h - 66, 242, 42 }, question.no), yes = Button(IdYes, { x + w - 270, y + h - 66, 242, 42 }, question.yes);
+    if (!Find(focus)) { focus = IdNo; showFocus = true; }
+    if (no) question = {};
+    else if (yes)
+    {
+        const Question q = question;
+        question.said = q.what; question.what = nullptr;
+        q.again();
+        question.said = nullptr;
+        if (!question.what) question = {};
+    }
+}
+
 static void Draw(float dt)
 {
     int w = 0, h = 0;
@@ -962,6 +1190,7 @@ static void Draw(float dt)
     Page was = page;
     RightSide();
     if (page == was) LeftSide();
+    AskPanel();
     clicked = 0;
     hot = HitTest();
     if (!Find(focus)) focus = IdBurst;
@@ -993,8 +1222,9 @@ static void Frame1(float dt)
 
 static void Back()
 {
+    if (question.what) { question = {}; return; }
     if (page == Page::Working) StopWork();
-    else if ((page == Page::Update || page == Page::Install || page == Page::Failed) && Built()) GoHome(Welcome);
+    else if ((page == Page::Tools || page == Page::Update || page == Page::Install || page == Page::Failed) && Built()) GoHome(Welcome);
     else if (page == Page::Failed) { page = Page::Install; caption = Intro; }
     else running = false;
 }
@@ -1016,6 +1246,12 @@ static void OnEvent(const SDL_Event& e)
     {
         std::string p = (const char*)e.user.data1;
         SDL_free(e.user.data1);
+        if (pickingAppImage || pickingAppFolder)
+        {
+            small.Start(root, pickingAppImage ? "appimage-is" : "appimage-in", { p });
+            pickingAppImage = pickingAppFolder = false;
+            return;
+        }
         if (pickingKey && page == Page::Failed) { keyFile = p; StartInstall(); }
         else if (pickingKey && page == Page::Install) { keyFile = p; LookAtPick(); }
         else if (!pickingKey && page == Page::Install) SetPick(p);
@@ -1024,7 +1260,8 @@ static void OnEvent(const SDL_Event& e)
     switch (e.type)
     {
     case SDL_EVENT_QUIT:
-        if (hd.running && !Ask("The HD textures are still being unpacked. Stop it?\n\nDrop the zip on this window again to go on.", "Stop it", "Keep going")) break;
+        if (hd.running && !Ask("The HD textures are still being unpacked. Stop it?\n\nDrop the zip on this window again to go on.", "Stop it", "Keep going", [] {})) break;
+        question.quit = true;
         if (StopWork()) running = false;
         break;
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
@@ -1084,7 +1321,7 @@ static void OnEvent(const SDL_Event& e)
         case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: SideTab(-1); break;
         case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: SideTab(1); break;
         case SDL_GAMEPAD_BUTTON_SOUTH: Press(focus, 1); break;
-        case SDL_GAMEPAD_BUTTON_EAST: if (page != Page::Home && page != Page::Working) Back(); break;
+        case SDL_GAMEPAD_BUTTON_EAST: if (question.what || (page != Page::Home && page != Page::Working)) Back(); break;
         default: break;
         }
         break;
@@ -1123,6 +1360,50 @@ static void PicturePage(const std::string& name)
                 if (settings.pages[t].rows[i] == name.substr(4)) { tab = t; focus = IdRow + (int)i; showFocus = true; }
     }
     if (name == "update") page = Page::Update;
+    if (Linux)   // tools/window.sh's answers, made up
+    {
+        appImage = "/home/player/Games/inFAMOUS2-v0.7.7-x86_64.AppImage"; appVersion = "v0.7.7"; appState = "older"; appNext = "/home/player/Games";
+        if (name == "tools") { page = Page::Tools; caption = "Your AppImage, your folders, and what this PC needs."; appBefore = "/home/player/Games/old.AppImage"; appBeforeSize = "14 GB"; }
+        if (name == "tools-none") { page = Page::Tools; caption = "Your AppImage, your folders, and what this PC needs."; appImage.clear(); missing = "Vulkan loader, Vulkan driver"; canInstall = true; noFuse = true; }
+        if (name == "missing" || name == "missing-hand")
+        {
+            page = Page::Install; caption = Intro; missing = "Vulkan loader, Vulkan driver"; canInstall = name == "missing";
+            missingHow = "This system's own folders are read-only. Install these inside a container (Distrobox) and build there: vulkan-icd-loader vulkan-radeon";
+        }
+        if (name != "install") pick = "/home/player/PS3/inFAMOUS 2";
+        if (name == "question") { GoHome(Welcome); Ask("Your AppImage is still being made. Stop it?\n\nYour game stays as it is. You can make the AppImage later.", "Stop it", "Keep going", [] {}); }
+        if (name == "zip") { GoHome(Welcome); AddHdTextures("hdtex.zip"); }
+        if (name == "copying") { page = Page::Working; steps.step = 3; steps.count = 8; steps.part = 0.13; steps.name = "getting the game's files"; steps.what = "Downloading the game's update 01.04 from Sony (55 MB of 107 MB)";
+                                 steps.tail = { "== [3/8] the game's files", "  progress: 42% downloading the game's update 01.04 from Sony (55 MB of 107 MB)" }; return; }
+        if (name == "shaders")
+        {
+            page = Page::Working; steps.step = 8; steps.count = 8; steps.part = 0.97; steps.shaders = 41; steps.shaderWhat = "3,120 of 7,597"; steps.name = "desktop launcher";
+            steps.tail = { "== [8/8] desktop launcher", "  progress: preparing the game's shaders, 3120 of 7597" }; return;
+        }
+        if (name == "working")
+        {
+            page = Page::Working; steps.step = 7; steps.count = 8; steps.part = 0.62; steps.name = "translating and compiling the game"; steps.what = "Compiling the game for your PC: 88 of 206 files, 3:05 so far";
+            steps.tail = { "== [7/8] translating and compiling the game", "[compile]", "  progress: 43% Compiling the game for your PC: 88 of 206 files, 3:05 so far" }; return;
+        }
+        if (name == "failed")
+        {
+            page = Page::Failed; steps.step = 3; steps.count = 8; steps.name = "the game's files";
+            steps.why = "not enough free space to copy your game into the port's folder: it needs 15 GB and about 3 GB more (or use it where it is, without a copy: --link-game)"; return;
+        }
+        if (name == "fresh") { GoHome(Welcome); newest = "v0.7.9"; }
+        if (name == "updating" || name == "packing" || name == "update-packing")
+        {
+            page = Page::Working; steps.update = name != "packing"; steps.packing = name != "updating";
+            steps.step = steps.packing ? 8 : 7; steps.count = 8; steps.part = steps.packing ? 0.91 : 0.55; steps.name = "translating and compiling the game";
+            steps.what = steps.packing ? "" : "Compiling the game for your PC: 254 of 360 files, 0:15 so far";
+            steps.tail = { "== [7/8] translating and compiling the game", "  progress: 70% Compiling the game for your PC: 254 of 360 files, 0:15 so far" };
+            if (steps.packing) steps.tail = { "== Making your AppImage..." };
+        }
+        if (name == "update") caption = "Your saves, settings, controls and mods stay. A copy of your saves is made first.";
+    }
+    if (Linux && name == "ready") { page = Page::Install; pick = "/home/player/PS3/inFAMOUS 2.iso"; pickWhat = "Ready: inFAMOUS 2, BCES01143 (Europe)"; return; }
+    if (Linux && name == "wrong") { page = Page::Install; pick = "/home/player/PS3/inFAMOUS"; pickGood = false; pickWhat = "This is inFAMOUS (BCES00609), the first game. The port needs your copy of inFAMOUS 2."; return; }
+    if (Linux && name == "needs") { page = Page::Install; pick = "/home/player/PS3/inFAMOUS 2.iso"; pickNeeds = "disc-key"; pickWhat = "This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied."; return; }
     if (name == "ready") { page = Page::Install; pick = "D:\\Games\\PS3\\inFAMOUS 2.iso"; pickWhat = "Ready: inFAMOUS 2, BCES01143 (Europe)"; hdAsked = true; }
     if (name == "needs") { page = Page::Install; pick = "D:\\Games\\PS3\\inFAMOUS 2.iso"; pickNeeds = "disc-key"; pickWhat = "This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied."; }
     if (name == "wrong") { page = Page::Install; pick = "D:\\Games\\PS3\\inFAMOUS"; pickGood = false; pickWhat = "This is inFAMOUS (BCES00609), the first game. The port needs your copy of inFAMOUS 2."; }
@@ -1231,13 +1512,14 @@ static int Main(int argc, char** argv)
 #endif
         i++;
     }
+    if (Linux && !HasPort() && IsFile(root + "/../../tools/window.sh")) { std::error_code e; root = fs::canonical(fs::u8path(root + "/../.."), e).u8string(); }   // (it is in work/installer)
     while (root.size() > 3 && (root.back() == '/' || root.back() == '\\')) root.pop_back();
 
     // (only when this program is the port folder's own: an update may put a newer one in its place)
     if (const char* b = SDL_GetBasePath())
     {
         std::error_code e;
-        if (fs::equivalent(fs::u8path(b), fs::u8path(root), e) && !e) { exeTime = fs::last_write_time(fs::u8path(root + "/inFAMOUS 2.exe"), e); if (e) exeTime = {}; }
+        if (fs::equivalent(Linux ? fs::u8path(b + std::string("../..")) : fs::u8path(b), fs::u8path(root), e) && !e) { exeTime = fs::last_write_time(fs::u8path(OwnFile()), e); if (e) exeTime = {}; }
     }
 
     settings.Load(root);
@@ -1279,13 +1561,17 @@ static int Main(int argc, char** argv)
     if (!game.empty()) SetPick(game);
     else FindGame();
 #ifdef INF2_PICTURES
-    if (!picture.empty()) PicturePage(picture);
+    if (!picture.empty()) { if (Linux) { check.Stop(); if (picture == "install") pick.clear(); } PicturePage(picture); }
     else
 #endif
     if (!HasPort()) page = Page::Broken;
     else if (!CanWrite()) { page = Page::Broken; readOnly = true; }
     else if (update) StartUpdate();
     else if (Built()) GoHome(updated ? "Up to date. Press Play!" : Welcome);
+#ifdef INF2_PICTURES
+    if (picture.empty())
+#endif
+    { Look(); LookOnline(); }
 
     int result = 0;
 #ifdef INF2_PICTURES
@@ -1309,7 +1595,7 @@ static int Main(int argc, char** argv)
     {
         // still pages wait for an event; only the progress bar moves by itself
         SDL_Event e;
-        if (SDL_WaitEventTimeout(&e, page == Page::Working ? 33 : check.running ? 60 : play.running || hd.running || report.running ? 250 : 1000))
+        if (SDL_WaitEventTimeout(&e, page == Page::Working ? 33 : check.running || look.running ? 60 : play.running || online.running || packages.running || small.running || hd.running || report.running ? 250 : 1000))
             do OnEvent(e); while (SDL_PollEvent(&e));
         Uint64 now = SDL_GetTicks();
         float dt = std::min(0.1f, (float)(now - last) / 1000.0f);
@@ -1321,6 +1607,7 @@ static int Main(int argc, char** argv)
     }
     steps.Stop();
     check.Stop(); hd.Stop(); report.Stop();
+    look.Stop(); online.Stop(); small.Stop();   // (not packages: a system's package manager is never cut off)
     RenderSdl_Shutdown();
     ImGui::DestroyContext();
     if (backdrop) SDL_DestroyTexture(backdrop);

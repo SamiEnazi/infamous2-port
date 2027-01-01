@@ -94,6 +94,7 @@ To change a setting, take its name and value from `settings list` (`name`, and `
 
 - The command line: `pip install jsonschema`, then `python tests/cli/test_cli.py`. It needs no game and takes some minutes. On Windows `python tests/cli/test_cli.py windows linux` also runs the Linux script in Git Bash and compares the answers of both.
 - Setup on Windows, with a made-up game (copy, stop, go on, errors, shaders): `python tests/setup/test_setup_flow.py`. It needs no game and takes 1 to 2 minutes.
+- What a Linux system still needs (`tools/linux_deps.sh`, `docs/LINUX.md`), on made-up systems: `bash tests/setup/test_linux_deps.sh`.
 - The build and the copy with too little memory: `python tests/setup/test_low_memory.py` (a second).
 - The F2 menu's settings and `recomplauncher.json` agree: `python -I tools/make_rl_settings.py --check`.
 - The other folders in `tests/` each have their own usage in their first lines.

@@ -1218,6 +1218,11 @@ if needs=$("$PORT_PY" -I "$root/tools/buildenv.py" elf "$exe" ${chk[@]+"${chk[@]
 else
     echo "  note: the game program was built, but $(printf '%s\n' "$needs" | sed -n 's/^why: //p'): it may not start on another PC (it does on this one)"
 fi
+# the port's window (tools/installer): made with the same compiler and SDL3; without it the installer asks with lists
+if [ "$toolchain" = sysroot ] && [ -f "$root/tools/installer/build.sh" ]; then
+    if sh "$root/tools/installer/build.sh" port > "$root/work/logs/window-build.log" 2>&1; then echo "  the port's window: work/installer"
+    else echo "  note: the port's window could not be built (work/logs/window-build.log): the installer asks with lists instead"; fi
+fi
 # Built inside a container (Distrobox: the way for systems without build tools): the program uses the
 # container's libraries, so tools/play.sh says where to start it when it is started outside
 if [ -f /run/.containerenv ] || [ -f /.dockerenv ] || [ -n "${CONTAINER_ID:-}" ]; then echo "${CONTAINER_ID:-}" > "$root/work/built-in-container"
@@ -1266,6 +1271,7 @@ if [ "${PORT_PREPARE_SHADERS:-1}" != 0 ] && grep -qa -e --prepare-shaders "$exe"
         sleep 2 || { kill $shpid 2>/dev/null; break; }
         l="$(grep '^SHADERS ' "$said" | tail -n 1)"
         [ -z "$l" ] || echo "  progress: preparing the game's shaders, $(echo "$l" | cut -d' ' -f2) of $(echo "$l" | cut -d' ' -f3)"
+        [ ! -e "$root/work/skip-shaders" ] || { kill $shpid 2>/dev/null; break; }     # ("Skip" in the port's window)
     done
     wait $shpid || rc=$?
     trap - INT

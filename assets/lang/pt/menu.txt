@@ -639,8 +639,8 @@ en: The language of this menu and its messages.
 pt: O idioma deste menu e das mensagens dele.
 en: This PC has no font with Chinese letters, so the menu stays English.
 pt: Este PC não tem uma fonte com letras chinesas, então o menu fica em inglês.
-en: Automatic: Arabic when the game's text is Arabic, Portuguese when the game's text or the PC is, Chinese when the PC is, else English.
-pt: Automático: árabe quando o texto do jogo é árabe, português quando o texto do jogo ou o PC é, chinês quando o PC é; senão, inglês.
+en: Automatic: Arabic when the game's text is Arabic, Portuguese or Spanish when the game's text or the PC is, Chinese when the PC is, else English.
+pt: Automático: árabe quando o texto do jogo é árabe, português ou espanhol quando o texto do jogo ou o PC é, chinês quando o PC é; senão, inglês.
 
 # ---- Controls ----
 en: Input
