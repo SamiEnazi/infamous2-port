@@ -243,6 +243,8 @@ be_sdl3_id() {
 # SDL3's CMake stops on Linux when an optional X11 extension (Xcursor, Xrandr, XTest, ...) has no headers or no
 # development library (it names the -D<option>=OFF to skip it); each one it names is turned off and it is configured
 # again, so a PC with only part of the X11 development files still gets an X11 driver (without that extension).
+# io_uring is off: SDL3's CMake looks for liburing.h in this system's /usr/include and, when it is there (Arch, CachyOS,
+# or a liburing -dev package), compiles a file that needs it, which the sysroot toolchain does not see: the build failed.
 # be_sdl3 builds through a link with a plain name when the port's folder name has a character the shell reads, like
 # the ( ) of a second download "inFAMOUS2-port-v0.6.4-Linux-x64 (1)" (GitHub #179): SDL3's CMake writes its Wayland
 # protocol rules without VERBATIM, so Ninja escapes only spaces and /bin/sh stops on the "(". The link goes away after.
@@ -292,7 +294,7 @@ be_sdl3_build() {
                -DCMAKE_C_FLAGS="$cflags" -DCMAKE_SHARED_LINKER_FLAGS="$ldflags" -DCMAKE_BUILD_TYPE=Release \
                -DCMAKE_INSTALL_PREFIX="$d.tmp" -DCMAKE_INSTALL_LIBDIR=lib \
                -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
-               -DSDL_DEPS_SHARED=ON -DSDL_RPATH=OFF -DSDL_VENDOR_INFO="inFAMOUS 2 port setup" "${devargs[@]}" $off > "$log" 2>&1; do
+               -DSDL_DEPS_SHARED=ON -DSDL_RPATH=OFF -DSDL_LIBURING=OFF -DSDL_VENDOR_INFO="inFAMOUS 2 port setup" "${devargs[@]}" $off > "$log" 2>&1; do
         opt="$(sed -n '/CMake Error/,$p' "$log" | grep -o -- '-DSDL_[A-Z0-9_]*=OFF' | head -n 1)"
         n=$((n + 1))
         case " $off " in *" $opt "*) opt="" ;; esac
