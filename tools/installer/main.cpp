@@ -623,7 +623,12 @@ static void SetLanguage(const char* value)
     settings.saved = true;
 }
 
-static std::string Language() { return sessionLang.empty() ? settings.Get("PS3_MENU_LANG") : sessionLang; }
+// (on Linux the window is in English until the player picks another language in it, whatever the system's is)
+static std::string Language()
+{
+    const std::string l = sessionLang.empty() ? settings.Get("PS3_MENU_LANG") : sessionLang;
+    return Linux && (l.empty() || l == "auto") ? "en" : l;
+}
 
 // the other languages, each by its own name in its own letters. (Chinese: once Windows's font for it is read; without one there is none.)
 static void LanguageLink(float* x)
@@ -909,7 +914,7 @@ static void FailedPage()
     if (steps.update && Built() && Link(IdOther, PageX, y + 62, "Back. The game you had still works.")) GoHome(Welcome);
     if (!Linux && !steps.update && !key && !rap && Link(IdNewest, PageX, y + 86, "Get the newest version of this installer, then try again")) StartUpdate();
     if (!key && !rap && !reportSays.empty()) Text(FontBody, 13.5f, PageX, y + 116, GreenInk, reportSays, PageW);
-    else if (!key && !rap) Text(FontBody, 13.5f, PageX, y + 116, Muted, Linux ? "It makes a zip of the logs without your name and folders, and opens the port's GitHub page. Nothing is sent before you press Submit there." : "The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.", PageW);
+    else if (!key && !rap) Text(FontBody, 13.5f, PageX, y + 116, Muted, Linux ? "It makes a zip of the logs without your name and home folder, and opens the port's GitHub page. Nothing is sent before you press Submit there." : "The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.", PageW);
     else Text(FontBody, 13.5f, PageX, y + 92, Muted, Linux ? "Stuck? Ask on the port's GitHub page and add the file work/setup.log." : "Stuck? Ask on the port's GitHub page and add the file work\\setup.log.", PageW);
 }
 
@@ -1365,6 +1370,26 @@ static void PicturePage(const std::string& name)
             page = Page::Install; caption = Intro; missing = "Vulkan loader, Vulkan driver"; canInstall = name == "missing";
             missingHow = "This system's own folders are read-only. Install these inside a container (Distrobox) and build there: vulkan-icd-loader vulkan-radeon";
         }
+        if (name != "install") pick = "/home/player/PS3/inFAMOUS 2";
+        if (name == "question") { GoHome(Welcome); Ask("Your AppImage is still being made. Stop it?\n\nYour game stays as it is. You can make the AppImage later.", "Stop it", "Keep going", [] {}); }
+        if (name == "zip") { GoHome(Welcome); AddHdTextures("hdtex.zip"); }
+        if (name == "copying") { page = Page::Working; steps.step = 3; steps.count = 8; steps.part = 0.13; steps.name = "getting the game's files"; steps.what = "Downloading the game's update 01.04 from Sony (55 MB of 107 MB)";
+                                 steps.tail = { "== [3/8] the game's files", "  progress: 42% downloading the game's update 01.04 from Sony (55 MB of 107 MB)" }; return; }
+        if (name == "shaders")
+        {
+            page = Page::Working; steps.step = 8; steps.count = 8; steps.part = 0.97; steps.shaders = 41; steps.shaderWhat = "3,120 of 7,597"; steps.name = "desktop launcher";
+            steps.tail = { "== [8/8] desktop launcher", "  progress: preparing the game's shaders, 3120 of 7597" }; return;
+        }
+        if (name == "working")
+        {
+            page = Page::Working; steps.step = 7; steps.count = 8; steps.part = 0.62; steps.name = "translating and compiling the game"; steps.what = "Compiling the game for your PC: 88 of 206 files, 3:05 so far";
+            steps.tail = { "== [7/8] translating and compiling the game", "[compile]", "  progress: 43% Compiling the game for your PC: 88 of 206 files, 3:05 so far" }; return;
+        }
+        if (name == "failed")
+        {
+            page = Page::Failed; steps.step = 3; steps.count = 8; steps.name = "the game's files";
+            steps.why = "not enough free space to copy your game into the port's folder: it needs 15 GB and about 3 GB more (or use it where it is, without a copy: --link-game)"; return;
+        }
         if (name == "fresh") { GoHome(Welcome); newest = "v0.7.9"; }
         if (name == "updating" || name == "packing" || name == "update-packing")
         {
@@ -1372,8 +1397,13 @@ static void PicturePage(const std::string& name)
             steps.step = steps.packing ? 8 : 7; steps.count = 8; steps.part = steps.packing ? 0.91 : 0.55; steps.name = "translating and compiling the game";
             steps.what = steps.packing ? "" : "Compiling the game for your PC: 254 of 360 files, 0:15 so far";
             steps.tail = { "== [7/8] translating and compiling the game", "  progress: 70% Compiling the game for your PC: 254 of 360 files, 0:15 so far" };
+            if (steps.packing) steps.tail = { "== Making your AppImage..." };
         }
+        if (name == "update") caption = "Your saves, settings, controls and mods stay. A copy of your saves is made first.";
     }
+    if (Linux && name == "ready") { page = Page::Install; pick = "/home/player/PS3/inFAMOUS 2.iso"; pickWhat = "Ready: inFAMOUS 2, BCES01143 (Europe)"; return; }
+    if (Linux && name == "wrong") { page = Page::Install; pick = "/home/player/PS3/inFAMOUS"; pickGood = false; pickWhat = "This is inFAMOUS (BCES00609), the first game. The port needs your copy of inFAMOUS 2."; return; }
+    if (Linux && name == "needs") { page = Page::Install; pick = "/home/player/PS3/inFAMOUS 2.iso"; pickNeeds = "disc-key"; pickWhat = "This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied."; return; }
     if (name == "ready") { page = Page::Install; pick = "D:\\Games\\PS3\\inFAMOUS 2.iso"; pickWhat = "Ready: inFAMOUS 2, BCES01143 (Europe)"; hdAsked = true; }
     if (name == "needs") { page = Page::Install; pick = "D:\\Games\\PS3\\inFAMOUS 2.iso"; pickNeeds = "disc-key"; pickWhat = "This disc image is encrypted, and its key was not found inside it or next to it. Choose the key file: .dkey or .ird. It was made when the disc was copied."; }
     if (name == "wrong") { page = Page::Install; pick = "D:\\Games\\PS3\\inFAMOUS"; pickGood = false; pickWhat = "This is inFAMOUS (BCES00609), the first game. The port needs your copy of inFAMOUS 2."; }
@@ -1531,7 +1561,7 @@ static int Main(int argc, char** argv)
     if (!game.empty()) SetPick(game);
     else FindGame();
 #ifdef INF2_PICTURES
-    if (!picture.empty()) PicturePage(picture);
+    if (!picture.empty()) { if (Linux) { check.Stop(); if (picture == "install") pick.clear(); } PicturePage(picture); }
     else
 #endif
     if (!HasPort()) page = Page::Broken;

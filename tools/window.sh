@@ -13,7 +13,7 @@
 #   window.sh appimage-is <file>      the AppImage the player showed
 #   window.sh appimage-in <folder>    where the next one goes
 #   window.sh trash-old               the AppImage before this one goes to the desktop's trash
-#   window.sh report                  a zip of the logs, without names
+#   window.sh report                  a zip of the logs, without the player's name and home folder
 # And:  window.sh play                the game (tools/play.sh)
 set -u
 here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"

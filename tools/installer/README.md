@@ -69,6 +69,9 @@ other PCs too. `tools/install_gui.sh` (*Install inFAMOUS 2*) opens it when it is
 in the first install, and when it can't open. `tests/setup/test_install_gui.sh window` tests the script, without a game.
 `build.sh pictures` makes the test build.
 
+The window starts in English there, whatever the system's language is, until the player picks another one in it (`Language` in
+`main.cpp`). The player's guide, with a picture of every page: [docs/LINUX_WINDOW.md](../../docs/LINUX_WINDOW.md).
+
 ## In Arabic, in Chinese, in Portuguese and in Spanish
 
 The links at the top of the window and the setting *Menu language* switch at once. It is the F2 menu's setting, `PS3_MENU_LANG` in

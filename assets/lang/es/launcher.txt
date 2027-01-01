@@ -249,8 +249,8 @@ en: Back. The game you had still works.
 es: Volver. El juego que tenías sigue funcionando.
 en: Get the newest version of this installer, then try again
 es: Consigue la versión más nueva de este instalador e inténtalo otra vez
-en: It makes a zip of the logs without your name and folders, and opens the port's GitHub page. Nothing is sent before you press Submit there.
-es: Crea un zip de los registros sin tu nombre ni tus carpetas y abre la página de GitHub del port. No se envía nada hasta que pulses allí Submit.
+en: It makes a zip of the logs without your name and home folder, and opens the port's GitHub page. Nothing is sent before you press Submit there.
+es: Crea un zip de los registros sin tu nombre ni tu carpeta personal y abre la página de GitHub del port. No se envía nada hasta que pulses allí Submit.
 en: The report opens on the port's GitHub page, filled in, without your name and folders. Nothing is sent before you press Submit there.
 es: El informe se abre en la página del port en GitHub, ya rellenado, sin tu nombre ni tus carpetas. No se envía nada hasta que pulses Submit allí.
 en: Stuck? Ask on the port's GitHub page and add the file work/setup.log.

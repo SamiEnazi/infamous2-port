@@ -11,6 +11,8 @@ bash tools/linux_deps.sh tests      # to run the command line's test too
 bash tools/linux_deps.sh all        # all three
 ```
 
+Setup builds the port's window at its end with the compiler and the SDL3 it has made itself, so that needs no package either. `launcher` above is only for building the window by hand with your system's own compiler. What the window does: [LINUX_WINDOW.md](LINUX_WINDOW.md).
+
 The installer's windows (**Install inFAMOUS 2**) show the same before the first install, with a button that installs what is missing.
 
 The script only looks. It installs nothing, and prints the command that gets what is missing. `bash tools/linux_deps.sh list` shows the packages of every distribution. The exit code is 0 when nothing is missing and 1 when something is.
