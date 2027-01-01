@@ -104,7 +104,7 @@ static float txt_spaced_u8(ImDrawList* dl, ImFont* f, float px, ImVec2 p, ImU32 
     return x - p.x;
 }
 
-/* "25 Nov 2026" / "25 Nov 2026, 14:03" in local time */
+/* "25 Nov 2026" / "25 Nov 2026, 14:03" in local time; the month in the menu's language when that is Portuguese or Spanish */
 static std::string trophy_when(uint64_t unix_secs, bool clock)
 {
     if (!unix_secs) return std::string();
@@ -117,6 +117,10 @@ static std::string trophy_when(uint64_t unix_secs, bool clock)
 #endif
     char b[64];
     strftime(b, sizeof b, clock ? "%d %b %Y, %H:%M" : "%d %b %Y", &tm);
+    static const char kMonth[2][12][4] = { { "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez" },
+                                           { "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic" } };
+    const int l = vk_ov_lang();
+    if ((l == VK_OV_PT || l == VK_OV_ES) && tm.tm_mon >= 0 && tm.tm_mon < 12) memcpy(b + 3, kMonth[l == VK_OV_ES][tm.tm_mon], 3);
     return b[0] == '0' ? std::string(b + 1) : std::string(b);
 }
 

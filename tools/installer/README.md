@@ -47,9 +47,9 @@ To remove the port: delete its folder and the desktop shortcut.
 | `settings.cpp` | the settings: `tools/setup_exe/settings_table.json` (made from the F2 menu) on `settings.ini` |
 | `comic.cpp` | the look: the burst, captions, panels, the backdrop (or the picture from the player's own copy) |
 | `fonts.cpp` | the open fonts of `assets/fonts`, carried inside |
-| `lang.cpp` | the window in Arabic, in Chinese and in Portuguese (below) |
+| `lang.cpp` | the window in Arabic, in Chinese, in Portuguese and in Spanish (below) |
 | `render_sdl.cpp` | Dear ImGui's draw lists on SDL3's 2D renderer |
-| `installer.rc`, `installer.manifest` | icon, fonts, Arabic, Chinese and Portuguese texts, version information, runs as the player |
+| `installer.rc`, `installer.manifest` | icon, fonts, Arabic, Chinese, Portuguese and Spanish texts, version information, runs as the player |
 | `version.h` | the version, the same as Setup.exe's |
 
 Build: `build.cmd` on Windows (Visual Studio 2022, SDL3 in `deps`; the result is in `work/installer`). It also compiles
@@ -58,10 +58,10 @@ save pictures of its pages (`--page`, `--scale`, `--shot`, and `--do` for clicks
 `tests/installer/test_window.ps1` uses it). Options: `--folder <port>`, `--game <folder|.iso|.pkg>`,
 `--update`.
 
-## In Arabic, in Chinese and in Portuguese
+## In Arabic, in Chinese, in Portuguese and in Spanish
 
 The links at the top of the window and the setting *Menu language* switch at once. It is the F2 menu's setting, `PS3_MENU_LANG` in
-`settings.ini`: `en`, `ar`, `zh`, `pt`, or `auto`, which is Arabic when the game's text is (`PS3_TEXT_LANG`), simplified Chinese or Portuguese when the
+`settings.ini`: `en`, `ar`, `zh`, `pt`, `es`, or `auto`, which is Arabic when the game's text is (`PS3_TEXT_LANG`), simplified Chinese, Portuguese or Spanish when the
 game's text or Windows is, else English. It never changes the game's own language. The code is the F2 menu's too:
 `engine/libs/video/vk_overlay_lang.h`.
 
@@ -72,13 +72,14 @@ game's text or Windows is, else English. It never changes the game's own languag
   themselves shortened or listed, `Tr()` gives the translation of a piece.
 - The lines of the scripts (`work/setup.log`) are found the same way; one that is not known stays English, from left to right.
 - After a change of a text, here or in a script: `python tools/menu_lang.py check` says what is missing, and what is no longer there.
-  `python tools/menu_lang.py launcher <translations.jsonl>... [--lang zh|pt]` writes the file. The test build tells the texts without a translation that it
+  `python tools/menu_lang.py launcher <translations.jsonl>... [--lang zh|pt|es]` writes the file. The test build tells the texts without a translation that it
   drew (`PS3_MENU_LANG_GAPS=<file>`).
 - Arabic letters are Noto Sans Arabic; in the headings and the burst their strokes are drawn thicker, to stand beside Anton.
 - Chinese (`assets/lang/zh`) is not mirrored. Its letters are the PC's own: Microsoft YaHei on Windows, Noto Sans CJK or WenQuanYi on
   Linux. No font for it is in the program. The font is read while the window is already there; on a PC without one the link is
   missing and the window stays English. `PS3_HOST_LANG=zh-CN` (as if Windows were Chinese) and `PS3_MENU_CN_FONT=<file>` or `none` are for tests.
 - Brazilian Portuguese (`assets/lang/pt`) only has other words: the three fonts have its letters. `PS3_HOST_LANG=pt-BR`: as if Windows were in it.
+- Spanish (`assets/lang/es`) works the same way. It is one neutral text for Spain and Latin America; every `es` and `es-..` counts as it (`PS3_HOST_LANG=es-MX`).
 
 ## A signed release
 

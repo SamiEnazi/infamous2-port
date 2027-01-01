@@ -2035,6 +2035,12 @@
      "writes": {
       "PS3_MENU_LANG": "pt"
      }
+    },
+    {
+     "label": "Spanish",
+     "writes": {
+      "PS3_MENU_LANG": "es"
+     }
     }
    ],
    "default": "auto"

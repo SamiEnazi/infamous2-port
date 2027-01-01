@@ -629,8 +629,8 @@ en: The language of this menu and its messages.
 zh: 本菜单及其提示信息的语言。
 en: This PC has no font with Chinese letters, so the menu stays English.
 zh: 这台电脑没有包含中文的字体，因此菜单仍为英语。
-en: Automatic: Arabic when the game's text is Arabic, Portuguese when the game's text or the PC is, Chinese when the PC is, else English.
-zh: 自动：游戏文本为阿拉伯语时用阿拉伯语，游戏文本或电脑为葡萄牙语时用葡萄牙语，电脑为中文时用中文，其他情况用英语。
+en: Automatic: Arabic when the game's text is Arabic, Portuguese or Spanish when the game's text or the PC is, Chinese when the PC is, else English.
+zh: 自动：游戏文本为阿拉伯语时用阿拉伯语，游戏文本或电脑为葡萄牙语或西班牙语时用相应语言，电脑为中文时用中文，其他情况用英语。
 
 # ---- Controls ----
 en: Input
