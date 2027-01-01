@@ -328,6 +328,8 @@ and Ubuntu 22.04), with nothing to install first and no password: everything the
 (with AVX2 for the faster build; without it the version for older processors is built, new and not yet tried on
 Linux), a graphics driver with Vulkan (Mesa or NVIDIA's; desktops have it already) and a Linux from 2022 or later
 (glibc 2.35: Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3.5 and newer). On a Steam Deck, switch to Desktop Mode first.
+`bash tools/linux_deps.sh` says what your system still needs, and [docs/LINUX.md](docs/LINUX.md) has the packages of each
+distribution.
 
 1. Download **`inFAMOUS2-port-v…-Linux-x64.zip`** from the [latest release](../../releases/latest) and unpack it
    where the game should live, for example `~/Games/inFAMOUS2` (on a Deck: the internal storage, with about 10 GB
@@ -372,8 +374,12 @@ it fails, you get the normal build. The profile stays on your PC.
 **DLC** is found by itself when it is installed in RPCS3. Without RPCS3, put the DLC's unlock files (`*.edat`)
 into the `dlc` folder in the port's folder: they are picked up at the next start.
 
-Double-click **Install inFAMOUS 2** again at any time to play, rebuild (after an update, or to repair it), optimise,
-or add it to Steam. Your saves and settings stay.
+Double-click **Install inFAMOUS 2** again at any time. Your saves and settings stay. It can:
+- play the game, rebuild it (to repair it) or add it to Steam;
+- **look for a new version**, and install it;
+- **make your own AppImage**, the finished game in one file, or update the one you have. It holds your game: never share it;
+- **check what this PC needs for the game**. Before the first install it looks by itself. When something is missing, a
+  button installs it with your system's own package manager, which asks for your password.
 
 **For the best performance on a Steam Deck, set the GPU clock to 1100 MHz:** in Game Mode, open Quick Access (…)
 → Performance → Advanced view → Manual GPU clock control → 1100 MHz, ideally with "Use per-game profile" on for this
