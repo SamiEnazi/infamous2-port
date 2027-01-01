@@ -5,8 +5,8 @@
  * reflection made offline by a Windows-only compiler, so this file is a small
  * dispatcher of its own that follows ffx_fsr2.cpp: the same internal resources and
  * formats (fsr2Create's table), the same per-frame constants (fsr2Dispatch), the
- * same pass order and ping-pong, and AMD's GLSL passes unmodified, compiled at run
- * time with glslang (their #includes resolved from ffx_fsr2_glsl.h). The descriptor
+ * same pass order and ping-pong, and AMD's GLSL passes, unmodified but for the upsampling
+ * filter's width (fsr2_put_filter), compiled at run time with glslang (their #includes resolved from ffx_fsr2_glsl.h). The descriptor
  * layouts come from each compiled pass's SPIR-V (its set 1 bindings), and each
  * binding is filled from the pass's FSR2_BIND_* table below.
  *
@@ -124,6 +124,27 @@ static int fsr2_src_index(const char* name, size_t len)
         if (strlen(kFsr2Sources[i].name) == len && !memcmp(kFsr2Sources[i].name, name, len)) return i;
     return -1;
 }
+/* The one change to AMD's passes, made here so that third_party stays as AMD published it. FSR 2 narrows
+ * its upsampling filter with the upscale factor (ComputeMaxKernelWeight: 1.99 at 50%). A pixel between two
+ * samples then has next to no weight to go by, its colour comes out wrong, and the picture gets a grid of
+ * dots, worst on moving ground. Here the filter is never narrower than one sample.
+ * PS3RECOMP_UP_FSR2_FILTER=0 (a check): AMD's width. */
+static int fsr2_put_filter(fsr2_buf* b, const char* s, size_t len)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PS3RECOMP_UP_FSR2_FILTER"); on = !(e && *e == '0'); }
+    static const char kAt[] = "GetUpsampleLanczosWeight(fSrcSampleOffset, fKernelBias)";
+    static const char kNew[] = "GetUpsampleLanczosWeight(fSrcSampleOffset, ffxMin(fKernelBias, FfxFloat32(1.0f)))";
+    const size_t n = sizeof kAt - 1;
+    for (size_t i = 0; on && i + n <= len; i++)
+        if (!memcmp(s + i, kAt, n)) {
+            fsr2_put(b, s, i);
+            fsr2_put(b, kNew, sizeof kNew - 1);
+            fsr2_put(b, s + i + n, len - i - n);
+            return 1;
+        }
+    return 0;
+}
 static void fsr2_expand(fsr2_buf* b, int idx, unsigned char* done, int top)
 {
     if (done[idx]) return;     /* each header once (their own guards agree) */
@@ -148,7 +169,7 @@ static void fsr2_expand(fsr2_buf* b, int idx, unsigned char* done, int top)
             else fsr2_expand(b, j, done, 0);
         } else if (!strncmp(t, "#extension GL_GOOGLE_include_directive", 38)) {
             /* resolved here */
-        } else {
+        } else if (!fsr2_put_filter(b, s, len)) {
             fsr2_put(b, s, len);
             if (top && !strncmp(t, "#version", 8)) fsr2_put(b, kFsr2Defines, strlen(kFsr2Defines));
         }
@@ -798,9 +819,12 @@ int vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, Vk
     uint32_t spd[8] = { 0 };
     { uint32_t r = rw > rh ? rw : rh, m = 0; while ((r >> (m + 1)) && m < 12u) m++;
       spd[0] = m; spd[1] = gx * gy; spd[2] = 0; spd[3] = 0; spd[4] = rw; spd[5] = rh; }
-    /* RCAS: sharpness 0.8 (AMD's sample default), FsrRcasCon(2 - 2 * s) */
+    /* RCAS: FsrRcasCon(2 - 2 * s), sharpness 0.6 as through AMD's DLLs (vk_ffxup.cpp); the 0.8 of AMD's sample
+     * also brought out the dots. PS3RECOMP_UP_FSR2_SHARPNESS=<0 to 1> (a check) */
+    static float sharp = -1.0f;
+    if (sharp < 0.0f) { const char* e = getenv("PS3RECOMP_UP_FSR2_SHARPNESS"); sharp = e && *e ? fminf(1.0f, fmaxf(0.0f, strtof(e, NULL))) : 0.6f; }
     uint32_t rcas[4];
-    { const float stops = -2.0f * 0.8f + 2.0f, sh = exp2f(-stops);
+    { const float stops = -2.0f * sharp + 2.0f, sh = exp2f(-stops);
       rcas[0] = fsr2_f32(sh); rcas[1] = fsr2_f16(sh) | (fsr2_f16(sh) << 16); rcas[2] = rcas[3] = 0; }
     pfx_barrier(cmd);
     qvkCmdUpdateBuffer(cmd, F2.ubo, 0, sizeof *c, c);
