@@ -124,16 +124,20 @@ apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 ai_note="$here/work/appimage-mine"      # the AppImage made here last: its path, then the port version in it
 ai_ver() { sed -n 's/^Release \(v[0-9.]*\).*/\1/p' "$here/port-version.txt" 2>/dev/null; }
 ai_exec() { sed -n 's/^Exec="\{0,1\}\(\/.*\.AppImage\)"\{0,1\}\( .*\)\{0,1\}$/\1/p' "$1" 2>/dev/null | head -n 1 | sed 's/%%/%/g'; }
-ai_find() {   # ai_old: the AppImage the player has (made here, else the one the application menu starts); ai_old_ver: its version
+ai_name_ver() { basename "$1" | grep -oE 'v[0-9]+(\.[0-9]+)+'; }   # the version in an AppImage's file name
+ai_find() {   # ai_old: the AppImage the player has; ai_old_ver: its version
+    # the one made or chosen here last, else the one the application menu starts, else the newest in the usual folders
     local f
     ai_old="$(sed -n 1p "$ai_note" 2>/dev/null)"; ai_old_ver="$(sed -n 2p "$ai_note" 2>/dev/null)"
     [ -n "$ai_old" ] && [ -f "$ai_old" ] && return 0
     ai_old_ver=""
     for f in "$apps/infamous2-appimage.desktop" "$apps/infamous2-port.desktop"; do
         ai_old="$(ai_exec "$f")"
-        if [ -n "$ai_old" ] && [ -f "$ai_old" ]; then ai_old_ver="$(basename "$ai_old" | grep -oE 'v[0-9]+(\.[0-9]+)+')"; return 0; fi
+        if [ -n "$ai_old" ] && [ -f "$ai_old" ]; then ai_old_ver="$(ai_name_ver "$ai_old")"; return 0; fi
     done
-    ai_old=""; return 1
+    ai_old="$(ls -t "$HOME"/{Games,Applications,Downloads,Desktop,.}/inFAMOUS2*.AppImage 2>/dev/null | head -n 1)"
+    [ -n "$ai_old" ] && { ai_old_ver="$(ai_name_ver "$ai_old")"; return 0; }
+    return 1
 }
 # appimagetool and the small program at the start of every AppImage, in fixed versions (checked with SHA-256)
 ai_tool_url="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
@@ -212,7 +216,7 @@ This PC lacks FUSE, which AppImages need to start: install your distribution's p
 It has your whole game in it: it is for your own PCs only. Never share it."
 }
 ai_make() {   # packs the game as it is built here
-    local dir ver opt=() c out="$here/work/logs/appimage.log" why rc data="${INFAMOUS2_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/infamous2}" again=""
+    local dir ver opt=() c have out="$here/work/logs/appimage.log" why rc data="${INFAMOUS2_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/infamous2}" again=""
     ver="$(ai_ver)"; ver="${ver:-local}"
     c="$(cat "$here/work/setup-built-from" 2>/dev/null)"
     if [ -n "$c" ] && [ "$c" != "$(tail -n 1 "$here/port-version.txt" 2>/dev/null)" ]; then
@@ -224,6 +228,9 @@ ai_make() {   # packs the game as it is built here
     [ -n "$ai_old" ] && dir="$(dirname "$ai_old")"
     ai_closed && ai_tool || return 1
     while :; do
+        have="You have no AppImage yet, or it was not found."
+        [ -n "$ai_old" ] && have="The one you have${ai_old_ver:+ ($ai_old_ver)}:
+$ai_old"
         ai_out="$dir/inFAMOUS2-$ver-x86_64.AppImage"
         again=""; [ -e "$ai_out" ] && again="
 There is one of this version already: the new one takes its place when it is finished."
@@ -231,10 +238,17 @@ There is one of this version already: the new one takes its place when it is fin
 copy it to your other PCs. Your saves and settings are kept outside it, so a newer AppImage goes on with them.
 It is about as big as the game and takes some minutes to make.
 
-It will be: $ai_out$again" make "Make it" folder "Put it in another folder")" || return 1
+$have
+
+The new one will be:
+$ai_out$again" make "Make it" folder "Put it in another folder" mine "Show where the AppImage I have is")" || return 1
         case "$c" in
             make) ;;
             folder) c="$(ai_folder "$dir")" && [ -d "$c" ] && dir="${c%/}"; continue ;;
+            mine)
+                c="$(pick_file "Choose your inFAMOUS 2 AppImage" "AppImage" "*.AppImage")" && [ -f "$c" ] || continue
+                ai_old="$c"; ai_old_ver="$(ai_name_ver "$c")"; dir="$(dirname "$c")"
+                printf '%s\n%s\n' "$ai_old" "$ai_old_ver" > "$ai_note"; continue ;;
             *) return 1 ;;
         esac
         why="$(bash "$here/tools/appimage/build-appimage.sh" --check "$here" "$dir/.inFAMOUS2-check.AppImage" 2>&1)" && break

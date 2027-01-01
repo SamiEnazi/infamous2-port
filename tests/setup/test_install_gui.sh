@@ -101,6 +101,10 @@ new "with saves" built; mkdir -p "$p/game/gamedata/dev_hdd0/home/00000001/saveda
 new "an AppImage the menu starts is found, its entry kept" built; old="$games/inFAMOUS2-v0.9.0-x86_64.AppImage"; echo old > "$old"
 mkdir -p "$apps"; entry() { printf '[Desktop Entry]\nName=Mine\nExec="%s"\nTryExec=%s\n' "$1" "$1"; }; entry "$old" > "$apps/infamous2-port.desktop"
 run appimage make; has "Update my AppImage (v0.9.0)"; is "$(cat "$apps/infamous2-port.desktop")" "$(entry "$ai")"; is "$(cat "$old")" old
+new "the windows say where things are; an AppImage in a usual folder is found" built; mkdir "$home/Downloads"; echo old > "$home/Downloads/inFAMOUS2-v0.8.0-x86_64.AppImage"
+run appimage; has "The game: $p"; has "Your AppImage (v0.8.0): $home/Downloads/inFAMOUS2-v0.8.0"; has "$home/Downloads/${ai##*/}"
+new "the player shows where the AppImage is" built; mkdir "$home/far away"; echo old > "$home/far away/inFAMOUS2-v0.8.0-x86_64.AppImage"
+run appimage mine "$home/far away/inFAMOUS2-v0.8.0-x86_64.AppImage" make no; has "You have no AppImage yet"; is "$(ls "$home/far away" | wc -l)" 2; has "The old one is still there"
 
 # ---- a new, empty port folder and an AppImage of the version before
 ours() {   # an AppImage of v1.0.0 in the menu, and a new folder of v1.0.1 without a game

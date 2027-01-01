@@ -6,7 +6,7 @@ Packs **your own** finished build of the port into one AppImage. There are no ga
 
 ## Use
 
-**With windows:** double-click **Install inFAMOUS 2** in the port's folder and choose **Make an AppImage** or **Update my AppImage**. It gets appimagetool when you have none (it asks first) and can put the AppImage in the application menu. In a new port folder without a game it offers to take the game out of the AppImage you have. The steps below do the same in a terminal.
+**With windows:** double-click **Install inFAMOUS 2** in the port's folder and choose **Make an AppImage** or **Update my AppImage**. It gets appimagetool when you have none (it asks first) and can put the AppImage in the application menu. In a new port folder without a game it offers to take the game out of the AppImage you have. It looks for the AppImage you have in this order: the one made or chosen there last, the one the application menu starts, then `Games`, `Applications`, `Downloads`, `Desktop` and your home folder. Every window shows the full paths, and **Show where the AppImage I have is** lets you choose another file. The steps below do the same in a terminal.
 
 1. Install the port with its own Setup, from your own copy of the game.
 2. Get [appimagetool](https://github.com/AppImage/appimagetool) and put it in your `PATH`.

@@ -364,9 +364,15 @@ if [ $built = 1 ]; then
     [ "$(cat "$here/work/setup-built-from" 2>/dev/null)" != "$current" ] && upd="A new version of the port is in this folder: Rebuild builds it (your saves and settings stay).
 "
     st=(); [ -n "$steam_users" ] && st=(steam "Add to Steam (a shortcut to play it in Game Mode)")
-    choice="$(menu "inFAMOUS 2 is installed in this folder.
+    ai_find && where="
+Your AppImage${ai_old_ver:+ ($ai_old_ver)}: $ai_old" || where=""
+    choice="$(menu "inFAMOUS 2 is installed.
 $now
-${upd}What now?" \
+${upd}
+The game: $here
+Your saves: $here/game/gamedata$where
+
+What now?" \
               play "Play" update "Look for a new version" appimage "$(ai_label)" check "Check what this PC needs for the game" \
               rebuild "Rebuild (after an update, or to repair it)" ${st[@]+"${st[@]}"})" || exit 0
     case "$choice" in
