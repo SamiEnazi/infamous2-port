@@ -103,6 +103,8 @@ mkdir -p "$apps"; entry() { printf '[Desktop Entry]\nName=Mine\nExec="%s"\nTryEx
 run appimage make; has "Update my AppImage (v0.9.0)"; is "$(cat "$apps/infamous2-port.desktop")" "$(entry "$ai")"; is "$(cat "$old")" old
 new "the windows say where things are; an AppImage in a usual folder is found" built; mkdir "$home/Downloads"; echo old > "$home/Downloads/inFAMOUS2-v0.8.0-x86_64.AppImage"
 run appimage; has "The game: $p"; has "Your AppImage (v0.8.0): $home/Downloads/inFAMOUS2-v0.8.0"; has "$home/Downloads/${ai##*/}"
+new "an AppImage newer than the port is not offered an update to an older version" built; echo new > "$games/inFAMOUS2-v1.10.0-x86_64.AppImage"
+run appimage; has "Make an AppImage of this older version (v1.0.0)"; has "It is newer than the game in this folder"; hasnt "Update my AppImage"
 new "the player shows where the AppImage is" built; mkdir "$home/far away"; echo old > "$home/far away/inFAMOUS2-v0.8.0-x86_64.AppImage"
 run appimage mine "$home/far away/inFAMOUS2-v0.8.0-x86_64.AppImage" make no; has "You have no AppImage yet"; is "$(ls "$home/far away" | wc -l)" 2; has "The old one is still there"
 

@@ -231,6 +231,8 @@ ai_make() {   # packs the game as it is built here
         have="You have no AppImage yet, or it was not found."
         [ -n "$ai_old" ] && have="The one you have${ai_old_ver:+ ($ai_old_ver)}:
 $ai_old"
+        ai_newer && have="$have
+It is newer than the game in this folder ($ver). Cancel and choose \"Look for a new version\" first, to get the newest one."
         ai_out="$dir/inFAMOUS2-$ver-x86_64.AppImage"
         again=""; [ -e "$ai_out" ] && again="
 There is one of this version already: the new one takes its place when it is finished."
@@ -276,15 +278,21 @@ ai_folder() {   # ai_folder <start>: prints the folder the player picked
         *) read -r -p "Folder: " d; printf '%s\n' "$d" ;;
     esac
 }
+ai_newer() {   # 0 = the AppImage the player has is of a newer version than this folder
+    local v; v="$(ai_ver)"
+    [ -n "$v" ] && [ -n "$ai_old_ver" ] && [ "$v" != "$ai_old_ver" ] && printf '%s\n%s\n' "$v" "$ai_old_ver" | sort -V -C
+}
 ai_label() {   # the main menu's line
     ai_find || { echo "Make an AppImage (the whole game in one file)"; return; }
-    if [ "$ai_old_ver" = "$(ai_ver)" ]; then echo "Make my AppImage again"; else echo "Update my AppImage${ai_old_ver:+ ($ai_old_ver)} to this version"; fi
+    if [ "$ai_old_ver" = "$(ai_ver)" ]; then echo "Make my AppImage again"
+    elif ai_newer; then echo "Make an AppImage of this older version ($(ai_ver))"
+    else echo "Update my AppImage${ai_old_ver:+ ($ai_old_ver)} to this version"; fi
 }
 ai_take() {   # this folder has no game yet, but the player has an AppImage: 0 = a new AppImage was made from it, 1 = the usual way
     local c todo="$here/work/appimage-to-pack" out="$here/work/logs/appimage.log" from=() rc ready
     ai_find || return 1
     if [ -f "$todo" ]; then c="$(menu "Your AppImage's update was not finished. What now?" on "Go on with it" usual "Install from my game folder instead")" || exit 0
-    elif [ -e "$here/game/disc" ] || [ -L "$here/game/disc" ]; then return 1
+    elif [ -e "$here/game/disc" ] || [ -L "$here/game/disc" ] || ai_newer; then return 1
     else
         c="$(menu "You have an AppImage of the game${ai_old_ver:+ ($ai_old_ver)}:
 $ai_old
