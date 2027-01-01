@@ -328,6 +328,8 @@ and Ubuntu 22.04), with nothing to install first and no password: everything the
 (with AVX2 for the faster build; without it the version for older processors is built, new and not yet tried on
 Linux), a graphics driver with Vulkan (Mesa or NVIDIA's; desktops have it already) and a Linux from 2022 or later
 (glibc 2.35: Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3.5 and newer). On a Steam Deck, switch to Desktop Mode first.
+`bash tools/linux_deps.sh` says what your system still needs, and [docs/LINUX.md](docs/LINUX.md) has the packages of each
+distribution.
 
 1. Download **`inFAMOUS2-port-v…-Linux-x64.zip`** from the [latest release](../../releases/latest) and unpack it
    where the game should live, for example `~/Games/inFAMOUS2` (on a Deck: the internal storage, with about 10 GB
