@@ -11,7 +11,9 @@ bash tools/linux_deps.sh tests      # to run the command line's test too
 bash tools/linux_deps.sh all        # all three
 ```
 
-It only looks. It installs nothing, and prints the command that gets what is missing. `bash tools/linux_deps.sh list` shows the packages of every distribution. The exit code is 0 when nothing is missing and 1 when something is.
+The installer's windows (**Install inFAMOUS 2**) show the same before the first install, with a button that installs what is missing.
+
+The script only looks. It installs nothing, and prints the command that gets what is missing. `bash tools/linux_deps.sh list` shows the packages of every distribution. The exit code is 0 when nothing is missing and 1 when something is.
 
 To check your copy of the game, the processor and the free space, use `./inf2.sh check --game <path>`.
 

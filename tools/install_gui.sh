@@ -10,7 +10,9 @@
 #      a file picker asks for it and setup goes on.
 #   3. a progress window with setup's steps (Cancel stops it; everything it says is in work/logs/install.log)
 #   4. the end: Play now (later: the program "Play inFAMOUS 2" in this folder starts tools/play.sh)
-# Started again once the game is built: Play / Rebuild / Add to Steam.
+# Before 1, when this PC lacks something the game needs: what, and a button that installs it (tools/linux_deps.sh).
+# Started again once the game is built: Play / Look for an update / an AppImage of it / Check this PC / Rebuild / Add to Steam.
+# Those windows are in tools/install_gui_more.sh.
 # Add to Steam (tools/steam_shortcut.py): a non-Steam shortcut that starts tools/play.sh (Game Mode), with artwork from the
 # game's own ICON0/PIC1; it only ever ADDS an entry, writes only while Steam is closed (it asks to close it), backs the
 # file up first. Tests: PORT_STEAM_ROOT=<a copy of a Steam folder>, PORT_STEAM_CMD=<a stand-in for the steam program>,
@@ -161,17 +163,17 @@ part_start() {
 part_size() { case "$1" in firmware) echo 2 ;; spu) echo 1 ;; ppu) echo 10 ;; jobs) echo 8 ;; compile) echo 79 ;; *) echo 0 ;; esac; }
 
 zpid=""; zfd=""; kref=""; qd=""
-ui_open() {
+ui_open() {   # ui_open [nostop]: nostop = without a Cancel button
     case $ui in
         zenity)
-            coproc ZEN { zenity --progress --title="$title" --width=640 --percentage=0 --auto-close \
+            coproc ZEN { zenity --progress --title="$title" --width=640 --percentage=0 --auto-close $([ "${1:-}" = nostop ] && echo --no-cancel) \
                              --text="Starting..." 2>/dev/null; }
             zpid=$ZEN_PID; zfd=${ZEN[1]} ;;
         kdialog)
             qd="$(command -v qdbus6 || command -v qdbus || true)"
             if [ -n "$qd" ]; then
                 kref="$(kdialog --title "$title" --progressbar "Starting..." 100 2>/dev/null)"
-                $qd $kref showCancelButton true >/dev/null 2>&1
+                [ "${1:-}" = nostop ] || $qd $kref showCancelButton true >/dev/null 2>&1
             fi ;;
     esac
 }
@@ -347,6 +349,9 @@ It starts $steam_exe (if you move this folder, add it again). A copy of Steam's 
     fi
 }
 
+. "$here/tools/install_gui_more.sh"
+again() { exec bash "$here/tools/install_gui.sh"; }   # back to the first window (an update brought a new one)
+
 # ------------------------------------------------------------------ what to do
 built=0; [ -x "$exe" ] && { [ -f "$here/work/port/build/libInfamous2Game.so" ] || [ -f "$here/work/port/build/libInfamous2Game_v2.so" ]; } && built=1
 current="$(tail -n 1 "$here/port-version.txt" 2>/dev/null)"
@@ -362,14 +367,26 @@ if [ $built = 1 ]; then
     choice="$(menu "inFAMOUS 2 is installed in this folder.
 $now
 ${upd}What now?" \
-              play "Play" rebuild "Rebuild (after an update, or to repair it)" ${st[@]+"${st[@]}"})" || exit 0
+              play "Play" update "Look for a new version" appimage "$(ai_label)" check "Check what this PC needs for the game" \
+              rebuild "Rebuild (after an update, or to repair it)" ${st[@]+"${st[@]}"})" || exit 0
     case "$choice" in
         play) play ;;
+        update) if upd_run; then
+                    if ai_find; then
+                        ask "The new version is ready. Update your AppImage too?
+$ai_old" "Update it" "Not now" && ai_make
+                    else msg info "The new version is ready to play."; fi
+                fi
+                again ;;
+        appimage) ai_make; again ;;
+        check) sys_check menu; again ;;
         steam) mkdir -p "$here/work/logs"; steam_ask_name && steam_add; exit 0 ;;
         rebuild) args=(--no-pgo) ;;
         *) exit 0 ;;
     esac
 else
+    sys_check first || exit 0
+    ai_take && again
     sel="$(first_screen)" || exit 0
     args=(--no-pgo)
     if printf '%s\n' "$sel" | grep -qx steam; then steam_ask_name || true; fi

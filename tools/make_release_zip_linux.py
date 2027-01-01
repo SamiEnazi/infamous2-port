@@ -71,6 +71,7 @@ Everything the build needs is downloaded into this folder (about 2 GB).
 
 Then play: double-click "Play inFAMOUS 2" in this folder (or start it from the application menu, or from Steam with
 Add to Steam). Before the game is built, "Play inFAMOUS 2" starts the installer.
+Open "Install inFAMOUS 2" again to get a new version, or to make one file (an AppImage) of your finished game.
 In a terminal, ./setup.sh does the same (./setup.sh --help).
 """
 
