@@ -125,7 +125,7 @@ int main(int argc, char** argv)
         const int q = (int)(f / 3u & 1u);
         VkImageView mv = VK_NULL_HANDLE, rv = VK_NULL_HANDLE; VkImage ri = VK_NULL_HANDLE;
         CHECK(!vk_postfx_motion((VkCommandBuffer)(uintptr_t)17, zv[q], VK_NULL_HANDLE, VK_NULL_HANDLE, sw[q], sh[q], pc, 0, &mv) && mv, "no motion vectors");
-        CHECK(vk_postfx_reactive((VkCommandBuffer)(uintptr_t)17, sv[q], VK_NULL_HANDLE, sw[q], sh[q], &ri, &rv) && rv, "no mask");
+        CHECK(vk_postfx_reactive((VkCommandBuffer)(uintptr_t)17, sv[q], VK_NULL_HANDLE, sw[q], sh[q], 0, &ri, &rv) && rv, "no mask");
     }
     CHECK(t_binds == binds + 80, "%d passes for 40 frames", t_binds - binds);
     printf(t_bad ? "%d checks failed\n" : "ok\n", t_bad);

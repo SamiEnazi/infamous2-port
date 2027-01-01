@@ -170,9 +170,10 @@ void  vk_postfx_set_upscaler(int u);   /* [live] the setting (0..3), while the g
 int   vk_postfx_set_named(const char* name, const char* value);   /* [live] parse + store one setting; 0 = taken */
 VkImage vk_postfx_motion_image(void);   /* [up] vk_motion.inc: the RG16F vectors image */
 /* [up] the temporal upscalers' reactive mask (vk_fsr2.inc) at rw x rh, R8 in GENERAL: characters from the
- * stencil, particles from the particle layer's alpha (`particles` may be 0). 1 with *img / *view. */
+ * stencil, particles from the particle layer's alpha (`particles` may be 0); `glow`: their light and what it
+ * shines on too (FSR 2). 1 with *img / *view. */
 int   vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView particles, uint32_t rw, uint32_t rh,
-                         VkImage* img, VkImageView* view);
+                         int glow, VkImage* img, VkImageView* view);
 void  vk_postfx_fsr2_set_max(uint32_t w, uint32_t h);   /* [drs] */
 int   vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, VkImageView mv, VkImageView react,
                      uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, const float cam[6], int reset,

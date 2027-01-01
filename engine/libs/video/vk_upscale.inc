@@ -344,7 +344,8 @@ static void vk_up_finish(void)
         const vk_eng_obj* pt = s_up.ptex && s_up.ptex < VK_ENG_MAX_OBJ ? &s_eobj[s_up.ptex] : NULL;
         if (z && z->sv.view && z->w == s->w && z->h == s->h) {
             vk_barrier_all();
-            if (vk_postfx_reactive(s_vk.cmd, z->sv.view, pt && pt->im.view ? pt->im.view : VK_NULL_HANDLE, s->w, s->h, &rimg, &rview)) vk_gfx_mask(rview, s->w, s->h);
+            if (vk_postfx_reactive(s_vk.cmd, z->sv.view, pt && pt->im.view ? pt->im.view : VK_NULL_HANDLE, s->w, s->h,
+                                   !vk_dlss_active() && !vk_ffxup_ready() /* (our FSR 2) */, &rimg, &rview)) vk_gfx_mask(rview, s->w, s->h);
             vk_bb_forget();
             vk_barrier_all();
         }

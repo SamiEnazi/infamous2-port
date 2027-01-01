@@ -606,7 +606,11 @@ static void fsr2_debug(VkCommandBuffer cmd, int odd, VkImageView in_color)
  *   - characters (Cole, people, enemies): stencil bits the G-buffer draws write (bits 5-7 a material
  *     class, write mask 0xE0; bit 7 = characters, checked with PS3RECOMP_UP_FSR2_DEBUG=8);
  *   - particles, smoke, fire, Cole's lightning: the 512x288 particle layer the composite blends in
- *     (scene x (1 - a) + particles), its alpha.
+ *     (scene x (1 - a) + particles), its alpha;
+ *   - for FSR 2 only (`glow`): that layer's light too, which has next to no alpha (sparks, the glow of Cole's
+ *     hands, explosions), and the ground and walls it shines on. Without it FSR 2 keeps what a flash lit for
+ *     some frames after it: white patches and specks. Haze is below both limits. A weak 0.6 around the light:
+ *     the picture there still settles. PS3RECOMP_UP_REACT_GLOW=0 turns it off (a check).
  * PS3RECOMP_UP_FSR2_REACT=<bits>,<value> (default 0x80,0.6; 0 = no character mask) and
  * PS3RECOMP_UP_REACT_FX=<scale> (default 1; 0 = no particle mask), clamped at 0.9 as AMD advises.
  * Read at the composite, before the game clears depth and stencil. */
@@ -623,7 +627,20 @@ static const char kFsr2ReactCS[] =
     "    if (p.x >= int(pc.m.z) || p.y >= int(pc.m.w)) return;\n"
     "    uint s = texelFetch(st, p, 0).r;\n"
     "    float r = (s & pc.m.x) != 0u ? pc.k.x : 0.0;\n"
-    "    if (pc.m.y != 0u) r = max(r, textureLod(fx, (vec2(p) + 0.5) / vec2(pc.m.zw), 0.0).a * pc.k.y);\n"
+    "    if (pc.m.y != 0u) {\n"
+    "        vec2 uv = (vec2(p) + 0.5) / vec2(pc.m.zw);\n"
+    "        vec4 l = textureLod(fx, uv, 0.0);\n"
+    "        r = max(r, l.a * pc.k.y);\n"
+    "        if (pc.k.z > 0.0) {\n"
+    "            float g = max(l.r, max(l.g, l.b)), near = max(g, l.a);\n"
+    "            for (int i = 0; i < 12; i++) {\n"   /* two rings, 0.04 and 0.085 of the height (vk_smaat.inc's) */
+    "                float t = float(i) * 1.0472 + (i < 6 ? 0.0 : 0.5236), d = i < 6 ? 0.04 : 0.085;\n"
+    "                vec4 n = textureLod(fx, uv + d * vec2(cos(t) * float(pc.m.w) / float(pc.m.z), sin(t)), 0.0);\n"
+    "                near = max(near, max(n.a, max(n.r, max(n.g, n.b))));\n"
+    "            }\n"
+    "            r = max(r, pc.k.z * max(smoothstep(0.16, 0.40, g) * 0.9, smoothstep(0.20, 0.40, near) * 0.6));\n"
+    "        }\n"
+    "    }\n"
     "    imageStore(outm, p, vec4(min(r, 0.9)));\n"
     "}\n";
 static int react_init(void)
@@ -707,7 +724,7 @@ static void react_step_pick(VkCommandBuffer cmd, uint32_t w, uint32_t h)
 }
 
 int vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView particles, uint32_t rw, uint32_t rh,
-                       VkImage* img, VkImageView* view)
+                       int glow, VkImage* img, VkImageView* view)
 {
     *img = VK_NULL_HANDLE; *view = VK_NULL_HANDLE;
     if (!P.ok || !stencil || !react_init()) return 0;
@@ -720,6 +737,8 @@ int vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView par
         pfx_to_general(cmd, F2R.img.img);
     }
     const int fx = particles && F2R.fx > 0.0f;
+    static int glow_on = -1;
+    if (glow_on < 0) { const char* e = getenv("PS3RECOMP_UP_REACT_GLOW"); glow_on = !(e && *e == '0'); }
     const VkDescriptorSet set = F2R.set[F2R.n % MV_SETS];   /* (vk_motion.inc's note) */
     VkDescriptorImageInfo ii[3] = { { VK_NULL_HANDLE, stencil, VK_IMAGE_LAYOUT_GENERAL },
                                     { VK_NULL_HANDLE, F2R.img.view, VK_IMAGE_LAYOUT_GENERAL },
@@ -732,7 +751,7 @@ int vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView par
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 2, .descriptorCount = 1,
           .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[2] } };
     qvkUpdateDescriptorSets(P.dev, 3, w, 0, NULL);
-    struct { uint32_t m[4]; float k[4]; } pc = { { F2R.bits, (uint32_t)fx, rw, rh }, { F2R.value, F2R.fx, 0, 0 } };
+    struct { uint32_t m[4]; float k[4]; } pc = { { F2R.bits, (uint32_t)fx, rw, rh }, { F2R.value, F2R.fx, glow && glow_on ? fminf(F2R.fx, 1.0f) : 0.0f, 0 } };
     pfx_barrier(cmd);
     qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F2R.pipe);
     qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F2R.pl, 0, 1, &set, 0, NULL);
@@ -819,10 +838,10 @@ int vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, Vk
     uint32_t spd[8] = { 0 };
     { uint32_t r = rw > rh ? rw : rh, m = 0; while ((r >> (m + 1)) && m < 12u) m++;
       spd[0] = m; spd[1] = gx * gy; spd[2] = 0; spd[3] = 0; spd[4] = rw; spd[5] = rh; }
-    /* RCAS: FsrRcasCon(2 - 2 * s), sharpness 0.6 as through AMD's DLLs (vk_ffxup.cpp); the 0.8 of AMD's sample
-     * also brought out the dots. PS3RECOMP_UP_FSR2_SHARPNESS=<0 to 1> (a check) */
+    /* RCAS: FsrRcasCon(2 - 2 * s), sharpness 0.7; the 0.8 of AMD's sample also brought out dots and specks.
+     * PS3RECOMP_UP_FSR2_SHARPNESS=<0 to 1> (a check) */
     static float sharp = -1.0f;
-    if (sharp < 0.0f) { const char* e = getenv("PS3RECOMP_UP_FSR2_SHARPNESS"); sharp = e && *e ? fminf(1.0f, fmaxf(0.0f, strtof(e, NULL))) : 0.6f; }
+    if (sharp < 0.0f) { const char* e = getenv("PS3RECOMP_UP_FSR2_SHARPNESS"); sharp = e && *e ? fminf(1.0f, fmaxf(0.0f, strtof(e, NULL))) : 0.7f; }
     uint32_t rcas[4];
     { const float stops = -2.0f * sharp + 2.0f, sh = exp2f(-stops);
       rcas[0] = fsr2_f32(sh); rcas[1] = fsr2_f16(sh) | (fsr2_f16(sh) << 16); rcas[2] = rcas[3] = 0; }
